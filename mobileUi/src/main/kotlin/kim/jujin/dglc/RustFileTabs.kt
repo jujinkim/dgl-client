@@ -46,7 +46,7 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
         if (key !in owners) {
             owners[key] = Tab(host, pane)
             val title = listOfNotNull("SFTP", host.alias, name ?: session).joinToString(" · ")
-            tabs.value += key to FileTabState(title, loading = false)
+            tabs.value += key to FileTabState(title, loading = false, endpoint = host.endpoint)
             browse(key, null)
         }
         select(key)
@@ -138,10 +138,14 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
             try {
                 val location = if (request.upload) request.destination
                     else withContext(Dispatchers.IO) { documents.describe(request.destination) }
-                change(key) { it.copy(targets = it.targets + (id to FileTarget(request.upload, location))) }
+                change(key) { it.copy(targets = it.targets + (id to FileTarget(request.upload, location)), transfersOpen = true) }
                 while (owners[key] === tab) {
                     val p = json.decodeFromString(FileProgress.serializer(), job.progress())
-                    change(key) { it.copy(transfers = it.transfers + (id to p)) }
+                    change(key) {
+                        // A new overwrite prompt waits for an answer, so it must be visible.
+                        val asks = p.conflict != null && p.conflict != it.transfers[id]?.conflict
+                        it.copy(transfers = it.transfers + (id to p), transfersOpen = it.transfersOpen || asks)
+                    }
                     if (p.done) {
                         if (p.error == null) {
                             tab.requests.remove(id)
@@ -157,6 +161,7 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
             }
         }
     }
+    override fun showTransfers(key: FileTabKey, open: Boolean) = change(key) { it.copy(transfersOpen = open) }
     override fun cancel(key: FileTabKey, job: Long) { owners[key]?.jobs?.get(job)?.cancel() }
     override fun overwrite(key: FileTabKey, job: Long, expected: String) { owners[key]?.jobs?.get(job)?.overwrite(expected) }
     override fun retry(key: FileTabKey, job: Long) { owners[key]?.requests?.get(job)?.let { copy(key, it) } }

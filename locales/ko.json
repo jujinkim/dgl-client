@@ -270,7 +270,6 @@
   "files.invalid_path": "지원하지 않는 파일 이름 또는 경로입니다.",
   "files.loading": "폴더를 불러오는 중…",
   "files.loading_path": "{0} 불러오는 중…",
-  "files.more_items": "{0} 외 {1}개",
   "files.open": "파일 열기",
   "files.overwrite": "{0} 덮어쓰기",
   "files.path_error": "{0} · {1}",

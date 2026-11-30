@@ -13,11 +13,31 @@ data class FileTabKey(val host: String, val session: String?)
 @Serializable data class FileProgress(val item: String = "", val bytes: Long = 0, val size: Long? = null, val completed: Long = 0,
     /** Final names of the items written so far, in transfer order. */
     val copied: List<String> = emptyList(),
-    val conflict: String? = null, val done: Boolean = false, val error: String? = null)
+    /** Every item of the request in transfer order; items before [completed] are finished. */
+    val files: List<FileItemProgress> = emptyList(),
+    val conflict: String? = null, val done: Boolean = false, val error: String? = null) {
+    /** Whole percent of the request, or null when a source size is unknown. */
+    fun percent(): Int? = if (done && error == null) 100 else percentOf(bytes, size)
+    fun finished(index: Int) = index < completed
+}
+@Serializable data class FileItemProgress(val name: String = "", val size: Long? = null, val bytes: Long = 0) {
+    /** Whole percent of the item, or null when its size is unknown. */
+    fun percent(finished: Boolean): Int? = if (finished) 100 else percentOf(bytes, size)
+}
+/** Whole percent capped at 99 until the caller knows the work finished; matches the Rust core. */
+fun percentOf(bytes: Long, size: Long?): Int? = when {
+    size == null -> null
+    size <= 0L -> 0
+    else -> (bytes.coerceIn(0, size).toDouble() / size * 100).toInt().coerceAtMost(99)
+}
 data class FileTabState(val title: String, val listing: FileListing = FileListing(), val loading: Boolean = true,
     val browsePath: String? = null, val error: String? = null, val fingerprint: String? = null,
     val selected: Set<String> = emptySet(), val transfers: Map<Long, FileProgress> = emptyMap(),
-    val deleting: Boolean = false, val targets: Map<Long, FileTarget> = emptyMap())
+    val deleting: Boolean = false, val targets: Map<Long, FileTarget> = emptyMap(),
+    /** `host:port` of the server, shown when its host key needs to be verified. */
+    val endpoint: String = "",
+    /** Whether the transfer list is expanded; new transfers and new overwrite prompts expand it. */
+    val transfersOpen: Boolean = false)
 /** Where a transfer writes: a remote folder for uploads, a readable local folder name for downloads. */
 data class FileTarget(val upload: Boolean, val location: String)
 data class FileCopy(val upload: Boolean, val sources: List<String>, val destination: String)
@@ -34,6 +54,7 @@ interface FileTabs {
     /** Removes the named entries of the current folder; folders are removed with their contents. */
     fun delete(key: FileTabKey, names: Set<String>)
     fun copy(key: FileTabKey, request: FileCopy)
+    fun showTransfers(key: FileTabKey, open: Boolean)
     fun cancel(key: FileTabKey, job: Long)
     fun overwrite(key: FileTabKey, job: Long, expected: String)
     fun retry(key: FileTabKey, job: Long)

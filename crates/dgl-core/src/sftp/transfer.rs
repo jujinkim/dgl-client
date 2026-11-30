@@ -124,6 +124,30 @@ pub struct CopyRequest {
     /// A file promise receiver may assign a new name to a single dropped item.
     pub name: Option<String>,
 }
+/// One file of a transfer; `bytes` counts what was streamed for it so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ItemProgress {
+    pub name: String,
+    pub size: Option<u64>,
+    pub bytes: u64,
+}
+impl ItemProgress {
+    /// Whole percent of the item, or None when the size is unknown.
+    pub fn percent(&self, finished: bool) -> Option<u8> {
+        if finished {
+            return Some(100);
+        }
+        percent(self.bytes, self.size)
+    }
+}
+/// Whole percent of `bytes` out of `size`, capped at 99 until the caller knows it finished.
+pub fn percent(bytes: u64, size: Option<u64>) -> Option<u8> {
+    let size = size?;
+    if size == 0 {
+        return Some(0);
+    }
+    Some((u128::from(bytes.min(size)) * 100 / u128::from(size)).min(99) as u8)
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Progress {
     pub item: String,
@@ -132,9 +156,25 @@ pub struct Progress {
     pub completed: u64,
     /// Final names of the items written so far, in transfer order.
     pub copied: Vec<String>,
+    /// Every item of the request in transfer order, known once the request is
+    /// validated. Items before `completed` are finished and the next one is active.
+    pub files: Vec<ItemProgress>,
     pub conflict: Option<String>,
     pub done: bool,
     pub error: Option<String>,
+}
+impl Progress {
+    /// Whole percent of the request, or None when a source size is unknown.
+    pub fn percent(&self) -> Option<u8> {
+        if self.done && self.error.is_none() {
+            return Some(100);
+        }
+        percent(self.bytes, self.size)
+    }
+    /// Whether the item at `index` of `files` was written completely.
+    pub fn finished(&self, index: usize) -> bool {
+        (index as u64) < self.completed
+    }
 }
 #[derive(Default)]
 struct State {
@@ -220,7 +260,14 @@ impl Transfer {
                     if n == 0 { break }
                     writer.write_all(&buf[..n]).await?;
                     copied += n as u64;
-                    self.state.lock().unwrap().progress.bytes += n as u64;
+                    let progress = &mut self.state.lock().unwrap().progress;
+                    progress.bytes += n as u64;
+                    if let Some(item) = usize::try_from(progress.completed)
+                        .ok()
+                        .and_then(|i| progress.files.get_mut(i))
+                    {
+                        item.bytes += n as u64;
+                    }
                 }
                 if size.is_some_and(|size| size != copied) {
                     return Err(io::Error::other("Source size changed during transfer").into());
@@ -255,7 +302,16 @@ impl Transfer {
                 size: entry.size,
             });
         }
-        self.state.lock().unwrap().progress.size = total;
+        let progress = &mut self.state.lock().unwrap().progress;
+        progress.size = total;
+        progress.files = items
+            .iter()
+            .map(|item| ItemProgress {
+                name: item.name.clone(),
+                size: item.size,
+                bytes: 0,
+            })
+            .collect();
         Ok(items)
     }
     pub(super) async fn copy(

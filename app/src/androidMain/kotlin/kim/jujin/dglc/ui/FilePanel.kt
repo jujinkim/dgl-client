@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kim.jujin.dglc.*
@@ -40,12 +42,11 @@ import kim.jujin.dglc.core.*
     Column(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             BorderedButton(goBack) { Text(returnLabel) }
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(state.title, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (path.isNotEmpty()) Text(path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.StartEllipsis)
-            }
+            Text(state.title, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.labelMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             TextButton({ files.close(key) }) { Text(t("common.close")) }
         }
+        if (path.isNotEmpty()) Breadcrumbs(path) { files.browse(key, it) }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton({ files.browse(key, path.substringBeforeLast('/').ifEmpty { "/" }) }, enabled = path.isNotEmpty() && path != "/") { Text(t("files.up")) }
             TextButton({ files.browse(key, state.browsePath ?: path.takeIf(String::isNotEmpty)) }) { Text(t("common.refresh")) }
@@ -59,13 +60,13 @@ import kim.jujin.dglc.core.*
         Column(Modifier.padding(horizontal = 8.dp)) {
             state.listing.fallback?.let { Text(tr("files.fallback", it)) }
             if (state.deleting) Text(t("files.deleting"))
-            if (state.loading) state.browsePath?.let { Text(tr("files.loading_path", it)) }
+            if (state.loading) Text(state.browsePath?.let { tr("files.loading_path", it) } ?: t("files.loading"))
             state.error?.let { error ->
                 Text(state.browsePath?.let { tr("files.path_error", it, error) } ?: error, color = MaterialTheme.colorScheme.error)
             }
             if (path.isNotEmpty() && state.listing.entries.isEmpty()) Text(t("files.empty"))
             state.fingerprint?.let { fp ->
-                Text(fp)
+                Text(tr("workspace.first_connection_prompt", state.endpoint, fp))
                 TextButton({ files.trust(key) }) { Text(t("workspace.trust_after_verify")) }
             }
         }
@@ -105,18 +106,32 @@ import kim.jujin.dglc.core.*
                 },
                 dismissButton = { TextButton({ confirmDelete = false }) { Text(t("common.cancel")) } })
         }
-        LazyColumn(Modifier.heightIn(max = 160.dp).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp)) {
+        if (state.transfers.isNotEmpty()) {
+            TextButton({ files.showTransfers(key, !state.transfersOpen) }, Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                Text(tr("files.transfers", state.transfers.size.toString()), Modifier.weight(1f))
+                UiGlyph(if (state.transfersOpen) UiIcons.chevronDown else UiIcons.chevronRight)
+            }
+        }
+        if (state.transfersOpen) LazyColumn(Modifier.heightIn(max = 160.dp).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp)) {
             items(state.transfers.entries.toList().asReversed(), key = { it.key }) { (id, p) ->
-                Column {
-                    Text(p.error ?: if (p.done) tr("files.completed", p.completed.toString()) else "${p.item} · ${p.bytes} / ${p.size ?: "…"} B")
-                    if (p.copied.isNotEmpty()) {
-                        val muted = MaterialTheme.colorScheme.onSurfaceVariant
-                        Text(copiedNames(p.copied), style = MaterialTheme.typography.bodySmall, color = muted,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        state.targets[id]?.let { target ->
-                            Text(tr(if (target.upload) "files.uploaded_to" else "files.saved_to", target.location),
-                                style = MaterialTheme.typography.bodySmall, color = muted)
+                Column(Modifier.padding(vertical = 2.dp)) {
+                    Text(p.error?.let { if (p.item.isEmpty()) it else "${p.item} · $it" }
+                        ?: if (p.done) tr("files.completed", p.completed.toString())
+                        else "${p.item} · ${percentLabel(p.percent(), p.bytes)}")
+                    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                    p.files.forEachIndexed { index, item ->
+                        val percent = item.percent(p.finished(index))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(item.name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = muted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            LinearProgressIndicator(progress = { (percent ?: 0) / 100f }, Modifier.width(72.dp))
+                            Text(percentLabel(percent, item.bytes), Modifier.width(48.dp), style = MaterialTheme.typography.bodySmall,
+                                color = muted, textAlign = TextAlign.End, maxLines = 1)
                         }
+                    }
+                    state.targets[id]?.let { target ->
+                        Text(tr(if (target.upload) "files.uploaded_to" else "files.saved_to", target.location),
+                            style = MaterialTheme.typography.bodySmall, color = muted)
                     }
                     Row {
                         p.conflict?.let { path -> TextButton({ files.overwrite(key, id, path) }) { Text(tr("files.overwrite", path)) } }
@@ -129,11 +144,28 @@ import kim.jujin.dglc.core.*
     }
 }
 
+/** Every ancestor of the open folder as a button, scrolled so the open folder stays visible. */
+@Composable private fun Breadcrumbs(path: String, open: (String) -> Unit) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(path, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+    Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 8.dp).semantics { contentDescription = path },
+        verticalAlignment = Alignment.CenterVertically) {
+        ancestors(path).forEachIndexed { index, target ->
+            if (index > 0) UiGlyph(UiIcons.chevronRight)
+            TextButton({ open(target) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text(if (target == "/") target else target.substringAfterLast('/'), maxLines = 1,
+                    fontWeight = if (target == path) FontWeight.SemiBold else null)
+            }
+        }
+    }
+}
+
+/** `/a/b` becomes `/`, `/a`, `/a/b`. */
+internal fun ancestors(path: String): List<String> =
+    listOf("/") + path.split('/').filter(String::isNotEmpty).runningReduce { a, b -> "$a/$b" }.map { "/$it" }
+
 private const val DELETE_PREVIEW = 5
 private fun FileEntry.label() = if (directory) "$name/" else name
 
-private const val COPIED_SHOWN = 3
-private fun copiedNames(names: List<String>): String {
-    val shown = names.take(COPIED_SHOWN).joinToString(", ")
-    return if (names.size > COPIED_SHOWN) tr("files.more_items", shown, (names.size - COPIED_SHOWN).toString()) else shown
-}
+/** A percent label, or the streamed byte count while the size is unknown. */
+private fun percentLabel(percent: Int?, bytes: Long) = percent?.let { "$it%" } ?: "$bytes B"

@@ -549,6 +549,12 @@ async fn regular_files_round_trip_and_overwrite_cancel_then_retry() {
         ["b.txt", "a.txt"],
         "names follow the request order"
     );
+    let item = |name: &str, size| ItemProgress {
+        name: name.into(),
+        size: Some(size),
+        bytes: size,
+    };
+    assert_eq!(done.files, [item("b.txt", 6), item("a.txt", 5)]);
 
     let renamed = CopyRequest {
         upload: false,
@@ -659,4 +665,21 @@ async fn remove_deletes_files_and_nested_folders_without_following_links() {
     assert!(browser.remove(&["/missing".into()]).await.is_err());
     assert_eq!(fs::read(remote.path().join("other.txt")).unwrap(), b"two");
     server.abort();
+}
+
+#[test]
+fn percents_stay_below_complete_until_the_item_finishes() {
+    assert_eq!(percent(0, Some(200)), Some(0));
+    assert_eq!(percent(99, Some(200)), Some(49));
+    assert_eq!(percent(200, Some(200)), Some(99));
+    assert_eq!(percent(500, Some(200)), Some(99));
+    assert_eq!(percent(10, None), None);
+    assert_eq!(percent(0, Some(0)), Some(0));
+    assert_eq!(percent(u64::MAX - 1, Some(u64::MAX)), Some(99));
+    let item = ItemProgress {
+        name: "a".into(),
+        size: None,
+        bytes: 3,
+    };
+    assert_eq!((item.percent(false), item.percent(true)), (None, Some(100)));
 }

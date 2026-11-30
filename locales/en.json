@@ -270,7 +270,6 @@
   "files.invalid_path": "Unsupported file name or path.",
   "files.loading": "Loading folder…",
   "files.loading_path": "Loading {0}…",
-  "files.more_items": "{0} and {1} more",
   "files.open": "Open files",
   "files.overwrite": "Overwrite {0}?",
   "files.path_error": "{0}: {1}",

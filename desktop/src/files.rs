@@ -37,28 +37,20 @@ struct Job {
     promise: Option<Arc<sftp::DownloadBatch>>,
 }
 impl Job {
-    /// The copied item names and where they went, for the transfer list.
-    fn summary(&self) -> Option<(String, Option<String>)> {
-        const SHOWN: usize = 3;
-        let copied = &self.progress.copied;
-        if copied.is_empty() {
-            return None;
-        }
-        let shown = copied[..copied.len().min(SHOWN)].join(", ");
-        let names = if copied.len() > SHOWN {
-            tr!("files.more_items", shown, copied.len() - SHOWN)
-        } else {
-            shown
-        };
-        let location = (!self.staged).then(|| {
+    /// Where the files go, unless drag staging hides a temporary folder.
+    fn location(&self) -> Option<String> {
+        (!self.staged).then(|| {
             if self.request.upload {
                 tr!("files.uploaded_to", self.request.destination)
             } else {
                 tr!("files.saved_to", self.request.destination)
             }
-        });
-        Some((names, location))
+        })
     }
+}
+/// A percent label, or the streamed byte count while the size is unknown.
+fn percent_label(percent: Option<u8>, bytes: u64) -> String {
+    percent.map_or_else(|| format!("{bytes} B"), |p| format!("{p}%"))
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -759,24 +751,51 @@ impl Desktop {
             } else if p.done {
                 tr!("files.completed", p.completed)
             } else {
-                format!(
-                    "{} · {} / {} B",
-                    p.item,
-                    p.bytes,
-                    p.size.map(|s| s.to_string()).unwrap_or_else(|| "…".into())
-                )
+                format!("{} · {}", p.item, percent_label(p.percent(), p.bytes))
             };
             let mut line = div().flex().flex_wrap().items_center().gap_1().child(label);
-            let details = job.summary().map(|(names, location)| {
-                div()
-                    .debug_selector(move || format!("file-job-summary-{index}"))
-                    .flex()
-                    .flex_col()
-                    .text_xs()
-                    .text_color(rgb(self.palette.muted))
-                    .child(div().truncate().child(names))
-                    .when_some(location, |d, location| d.child(location))
-            });
+            let pal = self.palette;
+            let mut details = div()
+                .debug_selector(move || format!("file-job-items-{index}"))
+                .flex()
+                .flex_col()
+                .text_xs()
+                .text_color(rgb(pal.muted));
+            for (item_index, item) in p.files.iter().enumerate() {
+                let finished = p.finished(item_index);
+                let percent = item.percent(finished);
+                details = details.child(
+                    div()
+                        .debug_selector(move || format!("file-job-{index}-item-{item_index}"))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().child(item.name.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(72.))
+                                .h(px(4.))
+                                .rounded_sm()
+                                .bg(rgb(pal.line))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_sm()
+                                        .bg(rgb(pal.accent))
+                                        .w(relative(f32::from(percent.unwrap_or(0)) / 100.)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(44.))
+                                .text_right()
+                                .child(percent_label(percent, item.bytes)),
+                        ),
+                );
+            }
+            let details = details.when_some(job.location(), |d, location| d.child(location));
             if let Some(conflict) = p.conflict.clone() {
                 line = line.child(self.button(
                     format!("overwrite-{id}-{index}"),
@@ -828,14 +847,7 @@ impl Desktop {
                     },
                 ));
             }
-            jobs = jobs.child(
-                div()
-                    .py_0p5()
-                    .flex()
-                    .flex_col()
-                    .child(line)
-                    .when_some(details, |d, details| d.child(details)),
-            );
+            jobs = jobs.child(div().py_0p5().flex().flex_col().child(line).child(details));
         }
         jobs
     }
@@ -1130,8 +1142,8 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn finished_jobs_list_copied_names_and_hide_staging_folders() {
-        let job = |upload, staged, copied: &[&str]| super::Job {
+    fn transfer_rows_show_percents_and_hide_staging_folders() {
+        let job = |upload, staged| super::Job {
             request: super::CopyRequest {
                 upload,
                 sources: vec![],
@@ -1139,29 +1151,21 @@ mod tests {
                 name: None,
             },
             transfer: Default::default(),
-            progress: super::Progress {
-                copied: copied.iter().map(|s| s.to_string()).collect(),
-                done: true,
-                ..Default::default()
-            },
+            progress: Default::default(),
             staged,
             #[cfg(target_os = "macos")]
             promise: None,
         };
-        assert!(job(false, false, &[]).summary().is_none());
-        let (names, location) = job(false, false, &["a", "b"]).summary().unwrap();
-        assert_eq!(names, "a, b");
-        assert!(location.unwrap().ends_with("/dest/folder"));
-        let (names, location) = job(true, false, &["a", "b", "c", "d", "e"])
-            .summary()
-            .unwrap();
-        assert!(names.starts_with("a, b, c") && names.contains('2') && !names.contains('d'));
-        assert_ne!(
-            location,
-            job(false, false, &["a"]).summary().unwrap().1,
-            "uploads and downloads describe their location differently"
+        assert!(
+            job(false, false)
+                .location()
+                .unwrap()
+                .ends_with("/dest/folder")
         );
-        assert_eq!(job(false, true, &["a"]).summary().unwrap().1, None);
+        assert_ne!(job(true, false).location(), job(false, false).location());
+        assert_eq!(job(false, true).location(), None);
+        assert_eq!(super::percent_label(Some(42), 7), "42%");
+        assert_eq!(super::percent_label(None, 7), "7 B");
     }
 
     #[gpui::test]
