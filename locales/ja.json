@@ -273,6 +273,7 @@
   "files.open": "ファイルを開く",
   "files.overwrite": "{0} を上書き",
   "files.path_error": "{0}：{1}",
+  "files.queued": "待機中（{0} 番目）",
   "files.retry": "転送を再試行",
   "files.saved_to": "保存先: {0}",
   "files.terminal": "ターミナル",

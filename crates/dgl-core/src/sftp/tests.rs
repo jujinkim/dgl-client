@@ -683,3 +683,80 @@ fn percents_stay_below_complete_until_the_item_finishes() {
     };
     assert_eq!((item.percent(false), item.percent(true)), (None, Some(100)));
 }
+
+#[tokio::test]
+async fn requests_wait_for_a_slot_in_order_and_drags_skip_the_queue() {
+    let remote = tempfile::tempdir().unwrap();
+    let (browser, _socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;
+    fs::write(remote.path().join("a.txt"), b"remote").unwrap();
+    let input = tempfile::tempdir().unwrap();
+    let file = input.path().join("a.txt");
+    fs::write(&file, b"local").unwrap();
+    let upload = CopyRequest {
+        upload: true,
+        sources: vec![file.to_str().unwrap().into()],
+        destination: "/".into(),
+        name: None,
+    };
+    // A conflict prompt keeps its slot until answered, which holds the queue still.
+    let start = || browser.start(Arc::new(LocalPaths), upload.clone());
+    let first = start();
+    wait_for(&first, |p| p.conflict.is_some()).await;
+    let second = start();
+    wait_for(&second, |p| p.conflict.is_some()).await;
+    assert_eq!(ACTIVE_TRANSFERS, 2);
+    let third = start();
+    let fourth = start();
+    assert!(third.progress().queued && fourth.progress().queued);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(third.progress().queued && third.progress().conflict.is_none());
+
+    let now = browser.start_now(Arc::new(LocalPaths), upload.clone());
+    assert!(!now.progress().queued);
+    wait_for(&now, |p| p.conflict.is_some()).await;
+
+    first.cancel();
+    let started = wait_for(&third, |p| p.conflict.is_some()).await;
+    assert!(
+        !started.queued,
+        "the oldest waiting request takes the freed slot"
+    );
+    assert!(fourth.progress().queued);
+    fourth.cancel();
+    let cancelled = wait_for(&fourth, |p| p.done).await;
+    assert_eq!(
+        (cancelled.queued, cancelled.error.as_deref()),
+        (false, Some("Cancelled"))
+    );
+
+    for job in [&second, &third, &now] {
+        job.cancel();
+        wait_for(job, |p| p.done).await;
+    }
+    assert_eq!(fs::read(remote.path().join("a.txt")).unwrap(), b"remote");
+    server.abort();
+}
+
+#[test]
+fn queue_slots_pass_in_join_order_and_survive_requests_that_left() {
+    use super::transfer::{Queue, Turn};
+    let queue = Queue::new(1);
+    let Turn::Now(first) = queue.join() else {
+        panic!("a free slot is taken at once")
+    };
+    let (Turn::Wait(left), Turn::Wait(delivered), Turn::Wait(mut last)) =
+        (queue.join(), queue.join(), queue.join())
+    else {
+        panic!("later requests wait")
+    };
+    drop(left);
+    drop(first);
+    // The slot skipped the request that left and reached the next one, which then
+    // gives up without taking it; the slot must move on instead of leaking.
+    drop(delivered);
+    let slot = last.try_recv().expect("the slot reaches the last request");
+    drop(slot);
+    let Turn::Now(_again) = queue.join() else {
+        panic!("a released slot is free again")
+    };
+}

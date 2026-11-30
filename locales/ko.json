@@ -273,6 +273,7 @@
   "files.open": "파일 열기",
   "files.overwrite": "{0} 덮어쓰기",
   "files.path_error": "{0} · {1}",
+  "files.queued": "대기 중 ({0}번째)",
   "files.retry": "전송 다시 시도",
   "files.saved_to": "저장 위치: {0}",
   "files.terminal": "터미널",

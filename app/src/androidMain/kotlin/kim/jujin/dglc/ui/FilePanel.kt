@@ -117,6 +117,7 @@ import kim.jujin.dglc.core.*
                 Column(Modifier.padding(vertical = 2.dp)) {
                     Text(p.error?.let { if (p.item.isEmpty()) it else "${p.item} · $it" }
                         ?: if (p.done) tr("files.completed", p.completed.toString())
+                        else if (p.queued) tr("files.queued", state.transfers.queuePosition(id).toString())
                         else "${p.item} · ${percentLabel(p.percent(), p.bytes)}")
                     val muted = MaterialTheme.colorScheme.onSurfaceVariant
                     p.files.forEachIndexed { index, item ->

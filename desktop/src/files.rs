@@ -48,6 +48,10 @@ impl Job {
         })
     }
 }
+/// One-based place of a waiting job; jobs join the queue in the order they were started.
+fn queue_position(jobs: &[Job], index: usize) -> usize {
+    jobs[..=index].iter().filter(|j| j.progress.queued).count()
+}
 /// A percent label, or the streamed byte count while the size is unknown.
 fn percent_label(percent: Option<u8>, bytes: u64) -> String {
     percent.map_or_else(|| format!("{bytes} B"), |p| format!("{p}%"))
@@ -84,13 +88,27 @@ impl FileBrowser {
         }
     }
     fn start(&mut self, request: CopyRequest, runtime: &tokio::runtime::Runtime) -> usize {
+        self.start_job(request, runtime, false)
+    }
+    /// Queues a request, except drag staging, which the file manager is waiting for.
+    fn start_job(
+        &mut self,
+        request: CopyRequest,
+        runtime: &tokio::runtime::Runtime,
+        staged: bool,
+    ) -> usize {
         let _guard = runtime.enter();
-        let transfer = self.browser.start(Arc::new(LocalPaths), request.clone());
+        let transfer = if staged {
+            self.browser
+                .start_now(Arc::new(LocalPaths), request.clone())
+        } else {
+            self.browser.start(Arc::new(LocalPaths), request.clone())
+        };
         self.jobs.push(Job {
             request,
             transfer,
             progress: Progress::default(),
-            staged: false,
+            staged,
             #[cfg(target_os = "macos")]
             promise: None,
         });
@@ -750,6 +768,8 @@ impl Desktop {
                 }
             } else if p.done {
                 tr!("files.completed", p.completed)
+            } else if p.queued {
+                tr!("files.queued", queue_position(&tab.jobs, index))
             } else {
                 format!("{} · {}", p.item, percent_label(p.percent(), p.bytes))
             };
@@ -839,11 +859,11 @@ impl Desktop {
                             tab.jobs_open = true;
                             return;
                         }
-                        let next = tab.start(request, &s.runtime);
-                        tab.jobs[next].staged = tab.jobs[index].staged;
+                        let staged = tab.jobs[index].staged;
+                        let _next = tab.start_job(request, &s.runtime, staged);
                         #[cfg(not(target_os = "macos"))]
                         tab.outgoing
-                            .retry(&tab.jobs[index].transfer, tab.jobs[next].transfer.clone());
+                            .retry(&tab.jobs[index].transfer, tab.jobs[_next].transfer.clone());
                     },
                 ));
             }
@@ -1165,6 +1185,16 @@ mod tests {
         assert_ne!(job(true, false).location(), job(false, false).location());
         assert_eq!(job(false, true).location(), None);
         assert_eq!(super::percent_label(Some(42), 7), "42%");
+        let mut jobs = vec![job(false, false), job(false, false), job(false, false)];
+        jobs[0].progress.queued = true;
+        jobs[2].progress.queued = true;
+        assert_eq!(
+            (
+                super::queue_position(&jobs, 0),
+                super::queue_position(&jobs, 2)
+            ),
+            (1, 2)
+        );
         assert_eq!(super::percent_label(None, 7), "7 B");
     }
 

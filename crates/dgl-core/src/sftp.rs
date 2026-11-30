@@ -242,7 +242,12 @@ pub struct Browser {
     session: Option<String>,
     pane: Option<String>,
     connection: tokio::sync::Mutex<Option<Arc<Files>>>,
+    /// Transfer slots; queued requests take them in the order they were started.
+    queue: Arc<Queue>,
 }
+
+/// Requests of one browser that may stream at the same time; the rest wait in the queue.
+pub const ACTIVE_TRANSFERS: usize = 2;
 
 /// Native file promises assign a destination to each item separately. All items
 /// from one drag must pass the same preflight before any promise can write.
@@ -279,6 +284,7 @@ impl Browser {
             session,
             pane,
             connection: Default::default(),
+            queue: Queue::new(ACTIVE_TRANSFERS),
         }
     }
     pub fn observed(&self) -> Option<String> {
@@ -348,34 +354,53 @@ impl Browser {
         }
         Ok(())
     }
+    /// Queues a request; it starts once one of the [`ACTIVE_TRANSFERS`] slots is free.
     pub fn start(
         self: &Arc<Self>,
         local: Arc<dyn LocalTree>,
         request: CopyRequest,
     ) -> Arc<Transfer> {
-        self.start_job(local, request, None)
+        self.start_job(local, request, None, true)
     }
+    /// Starts a request at once, outside the queue. Drags use this because the
+    /// file manager waits for the files while the user holds the pointer.
+    pub fn start_now(
+        self: &Arc<Self>,
+        local: Arc<dyn LocalTree>,
+        request: CopyRequest,
+    ) -> Arc<Transfer> {
+        self.start_job(local, request, None, false)
+    }
+    /// A Finder file promise; it starts at once like [`Browser::start_now`].
     pub fn start_file_promise(
         self: &Arc<Self>,
         local: Arc<dyn LocalTree>,
         request: CopyRequest,
         batch: Arc<DownloadBatch>,
     ) -> Arc<Transfer> {
-        self.start_job(local, request, Some(batch))
+        self.start_job(local, request, Some(batch), false)
     }
     fn start_job(
         self: &Arc<Self>,
         local: Arc<dyn LocalTree>,
         request: CopyRequest,
         batch: Option<Arc<DownloadBatch>>,
+        queued: bool,
     ) -> Arc<Transfer> {
         let job = Arc::new(Transfer::default());
+        // The line is joined here, in call order, and the first poll already shows the wait.
+        let turn = queued.then(|| self.queue.join());
+        job.set_queued(matches!(turn, Some(Turn::Wait(_))));
         let worker = job.clone();
         let browser = self.clone();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let result = runtime.block_on(async {
                 worker.check()?;
+                let _slot = match turn {
+                    Some(turn) => Some(worker.wait_turn(turn).await?),
+                    None => None,
+                };
                 let files = browser.connection().await?;
                 if let Some(batch) = batch {
                     let validated = batch

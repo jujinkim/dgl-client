@@ -15,7 +15,10 @@ data class FileTabKey(val host: String, val session: String?)
     val copied: List<String> = emptyList(),
     /** Every item of the request in transfer order; items before [completed] are finished. */
     val files: List<FileItemProgress> = emptyList(),
-    val conflict: String? = null, val done: Boolean = false, val error: String? = null) {
+    val conflict: String? = null,
+    /** Waiting in the connection's queue for a free transfer slot. */
+    val queued: Boolean = false,
+    val done: Boolean = false, val error: String? = null) {
     /** Whole percent of the request, or null when a source size is unknown. */
     fun percent(): Int? = if (done && error == null) 100 else percentOf(bytes, size)
     fun finished(index: Int) = index < completed
@@ -30,6 +33,8 @@ fun percentOf(bytes: Long, size: Long?): Int? = when {
     size <= 0L -> 0
     else -> (bytes.coerceIn(0, size).toDouble() / size * 100).toInt().coerceAtMost(99)
 }
+/** One-based place of a waiting transfer; ids grow in the order transfers were queued. */
+fun Map<Long, FileProgress>.queuePosition(id: Long): Int = count { (other, p) -> other <= id && p.queued }
 data class FileTabState(val title: String, val listing: FileListing = FileListing(), val loading: Boolean = true,
     val browsePath: String? = null, val error: String? = null, val fingerprint: String? = null,
     val selected: Set<String> = emptySet(), val transfers: Map<Long, FileProgress> = emptyMap(),

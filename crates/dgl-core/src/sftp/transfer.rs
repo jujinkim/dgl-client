@@ -4,7 +4,12 @@ use russh_sftp::{
     protocol::{FileAttributes, OpenFlags, StatusCode},
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    fs, io,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{oneshot, watch},
@@ -124,6 +129,61 @@ pub struct CopyRequest {
     /// A file promise receiver may assign a new name to a single dropped item.
     pub name: Option<String>,
 }
+/// First-in, first-out transfer slots. A request joins the line when it is
+/// started, not when its worker thread first runs, so the order matches the user's.
+pub(super) struct Queue {
+    limit: usize,
+    state: Mutex<QueueState>,
+}
+#[derive(Default)]
+struct QueueState {
+    active: usize,
+    waiting: VecDeque<oneshot::Sender<Slot>>,
+}
+/// A held transfer slot; dropping it hands the slot to the next waiting request.
+pub(super) struct Slot(Option<Arc<Queue>>);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(queue) = self.0.take() {
+            queue.release();
+        }
+    }
+}
+pub(super) enum Turn {
+    Now(Slot),
+    Wait(oneshot::Receiver<Slot>),
+}
+impl Queue {
+    pub(super) fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            state: Default::default(),
+        })
+    }
+    pub(super) fn join(self: &Arc<Self>) -> Turn {
+        let mut state = self.state.lock().unwrap();
+        if state.active < self.limit {
+            state.active += 1;
+            Turn::Now(Slot(Some(self.clone())))
+        } else {
+            let (handoff, turn) = oneshot::channel();
+            state.waiting.push_back(handoff);
+            Turn::Wait(turn)
+        }
+    }
+    fn release(self: &Arc<Self>) {
+        let mut state = self.state.lock().unwrap();
+        while let Some(next) = state.waiting.pop_front() {
+            match next.send(Slot(Some(self.clone()))) {
+                Ok(()) => return,
+                // The request left the line; disarm the returned slot and try the next.
+                Err(mut slot) => slot.0 = None,
+            }
+        }
+        state.active -= 1;
+    }
+}
+
 /// One file of a transfer; `bytes` counts what was streamed for it so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ItemProgress {
@@ -160,6 +220,8 @@ pub struct Progress {
     /// validated. Items before `completed` are finished and the next one is active.
     pub files: Vec<ItemProgress>,
     pub conflict: Option<String>,
+    /// Waiting in the browser's queue for a free transfer slot.
+    pub queued: bool,
     pub done: bool,
     pub error: Option<String>,
 }
@@ -212,6 +274,7 @@ impl Transfer {
     pub fn finish(&self, result: &Result<()>) {
         let mut state = self.state.lock().unwrap();
         state.progress.done = true;
+        state.progress.queued = false;
         state.progress.error = result.as_ref().err().map(ToString::to_string);
         state.progress.conflict = None;
         state.overwrite = None;
@@ -234,6 +297,26 @@ impl Transfer {
         }
         self.state.lock().unwrap().progress.conflict = None;
         Ok(())
+    }
+    pub(super) fn set_queued(&self, queued: bool) {
+        self.state.lock().unwrap().progress.queued = queued;
+    }
+    /// Waits for the slot handed over by the queue; cancelling leaves the line at
+    /// once, and a slot delivered at that moment is released with the channel.
+    pub(super) async fn wait_turn(&self, turn: Turn) -> Result<Slot> {
+        let slot = match turn {
+            Turn::Now(slot) => slot,
+            Turn::Wait(handoff) => {
+                let mut cancel = self.cancel.subscribe();
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|b| *b) => return Err(FilesError::Cancelled),
+                    slot = handoff => slot.map_err(|_| FilesError::Cancelled)?,
+                }
+            }
+        };
+        self.set_queued(false);
+        Ok(slot)
     }
     pub(super) fn check(&self) -> Result<()> {
         if *self.cancel.borrow() {
