@@ -148,6 +148,51 @@ impl Files {
     }
 }
 
+/// Removes a file, link or folder. Folders are emptied depth-first without
+/// following symbolic links, then removed from the deepest level upward.
+async fn remove_tree(remote: &SftpSession, path: &str) -> Result<()> {
+    if !remote.symlink_metadata(path).await?.file_type().is_dir() {
+        return Ok(remote.remove_file(path).await?);
+    }
+    let mut pending = vec![path.to_owned()];
+    let mut folders = Vec::new();
+    while let Some(folder) = pending.pop() {
+        for item in remote.read_dir(folder.as_str()).await? {
+            let name = item
+                .file_name()
+                .into_string()
+                .map_err(|p| FilesError::Name(p.to_string()))?;
+            let child = child_path(&folder, &name)?;
+            if item.file_type().is_dir() {
+                pending.push(child);
+            } else {
+                remote.remove_file(child).await?;
+            }
+        }
+        folders.push(folder);
+    }
+    // Every folder is listed after its parent, so the reverse order is child first.
+    for folder in folders.iter().rev() {
+        remote.remove_dir(folder.as_str()).await?;
+    }
+    Ok(())
+}
+
+/// Only absolute paths below the root can be removed.
+fn removable(path: &str) -> Result<()> {
+    let trimmed = path.trim_end_matches('/');
+    if !path.starts_with('/')
+        || trimmed.is_empty()
+        || trimmed
+            .split('/')
+            .skip(1)
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+    {
+        return Err(FilesError::Name(path.into()));
+    }
+    Ok(())
+}
+
 async fn initial_listing(remote: &SftpSession, path: crate::Result<String>) -> Result<Listing> {
     let failed = match path {
         Ok(path) => match list(remote, &path).await {
@@ -282,6 +327,26 @@ impl Browser {
             .await?;
         *slot = Some(Arc::new(files));
         Ok(listing)
+    }
+    /// Removes remote entries in order and stops at the first failure. Entries
+    /// removed before the failure stay removed; the caller refreshes the listing.
+    pub async fn remove(&self, paths: &[String]) -> Result<()> {
+        for path in paths {
+            removable(path)?;
+        }
+        let files = self.connection().await?;
+        for path in paths {
+            let result = remove_tree(&files.remote, path).await;
+            if let Err(error) = result {
+                if matches!(&error, FilesError::Remote(e)
+                    if !matches!(e, russh_sftp::client::error::Error::Status(_)))
+                {
+                    self.forget_connection(&files).await;
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
     }
     pub fn start(
         self: &Arc<Self>,

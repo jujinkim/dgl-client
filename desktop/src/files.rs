@@ -19,6 +19,7 @@ pub(super) struct FileBrowser {
     error: Option<String>,
     jobs: Vec<Job>,
     jobs_open: bool,
+    deleting: bool,
     outgoing: drag::Outgoing,
     pressed: Option<(String, String, Point<Pixels>)>,
     dragged: bool,
@@ -185,6 +186,7 @@ impl Desktop {
                 error: None,
                 jobs: vec![],
                 jobs_open: false,
+                deleting: false,
                 outgoing: Default::default(),
                 pressed: None,
                 dragged: false,
@@ -420,7 +422,8 @@ impl Desktop {
                 move |s, _, cx| s.refresh_files(id, cx),
             ))
             .child(self.file_picker_button(id, true, cx))
-            .child(self.file_picker_button(id, false, cx));
+            .child(self.file_picker_button(id, false, cx))
+            .child(self.file_delete_button(id, cx));
         let header = div()
             .flex()
             .flex_wrap()
@@ -474,8 +477,12 @@ impl Desktop {
                 if s.dialog.is_some() {
                     return;
                 }
-                if e.keystroke.key == "escape" {
+                let key = e.keystroke.key.as_str();
+                if key == "escape" {
                     s.return_to_terminals(w, cx);
+                } else if key == "delete" || (key == "backspace" && e.keystroke.modifiers.platform)
+                {
+                    s.request_file_delete(id);
                 } else if !s.file_arrows(id, width, &e.keystroke, cx) {
                     return;
                 }
@@ -486,6 +493,9 @@ impl Desktop {
             .child(header)
             .child(self.file_breadcrumbs(id, cx))
             .child(tools)
+            .when(tab.deleting, |d| {
+                d.child(div().text_xs().child(t("files.deleting")))
+            })
             .when_some(tab.error.clone(), |d, e| d.child(div().text_xs().child(e)));
         #[cfg(target_os = "linux")]
         {
@@ -596,7 +606,7 @@ impl Desktop {
             (
                 t("files.download"),
                 "files-download",
-                !folders.selection().is_empty(),
+                folders.downloadable(),
             )
         };
         let name = format!("{key}-{id}");
@@ -605,17 +615,103 @@ impl Desktop {
                 s.file_picker(id, upload, cx)
             })
         } else {
-            div()
-                .id(SharedString::from(name.clone()))
-                .debug_selector(move || name.clone())
-                .px_2()
-                .py_1()
-                .border_1()
-                .rounded_sm()
-                .border_color(rgb(self.palette.line))
-                .text_color(rgb(self.palette.muted))
-                .child(label)
+            self.disabled_file_button(name, label)
         }
+    }
+
+    fn disabled_file_button(&self, name: String, label: &str) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(name.clone()))
+            .debug_selector(move || name.clone())
+            .px_2()
+            .py_1()
+            .border_1()
+            .rounded_sm()
+            .border_color(rgb(self.palette.line))
+            .text_color(rgb(self.palette.muted))
+            .child(label.to_owned())
+    }
+
+    fn file_delete_button(&self, id: FileId, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tab = &self.files[&id];
+        let name = format!("files-delete-{id}");
+        if tab.deleting || tab.folders.selected_entries().is_empty() {
+            self.disabled_file_button(name, t("common.delete"))
+        } else {
+            self.button(name, t("common.delete"), cx, move |s, _, _| {
+                s.request_file_delete(id)
+            })
+        }
+    }
+
+    /// Asks before removing the selection; folders are removed with their contents.
+    fn request_file_delete(&mut self, id: FileId) {
+        let Some(tab) = self.files.get(&id) else {
+            return;
+        };
+        let entries = tab.folders.selected_entries();
+        if tab.deleting || entries.is_empty() || self.dialog.is_some() {
+            return;
+        }
+        let labels = entries
+            .iter()
+            .map(|e| {
+                if e.directory {
+                    format!("{}/", e.name)
+                } else {
+                    e.name.clone()
+                }
+            })
+            .collect();
+        let folders = entries.iter().any(|e| e.directory);
+        let paths = tab.folders.selection();
+        self.dialog = Some(Dialog::Delete {
+            title: tr!("files.delete_confirm", paths.len()),
+            operation: DeleteOp::Files {
+                id,
+                paths,
+                labels,
+                folders,
+            },
+        });
+    }
+
+    pub(super) fn delete_files(&mut self, id: FileId, paths: Vec<String>, cx: &mut Context<Self>) {
+        let Some(tab) = self.files.get_mut(&id) else {
+            return;
+        };
+        if tab.deleting || paths.is_empty() {
+            return;
+        }
+        tab.deleting = true;
+        tab.error = None;
+        let browser = tab.browser.clone();
+        let removed = paths.clone();
+        let task = self
+            .runtime
+            .spawn(async move { browser.remove(&paths).await });
+        cx.spawn(async move |view, cx| {
+            let result = task
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = view.update(cx, |s, cx| {
+                let Some(tab) = s.files.get_mut(&id) else {
+                    return;
+                };
+                tab.deleting = false;
+                // Entries removed before a failure stay removed, so always reload.
+                match tab.folders.after_remove(&removed) {
+                    Some(folder) => s.browse_files(id, Some(folder), cx),
+                    None => s.refresh_files(id, cx),
+                }
+                if let Err(e) = result {
+                    s.files.get_mut(&id).unwrap().error = Some(e);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn file_jobs(&self, id: FileId, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -984,5 +1080,117 @@ mod tests {
         redraw(ui);
         assert!(ui.debug_bounds("file-row-/work/next/readme").is_some());
         assert!(ui.debug_bounds("file-column-status-2").is_some());
+    }
+
+    #[gpui::test]
+    fn folders_select_with_modifiers_and_deletion_asks_first(cx: &mut TestAppContext) {
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(1200.), px(700.)));
+        let id = view.update(ui, |s, cx| {
+            let host = fixture_host();
+            s.local.hosts.push(host.clone());
+            s.reconcile_hosts();
+            let id =
+                s.create_file_browser(host, None, None, None, (Credential::default(), None), cx);
+            s.files.get_mut(&id).unwrap().folders.listing = listing(
+                "/work",
+                &[
+                    ("first", true, false),
+                    ("second", true, false),
+                    ("a", false, true),
+                    ("link", false, false),
+                ],
+            );
+            id
+        });
+        redraw(ui);
+        open_host(ui);
+        let command = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        let click_with = |ui: &mut VisualTestContext, selector, modifiers| {
+            let bounds = ui.debug_bounds(selector).unwrap();
+            ui.simulate_click(bounds.center(), modifiers);
+            redraw(ui);
+        };
+        let state = |ui: &mut VisualTestContext| {
+            view.read_with(ui, |s, _| {
+                let folders = &s.files[&id].folders;
+                (
+                    folders.selection(),
+                    folders.downloadable(),
+                    folders.attempt.is_some(),
+                )
+            })
+        };
+        click_with(ui, "file-row-/work/a", Modifiers::default());
+        assert_eq!(state(ui), (vec!["/work/a".to_string()], true, false));
+        click_with(ui, "file-row-/work/first", command);
+        assert_eq!(
+            state(ui),
+            (vec!["/work/a".into(), "/work/first".into()], false, false)
+        );
+        click_with(
+            ui,
+            "file-row-/work/second",
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state(ui).0,
+            ["/work/first", "/work/second"],
+            "a shift range from the anchor folder skips nothing selectable"
+        );
+        click_with(ui, "file-row-/work/link", command);
+        assert_eq!(state(ui).0, ["/work/first", "/work/second"]);
+
+        click_with(ui, "files-delete-1", Modifiers::default());
+        view.update(ui, |s, _| {
+            let Some(super::Dialog::Delete {
+                title,
+                operation:
+                    super::DeleteOp::Files {
+                        id: target,
+                        paths,
+                        labels,
+                        folders,
+                    },
+            }) = &s.dialog
+            else {
+                panic!("expected a file deletion confirmation");
+            };
+            assert_eq!(*target, id);
+            assert_eq!(paths, &["/work/first", "/work/second"]);
+            assert_eq!(labels, &["first/", "second/"]);
+            assert!(*folders);
+            assert!(title.contains('2'));
+            s.dialog = None;
+        });
+        redraw(ui);
+
+        click_with(ui, "file-row-/work/a", Modifiers::default());
+        ui.simulate_keystrokes("delete");
+        view.update(ui, |s, _| {
+            let Some(super::Dialog::Delete {
+                operation: super::DeleteOp::Files { paths, folders, .. },
+                ..
+            }) = &s.dialog
+            else {
+                panic!("expected the delete key to ask first");
+            };
+            assert_eq!(paths, &["/work/a"]);
+            assert!(!*folders);
+            s.dialog = None;
+        });
+        redraw(ui);
+
+        click_with(ui, "file-row-/work/first", Modifiers::default());
+        view.read_with(ui, |s, _| {
+            let attempt = s.files[&id].folders.attempt.as_ref().unwrap();
+            assert_eq!(attempt.path.as_deref(), Some("/work/first"));
+        });
     }
 }

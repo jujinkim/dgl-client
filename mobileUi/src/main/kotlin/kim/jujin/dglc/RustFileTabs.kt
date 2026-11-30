@@ -53,7 +53,7 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
     }
     override fun select(key: FileTabKey?) { selected.value = key }
     override fun toggle(key: FileTabKey, name: String) = change(key) { state ->
-        if (state.listing.entries.any { it.name == name && it.regular }) {
+        if (state.listing.entries.any { it.name == name && it.selectable }) {
             state.copy(selected = if (name in state.selected) state.selected - name else state.selected + name)
         } else state
     }
@@ -83,7 +83,7 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
                 if (!current()) return@launch
                 val list = withContext(Dispatchers.IO) { json.decodeFromString(FileListing.serializer(), client.list(path)) }
                 if (current()) change(key) { it.copy(listing = list, loading = false, browsePath = null,
-                    selected = if (list.path == it.listing.path) it.selected.intersect(list.entries.filter(FileEntry::regular).map(FileEntry::name).toSet()) else emptySet()) }
+                    selected = if (list.path == it.listing.path) it.selected.intersect(list.entries.filter(FileEntry::selectable).map(FileEntry::name).toSet()) else emptySet()) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (current()) change(key) { it.copy(loading = false, error = e.message,
@@ -106,6 +106,27 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
             tab.native?.close(); tab.native = null
             browse(key, state.browsePath)
         } catch (e: Exception) { change(key) { it.copy(error = e.message) } }
+    }
+    override fun delete(key: FileTabKey, names: Set<String>) {
+        val tab = owners[key] ?: return
+        val state = tabs.value[key] ?: return
+        val client = tab.native ?: return
+        val path = state.listing.path
+        val targets = state.listing.entries.map(FileEntry::name).filter(names::contains)
+        if (state.deleting || path.isEmpty() || targets.isEmpty()) return
+        change(key) { it.copy(deleting = true, error = null) }
+        scope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) { client.remove(targets.map { path.trimEnd('/') + "/" + it }) }
+                null
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { e.message ?: e.toString() }
+            if (owners[key] !== tab) return@launch
+            change(key) { it.copy(deleting = false, selected = it.selected - targets.toSet()) }
+            // Entries removed before a failure stay removed, so the folder is always reloaded.
+            browse(key, path)
+            if (error != null) change(key) { it.copy(error = error) }
+        }
     }
     override fun copy(key: FileTabKey, request: FileCopy) {
         val tab = owners[key] ?: return

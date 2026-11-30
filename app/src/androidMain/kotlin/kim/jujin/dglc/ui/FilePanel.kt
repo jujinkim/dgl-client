@@ -27,6 +27,8 @@ import kim.jujin.dglc.core.*
     val path = state.listing.path
     var uploadTo by rememberSaveable { mutableStateOf("") }
     var downloadFrom by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    val chosen = state.listing.entries.filter { it.name in state.selected }
     val uploadFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) files.copy(key, FileCopy(true, uris.map(Uri::toString), uploadTo))
     }
@@ -48,12 +50,15 @@ import kim.jujin.dglc.core.*
             TextButton({ files.browse(key, path.substringBeforeLast('/').ifEmpty { "/" }) }, enabled = path.isNotEmpty() && path != "/") { Text(t("files.up")) }
             TextButton({ files.browse(key, state.browsePath ?: path.takeIf(String::isNotEmpty)) }) { Text(t("common.refresh")) }
             TextButton({ uploadTo = path; uploadFiles.launch(arrayOf("*/*")) }, enabled = path.isNotEmpty()) { Text(t("files.upload")) }
-            TextButton({ downloadFrom = ArrayList(state.selected.map { path.trimEnd('/') + "/" + it }); download.launch(null) },
-                enabled = state.selected.isNotEmpty()) { Text(t("files.download")) }
+            // Folders can only be deleted for now, so a selection with any folder disables download.
+            TextButton({ downloadFrom = ArrayList(chosen.map { path.trimEnd('/') + "/" + it.name }); download.launch(null) },
+                enabled = chosen.isNotEmpty() && chosen.all(FileEntry::regular)) { Text(t("files.download")) }
+            TextButton({ confirmDelete = true }, enabled = chosen.isNotEmpty() && !state.deleting) { Text(t("common.delete")) }
         }
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.loading || state.deleting) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(Modifier.padding(horizontal = 8.dp)) {
             state.listing.fallback?.let { Text(tr("files.fallback", it)) }
+            if (state.deleting) Text(t("files.deleting"))
             if (state.loading) state.browsePath?.let { Text(tr("files.loading_path", it)) }
             state.error?.let { error ->
                 Text(state.browsePath?.let { tr("files.path_error", it, error) } ?: error, color = MaterialTheme.colorScheme.error)
@@ -67,21 +72,38 @@ import kim.jujin.dglc.core.*
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 36.dp) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 items(state.listing.entries, key = { it.name }) { entry ->
-                    val openFolder = if (entry.directory) Modifier.clickable(role = Role.Button) {
-                        files.browse(key, path.trimEnd('/') + "/" + entry.name)
-                    } else Modifier
-                    Row(Modifier.fillMaxWidth().then(openFolder).padding(horizontal = 8.dp),
+                    // Every row has the same height and checkbox; tapping a folder opens it, tapping a file selects it.
+                    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp)
+                        .clickable(enabled = entry.selectable, role = if (entry.directory) Role.Button else Role.Checkbox) {
+                            if (entry.directory) files.browse(key, path.trimEnd('/') + "/" + entry.name)
+                            else files.toggle(key, entry.name)
+                        }.padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        if (entry.regular) {
-                            Checkbox(entry.name in state.selected, { files.toggle(key, entry.name) },
-                                modifier = Modifier.width(44.dp).semantics { contentDescription = entry.name })
-                        } else Spacer(Modifier.width(44.dp))
-                        Text(if (entry.directory) entry.name + "/" else entry.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (entry.directory) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+                        Checkbox(entry.name in state.selected, { files.toggle(key, entry.name) }, enabled = entry.selectable,
+                            modifier = Modifier.width(44.dp).semantics { contentDescription = entry.name })
+                        Text(entry.label(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
+        }
+        if (confirmDelete && chosen.isNotEmpty()) {
+            AlertDialog(onDismissRequest = { confirmDelete = false },
+                title = { Text(tr("files.delete_confirm", chosen.size.toString())) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(chosen.take(DELETE_PREVIEW).joinToString("\n") { it.label() } +
+                            if (chosen.size > DELETE_PREVIEW) "\n…" else "", style = MaterialTheme.typography.bodyMedium)
+                        if (chosen.any(FileEntry::directory)) Text(t("files.delete_folder_warning"), color = MaterialTheme.colorScheme.error)
+                        Text(t("files.delete_note"))
+                    }
+                },
+                confirmButton = {
+                    TextButton({ confirmDelete = false; files.delete(key, chosen.map(FileEntry::name).toSet()) }) {
+                        Text(t("common.delete"), color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = { TextButton({ confirmDelete = false }) { Text(t("common.cancel")) } })
         }
         LazyColumn(Modifier.heightIn(max = 160.dp).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp)) {
             items(state.transfers.entries.toList().asReversed(), key = { it.key }) { (id, p) ->
@@ -97,3 +119,6 @@ import kim.jujin.dglc.core.*
         }
     }
 }
+
+private const val DELETE_PREVIEW = 5
+private fun FileEntry.label() = if (directory) "$name/" else name

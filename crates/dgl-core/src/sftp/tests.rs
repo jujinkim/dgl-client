@@ -275,13 +275,36 @@ async fn host_without_tmux_and_disconnect_during_download() {
     server.await.unwrap();
 }
 
-struct FileFixture(PathBuf);
+struct FileFixture {
+    root: PathBuf,
+    /// Directory handles whose single readdir batch was already returned.
+    listed: std::collections::HashSet<Vec<u8>>,
+}
 
 impl FileFixture {
+    fn new(root: &std::path::Path) -> Self {
+        Self {
+            root: root.into(),
+            listed: Default::default(),
+        }
+    }
     fn path(&self, path: &[u8]) -> std::result::Result<PathBuf, StatusCode> {
         let path = std::str::from_utf8(path).map_err(|_| StatusCode::Failure)?;
-        Ok(self.0.join(path.trim_start_matches('/')))
+        Ok(self.root.join(path.trim_start_matches('/')))
     }
+}
+
+fn fixture_attrs(meta: &fs::Metadata) -> FileAttributes {
+    let mut attrs = FileAttributes::empty();
+    attrs.permissions = Some(if meta.file_type().is_symlink() {
+        0o120777
+    } else if meta.is_dir() {
+        0o040700
+    } else {
+        0o100600
+    });
+    attrs.size = Some(meta.len());
+    attrs
 }
 
 fn fixture_status(id: u32) -> Status {
@@ -398,6 +421,54 @@ impl russh_sftp::server::Handler for FileFixture {
         fs::remove_file(self.path(path.as_bytes())?).map_err(fixture_error)?;
         Ok(fixture_status(id))
     }
+
+    async fn opendir(
+        &mut self,
+        id: u32,
+        path: SftpString,
+    ) -> std::result::Result<Handle, StatusCode> {
+        if !fs::symlink_metadata(self.path(path.as_bytes())?)
+            .map_err(fixture_error)?
+            .is_dir()
+        {
+            return Err(StatusCode::Failure);
+        }
+        self.listed.remove(path.as_bytes());
+        Ok(Handle {
+            id,
+            handle: path.into(),
+        })
+    }
+
+    async fn readdir(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+    ) -> std::result::Result<Name, StatusCode> {
+        if !self.listed.insert(handle.as_bytes().to_vec()) {
+            return Err(StatusCode::Eof);
+        }
+        let mut files = Vec::new();
+        for item in fs::read_dir(self.path(handle.as_bytes())?).map_err(fixture_error)? {
+            let item = item.map_err(fixture_error)?;
+            let meta = fs::symlink_metadata(item.path()).map_err(fixture_error)?;
+            let name = item
+                .file_name()
+                .into_string()
+                .map_err(|_| StatusCode::Failure)?;
+            files.push(File::new(name, fixture_attrs(&meta)));
+        }
+        Ok(Name { id, files })
+    }
+
+    async fn rmdir(
+        &mut self,
+        id: u32,
+        path: SftpString,
+    ) -> std::result::Result<Status, StatusCode> {
+        fs::remove_dir(self.path(path.as_bytes())?).map_err(fixture_error)?;
+        Ok(fixture_status(id))
+    }
 }
 
 async fn wait_for(job: &Transfer, ready: impl Fn(&Progress) -> bool) -> Progress {
@@ -417,7 +488,7 @@ async fn wait_for(job: &Transfer, ready: impl Fn(&Progress) -> bool) -> Progress
 #[tokio::test]
 async fn regular_files_round_trip_and_overwrite_cancel_then_retry() {
     let remote = tempfile::tempdir().unwrap();
-    let (browser, _socket, server) = subsystem_browser(FileFixture(remote.path().into())).await;
+    let (browser, _socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;
     let input = tempfile::tempdir().unwrap();
     let file = input.path().join("a.txt");
     fs::write(&file, b"upload").unwrap();
@@ -467,7 +538,7 @@ async fn regular_files_round_trip_and_overwrite_cancel_then_retry() {
 #[tokio::test]
 async fn mixed_sources_and_file_promises_reject_the_whole_batch_before_writing() {
     let remote = tempfile::tempdir().unwrap();
-    let (browser, _socket, server) = subsystem_browser(FileFixture(remote.path().into())).await;
+    let (browser, _socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;
     fs::write(remote.path().join("download.txt"), b"remote").unwrap();
     fs::create_dir(remote.path().join("folder")).unwrap();
     let input = tempfile::tempdir().unwrap();
@@ -523,4 +594,42 @@ async fn assert_rejected(job: &Transfer, source: &str) {
     let done = wait_for(job, |p| p.done).await;
     assert_eq!((done.completed, done.bytes), (0, 0));
     assert!(done.error.unwrap().ends_with(source));
+}
+
+#[tokio::test]
+async fn remove_deletes_files_and_nested_folders_without_following_links() {
+    let remote = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep.txt"), b"keep").unwrap();
+    let (browser, _socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;
+    fs::write(remote.path().join("single.txt"), b"one").unwrap();
+    fs::write(remote.path().join("other.txt"), b"two").unwrap();
+    fs::create_dir_all(remote.path().join("tree/inner/deep")).unwrap();
+    fs::create_dir(remote.path().join("tree/empty")).unwrap();
+    fs::write(remote.path().join("tree/a.txt"), b"a").unwrap();
+    fs::write(remote.path().join("tree/inner/deep/b.txt"), b"b").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), remote.path().join("tree/inner/link")).unwrap();
+
+    for invalid in ["/", "", "relative", "/tree/../other.txt", "//"] {
+        assert!(
+            matches!(
+                browser.remove(&[invalid.into()]).await,
+                Err(FilesError::Name(_))
+            ),
+            "{invalid}"
+        );
+    }
+    browser
+        .remove(&["/single.txt".into(), "/tree".into()])
+        .await
+        .unwrap();
+    assert!(!remote.path().join("single.txt").exists());
+    assert!(!remote.path().join("tree").exists());
+    assert_eq!(fs::read(remote.path().join("other.txt")).unwrap(), b"two");
+    assert_eq!(fs::read(outside.path().join("keep.txt")).unwrap(), b"keep");
+
+    assert!(browser.remove(&["/missing".into()]).await.is_err());
+    assert_eq!(fs::read(remote.path().join("other.txt")).unwrap(), b"two");
+    server.abort();
 }

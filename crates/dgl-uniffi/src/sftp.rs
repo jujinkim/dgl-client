@@ -113,6 +113,14 @@ impl NativeFiles {
             })?;
         Ok(serde_json::to_string(&list).unwrap())
     }
+    /// Removes files, links and folders; folders are removed with their contents.
+    pub fn remove(&self, paths: Vec<String>) -> Result<(), CoreError> {
+        runtime()
+            .block_on(self.browser.remove(&paths))
+            .map_err(|e| CoreError::Failure {
+                code: e.to_string(),
+            })
+    }
     pub fn transfer(
         &self,
         documents: Box<dyn Documents>,

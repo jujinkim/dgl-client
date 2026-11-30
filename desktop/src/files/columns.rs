@@ -62,6 +62,11 @@ fn breadcrumbs(path: &str) -> impl Iterator<Item = &str> {
         .chain((path.len() > 1).then_some(path))
 }
 
+/// Regular files can be transferred and deleted; folders can only be deleted for now.
+fn selectable(entry: &Entry) -> bool {
+    entry.regular || entry.directory
+}
+
 fn leaf(path: &str) -> &str {
     if path == "/" {
         path
@@ -109,8 +114,12 @@ impl Folders {
                     .insert(old.path.clone(), ParentColumn::Ready(old));
             }
         } else if self.selection_path == listing.path {
-            self.selected
-                .retain(|name| listing.entries.iter().any(|e| e.regular && e.name == *name));
+            self.selected.retain(|name| {
+                listing
+                    .entries
+                    .iter()
+                    .any(|e| selectable(e) && e.name == *name)
+            });
         }
         self.parents.remove(&listing.path);
         self.listing = listing;
@@ -202,6 +211,45 @@ impl Folders {
             .collect()
     }
 
+    /// Entries of the current selection, in listing order.
+    pub(super) fn selected_entries(&self) -> Vec<&Entry> {
+        self.listing_at(&self.selection_path)
+            .map(|l| {
+                l.entries
+                    .iter()
+                    .filter(|e| self.selected.contains(&e.name))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Only a selection of regular files can be downloaded.
+    pub(super) fn downloadable(&self) -> bool {
+        let entries = self.selected_entries();
+        !entries.is_empty() && entries.iter().all(|e| e.regular)
+    }
+
+    /// After entries of one folder were removed, clears that folder's selection and
+    /// returns the folder to open when the open folder was removed with them.
+    /// Otherwise the folder's cached column is dropped so the next refresh reloads it.
+    pub(super) fn after_remove(&mut self, removed: &[String]) -> Option<String> {
+        let base = parent(removed.first()?)?.to_owned();
+        if self.selection_path == base {
+            self.clear_selection();
+        }
+        let open = &self.listing.path;
+        if removed
+            .iter()
+            .any(|p| open == p || open.starts_with(&format!("{p}/")))
+        {
+            return Some(base);
+        }
+        if *open != base {
+            self.parents.remove(&base);
+        }
+        None
+    }
+
     pub(super) fn select_for_drag(&mut self, path: &str, name: &str) -> bool {
         if !self
             .listing_at(path)
@@ -209,7 +257,8 @@ impl Folders {
         {
             return false;
         }
-        if self.selection_path != path || !self.selected.contains(name) {
+        // A drag downloads, so a selection that includes folders is replaced.
+        if self.selection_path != path || !self.selected.contains(name) || !self.downloadable() {
             self.select(path, name, Modifiers::default());
         }
         true
@@ -231,7 +280,7 @@ impl Folders {
         {
             let range: Vec<_> = listing.entries[a.min(b)..=a.max(b)]
                 .iter()
-                .filter(|e| e.regular)
+                .filter(|e| selectable(e))
                 .map(|e| e.name.clone())
                 .collect();
             if !extend {
@@ -467,14 +516,16 @@ impl Desktop {
             }
             let folders = &mut tab.folders;
             folders.set_cursor(&path, Some(name.clone()));
-            if directory {
+            let m = e.modifiers();
+            // A modified click selects a folder for deletion instead of opening it.
+            if directory && !(m.shift || m.control || m.platform) {
                 s.browse_files(
                     id,
                     Some(sftp::child_path(&path, &name).expect("validated folder")),
                     cx,
                 );
-            } else if regular {
-                folders.select(&path, &name, e.modifiers());
+            } else if directory || regular {
+                folders.select(&path, &name, m);
             }
             cx.notify();
         }))
@@ -514,11 +565,11 @@ impl Desktop {
                     };
                     let entry = &entries[next];
                     let name = entry.name.clone();
-                    let regular = entry.regular;
+                    let (regular, directory) = (entry.regular, entry.directory);
                     folders.set_cursor_index(&path, Some(next));
-                    if regular
-                        && (key.modifiers.shift
-                            || !(key.modifiers.control || key.modifiers.platform))
+                    // Plain arrows select files; shift also extends over folders.
+                    if (regular && !(key.modifiers.control || key.modifiers.platform))
+                        || ((regular || directory) && key.modifiers.shift)
                     {
                         folders.select(&path, &name, key.modifiers);
                     }
@@ -567,4 +618,51 @@ fn status(label: impl Into<SharedString>) -> Div {
         .flex_none()
         .text_xs()
         .child(label.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(path: &str, names: &[&str]) -> Listing {
+        Listing {
+            path: path.into(),
+            entries: names
+                .iter()
+                .map(|name| Entry {
+                    name: (*name).into(),
+                    directory: true,
+                    regular: false,
+                    size: None,
+                })
+                .collect(),
+            fallback: None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn removal_reloads_the_folder_that_held_the_removed_entries() {
+        let mut folders = Folders {
+            listing: folder("/work/inner/deep", &[]),
+            ..Default::default()
+        };
+        folders.parents.insert(
+            "/work".into(),
+            ParentColumn::Ready(folder("/work", &["inner", "other"])),
+        );
+        folders.select("/work", "other", Modifiers::default());
+        assert_eq!(folders.after_remove(&["/work/other".into()]), None);
+        assert!(folders.selection().is_empty());
+        assert!(!folders.parents.contains_key("/work"));
+
+        folders.select("/work/inner/deep", "x", Modifiers::default());
+        assert_eq!(
+            folders.after_remove(&["/work/inner".into()]),
+            Some("/work".into())
+        );
+        assert_eq!(folders.selection(), ["/work/inner/deep/x"]);
+        assert_eq!(folders.after_remove(&["/work/inner/deep/x".into()]), None);
+        assert!(folders.selection().is_empty());
+        assert_eq!(folders.after_remove(&[]), None);
+    }
 }

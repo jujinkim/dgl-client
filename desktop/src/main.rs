@@ -120,6 +120,13 @@ enum DeleteOp {
     Host(HostProfile),
     Remote(Arc<Connection>, Operation),
     Trust(String),
+    /// Remote SFTP entries of one file tab; folders are removed with their contents.
+    Files {
+        id: workspace::FileId,
+        paths: Vec<String>,
+        labels: Vec<String>,
+        folders: bool,
+    },
 }
 #[derive(Clone)]
 enum Dialog {
@@ -784,7 +791,7 @@ impl Desktop {
                 .show_snackbar(tr!("connection.request_failed", e));
         }
     }
-    fn confirm(&mut self) {
+    fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(Dialog::Delete { operation, .. }) = self.dialog.clone() {
             let result = match operation {
                 DeleteOp::Host(host) => storage::delete(&host.credential_ref).map(|_| {
@@ -799,6 +806,10 @@ impl Desktop {
                 }
                 DeleteOp::Remote(connection, operation) => {
                     connection.action(Action::Manage { operation }).map(|_| ())
+                }
+                DeleteOp::Files { id, paths, .. } => {
+                    self.delete_files(id, paths, cx);
+                    Ok(())
                 }
             };
             if let Err(e) = result {
@@ -1174,17 +1185,42 @@ impl Render for Desktop {
                     }
 
                     Dialog::Delete { title, operation } => {
-                        let warning = match operation {
-                            DeleteOp::Host(_) => t("app.delete_host_note"),
-                            DeleteOp::Remote(..) => t("app.delete_remote_note"),
-                            DeleteOp::Trust(_) => t("settings.trust_removed_note"),
+                        body = body.child(div().text_xl().child(title));
+                        body = match operation {
+                            DeleteOp::Host(_) => body.child(t("app.delete_host_note")),
+                            DeleteOp::Remote(..) => body.child(t("app.delete_remote_note")),
+                            DeleteOp::Trust(_) => body.child(t("settings.trust_removed_note")),
+                            DeleteOp::Files {
+                                labels, folders, ..
+                            } => {
+                                const PREVIEW: usize = 5;
+                                let mut list = div()
+                                    .flex()
+                                    .flex_col()
+                                    .text_sm()
+                                    .debug_selector(|| "delete-files-preview".into());
+                                for label in labels.iter().take(PREVIEW) {
+                                    list = list.child(div().truncate().child(label.clone()));
+                                }
+                                if labels.len() > PREVIEW {
+                                    list = list.child("…");
+                                }
+                                body.child(list)
+                                    .when(folders, |d| {
+                                        d.child(
+                                            div()
+                                                .text_color(rgb(self.palette.danger))
+                                                .child(t("files.delete_folder_warning")),
+                                        )
+                                    })
+                                    .child(t("files.delete_note"))
+                            }
                         };
-                        body = body.child(div().text_xl().child(title)).child(warning);
                         footer = footer.child(self.button(
                             "confirm-delete",
                             t("common.delete"),
                             cx,
-                            |s, _, _| s.confirm(),
+                            |s, _, cx| s.confirm(cx),
                         ));
                     }
                     Dialog::Agents(connection, alias, pane) => {
