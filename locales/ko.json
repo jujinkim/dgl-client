@@ -257,6 +257,7 @@
   "connection.verify_host_key_fingerprint": "호스트키 지문을 확인하세요.",
   "connection.verify_server_host_key": "서버의 호스트키 지문을 확인하세요.",
   "connection.verifying_server": "서버 확인 중…",
+  "files.clear_finished": "완료 항목 비우기",
   "files.collapse": "접기",
   "files.completed": "항목 {0}개 복사 완료",
   "files.delete_confirm": "선택한 항목 {0}개를 삭제할까요?",

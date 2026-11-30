@@ -257,6 +257,7 @@
   "connection.verify_host_key_fingerprint": "ホスト鍵のフィンガープリントを確認してください。",
   "connection.verify_server_host_key": "サーバーのホスト鍵のフィンガープリントを確認してください。",
   "connection.verifying_server": "サーバーを確認中…",
+  "files.clear_finished": "完了した項目を消去",
   "files.collapse": "折りたたむ",
   "files.completed": "{0} 件をコピーしました",
   "files.delete_confirm": "選択した {0} 件の項目を削除しますか?",

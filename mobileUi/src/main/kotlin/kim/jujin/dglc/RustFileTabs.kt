@@ -162,6 +162,10 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
         }
     }
     override fun showTransfers(key: FileTabKey, open: Boolean) = change(key) { it.copy(transfersOpen = open) }
+    override fun clearFinished(key: FileTabKey) = change(key) { state ->
+        val finished = state.transfers.filterValues(FileProgress::succeeded).keys
+        state.copy(transfers = state.transfers - finished, targets = state.targets - finished)
+    }
     override fun cancel(key: FileTabKey, job: Long) { owners[key]?.jobs?.get(job)?.cancel() }
     override fun overwrite(key: FileTabKey, job: Long, expected: String) { owners[key]?.jobs?.get(job)?.overwrite(expected) }
     override fun retry(key: FileTabKey, job: Long) { owners[key]?.requests?.get(job)?.let { copy(key, it) } }

@@ -257,6 +257,7 @@
   "connection.verify_host_key_fingerprint": "Verify the host key fingerprint.",
   "connection.verify_server_host_key": "Verify the server's host key fingerprint.",
   "connection.verifying_server": "Verifying server…",
+  "files.clear_finished": "Clear finished",
   "files.collapse": "Collapse",
   "files.completed": "{0} items copied",
   "files.delete_confirm": "Delete {0} selected items?",

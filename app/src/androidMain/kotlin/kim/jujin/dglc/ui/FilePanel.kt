@@ -107,9 +107,14 @@ import kim.jujin.dglc.core.*
                 dismissButton = { TextButton({ confirmDelete = false }) { Text(t("common.cancel")) } })
         }
         if (state.transfers.isNotEmpty()) {
-            TextButton({ files.showTransfers(key, !state.transfersOpen) }, Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                Text(tr("files.transfers", state.transfers.size.toString()), Modifier.weight(1f))
-                UiGlyph(if (state.transfersOpen) UiIcons.chevronDown else UiIcons.chevronRight)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ files.showTransfers(key, !state.transfersOpen) }, Modifier.weight(1f)) {
+                    Text(tr("files.transfers", state.transfers.size.toString()), Modifier.weight(1f))
+                    UiGlyph(if (state.transfersOpen) UiIcons.chevronDown else UiIcons.chevronRight)
+                }
+                TextButton({ files.clearFinished(key) }, enabled = state.transfers.values.any(FileProgress::succeeded)) {
+                    Text(t("files.clear_finished"))
+                }
             }
         }
         if (state.transfersOpen) LazyColumn(Modifier.heightIn(max = 160.dp).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp)) {

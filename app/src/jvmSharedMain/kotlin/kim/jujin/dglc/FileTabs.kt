@@ -22,6 +22,8 @@ data class FileTabKey(val host: String, val session: String?)
     /** Whole percent of the request, or null when a source size is unknown. */
     fun percent(): Int? = if (done && error == null) 100 else percentOf(bytes, size)
     fun finished(index: Int) = index < completed
+    /** Completed without an error; failed and cancelled transfers stay for a retry. */
+    val succeeded get() = done && error == null
 }
 @Serializable data class FileItemProgress(val name: String = "", val size: Long? = null, val bytes: Long = 0) {
     /** Whole percent of the item, or null when its size is unknown. */
@@ -60,6 +62,8 @@ interface FileTabs {
     fun delete(key: FileTabKey, names: Set<String>)
     fun copy(key: FileTabKey, request: FileCopy)
     fun showTransfers(key: FileTabKey, open: Boolean)
+    /** Removes completed transfers from the list. */
+    fun clearFinished(key: FileTabKey)
     fun cancel(key: FileTabKey, job: Long)
     fun overwrite(key: FileTabKey, job: Long, expected: String)
     fun retry(key: FileTabKey, job: Long)

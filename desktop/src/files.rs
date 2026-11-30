@@ -37,6 +37,10 @@ struct Job {
     promise: Option<Arc<sftp::DownloadBatch>>,
 }
 impl Job {
+    /// Completed without an error; failed and cancelled jobs stay for a retry.
+    fn finished(&self) -> bool {
+        self.progress.done && self.progress.error.is_none()
+    }
     /// Where the files go, unless drag staging hides a temporary folder.
     fn location(&self) -> Option<String> {
         (!self.staged).then(|| {
@@ -86,6 +90,10 @@ impl FileBrowser {
             self.error = Some(t("files.invalid_path").into());
             false
         }
+    }
+    /// Drops completed jobs from the transfer list.
+    fn clear_finished(&mut self) {
+        self.jobs.retain(|job| !job.finished());
     }
     fn start(&mut self, request: CopyRequest, runtime: &tokio::runtime::Runtime) -> usize {
         self.start_job(request, runtime, false)
@@ -562,8 +570,8 @@ impl Desktop {
         }
         panel = panel.child(self.file_panel_folders(id, width, focused, cx));
         if !tab.jobs.is_empty() {
-            panel = panel.child(
-                self.button(
+            let toggle = self
+                .button(
                     "file-transfers",
                     tr!("files.transfers", tab.jobs.len()),
                     cx,
@@ -572,6 +580,7 @@ impl Desktop {
                         tab.jobs_open = !tab.jobs_open;
                     },
                 )
+                .flex_1()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -582,7 +591,23 @@ impl Desktop {
                         UiIcon::ChevronRight
                     }
                     .render(p.fg),
-                ),
+                );
+            let name = format!("files-clear-finished-{id}");
+            let clear = if tab.jobs.iter().any(Job::finished) {
+                self.button(name, t("files.clear_finished"), cx, move |s, _, cx| {
+                    s.files.get_mut(&id).unwrap().clear_finished();
+                    cx.notify();
+                })
+            } else {
+                self.disabled_file_button(name, t("files.clear_finished"))
+            };
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(toggle)
+                    .child(clear.flex_none()),
             );
             if tab.jobs_open {
                 panel = panel.child(self.file_jobs(id, cx));
@@ -1185,6 +1210,12 @@ mod tests {
         assert_ne!(job(true, false).location(), job(false, false).location());
         assert_eq!(job(false, true).location(), None);
         assert_eq!(super::percent_label(Some(42), 7), "42%");
+        let mut finished = job(false, false);
+        finished.progress.done = true;
+        let mut failed = job(false, false);
+        failed.progress.done = true;
+        failed.progress.error = Some("Cancelled".into());
+        assert!(finished.finished() && !failed.finished() && !job(false, false).finished());
         let mut jobs = vec![job(false, false), job(false, false), job(false, false)];
         jobs[0].progress.queued = true;
         jobs[2].progress.queued = true;
@@ -1196,6 +1227,61 @@ mod tests {
             (1, 2)
         );
         assert_eq!(super::percent_label(None, 7), "7 B");
+    }
+
+    #[gpui::test]
+    fn clearing_keeps_running_failed_and_cancelled_jobs(cx: &mut TestAppContext) {
+        let (view, ui) = setup(cx);
+        view.update(ui, |s, cx| {
+            let id = s.create_file_browser(
+                fixture_host(),
+                None,
+                None,
+                None,
+                (Credential::default(), None),
+                cx,
+            );
+            let tab = s.files.get_mut(&id).unwrap();
+            for (done, error) in [
+                (true, None),
+                (false, None),
+                (true, Some("Denied")),
+                (true, Some("Cancelled")),
+                (true, None),
+            ] {
+                tab.jobs.push(super::Job {
+                    request: super::CopyRequest {
+                        upload: true,
+                        sources: vec![],
+                        destination: "/".into(),
+                        name: None,
+                    },
+                    transfer: Default::default(),
+                    progress: super::Progress {
+                        done,
+                        error: error.map(Into::into),
+                        ..Default::default()
+                    },
+                    staged: false,
+                    #[cfg(target_os = "macos")]
+                    promise: None,
+                });
+            }
+            tab.clear_finished();
+            let left: Vec<_> = tab
+                .jobs
+                .iter()
+                .map(|j| (j.progress.done, j.progress.error.as_deref()))
+                .collect();
+            assert_eq!(
+                left,
+                [
+                    (false, None),
+                    (true, Some("Denied")),
+                    (true, Some("Cancelled"))
+                ]
+            );
+        });
     }
 
     #[gpui::test]
