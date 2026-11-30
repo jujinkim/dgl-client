@@ -11,11 +11,15 @@ data class FileTabKey(val host: String, val session: String?)
 }
 @Serializable data class FileListing(val path: String = "", val entries: List<FileEntry> = emptyList(), val fallback: String? = null)
 @Serializable data class FileProgress(val item: String = "", val bytes: Long = 0, val size: Long? = null, val completed: Long = 0,
+    /** Final names of the items written so far, in transfer order. */
+    val copied: List<String> = emptyList(),
     val conflict: String? = null, val done: Boolean = false, val error: String? = null)
 data class FileTabState(val title: String, val listing: FileListing = FileListing(), val loading: Boolean = true,
     val browsePath: String? = null, val error: String? = null, val fingerprint: String? = null,
     val selected: Set<String> = emptySet(), val transfers: Map<Long, FileProgress> = emptyMap(),
-    val deleting: Boolean = false)
+    val deleting: Boolean = false, val targets: Map<Long, FileTarget> = emptyMap())
+/** Where a transfer writes: a remote folder for uploads, a readable local folder name for downloads. */
+data class FileTarget(val upload: Boolean, val location: String)
 data class FileCopy(val upload: Boolean, val sources: List<String>, val destination: String)
 
 interface FileTabs {

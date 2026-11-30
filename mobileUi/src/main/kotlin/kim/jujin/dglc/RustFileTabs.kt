@@ -136,6 +136,9 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
         tab.requests[id] = request
         scope.launch {
             try {
+                val location = if (request.upload) request.destination
+                    else withContext(Dispatchers.IO) { documents.describe(request.destination) }
+                change(key) { it.copy(targets = it.targets + (id to FileTarget(request.upload, location))) }
                 while (owners[key] === tab) {
                     val p = json.decodeFromString(FileProgress.serializer(), job.progress())
                     change(key) { it.copy(transfers = it.transfers + (id to p)) }

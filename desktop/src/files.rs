@@ -30,8 +30,35 @@ struct Job {
     request: CopyRequest,
     transfer: Arc<Transfer>,
     progress: Progress,
+    /// Drag staging downloads into a temporary folder the user never sees, and the
+    /// file manager decides the final location, so no location is shown.
+    staged: bool,
     #[cfg(target_os = "macos")]
     promise: Option<Arc<sftp::DownloadBatch>>,
+}
+impl Job {
+    /// The copied item names and where they went, for the transfer list.
+    fn summary(&self) -> Option<(String, Option<String>)> {
+        const SHOWN: usize = 3;
+        let copied = &self.progress.copied;
+        if copied.is_empty() {
+            return None;
+        }
+        let shown = copied[..copied.len().min(SHOWN)].join(", ");
+        let names = if copied.len() > SHOWN {
+            tr!("files.more_items", shown, copied.len() - SHOWN)
+        } else {
+            shown
+        };
+        let location = (!self.staged).then(|| {
+            if self.request.upload {
+                tr!("files.uploaded_to", self.request.destination)
+            } else {
+                tr!("files.saved_to", self.request.destination)
+            }
+        });
+        Some((names, location))
+    }
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -71,6 +98,7 @@ impl FileBrowser {
             request,
             transfer,
             progress: Progress::default(),
+            staged: false,
             #[cfg(target_os = "macos")]
             promise: None,
         });
@@ -739,6 +767,16 @@ impl Desktop {
                 )
             };
             let mut line = div().flex().flex_wrap().items_center().gap_1().child(label);
+            let details = job.summary().map(|(names, location)| {
+                div()
+                    .debug_selector(move || format!("file-job-summary-{index}"))
+                    .flex()
+                    .flex_col()
+                    .text_xs()
+                    .text_color(rgb(self.palette.muted))
+                    .child(div().truncate().child(names))
+                    .when_some(location, |d, location| d.child(location))
+            });
             if let Some(conflict) = p.conflict.clone() {
                 line = line.child(self.button(
                     format!("overwrite-{id}-{index}"),
@@ -776,19 +814,28 @@ impl Desktop {
                                 request,
                                 transfer,
                                 progress: Progress::default(),
+                                staged: false,
                                 promise: Some(batch),
                             });
                             tab.jobs_open = true;
                             return;
                         }
-                        let _next = tab.start(request, &s.runtime);
+                        let next = tab.start(request, &s.runtime);
+                        tab.jobs[next].staged = tab.jobs[index].staged;
                         #[cfg(not(target_os = "macos"))]
                         tab.outgoing
-                            .retry(&tab.jobs[index].transfer, tab.jobs[_next].transfer.clone());
+                            .retry(&tab.jobs[index].transfer, tab.jobs[next].transfer.clone());
                     },
                 ));
             }
-            jobs = jobs.child(line);
+            jobs = jobs.child(
+                div()
+                    .py_0p5()
+                    .flex()
+                    .flex_col()
+                    .child(line)
+                    .when_some(details, |d, details| d.child(details)),
+            );
         }
         jobs
     }
@@ -1080,6 +1127,41 @@ mod tests {
         redraw(ui);
         assert!(ui.debug_bounds("file-row-/work/next/readme").is_some());
         assert!(ui.debug_bounds("file-column-status-2").is_some());
+    }
+
+    #[::core::prelude::v1::test]
+    fn finished_jobs_list_copied_names_and_hide_staging_folders() {
+        let job = |upload, staged, copied: &[&str]| super::Job {
+            request: super::CopyRequest {
+                upload,
+                sources: vec![],
+                destination: "/dest/folder".into(),
+                name: None,
+            },
+            transfer: Default::default(),
+            progress: super::Progress {
+                copied: copied.iter().map(|s| s.to_string()).collect(),
+                done: true,
+                ..Default::default()
+            },
+            staged,
+            #[cfg(target_os = "macos")]
+            promise: None,
+        };
+        assert!(job(false, false, &[]).summary().is_none());
+        let (names, location) = job(false, false, &["a", "b"]).summary().unwrap();
+        assert_eq!(names, "a, b");
+        assert!(location.unwrap().ends_with("/dest/folder"));
+        let (names, location) = job(true, false, &["a", "b", "c", "d", "e"])
+            .summary()
+            .unwrap();
+        assert!(names.starts_with("a, b, c") && names.contains('2') && !names.contains('d'));
+        assert_ne!(
+            location,
+            job(false, false, &["a"]).summary().unwrap().1,
+            "uploads and downloads describe their location differently"
+        );
+        assert_eq!(job(false, true, &["a"]).summary().unwrap().1, None);
     }
 
     #[gpui::test]

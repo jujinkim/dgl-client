@@ -109,6 +109,15 @@ import kim.jujin.dglc.core.*
             items(state.transfers.entries.toList().asReversed(), key = { it.key }) { (id, p) ->
                 Column {
                     Text(p.error ?: if (p.done) tr("files.completed", p.completed.toString()) else "${p.item} · ${p.bytes} / ${p.size ?: "…"} B")
+                    if (p.copied.isNotEmpty()) {
+                        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                        Text(copiedNames(p.copied), style = MaterialTheme.typography.bodySmall, color = muted,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        state.targets[id]?.let { target ->
+                            Text(tr(if (target.upload) "files.uploaded_to" else "files.saved_to", target.location),
+                                style = MaterialTheme.typography.bodySmall, color = muted)
+                        }
+                    }
                     Row {
                         p.conflict?.let { path -> TextButton({ files.overwrite(key, id, path) }) { Text(tr("files.overwrite", path)) } }
                         if (!p.done) TextButton({ files.cancel(key, id) }) { Text(t("common.cancel")) }
@@ -122,3 +131,9 @@ import kim.jujin.dglc.core.*
 
 private const val DELETE_PREVIEW = 5
 private fun FileEntry.label() = if (directory) "$name/" else name
+
+private const val COPIED_SHOWN = 3
+private fun copiedNames(names: List<String>): String {
+    val shown = names.take(COPIED_SHOWN).joinToString(", ")
+    return if (names.size > COPIED_SHOWN) tr("files.more_items", shown, (names.size - COPIED_SHOWN).toString()) else shown
+}

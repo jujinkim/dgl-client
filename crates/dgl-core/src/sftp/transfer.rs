@@ -130,6 +130,8 @@ pub struct Progress {
     pub bytes: u64,
     pub size: Option<u64>,
     pub completed: u64,
+    /// Final names of the items written so far, in transfer order.
+    pub copied: Vec<String>,
     pub conflict: Option<String>,
     pub done: bool,
     pub error: Option<String>,
@@ -271,7 +273,9 @@ impl Transfer {
             } else {
                 self.download(files, local, &req.destination, &item).await?;
             }
-            self.state.lock().unwrap().progress.completed += 1;
+            let progress = &mut self.state.lock().unwrap().progress;
+            progress.completed += 1;
+            progress.copied.push(item.name);
         }
         Ok(())
     }

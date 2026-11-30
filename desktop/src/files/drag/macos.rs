@@ -137,6 +137,7 @@ unsafe extern "C" fn dgl_file_write(
             request,
             transfer: transfer.clone(),
             progress: Default::default(),
+            staged: false,
             promise: Some(ctx.batch.clone()),
         });
         transfer

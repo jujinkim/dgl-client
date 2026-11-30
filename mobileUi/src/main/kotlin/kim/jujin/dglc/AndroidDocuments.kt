@@ -64,7 +64,23 @@ internal class AndroidDocuments(private val resolver: ContentResolver) : Documen
             backup?.let { discard(it.toString()) }
         }
     }
+    /**
+     * A readable name for a picked folder. Local storage trees expose their path in the
+     * document ID; other providers only offer the folder's display name.
+     */
+    fun describe(id: String): String = runCatching {
+        val uri = Uri.parse(id)
+        if (!DocumentsContract.isTreeUri(uri)) return@runCatching id
+        val tree = DocumentsContract.getTreeDocumentId(uri)
+        if (uri.authority == EXTERNAL_STORAGE && ':' in tree) {
+            val volume = tree.substringBefore(':')
+            val path = "/" + tree.substringAfter(':')
+            if (volume == "primary") path else "$volume:$path"
+        } else entry(document(id)).name
+    }.getOrDefault(id)
     override fun discard(temp: String) {
         if (!DocumentsContract.deleteDocument(resolver, document(temp))) throw IOException("Cannot remove temporary document")
     }
 }
+
+private const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"

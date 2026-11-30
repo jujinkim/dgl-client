@@ -59,6 +59,7 @@ impl Outgoing {
             request,
             transfer: transfer.clone(),
             progress: Default::default(),
+            staged: true,
         });
         self.stage = Some(Stage {
             sources,

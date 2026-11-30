@@ -501,6 +501,7 @@ async fn regular_files_round_trip_and_overwrite_cancel_then_retry() {
     let job = browser.start(Arc::new(LocalPaths), upload.clone());
     let done = wait_for(&job, |p| p.done).await;
     assert_eq!((done.completed, done.bytes, done.error), (1, 6, None));
+    assert_eq!(done.copied, ["a.txt"]);
     assert_eq!(fs::read(remote.path().join("a.txt")).unwrap(), b"upload");
 
     fs::write(&file, b"retry").unwrap();
@@ -532,6 +533,31 @@ async fn regular_files_round_trip_and_overwrite_cancel_then_retry() {
     let done = wait_for(&job, |p| p.done).await;
     assert_eq!((done.completed, done.bytes, done.error), (1, 5, None));
     assert_eq!(fs::read(output.path().join("a.txt")).unwrap(), b"retry");
+
+    fs::write(remote.path().join("b.txt"), b"second").unwrap();
+    let both = CopyRequest {
+        upload: false,
+        sources: vec!["/b.txt".into(), "/a.txt".into()],
+        destination: output.path().join("both").to_str().unwrap().into(),
+        name: None,
+    };
+    fs::create_dir(output.path().join("both")).unwrap();
+    let done = wait_for(&browser.start(Arc::new(LocalPaths), both), |p| p.done).await;
+    assert_eq!((done.completed, done.error), (2, None));
+    assert_eq!(
+        done.copied,
+        ["b.txt", "a.txt"],
+        "names follow the request order"
+    );
+
+    let renamed = CopyRequest {
+        upload: false,
+        sources: vec!["/b.txt".into()],
+        destination: output.path().to_str().unwrap().into(),
+        name: Some("renamed.txt".into()),
+    };
+    let done = wait_for(&browser.start(Arc::new(LocalPaths), renamed), |p| p.done).await;
+    assert_eq!(done.copied, ["renamed.txt"], "the final name is reported");
     server.abort();
 }
 
@@ -593,6 +619,7 @@ async fn mixed_sources_and_file_promises_reject_the_whole_batch_before_writing()
 async fn assert_rejected(job: &Transfer, source: &str) {
     let done = wait_for(job, |p| p.done).await;
     assert_eq!((done.completed, done.bytes), (0, 0));
+    assert!(done.copied.is_empty());
     assert!(done.error.unwrap().ends_with(source));
 }
 
