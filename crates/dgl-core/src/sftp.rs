@@ -41,6 +41,9 @@ pub struct Entry {
     pub directory: bool,
     pub regular: bool,
     pub size: Option<u64>,
+    /// Last modification as Unix seconds, when the server or provider reports it.
+    #[serde(default)]
+    pub modified: Option<u64>,
 }
 impl Entry {
     fn remote(name: String, attrs: &FileAttributes) -> Self {
@@ -50,6 +53,7 @@ impl Entry {
             directory: kind.is_dir(),
             regular: kind.is_file(),
             size: attrs.size,
+            modified: attrs.mtime.map(u64::from),
         }
     }
 }

@@ -1948,7 +1948,7 @@ dependencies = [
 
 [[package]]
 name = "dgl-core"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "base64",
  "rand 0.10.3",
@@ -1964,13 +1964,14 @@ dependencies = [
 
 [[package]]
 name = "dgl-desktop"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "accesskit",
  "accesskit_xplat",
  "alacritty_terminal",
  "ashpd 0.11.1",
  "cc",
+ "chrono",
  "dgl-core",
  "embed-resource",
  "futures-lite 2.6.1",
@@ -1998,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "dgl-uniffi"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "dgl-core",
  "serde_json",

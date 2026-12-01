@@ -76,6 +76,11 @@ impl LocalTree for LocalPaths {
             directory: m.is_dir(),
             regular: m.is_file(),
             size: Some(m.len()),
+            modified: m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
         })
     }
     fn find(&self, parent: &str, name: &str) -> io::Result<Option<String>> {

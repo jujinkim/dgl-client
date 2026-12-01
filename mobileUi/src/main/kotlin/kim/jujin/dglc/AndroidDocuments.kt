@@ -17,7 +17,8 @@ internal class AndroidDocuments(private val resolver: ContentResolver) : Documen
         else uri
     }
     private fun entry(uri: Uri): FileEntry {
-        val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_FLAGS)
+        val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_FLAGS,
+            Document.COLUMN_LAST_MODIFIED)
         return resolver.query(uri, columns, null, null, null)?.use { c ->
             if (!c.moveToFirst()) throw IOException("Missing document")
             val mime = c.getString(1)
@@ -25,7 +26,8 @@ internal class AndroidDocuments(private val resolver: ContentResolver) : Documen
             val regular = !directory && !mime.isNullOrBlank() && !mime.startsWith("inode/") &&
                 (c.getInt(3) and Document.FLAG_VIRTUAL_DOCUMENT) == 0
             val size = if (c.isNull(2)) null else c.getLong(2).takeIf { it >= 0 }
-            FileEntry(c.getString(0), directory, regular, size)
+            val modified = if (c.isNull(4)) null else c.getLong(4).takeIf { it > 0 }?.div(1000)
+            FileEntry(c.getString(0), directory, regular, size, modified)
         } ?: throw IOException("Document unavailable")
     }
     override fun entryJson(id: String) = Json.encodeToString(FileEntry.serializer(), entry(document(id)))

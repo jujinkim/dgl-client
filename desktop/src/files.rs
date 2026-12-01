@@ -932,6 +932,7 @@ mod tests {
                     directory,
                     regular,
                     size: None,
+                    modified: None,
                 })
                 .collect(),
             fallback: None,
@@ -999,7 +1000,15 @@ mod tests {
             "side panel {panel:?}, sidebar {sidebar:?}"
         );
         assert_eq!(panel.bottom(), status.top());
-        assert!(ui.debug_bounds("file-column-2").is_some());
+        // The open folder keeps its grid width, so only one parent column fits beside it.
+        assert!(ui.debug_bounds("file-column-1").is_some());
+        assert!(ui.debug_bounds("file-column-2").is_none());
+        let parent = ui.debug_bounds("file-column-0").unwrap();
+        let open = ui.debug_bounds("file-column-1").unwrap();
+        assert!(
+            open.size.width > parent.size.width * 1.5,
+            "{parent:?} {open:?}"
+        );
         view.read_with(ui, |s, cx| {
             assert_eq!(s.workspace.visible_tabs(), vec![first, tabs[2]]);
             for group in &s.workspace.layout.groups() {

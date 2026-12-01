@@ -760,3 +760,20 @@ fn queue_slots_pass_in_join_order_and_survive_requests_that_left() {
         panic!("a released slot is free again")
     };
 }
+
+#[test]
+fn entries_carry_the_modified_time_and_older_json_still_parses() {
+    let mut attrs = FileAttributes::empty();
+    attrs.permissions = Some(0o100644);
+    attrs.size = Some(5);
+    attrs.mtime = Some(1_700_000_000);
+    let entry = Entry::remote("a.txt".into(), &attrs);
+    assert_eq!((entry.size, entry.modified), (Some(5), Some(1_700_000_000)));
+    attrs.mtime = None;
+    assert_eq!(Entry::remote("a.txt".into(), &attrs).modified, None);
+
+    let old: Entry =
+        serde_json::from_str(r#"{"name":"b","directory":true,"regular":false,"size":null}"#)
+            .unwrap();
+    assert_eq!(old.modified, None);
+}

@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -15,12 +16,17 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kim.jujin.dglc.*
 import kim.jujin.dglc.core.*
@@ -71,19 +77,32 @@ import kim.jujin.dglc.core.*
             }
         }
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 36.dp) {
+            val line = MaterialTheme.colorScheme.outlineVariant
+            val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            val small = MaterialTheme.typography.bodySmall
+            if (path.isNotEmpty() && state.listing.entries.isNotEmpty()) {
+                // The header shares the row cells so the detail columns line up as a grid.
+                GridLine(line, Modifier.background(MaterialTheme.colorScheme.surfaceVariant).heightIn(min = 28.dp)) {
+                    Spacer(Modifier.width(44.dp))
+                    Text(t("files.name"), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    DetailCell(t("files.modified"), MODIFIED_WIDTH, line, muted, MaterialTheme.typography.labelMedium)
+                    DetailCell(t("files.size"), SIZE_WIDTH, line, muted, MaterialTheme.typography.labelMedium, TextAlign.End)
+                }
+            }
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 items(state.listing.entries, key = { it.name }) { entry ->
                     // Every row has the same height and checkbox; tapping a folder opens it, tapping a file selects it.
-                    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp)
+                    GridLine(line, Modifier.heightIn(min = 36.dp)
                         .clickable(enabled = entry.selectable, role = if (entry.directory) Role.Button else Role.Checkbox) {
                             if (entry.directory) files.browse(key, path.trimEnd('/') + "/" + entry.name)
                             else files.toggle(key, entry.name)
-                        }.padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
+                        }) {
                         Checkbox(entry.name in state.selected, { files.toggle(key, entry.name) }, enabled = entry.selectable,
                             modifier = Modifier.width(44.dp).semantics { contentDescription = entry.name })
-                        Text(entry.label(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                        Text(entry.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        DetailCell(entry.modifiedLabel(), MODIFIED_WIDTH, line, muted, small)
+                        DetailCell(entry.sizeLabel, SIZE_WIDTH, line, muted, small, TextAlign.End)
                     }
                 }
             }
@@ -93,7 +112,7 @@ import kim.jujin.dglc.core.*
                 title = { Text(tr("files.delete_confirm", chosen.size.toString())) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(chosen.take(DELETE_PREVIEW).joinToString("\n") { it.label() } +
+                        Text(chosen.take(DELETE_PREVIEW).joinToString("\n") { it.label } +
                             if (chosen.size > DELETE_PREVIEW) "\n…" else "", style = MaterialTheme.typography.bodyMedium)
                         if (chosen.any(FileEntry::directory)) Text(t("files.delete_folder_warning"), color = MaterialTheme.colorScheme.error)
                         Text(t("files.delete_note"))
@@ -150,6 +169,23 @@ import kim.jujin.dglc.core.*
     }
 }
 
+/** A row of the file grid with a bottom rule; detail cells draw their own left rule. */
+@Composable private fun GridLine(line: Color, modifier: Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(modifier.fillMaxWidth().height(IntrinsicSize.Min).drawBehind {
+        drawLine(line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
+    }.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+@Composable private fun DetailCell(text: String, width: Dp, line: Color, color: Color, style: TextStyle,
+    align: TextAlign = TextAlign.Start) {
+    Box(Modifier.width(width).fillMaxHeight().drawBehind {
+        drawLine(line, Offset.Zero, Offset(0f, size.height), 1.dp.toPx())
+    }.padding(horizontal = 6.dp), contentAlignment = Alignment.CenterStart) {
+        Text(text, Modifier.fillMaxWidth(), style = style, color = color, textAlign = align, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** Every ancestor of the open folder as a button, scrolled so the open folder stays visible. */
 @Composable private fun Breadcrumbs(path: String, open: (String) -> Unit) {
     val scroll = rememberScrollState()
@@ -171,7 +207,8 @@ internal fun ancestors(path: String): List<String> =
     listOf("/") + path.split('/').filter(String::isNotEmpty).runningReduce { a, b -> "$a/$b" }.map { "/$it" }
 
 private const val DELETE_PREVIEW = 5
-private fun FileEntry.label() = if (directory) "$name/" else name
+private val MODIFIED_WIDTH = 108.dp
+private val SIZE_WIDTH = 60.dp
 
 /** A percent label, or the streamed byte count while the size is unknown. */
 private fun percentLabel(percent: Int?, bytes: Long) = percent?.let { "$it%" } ?: "$bytes B"

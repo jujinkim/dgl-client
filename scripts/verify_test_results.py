@@ -13,6 +13,7 @@ TESTS = {
                                        'reattachToLastPresentedWindowPreviewsUntilPresented',
                                        'selectingCurtainAsksForASessionInsteadOfRestoring'],
     'MobileChromeTest': ['notificationPositionRespectsAnchorScreenInsetsAndKeyboard'],
+    'FileGridTest': ['gridCellsMarkFoldersAndSizeOnlyFiles'],
     'SettingsNavigationTest': ['compactBackReturnsToTheListThenCloses', 'directShortcutEntryBacksToTheList',
                                'twoPaneShowsGeneralAndBackCloses', 'categoryTextKeysExistInEveryLanguage'],
     'SnackbarStateTest': ['defaultPresetsAndCustomMillisecondsExpireAtTheirBoundary',

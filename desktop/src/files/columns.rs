@@ -1,9 +1,17 @@
 use super::*;
+use crate::theme::Palette;
 use dgl_core::sftp::Entry;
 use std::collections::BTreeSet;
 
 const MAX_COLUMNS: usize = 3;
+/// Parent folders keep a narrow name column; the open folder takes the rest as a grid.
 const COLUMN_WIDTH: f32 = 170.;
+const MODIFIED_WIDTH: f32 = 116.;
+const SIZE_WIDTH: f32 = 68.;
+/// Room the open folder needs before another parent column is shown.
+const GRID_WIDTH: f32 = 340.;
+/// Below this the open folder drops its detail cells so names stay readable.
+const DETAIL_MIN_WIDTH: f32 = 260.;
 
 pub(super) struct BrowseAttempt {
     pub(super) serial: u64,
@@ -352,7 +360,11 @@ impl Desktop {
             .flex()
             .border_1()
             .border_color(rgb(self.palette.line));
+        let open_width = width - 16. - COLUMN_WIDTH * (paths.len() - 1) as f32;
+        let p = self.palette;
         for (index, path) in paths.iter().copied().enumerate() {
+            let open = path == folders.listing.path || paths.len() == 1;
+            let details = open && open_width >= DETAIL_MIN_WIDTH;
             let branch = paths
                 .get(index + 1)
                 .copied()
@@ -368,25 +380,35 @@ impl Desktop {
             };
             let mut column = div()
                 .debug_selector(move || format!("file-column-{index}"))
-                .flex_1()
-                .min_w_0()
+                .map(|d| {
+                    if open {
+                        d.flex_1().min_w_0()
+                    } else {
+                        d.w(px(COLUMN_WIDTH)).flex_none()
+                    }
+                })
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .when(index > 0, |d| {
-                    d.border_l_1().border_color(rgb(self.palette.line))
-                });
+                .when(index > 0, |d| d.border_l_1().border_color(rgb(p.line)));
             if !path.is_empty() {
-                column = column.child(
+                let header = grid_row(
                     div()
-                        .px_2()
-                        .py_1()
-                        .flex_none()
+                        .flex_1()
+                        .min_w_0()
                         .truncate()
-                        .bg(rgb(self.palette.panel))
-                        .text_xs()
                         .child(leaf(path).to_owned()),
-                );
+                    details.then(|| (t("files.modified").into(), t("files.size").into())),
+                    p,
+                )
+                .debug_selector(move || format!("file-column-header-{index}"))
+                .h(px(24.))
+                .flex_none()
+                .border_b_1()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.panel))
+                .text_xs();
+                column = column.child(header);
             }
             if let Some(attempt) = attempt {
                 let label = match (&attempt.path, &attempt.error) {
@@ -413,7 +435,7 @@ impl Desktop {
                     .overflow_y_scroll()
                     .when_some(folders.scroll.get(path), |d, scroll| d.track_scroll(scroll));
                 for entry in &listing.entries {
-                    rows = rows.child(self.file_row(id, path, entry, branch, focused, cx));
+                    rows = rows.child(self.file_row(id, path, entry, branch, focused, details, cx));
                 }
                 column = column.child(rows);
             }
@@ -465,6 +487,7 @@ impl Desktop {
         entry: &Entry,
         branch: Option<&str>,
         focused: bool,
+        details: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let tab = &self.files[&id];
@@ -480,25 +503,31 @@ impl Desktop {
         let regular = entry.regular;
         let p = self.palette;
         let selector = format!("file-row-{path}/{name}");
-        let mut row = div()
-            .id(SharedString::from(name.clone()))
-            .debug_selector(move || selector.clone())
-            .w_full()
+        let label = div()
+            .flex_1()
             .min_w_0()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(27.))
-            .border_b_1()
-            .border_color(rgb(if cursor { p.accent } else { p.line }))
-            .when(selected, |d| d.bg(rgb(p.selection)))
-            .when(directory || regular, |d| {
-                d.cursor_pointer()
-                    .hover(move |d| d.bg(rgb(if selected { p.selection } else { p.hover })))
-            })
-            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-            .when(directory, |d| d.child(UiIcon::ChevronRight.render(p.fg)));
+            .truncate()
+            .child(entry_label(entry));
+        let mut row = grid_row(
+            label,
+            details.then(|| (modified_label(entry.modified), size_label(entry))),
+            p,
+        )
+        .id(SharedString::from(name.clone()))
+        .debug_selector(move || selector.clone())
+        .w_full()
+        .h(px(27.))
+        .border_b_1()
+        .border_color(rgb(if cursor { p.accent } else { p.line }))
+        .when(selected, |d| d.bg(rgb(p.selection)))
+        .when(directory || regular, |d| {
+            d.cursor_pointer()
+                .hover(move |d| d.bg(rgb(if selected { p.selection } else { p.hover })))
+        })
+        // Narrow parent columns keep the arrow that points to the next column.
+        .when(directory && !details, |d| {
+            d.child(div().pr_2().child(UiIcon::ChevronRight.render(p.fg)))
+        });
         if regular {
             let (path, name) = (path.clone(), name.clone());
             row = row.on_mouse_down(
@@ -608,7 +637,90 @@ impl Desktop {
 }
 
 fn column_count(width: f32) -> usize {
-    (((width - 16.) / COLUMN_WIDTH) as usize).clamp(1, MAX_COLUMNS)
+    (((width - 16. - GRID_WIDTH) / COLUMN_WIDTH).max(0.) as usize + 1).clamp(1, MAX_COLUMNS)
+}
+
+/// One grid line: the name cell, then modification time and size cells on the right.
+fn grid_row(name: Div, details: Option<(SharedString, SharedString)>, p: Palette) -> Div {
+    let row = div().min_w_0().flex().items_center().child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .px_2()
+            .child(name),
+    );
+    let Some((modified, size)) = details else {
+        return row;
+    };
+    let cell = |width: f32| {
+        div()
+            .w(px(width))
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .px_2()
+            .border_l_1()
+            .border_color(rgb(p.line))
+            .text_xs()
+            .text_color(rgb(p.muted))
+    };
+    row.child(cell(MODIFIED_WIDTH).child(div().truncate().child(modified)))
+        .child(
+            cell(SIZE_WIDTH)
+                .justify_end()
+                .child(div().truncate().child(size)),
+        )
+}
+
+/// Folders are marked before their name so they stand apart from files.
+fn entry_label(entry: &Entry) -> String {
+    if entry.directory {
+        format!("📁 {}", entry.name)
+    } else {
+        entry.name.clone()
+    }
+}
+
+fn modified_label(modified: Option<u64>) -> SharedString {
+    modified
+        .and_then(|secs| chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, 0))
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+        .into()
+}
+
+/// Folder sizes from servers are block counts, so only files show a size.
+fn size_label(entry: &Entry) -> SharedString {
+    match (entry.directory, entry.size) {
+        (true, _) => "—".into(),
+        (false, Some(size)) => byte_size(size).into(),
+        (false, None) => SharedString::default(),
+    }
+}
+
+fn byte_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024. && unit < UNITS.len() - 1 {
+        value /= 1024.;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else if value < 10. {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
 }
 
 fn status(label: impl Into<SharedString>) -> Div {
@@ -634,6 +746,7 @@ mod tests {
                     directory: true,
                     regular: false,
                     size: None,
+                    modified: None,
                 })
                 .collect(),
             fallback: None,
@@ -664,5 +777,32 @@ mod tests {
         assert_eq!(folders.after_remove(&["/work/inner/deep/x".into()]), None);
         assert!(folders.selection().is_empty());
         assert_eq!(folders.after_remove(&[]), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn grid_cells_mark_folders_and_size_only_files() {
+        let mut entry = folder("/", &["src"]).entries.remove(0);
+        entry.size = Some(4096);
+        assert_eq!(entry_label(&entry), "📁 src");
+        assert_eq!(size_label(&entry), "—");
+        entry.directory = false;
+        entry.regular = true;
+        assert_eq!(entry_label(&entry), "src");
+        assert_eq!(size_label(&entry), "4.0 KB");
+        entry.size = None;
+        assert_eq!(size_label(&entry), "");
+        assert_eq!(
+            [0, 1023, 1536, 10 * 1024 * 1024, 5 << 40, u64::MAX].map(byte_size),
+            ["0 B", "1023 B", "1.5 KB", "10 MB", "5.0 TB", "16777216 TB"]
+        );
+        assert_eq!(modified_label(None), "");
+        assert_eq!(
+            modified_label(Some(1_700_000_000)).len(),
+            "2023-11-14 22:13".len()
+        );
+        // The open folder keeps its grid width before parents are added.
+        assert_eq!(column_count(300.), 1);
+        assert_eq!(column_count(16. + GRID_WIDTH + COLUMN_WIDTH), 2);
+        assert_eq!(column_count(2000.), MAX_COLUMNS);
     }
 }

@@ -3,11 +3,40 @@ package kim.jujin.dglc
 import kim.jujin.dglc.core.HostProfile
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 data class FileTabKey(val host: String, val session: String?)
-@Serializable data class FileEntry(val name: String, val directory: Boolean, val regular: Boolean, val size: Long? = null) {
+@Serializable data class FileEntry(val name: String, val directory: Boolean, val regular: Boolean, val size: Long? = null,
+    /** Last modification as Unix seconds, when the server or provider reports it. */
+    val modified: Long? = null) {
     /** Regular files can be transferred and deleted; folders can only be deleted for now. */
     val selectable get() = directory || regular
+    /** Folders are marked before their name so they stand apart from files. */
+    val label get() = if (directory) "📁 $name" else name
+    /** Folder sizes from servers are block counts, so only files show a size. */
+    val sizeLabel get() = when {
+        directory -> "—"
+        size == null -> ""
+        else -> byteSize(size)
+    }
+    fun modifiedLabel(zone: ZoneId = ZoneId.systemDefault()): String =
+        modified?.let { MODIFIED.format(Instant.ofEpochSecond(it).atZone(zone)) } ?: ""
+}
+private val MODIFIED = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
+/** Binary units with one decimal below ten; matches the desktop grid. */
+fun byteSize(bytes: Long): String {
+    val units = listOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = 0
+    while (value >= 1024 && unit < units.lastIndex) { value /= 1024; unit++ }
+    return when {
+        unit == 0 -> "$bytes B"
+        value < 10 -> String.format(Locale.ROOT, "%.1f %s", value, units[unit])
+        else -> String.format(Locale.ROOT, "%.0f %s", value, units[unit])
+    }
 }
 @Serializable data class FileListing(val path: String = "", val entries: List<FileEntry> = emptyList(), val fallback: String? = null)
 @Serializable data class FileProgress(val item: String = "", val bytes: Long = 0, val size: Long? = null, val completed: Long = 0,
