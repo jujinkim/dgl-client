@@ -14,6 +14,7 @@ TESTS = {
                                        'selectingCurtainAsksForASessionInsteadOfRestoring'],
     'MobileChromeTest': ['notificationPositionRespectsAnchorScreenInsetsAndKeyboard'],
     'FileGridTest': ['gridCellsMarkFoldersAndSizeOnlyFiles'],
+    'TabFilesTest': ['tabsToggleTheirBrowserAndClosingEndsIt', 'closingAsksOnlyWhileTransfersRunAndTabsShowTheirState'],
     'SettingsNavigationTest': ['compactBackReturnsToTheListThenCloses', 'directShortcutEntryBacksToTheList',
                                'twoPaneShowsGeneralAndBackCloses', 'categoryTextKeysExistInEveryLanguage'],
     'SnackbarStateTest': ['defaultPresetsAndCustomMillisecondsExpireAtTheirBoundary',

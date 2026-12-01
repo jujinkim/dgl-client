@@ -86,9 +86,10 @@ class AndroidAppFlowTest {
                     clickText("터미널")
                     bounds("SFTP")
                     assertNull(findText(automation.rootInActiveWindow, files.tabs.value.getValue(key).title))
+                    assertFalse(key in app.filesShown.value)
                     clickText("SFTP")
                     bounds(folder)
-                    assertEquals(key, files.selected.value)
+                    assertTrue(key in app.filesShown.value)
                 } finally {
                     scenario.onActivity {
                         app.fileTabs?.close(key)

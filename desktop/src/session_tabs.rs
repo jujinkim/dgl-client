@@ -140,9 +140,13 @@ impl Tab {
     }
 }
 impl Desktop {
+    /// Focuses the active tab's terminal, or its SFTP browser while that is shown.
     pub(super) fn focus_active_terminal(&self, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab() {
-            let focus = tab.terminal.focus_handle(cx);
+            let focus = match self.shown_files(tab.id) {
+                Some(files) => self.files[&files].focus.clone(),
+                None => tab.terminal.focus_handle(cx),
+            };
             for handle in cx.windows() {
                 let _ = cx.update_window(handle, |_, w, _| w.focus(&focus));
             }
@@ -226,6 +230,7 @@ impl Desktop {
             session_title: None,
             pending_target: None,
             created_session: None,
+            files_shown: false,
             refresh: None,
             last_sequence: 0,
         });

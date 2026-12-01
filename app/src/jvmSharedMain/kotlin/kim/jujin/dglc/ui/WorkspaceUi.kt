@@ -151,6 +151,8 @@ private data class TabDrag(val tab: String, val position: Offset)
     val workspace by model.workspace.collectAsState()
     val activeClient by model.selected.collectAsState()
     val blocks by model.inputBlocks.collectAsState()
+    val filesShown by model.filesShown.collectAsState()
+    val closeFiles = rememberFilesCloser(model)
     val focuses = remember(model) { java.util.IdentityHashMap<ClientConnection, TerminalFocus>() }
     val clients = model.connections.collectAsState().value
     SideEffect { focuses.keys.retainAll(clients.toSet()) }
@@ -184,7 +186,9 @@ private data class TabDrag(val tab: String, val position: Offset)
             val projection = layout.project(width, logicalHeight, logicalHeight)
             val fits = projection.fits
             val rects = projection.visible
-            val shown = rects.keys.mapNotNull { model.tabClient(workspace.groups[it]?.selected) }.toSet()
+            // A tab showing its SFTP browser hides its terminal like a tab in the background.
+            val shown = rects.keys.mapNotNull { model.tabClient(workspace.groups[it]?.selected) }
+                .filter { model.filesKey(it) !in filesShown }.toSet()
             val visibleClients = if (blocks.isEmpty()) shown else emptySet()
             SideEffect { model.visibleConnections = visibleClients }
             DisposableEffect(model) { onDispose { model.visibleConnections = emptySet() } }
@@ -252,8 +256,14 @@ private data class TabDrag(val tab: String, val position: Offset)
                                             .semantics { contentDescription = title; selected = group.selected == tab }) {
                                             ConnectionTitle(client, draggable = true, dimmed = group.selected != tab)
                                         }
+                                        filesTabBadge(model, client)?.let { InfoBadge(it) }
                                         TreeMenu(tr("workspace.tab_menu", title), buildList {
-                                            add(t("workspace.close_tab") to { model.removeConnection(client) })
+                                            if (model.fileTabs != null) {
+                                                val key = model.filesKey(client)
+                                                if (key in filesShown) add(t("files.terminal") to { model.showTerminal(key) })
+                                                else add(t("files.open") to { model.showFiles(client) })
+                                            }
+                                            add(t("workspace.close_tab") to { closeFiles(model.filesKey(client)) { model.removeConnection(client) } })
                                             val index = group.tabs.indexOf(tab)
                                             if (index > 0) add(t("workspace.move_tab_earlier") to { model.changeWorkspace { it.move(tab, groupId, index - 1) } })
                                             if (index < group.tabs.lastIndex) add(t("workspace.move_tab_later") to { model.changeWorkspace { it.move(tab, groupId, index + 1) } })
@@ -278,11 +288,21 @@ private data class TabDrag(val tab: String, val position: Offset)
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             val client = model.tabClient(group.selected)
                             if (client != null) key(client) {
-                                val terminalFocus = focus(client)
-                                terminalFocus.activate = { if (!model.inputBlocked()) model.selectConnection(client) }
-                                CompositionLocalProvider(LocalTerminalOcclusion provides groupOcclusion) {
-                                    ConnectionScreen(client, preferences, model, { showAgents(client, it) }, workspace = true, sharedFocus = terminalFocus) {
-                                        model.selected.value === client
+                                val browser = shownFiles(model, client)
+                                // Pressing anywhere in the browser makes its tab the current one, as a terminal tap does.
+                                if (browser != null) Box(Modifier.fillMaxSize().pointerInput(client) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                        if (!model.inputBlocked()) model.selectConnection(client)
+                                    }
+                                }) { TabFilePanel(model, browser, back = false) }
+                                else {
+                                    val terminalFocus = focus(client)
+                                    terminalFocus.activate = { if (!model.inputBlocked()) model.selectConnection(client) }
+                                    CompositionLocalProvider(LocalTerminalOcclusion provides groupOcclusion) {
+                                        ConnectionScreen(client, preferences, model, { showAgents(client, it) }, workspace = true, sharedFocus = terminalFocus) {
+                                            model.selected.value === client
+                                        }
                                     }
                                 }
                             } else Box(Modifier.fillMaxSize().clickable { model.changeWorkspace { it.activate(groupId) } }, contentAlignment = Alignment.Center) {
@@ -337,7 +357,10 @@ private data class TabDrag(val tab: String, val position: Offset)
                 } }
             }
         }
-        activeClient?.let { client -> key(client) { WorkspaceInputTools(client, model, preferences, focus(client), openShortcutSettings) } }
+        // Terminal keys and pane tools only act on a shown terminal.
+        activeClient?.let { client -> key(client) {
+            if (shownFiles(model, client) == null) WorkspaceInputTools(client, model, preferences, focus(client), openShortcutSettings)
+        } }
     }
 }
 

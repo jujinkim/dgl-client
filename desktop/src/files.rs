@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::FileId;
+use crate::workspace::{FileId, TabId};
 use dgl_core::sftp::{self, Browser, CopyRequest, Listing, LocalPaths, Progress, Transfer};
 
 mod columns;
@@ -9,12 +9,14 @@ use columns::{BrowseAttempt, Folders, ParentColumn};
 pub(crate) use drag::LinuxDrag;
 
 pub(super) struct FileBrowser {
+    /// The terminal tab that shows this browser in place of its terminal.
+    pub(super) tab: TabId,
     host: HostProfile,
     session: Option<String>,
     pane: Option<String>,
     pub(super) title: String,
     browser: Arc<Browser>,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     folders: Folders,
     error: Option<String>,
     jobs: Vec<Job>,
@@ -149,6 +151,24 @@ impl Desktop {
             },
         )
     }
+    /// Switches a tab between its terminal and its SFTP browser.
+    pub(super) fn file_toggle_button(&self, tab: TabId, cx: &mut Context<Self>) -> Stateful<Div> {
+        if let Some(files) = self.shown_files(tab) {
+            self.button(
+                format!("tab-terminal-{tab}"),
+                t("files.terminal"),
+                cx,
+                move |s, w, cx| {
+                    s.menu = None;
+                    s.show_terminal(files, w, cx);
+                },
+            )
+        } else {
+            self.button(format!("tab-files-{tab}"), "sFTP", cx, move |s, w, cx| {
+                s.open_tab_files(tab, None, None, w, cx)
+            })
+        }
+    }
     fn open_files(
         &mut self,
         host: HostProfile,
@@ -159,41 +179,158 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.menu = None;
-        let existing = self
-            .files
-            .iter()
-            .find(|(_, browser)| browser.host.id == host.id && browser.session == session)
-            .map(|(&id, _)| id);
-        let id = if let Some(id) = existing {
-            id
-        } else {
-            let Some(credentials) = self.credentials(&host, cx) else {
-                return;
-            };
-            let id = self.create_file_browser(host, session, pane, name, credentials, cx);
-            self.browse_files(id, None, cx);
-            id
+        let tab = match session.as_deref() {
+            Some(session) => self.session_tab(&host.id, session).or_else(|| {
+                let state = self.listing_state(&host.id)?;
+                self.route_session(host.clone(), session, None, None, &state, cx)
+            }),
+            None => None,
         };
-        self.workspace.file_view = Some(id);
+        let Some(tab) = tab else {
+            return;
+        };
+        self.open_tab_files(tab, pane, name, window, cx);
+    }
+    /// Shows the tab's SFTP browser in place of its terminal, connecting one first.
+    pub(super) fn open_tab_files(
+        &mut self,
+        tab: TabId,
+        pane: Option<String>,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        let id = match self.tab_files(tab) {
+            Some(id) => id,
+            None => {
+                let Some(t) = self.tabs.iter().find(|t| t.id == tab) else {
+                    return;
+                };
+                let (host, session) = (t.host.clone(), t.session.clone());
+                let name = name.or_else(|| t.session_name.clone());
+                let pane = pane.or_else(|| {
+                    let state = t.connection.state();
+                    (state.session == session)
+                        .then(|| state.pane.clone())
+                        .flatten()
+                });
+                let Some(credentials) = self.credentials(&host, cx) else {
+                    return;
+                };
+                let id = self.create_file_browser(tab, host, session, pane, name, credentials, cx);
+                self.browse_files(id, None, cx);
+                id
+            }
+        };
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+            t.files_shown = true;
+        }
+        if let Some(group) = self.workspace.group_for(tab) {
+            self.workspace.select(group, tab);
+        }
+        self.activate_tab(tab);
         window.focus(&self.files[&id].focus);
         cx.notify();
     }
-    pub(super) fn return_to_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.workspace.file_view.take()
-            && let Some(tab) = self.files.get_mut(&id)
-        {
-            tab.pressed = None;
-        }
-        self.group_focus(self.workspace.active, window, cx);
+    /// A connection of the host that lists its sessions: a tab or the sidebar probe.
+    fn listing_state(&self, host: &str) -> Option<Arc<dgl_core::connection::State>> {
+        self.tabs
+            .iter()
+            .filter(|t| t.host.id == host)
+            .map(|t| t.connection.state())
+            .chain(
+                self.probes
+                    .values()
+                    .filter(|p| p.host.id == host)
+                    .filter_map(|p| p.connection.as_ref())
+                    .map(|c| c.state()),
+            )
+            .find(|s| s.browses_sessions())
     }
-    pub(super) fn close_file_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.workspace.file_view {
-            self.files.remove(&id);
-            self.return_to_terminals(window, cx);
+    pub(super) fn tab_files(&self, tab: TabId) -> Option<FileId> {
+        self.files
+            .iter()
+            .find(|(_, b)| b.tab == tab)
+            .map(|(&id, _)| id)
+    }
+    /// The browser a tab shows in place of its terminal.
+    pub(super) fn shown_files(&self, tab: TabId) -> Option<FileId> {
+        self.tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .filter(|t| t.files_shown)
+            .and_then(|_| self.tab_files(tab))
+    }
+    /// Visible tabs whose terminal is on screen; only these take the tmux window size.
+    pub(super) fn terminal_tabs(&self) -> Vec<TabId> {
+        let mut tabs = self.workspace.visible_tabs();
+        tabs.retain(|&tab| self.shown_files(tab).is_none());
+        tabs
+    }
+    /// Switches the browser's tab back to its terminal; the browser stays connected.
+    pub(super) fn show_terminal(
+        &mut self,
+        id: FileId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(browser) = self.files.get_mut(&id) else {
+            return;
+        };
+        browser.pressed = None;
+        let tab = browser.tab;
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+            t.files_shown = false;
         }
+        if let Some(group) = self.workspace.group_for(tab) {
+            self.workspace.select(group, tab);
+            self.group_focus(group, window, cx);
+        }
+        // The terminal is on screen again, so its tmux window follows this client.
+        self.send_focus_claims(&[tab], cx);
+    }
+    /// Transfers still running or waiting in a browser.
+    pub(super) fn running_transfers(&self, id: FileId) -> usize {
+        self.files
+            .get(&id)
+            .map_or(0, |b| b.jobs.iter().filter(|j| !j.progress.done).count())
+    }
+    /// Ends a browser, or with `close_tab` its whole tab, asking first when that would
+    /// stop transfers.
+    pub(super) fn request_close(&mut self, tab: TabId, close_tab: bool, cx: &mut Context<Self>) {
+        let files = self.tab_files(tab);
+        let running = files.map_or(0, |id| self.running_transfers(id));
+        if running == 0 {
+            self.finish_close(tab, close_tab, cx);
+        } else if self.dialog.is_none() {
+            self.dialog = Some(Dialog::Delete {
+                title: t("files.close_running_title").into(),
+                operation: DeleteOp::CloseFiles {
+                    tab,
+                    close_tab,
+                    running,
+                },
+            });
+        }
+        cx.notify();
+    }
+    pub(super) fn finish_close(&mut self, tab: TabId, close_tab: bool, cx: &mut Context<Self>) {
+        if close_tab {
+            self.close_tab(tab);
+        } else if let Some(id) = self.tab_files(tab) {
+            self.files.remove(&id);
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                t.files_shown = false;
+            }
+            self.send_focus_claims(&[tab], cx);
+        }
+        self.focus_active_terminal(cx);
+        cx.notify();
     }
     fn create_file_browser(
         &mut self,
+        tab: TabId,
         host: HostProfile,
         session: Option<String>,
         pane: Option<String>,
@@ -222,6 +359,7 @@ impl Desktop {
         self.files.insert(
             id,
             FileBrowser {
+                tab,
                 host,
                 session,
                 pane,
@@ -436,12 +574,15 @@ impl Desktop {
         })
         .detach();
     }
-    pub(super) fn files_focused(&self, window: &Window, cx: &App) -> bool {
+    /// The shown browser holding the keyboard focus.
+    pub(super) fn focused_files(&self, window: &Window, cx: &App) -> Option<FileId> {
         self.workspace
-            .file_view
-            .and_then(|id| self.files.get(&id))
-            .is_some_and(|tab| {
-                tab.focus.is_focused(window) || tab.focus.contains_focused(window, cx)
+            .visible_tabs()
+            .into_iter()
+            .filter_map(|tab| self.shown_files(tab))
+            .find(|id| {
+                let focus = &self.files[id].focus;
+                focus.is_focused(window) || focus.contains_focused(window, cx)
             })
     }
 
@@ -449,12 +590,12 @@ impl Desktop {
         &self,
         id: FileId,
         width: f32,
-        window: &Window,
+        focused: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let tab = &self.files[&id];
+        let terminal_tab = tab.tab;
         let p = self.palette;
-        let focused = self.files_focused(window, cx);
         let tools = div()
             .flex()
             .flex_wrap()
@@ -485,16 +626,16 @@ impl Desktop {
                     .child(tab.title.clone()),
             )
             .child(self.button(
-                "collapse-files",
-                t("files.collapse"),
+                format!("show-terminal-{terminal_tab}"),
+                t("files.terminal"),
                 cx,
-                Self::return_to_terminals,
+                move |s, w, cx| s.show_terminal(id, w, cx),
             ))
             .child(self.button(
-                format!("close-files-{id}"),
-                t("common.close"),
+                format!("close-files-{terminal_tab}"),
+                t("files.close_sftp"),
                 cx,
-                Self::close_file_view,
+                move |s, _, cx| s.request_close(terminal_tab, false, cx),
             ));
         let mut panel = div()
             .id(("files", id))
@@ -525,7 +666,7 @@ impl Desktop {
                 }
                 let key = e.keystroke.key.as_str();
                 if key == "escape" {
-                    s.return_to_terminals(w, cx);
+                    s.show_terminal(id, w, cx);
                 } else if key == "delete" || (key == "backspace" && e.keystroke.modifiers.platform)
                 {
                     s.request_file_delete(id);
@@ -642,7 +783,7 @@ impl Desktop {
                 if s.linux_file_drag.handles_drops() {
                     return;
                 }
-                if s.workspace.file_view == Some(id)
+                if s.shown_files(terminal_tab) == Some(id)
                     && s.dialog.is_none()
                     && let Some(tab) = s.files.get_mut(&id)
                 {
@@ -900,11 +1041,11 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Credential, HostProfile, Listing, ParentColumn};
+    use super::{Credential, Desktop, FileId, HostProfile, Listing, ParentColumn};
     use crate::ui_tests::{redraw, setup};
     use crate::workspace;
     use dgl_core::sftp::Entry;
-    use gpui::{Focusable, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+    use gpui::{Context, Focusable, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 
     fn fixture_host() -> HostProfile {
         HostProfile {
@@ -945,23 +1086,45 @@ mod tests {
         redraw(ui);
     }
 
-    fn open_host(ui: &mut VisualTestContext) {
-        click(ui, "host-menu-remote");
-        click(ui, "open-files-remote-None");
+    /// A tab of the fixture host that shows a new browser in place of its terminal.
+    fn files_tab(s: &mut Desktop, cx: &mut Context<Desktop>) -> (workspace::TabId, FileId) {
+        let host = fixture_host();
+        if !s.local.hosts.iter().any(|h| h.id == host.id) {
+            s.local.hosts.push(host.clone());
+            s.reconcile_hosts();
+        }
+        let tab = s.create_tab(host.clone(), Credential::default(), None, cx);
+        let id = s.create_file_browser(
+            tab,
+            host,
+            None,
+            None,
+            None,
+            (Credential::default(), None),
+            cx,
+        );
+        s.tabs.iter_mut().find(|t| t.id == tab).unwrap().files_shown = true;
+        (tab, id)
     }
 
     #[gpui::test]
-    fn file_panel_resizes_around_existing_splits_and_preserves_both_focus_paths(
-        cx: &mut TestAppContext,
-    ) {
+    fn sftp_takes_the_place_of_its_tab_terminal_and_toggles_back(cx: &mut TestAppContext) {
         let (view, ui) = setup(cx);
         ui.simulate_resize(size(px(1500.), px(800.)));
-        let (id, first, second, tabs) = view.update(ui, |s, cx| {
+        let (first, other, third, id) = view.update(ui, |s, cx| {
             let host = fixture_host();
             s.local.hosts.push(host.clone());
             s.reconcile_hosts();
+            let first = s.create_tab(host.clone(), Credential::default(), None, cx);
+            let other = s.create_tab(host.clone(), Credential::default(), None, cx);
+            assert!(
+                s.workspace
+                    .split_tab(other, 1, workspace::DockEdge::Right, 1100., 800.)
+            );
+            let third = s.create_tab(host.clone(), Credential::default(), None, cx);
             let id = s.create_file_browser(
-                host.clone(),
+                first,
+                host,
                 None,
                 None,
                 None,
@@ -978,49 +1141,43 @@ mod tests {
                 "/".into(),
                 ParentColumn::Ready(listing("/", &[("home", true, false)])),
             );
-            let first = s.create_tab(host.clone(), Credential::default(), None, cx);
-            let other = s.create_tab(host.clone(), Credential::default(), None, cx);
-            assert!(
-                s.workspace
-                    .split_tab(other, 1, workspace::DockEdge::Right, 1100., 800.)
-            );
-            let second = s.workspace.active;
-            let third = s.create_tab(host, Credential::default(), None, cx);
-            (id, first, second, [first, other, third])
+            s.workspace.select(1, first);
+            (first, other, third, id)
         });
         redraw(ui);
-        open_host(ui);
-        let sidebar = ui.debug_bounds("session-sidebar").unwrap();
+        assert!(ui.debug_bounds("file-panel").is_none());
+        assert!(ui.debug_bounds("tab-files-badge-1").is_none());
+        let menu: &'static str = Box::leak(format!("tab-menu-{first}").into_boxed_str());
+        let open: &'static str = Box::leak(format!("tab-files-{first}").into_boxed_str());
+        click(ui, menu);
+        click(ui, open);
+
+        // The browser fills the first group in place of its terminal; the other group
+        // keeps its terminal, and only that one may take the tmux window size.
+        let group = view.read_with(ui, |s, _| s.pointer.group_bounds[&1]);
         let panel = ui.debug_bounds("file-panel").unwrap();
-        let status = ui.debug_bounds("status-bar").unwrap();
-        assert_eq!(panel.top(), sidebar.top());
-        assert!(
-            (f32::from(panel.size.width) - 0.44 * (1500. - f32::from(sidebar.size.width))).abs()
-                < 1.,
-            "side panel {panel:?}, sidebar {sidebar:?}"
-        );
-        assert_eq!(panel.bottom(), status.top());
+        assert!(group.contains(&panel.origin) && panel.right() <= group.right());
+        assert!(ui.debug_bounds("terminal-area-2").is_some());
+        assert!(ui.debug_bounds("tab-files-badge-1").is_some());
         // The open folder keeps its grid width, so only one parent column fits beside it.
         assert!(ui.debug_bounds("file-column-1").is_some());
         assert!(ui.debug_bounds("file-column-2").is_none());
         let parent = ui.debug_bounds("file-column-0").unwrap();
-        let open = ui.debug_bounds("file-column-1").unwrap();
+        let open_column = ui.debug_bounds("file-column-1").unwrap();
         assert!(
-            open.size.width > parent.size.width * 1.5,
-            "{parent:?} {open:?}"
+            open_column.size.width > parent.size.width * 1.5,
+            "{parent:?} {open_column:?}"
         );
-        view.read_with(ui, |s, cx| {
-            assert_eq!(s.workspace.visible_tabs(), vec![first, tabs[2]]);
-            for group in &s.workspace.layout.groups() {
-                assert!(
-                    f32::from(s.pointer.group_bounds[group].size.width) >= workspace::MIN_WIDTH
-                );
-            }
-            assert!(s.tabs.iter().all(|t| t.terminal.read(cx).enabled));
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.workspace.visible_tabs(), vec![first, third]);
+            assert_eq!(s.terminal_tabs(), vec![third]);
+            assert_eq!(s.workspace.selected(), Some(first));
+            assert!(s.tabs.iter().any(|t| t.id == other));
         });
 
         click(ui, "file-row-/home/work/document");
-        click(ui, "tab-2");
+        let tab_third: &'static str = Box::leak(format!("tab-{third}").into_boxed_str());
+        click(ui, tab_third);
         let terminal = view.read_with(ui, |s, _| s.active_tab().unwrap().terminal.clone());
         ui.simulate_keystrokes("escape");
         redraw(ui);
@@ -1029,68 +1186,115 @@ mod tests {
             vec![vec![0x1b]]
         );
         view.read_with(ui, |s, _| {
-            assert_eq!(s.workspace.file_view, Some(id));
-            assert_eq!(s.workspace.active, second);
-            assert_eq!(s.workspace.selected(), Some(tabs[1]));
+            assert_eq!(s.shown_files(first), Some(id));
             assert_eq!(
                 s.files[&id].folders.selection(),
                 vec!["/home/work/document"]
             );
         });
 
-        ui.simulate_resize(size(px(850.), px(720.)));
-        redraw(ui);
-        let panel = ui.debug_bounds("file-panel").unwrap();
-        let sidebar = ui.debug_bounds("session-sidebar").unwrap();
-        let status = ui.debug_bounds("status-bar").unwrap();
-        assert_eq!(panel.left(), sidebar.left());
-        assert_eq!(panel.right(), status.right());
-        assert!(panel.top() >= sidebar.bottom());
-        assert_eq!(panel.bottom(), status.top());
-        assert!((f32::from(panel.size.height) - f32::from(status.top()) * 0.45).abs() < 1.);
-
-        open_host(ui);
+        // Arrow keys move through the browser's columns; Escape returns to the terminal.
+        click(ui, "file-row-/home/work/document");
         ui.simulate_keystrokes("left");
         view.read_with(ui, |s, _| {
             assert_eq!(s.files[&id].folders.cursor_path, "/home")
         });
-        ui.simulate_keystrokes("right down");
-        view.read_with(ui, |s, _| {
-            assert_eq!(s.files[&id].folders.cursor_path, "/home/work")
+        ui.simulate_keystrokes("escape");
+        redraw(ui);
+        let first_terminal = view.read_with(ui, |s, _| {
+            assert_eq!(s.shown_files(first), None);
+            assert!(s.files.contains_key(&id), "the browser stays connected");
+            assert_eq!(s.terminal_tabs(), vec![first, third]);
+            s.tabs
+                .iter()
+                .find(|t| t.id == first)
+                .unwrap()
+                .terminal
+                .clone()
         });
+        assert!(ui.update(|w, cx| first_terminal.focus_handle(cx).is_focused(w)));
+        let area = ui.debug_bounds("terminal-area-1").unwrap();
+        assert!(group.contains(&area.origin));
         assert_eq!(
             terminal.read_with(ui, |t, cx| t.captured_inputs(cx).len()),
             1
         );
-        ui.simulate_keystrokes("escape");
-        redraw(ui);
-        view.read_with(ui, |s, _| assert_eq!(s.workspace.file_view, None));
-        assert!(ui.update(|w, cx| terminal.focus_handle(cx).is_focused(w)));
 
-        open_host(ui);
-        click(ui, "collapse-files");
-        view.update(ui, |s, cx| {
-            for tab in tabs {
-                s.close_tab(tab);
-            }
-            cx.notify();
-        });
-        redraw(ui);
-        open_host(ui);
-        let panel = ui.debug_bounds("file-panel").unwrap();
-        assert_eq!(
-            panel.left(),
-            ui.debug_bounds("session-sidebar").unwrap().right()
-        );
-        assert_eq!(panel.bottom(), ui.debug_bounds("status-bar").unwrap().top());
+        click(ui, menu);
+        click(ui, open);
         view.read_with(ui, |s, _| {
-            assert_eq!(
-                s.files[&id].folders.selection(),
-                vec!["/home/work/document"]
-            )
+            assert_eq!(s.shown_files(first), Some(id));
+            assert_eq!(s.files[&id].folders.cursor_path, "/home");
         });
-        click(ui, "close-files-1");
-        view.read_with(ui, |s, _| assert!(!s.files.contains_key(&id)));
+        let back: &'static str = Box::leak(format!("show-terminal-{first}").into_boxed_str());
+        click(ui, back);
+        view.read_with(ui, |s, _| assert_eq!(s.shown_files(first), None));
+        click(ui, menu);
+        click(ui, open);
+        let close: &'static str = Box::leak(format!("close-files-{first}").into_boxed_str());
+        click(ui, close);
+        view.read_with(ui, |s, _| {
+            assert!(s.files.is_empty());
+            assert!(s.dialog.is_none());
+            assert_eq!(s.shown_files(first), None);
+            assert!(s.tabs.iter().any(|t| t.id == first), "only SFTP closed");
+        });
+    }
+
+    #[gpui::test]
+    fn closing_asks_first_while_transfers_run_and_ends_them_with_the_tab(cx: &mut TestAppContext) {
+        let (view, ui) = setup(cx);
+        let job = |done| super::Job {
+            request: super::CopyRequest {
+                upload: true,
+                sources: vec![],
+                destination: "/".into(),
+                name: None,
+            },
+            transfer: Default::default(),
+            progress: super::Progress {
+                done,
+                ..Default::default()
+            },
+            staged: false,
+            #[cfg(target_os = "macos")]
+            promise: None,
+        };
+        view.update(ui, |s, cx| {
+            let (tab, id) = files_tab(s, cx);
+            s.files.get_mut(&id).unwrap().jobs = vec![job(true), job(false), job(false)];
+            assert_eq!(s.running_transfers(id), 2);
+            s.request_close(tab, false, cx);
+            let Some(super::Dialog::Delete {
+                operation:
+                    super::DeleteOp::CloseFiles {
+                        tab: target,
+                        close_tab,
+                        running,
+                    },
+                ..
+            }) = &s.dialog
+            else {
+                panic!("expected a confirmation while transfers run");
+            };
+            assert_eq!((*target, *close_tab, *running), (tab, false, 2));
+            assert!(s.files.contains_key(&id));
+            s.dialog = None;
+
+            s.request_close(tab, true, cx);
+            assert!(s.dialog.is_some());
+            s.confirm(cx);
+            assert!(s.dialog.is_none());
+            assert!(s.files.is_empty());
+            assert!(!s.tabs.iter().any(|t| t.id == tab));
+
+            // Finished transfers alone close without asking.
+            let (tab, id) = files_tab(s, cx);
+            s.files.get_mut(&id).unwrap().jobs = vec![job(true)];
+            s.request_close(tab, true, cx);
+            assert!(s.dialog.is_none());
+            assert!(s.files.is_empty() && s.tabs.is_empty());
+        });
     }
 
     #[gpui::test]
@@ -1100,11 +1304,7 @@ mod tests {
         let (view, ui) = setup(cx);
         ui.simulate_resize(size(px(1200.), px(700.)));
         let id = view.update(ui, |s, cx| {
-            let host = fixture_host();
-            s.local.hosts.push(host.clone());
-            s.reconcile_hosts();
-            let id =
-                s.create_file_browser(host, None, None, None, (Credential::default(), None), cx);
+            let (_, id) = files_tab(s, cx);
             s.files.get_mut(&id).unwrap().folders.listing = listing(
                 "/work",
                 &[
@@ -1119,7 +1319,6 @@ mod tests {
             id
         });
         redraw(ui);
-        open_host(ui);
         let row_end = |ui: &mut VisualTestContext, selector, modifiers| {
             let bounds = ui.debug_bounds(selector).unwrap();
             ui.simulate_click(point(bounds.right() - px(3.), bounds.center().y), modifiers);
@@ -1242,14 +1441,7 @@ mod tests {
     fn clearing_keeps_running_failed_and_cancelled_jobs(cx: &mut TestAppContext) {
         let (view, ui) = setup(cx);
         view.update(ui, |s, cx| {
-            let id = s.create_file_browser(
-                fixture_host(),
-                None,
-                None,
-                None,
-                (Credential::default(), None),
-                cx,
-            );
+            let (_, id) = files_tab(s, cx);
             let tab = s.files.get_mut(&id).unwrap();
             for (done, error) in [
                 (true, None),
@@ -1298,11 +1490,7 @@ mod tests {
         let (view, ui) = setup(cx);
         ui.simulate_resize(size(px(1200.), px(700.)));
         let id = view.update(ui, |s, cx| {
-            let host = fixture_host();
-            s.local.hosts.push(host.clone());
-            s.reconcile_hosts();
-            let id =
-                s.create_file_browser(host, None, None, None, (Credential::default(), None), cx);
+            let (_, id) = files_tab(s, cx);
             s.files.get_mut(&id).unwrap().folders.listing = listing(
                 "/work",
                 &[
@@ -1315,7 +1503,6 @@ mod tests {
             id
         });
         redraw(ui);
-        open_host(ui);
         let command = Modifiers {
             platform: true,
             ..Default::default()

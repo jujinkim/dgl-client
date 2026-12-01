@@ -175,8 +175,6 @@ pub struct Workspace {
     pub layout: Layout,
     pub groups: BTreeMap<GroupId, Group>,
     pub active: GroupId,
-    /// The open file panel shares the workspace with the terminal groups.
-    pub file_view: Option<FileId>,
     next_group: GroupId,
     next_tab: TabId,
 }
@@ -185,7 +183,6 @@ impl Workspace {
         let ids = layout.groups();
         Self {
             active: ids[0],
-            file_view: None,
             next_group: ids.iter().max().unwrap() + 1,
             next_tab: 1,
             groups: ids.into_iter().map(|id| (id, Group::default())).collect(),

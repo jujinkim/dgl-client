@@ -1371,7 +1371,8 @@ fn host_disconnect_only_closes_the_selected_connection(cx: &mut TestAppContext) 
     let sidebar = ui.debug_bounds("session-sidebar").unwrap();
     let connection = ui.debug_bounds("sidebar-menu-common.connection").unwrap();
     let host = ui.debug_bounds("sidebar-menu-common.host").unwrap();
-    let files = ui.debug_bounds("open-files-fixture-None").unwrap();
+    // SFTP opens from a tab or a session, not from the host.
+    assert!(ui.debug_bounds("open-files-fixture-None").is_none());
     let disconnect = ui.debug_bounds("host-disconnect").unwrap();
     let delete = ui.debug_bounds("delete-fixture").unwrap();
     let edit = ui.debug_bounds("edit-fixture").unwrap();
@@ -1379,7 +1380,7 @@ fn host_disconnect_only_closes_the_selected_connection(cx: &mut TestAppContext) 
     assert_eq!(connection.left(), host.left());
     assert_eq!(connection.right(), host.right());
     assert!(host.right() <= sidebar.right());
-    assert!(connection.top() <= files.top() && files.bottom() <= disconnect.top());
+    assert!(connection.top() <= disconnect.top());
     assert!(disconnect.bottom() <= connection.bottom() && connection.bottom() < host.top());
     assert!(host.top() <= delete.top() && delete.bottom() <= edit.top());
     assert_eq!(edit.top(), agent.top());
@@ -1664,6 +1665,7 @@ fn add_terminal_at_port(
             session_title: None,
             pending_target: None,
             created_session: None,
+            files_shown: false,
         });
         cx.notify();
         terminal

@@ -36,7 +36,6 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
     private val owners = mutableMapOf<FileTabKey, Tab>()
     private var nextJob = 0L
     override val tabs = MutableStateFlow<Map<FileTabKey, FileTabState>>(emptyMap())
-    override val selected = MutableStateFlow<FileTabKey?>(null)
 
     private fun change(key: FileTabKey, f: (FileTabState) -> FileTabState) {
         tabs.value[key]?.let { tabs.value += key to f(it) }
@@ -49,9 +48,7 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
             tabs.value += key to FileTabState(title, loading = false, endpoint = host.endpoint)
             browse(key, null)
         }
-        select(key)
     }
-    override fun select(key: FileTabKey?) { selected.value = key }
     override fun toggle(key: FileTabKey, name: String) = change(key) { state ->
         if (state.listing.entries.any { it.name == name && it.selectable }) {
             state.copy(selected = if (name in state.selected) state.selected - name else state.selected + name)
@@ -174,7 +171,6 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
         tab.jobs.values.forEach { it.cancel(); it.close() }; tab.jobs.clear()
         tab.native?.close()
         tabs.value -= key
-        if (selected.value == key) selected.value = null
     }
     override fun shutdown() { owners.keys.toList().forEach(::close); scope.cancel() }
 }

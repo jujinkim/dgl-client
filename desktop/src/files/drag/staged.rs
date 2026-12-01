@@ -101,20 +101,24 @@ impl Outgoing {
 
 impl Desktop {
     pub(crate) fn drive_file_drag(&mut self, w: &mut Window) {
+        // Browsers shown in place of their tab's terminal; only these take part in drags.
+        let shown: Vec<_> = self
+            .workspace
+            .visible_tabs()
+            .into_iter()
+            .filter_map(|tab| self.shown_files(tab))
+            .collect();
         #[cfg(target_os = "linux")]
-        for event in self
-            .linux_file_drag
-            .events(w, self.workspace.file_view.is_some())
-        {
+        for event in self.linux_file_drag.events(w, !shown.is_empty()) {
             match event {
                 linux::DragEvent::Drop(x, y, paths, completion) => {
+                    let dialog = self.dialog.is_some();
                     let tab = self
-                        .workspace
-                        .file_view
-                        .and_then(|id| self.files.get_mut(&id))
-                        .filter(|tab| {
-                            self.dialog.is_none() && tab.bounds.get().contains(&point(px(x), px(y)))
-                        });
+                        .files
+                        .iter_mut()
+                        .filter(|(id, _)| shown.contains(id))
+                        .map(|(_, tab)| tab)
+                        .find(|tab| !dialog && tab.bounds.get().contains(&point(px(x), px(y))));
                     let accepted = tab.is_some_and(|tab| tab.upload_paths(&paths, &self.runtime));
                     if let Some(id) = completion {
                         self.linux_file_drag.complete(id, accepted);
@@ -124,7 +128,7 @@ impl Desktop {
             }
         }
         for (&id, tab) in &mut self.files {
-            if self.workspace.file_view != Some(id) || self.dialog.is_some() {
+            if !shown.contains(&id) || self.dialog.is_some() {
                 tab.outgoing.release();
                 continue;
             }

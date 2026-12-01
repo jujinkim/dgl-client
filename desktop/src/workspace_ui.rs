@@ -1,5 +1,5 @@
 use super::*;
-use workspace::{DIVIDER, DockEdge};
+use workspace::{DIVIDER, DockEdge, FileId};
 
 /// Pointer drags in progress and the layout bounds they measure against.
 #[derive(Default)]
@@ -20,7 +20,6 @@ const STATUS_BAR_HEIGHT: f32 = 26.;
 const TAB_BAR_HEIGHT: f32 = 48.;
 const TAB_SCROLLBAR_HEIGHT: f32 = 2.;
 const TAB_SCROLLBAR_MIN_THUMB: f32 = 24.;
-const FILE_PANEL_MIN_WIDTH: f32 = 320.;
 
 /// The thumb's `(left, width)` inside a `viewport`-wide track, or `None` when nothing overflows.
 /// `offset` is the scroll offset, which runs from 0 down to `-max_offset`.
@@ -86,7 +85,10 @@ impl Desktop {
             self.activate_tab(id);
         }
         if let Some(t) = self.active_tab() {
-            window.focus(&t.terminal.focus_handle(cx));
+            match self.shown_files(t.id) {
+                Some(files) => window.focus(&self.files[&files].focus),
+                None => window.focus(&t.terminal.focus_handle(cx)),
+            }
         } else {
             window.focus(&self.focus);
         }
@@ -213,38 +215,11 @@ impl Desktop {
         );
         let viewport_width = f32::from(window.viewport_size().width);
         let workspace_width = (viewport_width - SIDEBAR_WIDTH).max(0.);
-        let terminals = !self.tabs.is_empty();
-        let minimum = self.workspace.layout.minimum().0;
-        let side_width = (workspace_width - minimum - 1. >= FILE_PANEL_MIN_WIDTH).then(|| {
-            (workspace_width * 0.44).clamp(FILE_PANEL_MIN_WIDTH, workspace_width - minimum - 1.)
-        });
-        let mut terminal_width = workspace_width;
-        let mut attached = None;
-        let mut bottom = None;
-        if let Some(id) = self.workspace.file_view {
-            if !terminals {
-                attached = Some(self.file_panel(id, workspace_width, window, cx).flex_1());
-            } else if let Some(width) = side_width {
-                terminal_width -= width + 1.;
-                attached = Some(
-                    self.file_panel(id, width, window, cx)
-                        .w(px(width))
-                        .flex_none(),
-                );
-            } else {
-                let height =
-                    (f32::from(window.viewport_size().height) - STATUS_BAR_HEIGHT).max(0.) * 0.45;
-                bottom = Some(
-                    self.file_panel(id, viewport_width, window, cx)
-                        .w_full()
-                        .h(px(height))
-                        .flex_none(),
-                );
-            }
-        }
-        let terminal_area = (terminals || attached.is_none()).then(|| {
+        let focused_files = self.focused_files(window, cx);
+        let terminal_area = {
             let layout = self.workspace.layout.clone();
-            let workspace = self.render_layout(layout, vec![], preview, terminal_width, cx);
+            let workspace =
+                self.render_layout(layout, vec![], preview, workspace_width, focused_files, cx);
             // The shortcut bar draws the active terminal's sticky modifiers, which change
             // without a `Desktop` notification.
             let modifiers = self
@@ -270,7 +245,7 @@ impl Desktop {
                         cx,
                     ),
                 )
-        });
+        };
         div()
             .id("desktop")
             .size_full()
@@ -350,15 +325,15 @@ impl Desktop {
                         s.prompt(t("workspace.create_session"), PromptOp::Session, cx)
                     }
                     Some(NewHost) => s.edit(None, cx),
-                    Some(CloseTab) if s.files_focused(w, cx) => s.close_file_view(w, cx),
                     Some(CloseTab) => {
                         if let Some(id) = s.workspace.selected() {
-                            s.close_tab(id);
+                            s.request_close(id, true, cx);
                         }
                     }
                     Some(Settings) => s.open_settings(settings::SettingsCategory::General),
-                    Some(Refresh) if s.files_focused(w, cx) => {
-                        s.refresh_files(s.workspace.file_view.unwrap(), cx);
+                    Some(Refresh) if s.focused_files(w, cx).is_some() => {
+                        let files = s.focused_files(w, cx).unwrap();
+                        s.refresh_files(files, cx);
                     }
                     Some(Refresh) => s.refresh(),
                     Some(SelectTab(n)) => {
@@ -448,17 +423,8 @@ impl Desktop {
                             .min_h_0()
                             .flex()
                             .child(sidebar)
-                            .children(terminal_area)
-                            .when(terminals && attached.is_some(), |row| {
-                                row.child(div().w(px(1.)).flex_none().bg(rgb(p.line)))
-                            })
-                            .children(attached),
+                            .child(terminal_area),
                     )
-                    .when_some(bottom, |column, panel| {
-                        column
-                            .child(div().h(px(1.)).flex_none().bg(rgb(p.line)))
-                            .child(panel)
-                    })
                     .child(
                         self.chrome(
                             crate::chrome::Part::StatusBar,
@@ -750,7 +716,11 @@ impl Desktop {
             .overflow_x_scroll()
             .text_xs()
             .bg(rgb(p.panel));
-        if let Some(tab) = self.active_tab() {
+        // Shortcut keys focus the terminal, so they are left out while SFTP is shown.
+        if let Some(tab) = self
+            .active_tab()
+            .filter(|t| self.shown_files(t.id).is_none())
+        {
             let terminal = tab.terminal.clone();
             let mut shown = Vec::new();
             for &key in &self.local.preferences.terminal_shortcuts {
@@ -823,12 +793,6 @@ impl Desktop {
                 .collect::<Vec<_>>()
                 .join(" · ")
                     + &state.error.map(|e| format!(" · {e}")).unwrap_or_default()
-            })
-            .or_else(|| {
-                self.workspace
-                    .file_view
-                    .and_then(|id| self.files.get(&id))
-                    .map(|f| f.title.clone())
             })
             .unwrap_or_else(|| t("workspace.empty_group").into());
         let status_host = self
@@ -950,11 +914,18 @@ impl Desktop {
         path: Vec<bool>,
         preview: Option<TabDropTarget>,
         width: f32,
+        focused_files: Option<FileId>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match layout {
             Layout::Group { id } => self
-                .render_group(id, preview.filter(|p| p.group == id), cx)
+                .render_group(
+                    id,
+                    preview.filter(|p| p.group == id),
+                    width,
+                    focused_files,
+                    cx,
+                )
                 .into_any_element(),
             Layout::Split {
                 axis,
@@ -980,8 +951,10 @@ impl Desktop {
                 left.push(false);
                 let mut right = path.clone();
                 right.push(true);
-                let first = self.render_layout(*first, left, preview, first_width, cx);
-                let second = self.render_layout(*second, right, preview, second_width, cx);
+                let first =
+                    self.render_layout(*first, left, preview, first_width, focused_files, cx);
+                let second =
+                    self.render_layout(*second, right, preview, second_width, focused_files, cx);
                 let entity = cx.entity();
                 let measure = path.clone();
                 let drag = path.clone();
@@ -1086,6 +1059,14 @@ impl Desktop {
                 continue;
             };
             let label = tab.label();
+            // The tab shows SFTP, or its terminal while transfers still run behind it.
+            let files_badge = match (self.shown_files(tab_id), self.tab_files(tab_id)) {
+                (Some(_), _) => Some(SharedString::from("SFTP")),
+                (None, Some(files)) => Some(self.running_transfers(files))
+                    .filter(|&n| n > 0)
+                    .map(|n| tr!("files.tab_transfers", n).into()),
+                _ => None,
+            };
             let menu = format!("tab-menu-{tab_id}");
             let toggle = menu.clone();
             let drag_view = cx.entity();
@@ -1150,6 +1131,17 @@ impl Desktop {
                                         .flex_shrink_0()
                                         .max_w(px(120.)),
                                 )
+                                .when_some(files_badge, |d, badge| {
+                                    d.child(
+                                        self.info_badge(badge)
+                                            .debug_selector(move || {
+                                                format!("tab-files-badge-{tab_id}")
+                                            })
+                                            .flex_shrink_0()
+                                            .border_color(rgb(p.accent))
+                                            .text_color(rgb(p.fg)),
+                                    )
+                                })
                                 // The session title follows the badge only when it adds to the name.
                                 .when_some(tab.session_heading(), |d, heading| {
                                     d.child(
@@ -1193,7 +1185,7 @@ impl Desktop {
                             format!("close-{tab_id}"),
                             is_selected,
                             cx,
-                            move |s, _, _| s.close_tab(tab_id),
+                            move |s, _, cx| s.request_close(tab_id, true, cx),
                         ),
                         UiIcon::Close,
                     ))
@@ -1313,6 +1305,8 @@ impl Desktop {
         &mut self,
         id: GroupId,
         preview: Option<TabDropTarget>,
+        width: f32,
+        focused_files: Option<FileId>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
@@ -1371,15 +1365,8 @@ impl Desktop {
                 let mut menu = div().flex().flex_wrap().gap_1().text_xs();
                 if let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id)
                     && tab.host.id != local_host::ID
-                    && let Some(session) = &tab.session
                 {
-                    menu = menu.child(self.file_open_button(
-                        tab.host.clone(),
-                        Some(session.clone()),
-                        tab.connection.state().pane.clone(),
-                        tab.session_name.clone(),
-                        cx,
-                    ));
+                    menu = menu.child(self.file_toggle_button(tab_id, cx));
                 }
                 for (delta, label) in [
                     (-1i32, t("workspace.move_left")),
@@ -1434,7 +1421,13 @@ impl Desktop {
                 cx,
             )
         });
-        if let Some(tab) = selected.and_then(|tid| self.tabs.iter().find(|t| t.id == tid)) {
+        let shown_files = selected.and_then(|tab| self.shown_files(tab));
+        if let Some(files) = shown_files {
+            body = body.child(
+                self.file_panel(files, width, focused_files == Some(files), cx)
+                    .flex_1(),
+            );
+        } else if let Some(tab) = selected.and_then(|tid| self.tabs.iter().find(|t| t.id == tid)) {
             let terminal = tab.terminal.clone();
             let state = tab.connection.state();
             body = body.child(match pane_toolbar {
@@ -1728,12 +1721,14 @@ impl Desktop {
         let mut actions = Self::sidebar_menu_actions();
         let mut delete = None;
         if !is_local {
-            menu = menu.child(self.sidebar_menu_group(
-                "common.connection",
-                None,
-                None,
-                self.host_connection_controls(host, cx),
-            ));
+            if self.active_tab().is_some_and(|t| t.host.id == host.id) {
+                menu = menu.child(self.sidebar_menu_group(
+                    "common.connection",
+                    None,
+                    None,
+                    self.host_connection_controls(host, cx),
+                ));
+            }
             let edit_host = host.clone();
             actions = actions.child(self.sidebar_menu_button(
                 format!("edit-{id}"),
@@ -1798,10 +1793,7 @@ impl Desktop {
     }
 
     fn host_connection_controls(&self, host: &HostProfile, cx: &mut Context<Self>) -> Div {
-        let mut controls = Self::sidebar_menu_actions().child(
-            self.file_open_button(host.clone(), None, None, None, cx)
-                .col_span_full(),
-        );
+        let mut controls = Self::sidebar_menu_actions();
         if let Some(tab) = self.active_tab().filter(|t| t.host.id == host.id) {
             let tid = tab.id;
             let state = tab.connection.state();
@@ -1830,10 +1822,10 @@ impl Desktop {
                     "host-disconnect",
                     t("common.disconnect"),
                     cx,
-                    move |s, _, _| {
+                    move |s, _, cx| {
                         if s.matches_selected_connection(&host_id, tid, handle) {
                             s.menu = None;
-                            s.close_tab(tid);
+                            s.request_close(tid, true, cx);
                         }
                     },
                 )

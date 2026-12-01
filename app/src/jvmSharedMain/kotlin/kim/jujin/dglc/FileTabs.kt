@@ -1,6 +1,7 @@
 package kim.jujin.dglc
 
 import kim.jujin.dglc.core.HostProfile
+import kim.jujin.dglc.core.tr
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import java.time.Instant
@@ -64,6 +65,14 @@ fun percentOf(bytes: Long, size: Long?): Int? = when {
     size <= 0L -> 0
     else -> (bytes.coerceIn(0, size).toDouble() / size * 100).toInt().coerceAtMost(99)
 }
+/** Transfers still running or waiting; closing the browser would end them. */
+fun FileTabState?.activeTransfers(): Int = this?.transfers?.values?.count { !it.done } ?: 0
+/** The tab strip label of a connection tab: SFTP while its browser is shown, else its transfers in flight. */
+fun FileTabState?.tabBadge(shown: Boolean): String? = when {
+    this == null -> null
+    shown -> "SFTP"
+    else -> activeTransfers().takeIf { it > 0 }?.let { tr("files.tab_transfers", it) }
+}
 /** One-based place of a waiting transfer; ids grow in the order transfers were queued. */
 fun Map<Long, FileProgress>.queuePosition(id: Long): Int = count { (other, p) -> other <= id && p.queued }
 data class FileTabState(val title: String, val listing: FileListing = FileListing(), val loading: Boolean = true,
@@ -80,9 +89,8 @@ data class FileCopy(val upload: Boolean, val sources: List<String>, val destinat
 
 interface FileTabs {
     val tabs: StateFlow<Map<FileTabKey, FileTabState>>
-    val selected: StateFlow<FileTabKey?>
+    /** Opens the browser of a connection tab, or keeps the one already open for [session]. */
     fun open(host: HostProfile, session: String?, pane: String?, name: String?)
-    fun select(key: FileTabKey?)
     fun close(key: FileTabKey)
     fun browse(key: FileTabKey, path: String?)
     fun trust(key: FileTabKey)

@@ -31,7 +31,8 @@ import androidx.compose.ui.unit.dp
 import kim.jujin.dglc.*
 import kim.jujin.dglc.core.*
 
-@Composable internal actual fun PlatformFilePanel(files: FileTabs, key: FileTabKey, state: FileTabState, returnLabel: String) {
+@Composable internal actual fun PlatformFilePanel(files: FileTabs, key: FileTabKey, state: FileTabState,
+    terminal: () -> Unit, close: () -> Unit, back: Boolean) {
     val path = state.listing.path
     var uploadTo by rememberSaveable { mutableStateOf("") }
     var downloadFrom by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -43,14 +44,13 @@ import kim.jujin.dglc.core.*
     val download = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { files.copy(key, FileCopy(false, downloadFrom, it.toString())) }
     }
-    val goBack = { files.select(null) }
-    BackHandler(onBack = goBack)
+    BackHandler(enabled = back, onBack = terminal)
     Column(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            BorderedButton(goBack) { Text(returnLabel) }
+            BorderedButton(terminal) { Text(t("files.terminal")) }
             Text(state.title, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.labelMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            TextButton({ files.close(key) }) { Text(t("common.close")) }
+            TextButton(close) { Text(t("files.close_sftp")) }
         }
         if (path.isNotEmpty()) Breadcrumbs(path) { files.browse(key, it) }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {

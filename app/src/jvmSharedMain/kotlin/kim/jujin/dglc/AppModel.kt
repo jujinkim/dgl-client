@@ -132,6 +132,35 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     @Synchronized fun terminalFont(connection: ClientConnection): TerminalFontSize =
         resources(connection).run { font ?: TerminalFontSize(local.value.preferences.fontSize).also { font = it } }
     var fileTabs: FileTabs? = null
+    /** Tabs that show their SFTP browser instead of the terminal, by the tab's host and current session. */
+    val filesShown = MutableStateFlow<Set<FileTabKey>>(emptySet())
+    fun filesKey(client: ClientConnection) = FileTabKey(client.host.id, client.session.value)
+    /** Shows the SFTP browser of [client]'s tab, opening it at the pane folder or the server default folder. */
+    fun showFiles(client: ClientConnection) {
+        val files = fileTabs ?: return
+        val session = client.session.value
+        files.open(client.host, session, client.pane.value, client.remote.value.sessions.find { it.id == session }?.name)
+        synchronized(this) {
+            filesShown.value += FileTabKey(client.host.id, session)
+            selectConnection(client)
+        }
+    }
+    /** Selects or opens the tab of [session] and shows its SFTP browser there. */
+    fun openFiles(host: HostProfile, session: String, pane: String?, name: String?) {
+        val files = fileTabs ?: return
+        files.open(host, session, pane, name)
+        synchronized(this) {
+            filesShown.value += FileTabKey(host.id, session)
+            openHostSession(host, session)
+        }
+    }
+    fun showTerminal(key: FileTabKey) { filesShown.value -= key }
+    /** Ends the SFTP browser and its transfers; the tab shows its terminal again. */
+    fun closeFiles(key: FileTabKey) {
+        filesShown.value -= key
+        fileTabs?.close(key)
+    }
+    fun activeTransfers(key: FileTabKey) = fileTabs?.tabs?.value?.get(key).activeTransfers()
     var cloudSync: CloudSyncController? = null
     var chooseSettingsFile: (SettingsFileAction) -> Unit = {}
     var languageChanged: (String) -> Unit = {}
@@ -296,6 +325,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         }
         // Native state polling can call modify(); never close a native owner under this lock.
         composer?.close()
+        closeFiles(filesKey(connection))
         connection.close()
     }
     fun disconnectAll() { connections.value.forEach { it.disconnect() } }

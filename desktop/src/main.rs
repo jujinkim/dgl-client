@@ -87,6 +87,8 @@ struct Tab {
     session_title: Option<String>,
     pending_target: Option<session_tabs::PendingTarget>,
     created_session: Option<session_tabs::CreatedSession>,
+    /// The tab shows its SFTP browser in place of the terminal.
+    files_shown: bool,
 }
 #[derive(Clone)]
 enum PromptOp {
@@ -126,6 +128,12 @@ enum DeleteOp {
         paths: Vec<String>,
         labels: Vec<String>,
         folders: bool,
+    },
+    /// Ends a tab's SFTP browser, or the whole tab, while its transfers still run.
+    CloseFiles {
+        tab: TabId,
+        close_tab: bool,
+        running: usize,
     },
 }
 #[derive(Clone)]
@@ -383,7 +391,7 @@ impl Desktop {
             .size_focus
             .update(foreground, self.workspace.selected(), resumed)
         {
-            let visible = self.workspace.visible_tabs();
+            let visible = self.terminal_tabs();
             self.send_focus_claims(&visible, cx);
         }
         if resumed {
@@ -586,7 +594,7 @@ impl Desktop {
             }
         }
         // Deferred focus claims of tabs still visible, once their connection is back.
-        let visible = self.workspace.visible_tabs();
+        let visible = self.terminal_tabs();
         let due = self
             .size_focus
             .due(&visible, std::time::Instant::now(), |id| {
@@ -694,7 +702,11 @@ impl Desktop {
         let id = self.workspace.selected()?;
         self.tabs.iter().find(|t| t.id == id)
     }
+    /// Closes the tab with its SFTP browser; transfers in it stop.
     fn close_tab(&mut self, id: TabId) {
+        if let Some(files) = self.tab_files(id) {
+            self.files.remove(&files);
+        }
         self.composers.remove(&id);
         if matches!(self.dialog, Some(Dialog::Compose(tab)) if tab == id) {
             self.dialog = None;
@@ -809,6 +821,11 @@ impl Desktop {
                 }
                 DeleteOp::Files { id, paths, .. } => {
                     self.delete_files(id, paths, cx);
+                    Ok(())
+                }
+                DeleteOp::CloseFiles { tab, close_tab, .. } => {
+                    self.dialog = None;
+                    self.finish_close(tab, close_tab, cx);
                     Ok(())
                 }
             };
@@ -1185,6 +1202,10 @@ impl Render for Desktop {
                     }
 
                     Dialog::Delete { title, operation } => {
+                        let confirm_label = match operation {
+                            DeleteOp::CloseFiles { .. } => t("common.close"),
+                            _ => t("common.delete"),
+                        };
                         body = body.child(div().text_xl().child(title));
                         body = match operation {
                             DeleteOp::Host(_) => body.child(t("app.delete_host_note")),
@@ -1215,10 +1236,13 @@ impl Render for Desktop {
                                     })
                                     .child(t("files.delete_note"))
                             }
+                            DeleteOp::CloseFiles { running, .. } => {
+                                body.child(tr!("files.close_running_message", running))
+                            }
                         };
                         footer = footer.child(self.button(
                             "confirm-delete",
-                            t("common.delete"),
+                            confirm_label,
                             cx,
                             |s, _, cx| s.confirm(cx),
                         ));

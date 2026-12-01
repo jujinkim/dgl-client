@@ -125,6 +125,7 @@ internal expect fun imePreservingPopupProperties(): PopupProperties
                 Text(title, Modifier.weight(1f).clearAndSetSemantics {}, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                model?.let { filesTabBadge(it, client) }?.let { InfoBadge(it, Modifier.padding(start = 4.dp)) }
                 Box(Modifier.size(30.dp).clickable(role = Role.Button, onClick = { close(client) })
                     .semantics { contentDescription = tr("common.close_named", title) }, contentAlignment = Alignment.Center) {
                     UiGlyph(UiIcons.close, Modifier.clearAndSetSemantics {})

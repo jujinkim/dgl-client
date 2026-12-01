@@ -42,7 +42,9 @@ import kim.jujin.dglc.core.*
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 
-@Composable internal expect fun PlatformFilePanel(files: FileTabs, key: FileTabKey, state: FileTabState, returnLabel: String)
+/** A tab's SFTP browser; [terminal] shows the tab's terminal again and [back] lets the system back gesture do it. */
+@Composable internal expect fun PlatformFilePanel(files: FileTabs, key: FileTabKey, state: FileTabState,
+    terminal: () -> Unit, close: () -> Unit, back: Boolean)
 @Composable expect fun PlatformTerminal(client: ClientConnection, preferences: Preferences, modifier: Modifier)
 @Composable expect fun ImportKeyButton(onKey: (String) -> Unit, onError: (String) -> Unit)
 @Composable expect fun PlatformInputRegistration(client: ClientConnection, preferences: Preferences, allowed: () -> Boolean)
@@ -68,8 +70,8 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
     val connections by model.connections.collectAsState()
     val selected by model.selected.collectAsState()
     val files = model.fileTabs
-    val fileKey = files?.selected?.collectAsState()?.value
-    val fileTabs = files?.tabs?.collectAsState()?.value.orEmpty()
+    // The selected tab may show its SFTP browser in place of the terminal.
+    val selectedFiles = selected?.let { client -> key(client) { shownFiles(model, client) } }
     val expandedHosts by model.expandedHosts.collectAsState()
     val hostProbes by model.hostProbes.collectAsState()
     val inputBlocks by model.inputBlocks.collectAsState()
@@ -105,7 +107,7 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
         }
     }
     DisposableEffect(model) { onDispose { model.visibleConnection = null; model.visibleConnections = emptySet(); model.hostEditing = false; model.blockInput(appInputOwner, false) } }
-    val appModal = fileKey != null || notifications || agentStatus != null || agentError != null || agentDetails != null || settings != null || adding || edit != null || deletion != null || error != null
+    val appModal = notifications || agentStatus != null || agentError != null || agentDetails != null || settings != null || adding || edit != null || deletion != null || error != null
     SideEffect { model.blockInput(appInputOwner, appModal) }
     val colors = if (dark) darkColorScheme(
         primary = Color(0xff75aaff), secondary = Color(0xff75aaff),
@@ -145,6 +147,8 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
             LocalTextSelectionColors provides TextSelectionColors(rgb(readable), rgb(selection))) {
         CliMenuOverlayHost {
         Surface(Modifier.fillMaxSize()) {
+          // Inside the theme so the close confirmation matches the app.
+          val closeFiles = rememberFilesCloser(model)
           val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
           val imeInsets = WindowInsets.ime
           val imeOcclusion = imeInsets.exclude(safeInsets).only(WindowInsetsSides.Bottom)
@@ -154,17 +158,11 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
             val mobileLayout = !workspaceMode
             LaunchedEffect(workspaceMode) { if (workspaceMode) { explorer = false; notifications = false } }
             if (!workspaceMode) {
-                val visible = if (!explorer && inputBlocks.isEmpty()) setOfNotNull(selected) else emptySet()
+                val visible = if (!explorer && inputBlocks.isEmpty() && selectedFiles == null) setOfNotNull(selected) else emptySet()
                 SideEffect { model.visibleConnections = visible }
             }
             Column(Modifier.fillMaxSize().windowInsetsPadding(imeInsets)
                 .onGloballyPositioned { availableBounds = it.boundsInWindow() }) {
-                val fileState = fileTabs[fileKey]
-                if (files != null && fileKey != null && fileState != null) {
-                    val returnLabel = t(if (selected == null || explorer) "common.hosts" else "files.terminal")
-                    key(fileKey) { PlatformFilePanel(files, fileKey, fileState, returnLabel) }
-                    return@Column
-                }
                 if (mobileLayout) {
                     MobileHeader(selected?.host?.alias, explorer || selected == null, { explorer = !explorer },
                         { selected?.let { explorer = false; tmuxNavigationClient = it } }, menu = {
@@ -194,7 +192,7 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
                             if (client != null && local.preferences.agentStatus.statusBar) key(client) {
                                 AgentStatusChip(client, local.preferences.agentStatus) { agentStatus = AgentStatusTarget(client) }
                             }
-                            if (files != null && client != null) OpenFilesButton(files, client)
+                            if (files != null && client != null) OpenFilesButton(model, client, selectedFiles != null)
                         })
                 }
                 val maintenanceError by model.backgroundConnectionError.collectAsState()
@@ -247,7 +245,7 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     BorderedButton({ withCredential(host) { model.open(host); explorer = false } }) { Text(t("common.connect")) }
                                                     Spacer(Modifier.weight(1f))
-                                                    TreeMenu(tr("common.menu_for", host.alias), listOfNotNull(files?.let { t("files.open") to { withCredential(host) { it.open(host, null, null, null) } } }, t("common.edit") to { model.hostEditing = true; edit = host }, t("agent.integration") to { connections.lastOrNull { it.host.id == host.id }?.let { agentDetails = it to null } ?: run { error = t("workspace.connect_host_first") } }, t("workspace.delete_ellipsis") to { model.hostEditing = true; deletion = host }))
+                                                    TreeMenu(tr("common.menu_for", host.alias), listOf(t("common.edit") to { model.hostEditing = true; edit = host }, t("agent.integration") to { connections.lastOrNull { it.host.id == host.id }?.let { agentDetails = it to null } ?: run { error = t("workspace.connect_host_first") } }, t("workspace.delete_ellipsis") to { model.hostEditing = true; deletion = host }))
                                                 }
                                             }
                                             if (hostExpanded) HostSessionTree(host, hostTreeSource(host.id, connections, selected, hostProbes), local.preferences, model) { client, pane -> agentDetails = client to pane }
@@ -269,9 +267,15 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
                                     openShortcutSettings = { settings = SettingsLaunch(SettingsCategory.Shortcuts) })
                                 else if (selected != null) key(selected) {
                                     val client = selected!!
-                                    ConnectionScreen(client, local.preferences, model, { agentDetails = client to it },
-                                        mobileTabs = { MobileConnectionTabs(connections, selected, mobileTabState,
-                                            { model.selectConnection(it); explorer = false }, model::removeConnection) },
+                                    val mobileTabs: @Composable () -> Unit = { MobileConnectionTabs(connections, selected, mobileTabState,
+                                        { model.selectConnection(it); explorer = false }, { closeFiles(model.filesKey(it)) { model.removeConnection(it) } }) }
+                                    // The tab strip stays below the browser so other tabs remain one tap away.
+                                    val browser = selectedFiles
+                                    if (browser != null) Column(Modifier.fillMaxSize()) {
+                                        Box(Modifier.weight(1f).fillMaxWidth()) { TabFilePanel(model, browser, back = true) }
+                                        mobileTabs()
+                                    } else ConnectionScreen(client, local.preferences, model, { agentDetails = client to it },
+                                        mobileTabs = mobileTabs,
                                         openNavigation = tmuxNavigationClient === client, onNavigationOpened = { tmuxNavigationClient = null },
                                         openShortcutSettings = { settings = SettingsLaunch(SettingsCategory.Shortcuts) }) {
                                         model.selected.value === client && (wide || !explorer) &&
@@ -301,14 +305,14 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
                         AgentStatusChip(client, local.preferences.agentStatus, wide = true) { agentStatus = AgentStatusTarget(client) }
                     } }
                     selected?.let { client ->
-                        if (files != null) OpenFilesButton(files, client)
+                        if (files != null) OpenFilesButton(model, client, selectedFiles != null)
                         HostConnectionMenu(client, model)
                     }
                     BorderedButton({ notifications = true }) { Text(tr("mobile.notifications_count", agentNotices.count { !it.read })) }
                     BorderedButton({ settings = SettingsLaunch(null) }) { Text(t("common.settings")) }
                 }
             }
-        if (fileKey != null || selected == null || explorer || settings != null || notifications || agentStatus != null || agentDetails != null) SideEffect { model.visibleConnection = null }
+        if (selectedFiles != null || selected == null || explorer || settings != null || notifications || agentStatus != null || agentDetails != null) SideEffect { model.visibleConnection = null }
         agentDetails?.let { (client, pane) -> AgentDetails(client, model, pane) { agentDetails = null } }
         if (notifications && !mobileLayout) AgentNotifications(model) { notifications = false }
         agentStatus?.takeIf { it.client === selected && it.client in connections }?.let { target ->
@@ -482,13 +486,11 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
     notice?.let { message -> AlertDialog(onDismissRequest = { client.notice.value = null }, text = { Text(message) }, confirmButton = { BorderedButton({ client.notice.value = null }) { Text(t("common.close")) } }) }
 }
 
-private fun FileTabs.openFor(client: ClientConnection) {
-    val session = client.session.value
-    open(client.host, session, client.pane.value, client.remote.value.sessions.find { it.id == session }?.name)
-}
-
-@Composable private fun OpenFilesButton(files: FileTabs, client: ClientConnection) {
-    BorderedButton({ files.openFor(client) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+/** Switches the selected tab between its terminal and its SFTP browser. */
+@Composable private fun OpenFilesButton(model: AppModel, client: ClientConnection, shown: Boolean) {
+    BorderedButton({ if (shown) model.showTerminal(model.filesKey(client)) else model.showFiles(client) },
+        modifier = Modifier.semantics { selected = shown }.then(if (shown) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier),
+        contentPadding = PaddingValues(horizontal = 8.dp)) {
         Text("SFTP", style = MaterialTheme.typography.labelMedium)
     }
 }
@@ -497,10 +499,7 @@ private fun FileTabs.openFor(client: ClientConnection) {
     val status by client.status.collectAsState()
     val hostId = client.host.id
     return buildList {
-        val session = client.session.collectAsState().value
-        if (session != null) model.fileTabs?.let { files ->
-            add(t("files.open") to { files.openFor(client) })
-        }
+        if (model.fileTabs != null) add(t("files.open") to { model.showFiles(client) })
         if (!status.canRetryNow) add(t("workspace.reconnect") to { model.reconnectSelected(client, hostId) })
         add(t("common.disconnect") to { model.disconnectSelected(client, hostId) })
     }
@@ -515,10 +514,12 @@ private fun FileTabs.openFor(client: ClientConnection) {
     showAgents: (String) -> Unit, prompt: (NamePrompt) -> Unit, delete: (String, () -> Unit) -> Unit,
     selectTarget: (String, String?, String?) -> Unit = client::selectTarget, selectable: Boolean = enabled,
     currentSession: String? = null) {
-    val files = LocalAppModel.current?.fileTabs
+    val model = LocalAppModel.current
     val actions = buildList<Pair<String, () -> Unit>> {
         if (row.kind == TreeKind.Session) {
-            files?.let { add(t("files.open") to { it.open(client.host, row.session, pane.takeIf { session == row.session }, remote.sessions.find { it.id == row.session }?.name) }) }
+            model?.takeIf { it.fileTabs != null }?.let { app ->
+                add(t("files.open") to { app.openFiles(client.host, row.session, pane.takeIf { session == row.session }, remote.sessions.find { it.id == row.session }?.name) })
+            }
             add(t("workspace.create_window_ellipsis") to { prompt(NamePrompt(t("workspace.create_window")) { client.manage(TmuxCommand.newWindow(row.session, it)) }) })
             add(t("workspace.rename_session_ellipsis") to { prompt(NamePrompt(t("workspace.rename_session"), remote.sessions.firstOrNull { it.id == row.session }?.name.orEmpty()) {
                 client.manage(TmuxCommand.renameSession(row.session, it)) }) })
