@@ -8,6 +8,7 @@ pub(crate) struct PointerState {
     pub dragging_host: Option<String>,
     pub host_drop: Option<Option<String>>,
     pub resizing: Option<Vec<bool>>,
+    pub scroll_drag: Option<crate::scrollbar::ScrollDrag>,
     pub split_bounds: HashMap<Vec<bool>, Bounds<Pixels>>,
     pub group_bounds: HashMap<GroupId, Bounds<Pixels>>,
     /// Horizontal scroll of each group's tab strip, read by its display-only scrollbar.
@@ -373,6 +374,12 @@ impl Desktop {
                 if s.dialog.is_some() {
                     return;
                 }
+                if !e.dragging() {
+                    s.pointer.scroll_drag = None;
+                } else if let Some(drag) = &s.pointer.scroll_drag {
+                    drag.move_to(e.position);
+                    cx.notify();
+                }
                 if let Some(path) = s.pointer.resizing.clone()
                     && let Some(bounds) = s.pointer.split_bounds.get(&path).copied()
                     && let Some(Layout::Split {
@@ -415,6 +422,7 @@ impl Desktop {
                     }
                     cx.notify();
                 }
+                s.pointer.scroll_drag = None;
                 if s.pointer.resizing.take().is_some() {
                     s.save_layout();
                     cx.notify();
@@ -1371,11 +1379,6 @@ impl Desktop {
         for tab_id in ids {
             if self.menu.as_deref() == Some(&format!("tab-menu-{tab_id}")) {
                 let mut menu = div().flex().flex_wrap().gap_1().text_xs();
-                if let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id)
-                    && tab.host.id != local_host::ID
-                {
-                    menu = menu.child(self.file_toggle_button(tab_id, cx));
-                }
                 for (delta, label) in [
                     (-1i32, t("workspace.move_left")),
                     (1, t("workspace.move_right")),

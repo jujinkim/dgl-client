@@ -32,6 +32,7 @@ mod pane_toolbar;
 mod platform;
 mod power;
 mod resume;
+mod scrollbar;
 mod session_tabs;
 mod settings;
 mod settings_ui;

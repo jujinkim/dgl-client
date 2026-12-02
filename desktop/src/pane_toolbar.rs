@@ -160,15 +160,21 @@ impl Desktop {
             .debug_selector(move || format!("tmux-toolbar-{tab_id}"))
             .w_full()
             .flex()
-            .flex_wrap()
             .flex_shrink_0()
-            .items_center()
+            .items_start()
             .gap_1()
             .p_1()
             .bg(rgb(p.panel))
             .border_b_1()
             .border_color(rgb(p.line))
             .text_xs();
+        let mut tools = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1();
         for (key, title, actions) in categories {
             let mut category = div()
                 .debug_selector(move || format!("tmux-category-{tab_id}-{key}"))
@@ -190,7 +196,17 @@ impl Desktop {
                     .when(!enabled, |d| d.opacity(0.35).cursor_default()),
                 );
             }
-            toolbar = toolbar.child(category);
+            tools = tools.child(category);
+        }
+        toolbar = toolbar.child(tools);
+        // Stays at the right end, where the SFTP browser has its terminal button.
+        if tab.host.id != local_host::ID {
+            toolbar = toolbar.child(self.button(
+                format!("tab-files-{tab_id}"),
+                "SFTP",
+                cx,
+                move |s, w, cx| s.open_tab_files(tab_id, None, None, w, cx),
+            ));
         }
         // Measured around the toolbar so that its border counts.
         div()

@@ -28,6 +28,7 @@ pub(super) struct FileBrowser {
     error: Option<String>,
     jobs: Vec<Job>,
     jobs_open: bool,
+    jobs_scroll: ScrollHandle,
     /// The locale key of a running remote change; buttons that change files wait for it.
     busy: Option<&'static str>,
     outgoing: drag::Outgoing,
@@ -158,24 +159,6 @@ impl Desktop {
                 );
             },
         )
-    }
-    /// Switches a tab between its terminal and its SFTP browser.
-    pub(super) fn file_toggle_button(&self, tab: TabId, cx: &mut Context<Self>) -> Stateful<Div> {
-        if let Some(files) = self.shown_files(tab) {
-            self.button(
-                format!("tab-terminal-{tab}"),
-                t("files.terminal"),
-                cx,
-                move |s, w, cx| {
-                    s.menu = None;
-                    s.show_terminal(files, w, cx);
-                },
-            )
-        } else {
-            self.button(format!("tab-files-{tab}"), "sFTP", cx, move |s, w, cx| {
-                s.open_tab_files(tab, None, None, w, cx)
-            })
-        }
     }
     fn open_files(
         &mut self,
@@ -378,6 +361,7 @@ impl Desktop {
                 error: None,
                 jobs: vec![],
                 jobs_open: false,
+                jobs_scroll: ScrollHandle::default(),
                 busy: None,
                 outgoing: Default::default(),
                 pressed: None,
@@ -1064,12 +1048,14 @@ impl Desktop {
         .detach();
     }
 
-    fn file_jobs(&self, id: FileId, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn file_jobs(&self, id: FileId, cx: &mut Context<Self>) -> Div {
         let tab = &self.files[&id];
         let mut jobs = div()
             .id(SharedString::from(format!("file-jobs-{id}")))
-            .max_h(relative(0.35))
-            .overflow_y_scroll();
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&tab.jobs_scroll);
         for (index, job) in tab.jobs.iter().enumerate().rev() {
             let p = &job.progress;
             let label = if let Some(err) = &p.error {
@@ -1181,7 +1167,16 @@ impl Desktop {
             }
             jobs = jobs.child(div().py_0p5().flex().flex_col().child(line).child(details));
         }
-        jobs
+        div()
+            .max_h(relative(0.35))
+            .flex()
+            .child(jobs)
+            .child(self.scrollbar(
+                "file-jobs-scrollbar".into(),
+                &tab.jobs_scroll,
+                Axis::Vertical,
+                cx,
+            ))
     }
 }
 
@@ -1294,10 +1289,16 @@ mod tests {
         assert!(ui.debug_bounds("file-panel").is_none());
         assert!(ui.debug_bounds("tab-files-badge-1").is_none());
         let menu: &'static str = Box::leak(format!("tab-menu-{first}").into_boxed_str());
+        let toolbar: &'static str = Box::leak(format!("tmux-toolbar-{first}").into_boxed_str());
         let open: &'static str = Box::leak(format!("tab-files-{first}").into_boxed_str());
-        click(ui, menu);
         click(ui, open);
 
+        // The button sits at the right end of the terminal header.
+        let (header, button) = (
+            ui.debug_bounds(toolbar).unwrap(),
+            ui.debug_bounds(open).unwrap(),
+        );
+        assert!(header.right() - button.right() <= px(6.));
         // The browser fills the first group in place of its terminal; the other group
         // keeps its terminal, and only that one may take the tmux window size.
         let group = view.read_with(ui, |s, _| s.pointer.group_bounds[&1]);
@@ -1365,7 +1366,6 @@ mod tests {
             1
         );
 
-        click(ui, menu);
         click(ui, open);
         view.read_with(ui, |s, _| {
             assert_eq!(s.shown_files(first), Some(id));
@@ -1374,6 +1374,11 @@ mod tests {
         let back: &'static str = Box::leak(format!("show-terminal-{first}").into_boxed_str());
         click(ui, back);
         view.read_with(ui, |s, _| assert_eq!(s.shown_files(first), None));
+        // The tab menu no longer switches between the terminal and SFTP.
+        click(ui, menu);
+        assert!(view.read_with(ui, |s, _| s.menu.is_some()));
+        let toggle: &'static str = Box::leak(format!("tab-terminal-{first}").into_boxed_str());
+        assert!(ui.debug_bounds(toggle).is_none());
         click(ui, menu);
         click(ui, open);
         let close: &'static str = Box::leak(format!("close-files-{first}").into_boxed_str());
@@ -1602,6 +1607,100 @@ mod tests {
         });
         redraw(ui);
         assert!(visible(ui, "file-column-0"));
+    }
+
+    #[gpui::test]
+    fn parents_show_the_branch_and_their_headers_and_scrollbars_respond(cx: &mut TestAppContext) {
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(1200.), px(700.)));
+        let names: Vec<String> = (0..100).map(|n| format!("d{n:02}")).collect();
+        let many: Vec<_> = names.iter().map(|n| (n.as_str(), true, false)).collect();
+        let browse =
+            |ui: &mut VisualTestContext, id: FileId, path: &str, result: super::Listing| {
+                view.update(ui, |s, cx| {
+                    s.browse_files(id, Some(path.into()), cx);
+                    let folders = &mut s.files.get_mut(&id).unwrap().folders;
+                    let serial = folders.attempt.as_ref().unwrap().serial;
+                    assert!(folders.finish(serial, Ok(result)));
+                    cx.notify();
+                });
+                redraw(ui);
+            };
+        let id = view.update(ui, |s, cx| files_tab(s, cx).1);
+        browse(ui, id, "/d90", listing("/d90", &many));
+        assert!(ui.debug_bounds("file-scrollbar-0").is_none());
+        assert!(ui.debug_bounds("file-scrollbar-1").is_some());
+
+        // A parent that arrives after its child starts at the folder that was opened.
+        view.update(ui, |s, cx| {
+            let task = s.runtime.spawn(async {}).abort_handle();
+            let folders = &mut s.files.get_mut(&id).unwrap().folders;
+            let serial = folders.next_request();
+            folders.parents.insert(
+                "/".into(),
+                ParentColumn::Pending(super::BrowseAttempt::loading(
+                    serial,
+                    Some("/".into()),
+                    task,
+                )),
+            );
+            folders.finish_parent("/".into(), serial, Ok(listing("/", &many)));
+            cx.notify();
+        });
+        redraw(ui);
+        let shown = |ui: &mut VisualTestContext, row: &'static str, track: &'static str| {
+            let (row, track) = (
+                ui.debug_bounds(row).unwrap(),
+                ui.debug_bounds(track).unwrap(),
+            );
+            row.top() >= track.top() - px(1.) && row.bottom() <= track.bottom() + px(1.)
+        };
+        assert!(shown(ui, "file-row-//d90", "file-scrollbar-0"));
+        assert!(!shown(ui, "file-row-//d00", "file-scrollbar-0"));
+
+        // Dragging the thumb scrolls its own list only, until the button is released.
+        let offset = |ui: &mut VisualTestContext, path: &str| {
+            view.read_with(ui, |s, _| s.files[&id].folders.scroll_offset(path).y)
+        };
+        let (root, open) = (offset(ui, "/"), offset(ui, "/d90"));
+        assert_eq!(open, px(0.));
+        let track = ui.debug_bounds("file-scrollbar-1").unwrap();
+        assert_eq!(track.size.width, px(6.));
+        let grab = point(track.center().x, track.top() + px(5.));
+        ui.simulate_mouse_down(grab, gpui::MouseButton::Left, Modifiers::default());
+        redraw(ui);
+        assert_eq!(offset(ui, "/d90"), px(0.));
+        // The pointer may leave the track sideways while it holds the thumb.
+        let to = point(track.left() - px(200.), track.center().y);
+        ui.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+        redraw(ui);
+        let moved = offset(ui, "/d90");
+        assert!(moved < px(-100.), "{moved:?}");
+        ui.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+        ui.simulate_mouse_move(grab, None, Modifiers::default());
+        redraw(ui);
+        assert_eq!((offset(ui, "/"), offset(ui, "/d90")), (root, moved));
+
+        // A list scrolled away from its folder returns to it when that folder opens.
+        browse(ui, id, "/d90/d02", listing("/d90/d02", &[]));
+        assert!(shown(ui, "file-row-//d90", "file-scrollbar-0"));
+        assert!(shown(ui, "file-row-/d90/d02", "file-scrollbar-1"));
+        // Both the strip and an empty folder keep their tracks without any overflow.
+        assert!(ui.debug_bounds("file-scrollbar-2").is_some());
+        assert!(ui.debug_bounds("file-columns-scrollbar").is_some());
+
+        click(ui, "file-column-header-2");
+        view.read_with(ui, |s, _| assert!(s.files[&id].folders.attempt.is_none()));
+        click(ui, "file-column-header-0");
+        view.read_with(ui, |s, _| {
+            let attempt = s.files[&id].folders.attempt.as_ref().unwrap();
+            assert_eq!(attempt.path.as_deref(), Some("/"));
+        });
+        click(ui, "file-crumb-1");
+        view.read_with(ui, |s, _| {
+            let attempt = s.files[&id].folders.attempt.as_ref().unwrap();
+            assert_eq!(attempt.path.as_deref(), Some("/d90"));
+        });
     }
 
     #[gpui::test]

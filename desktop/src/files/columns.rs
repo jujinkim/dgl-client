@@ -1,4 +1,5 @@
 use super::*;
+use crate::scrollbar::SCROLLBAR_WIDTH;
 use crate::theme::Palette;
 use dgl_core::sftp::Entry;
 use std::collections::BTreeSet;
@@ -11,6 +12,10 @@ const MODIFIED_WIDTH: f32 = 116.;
 const SIZE_WIDTH: f32 = 68.;
 /// The open folder keeps at least this width; columns that do not fit scroll sideways.
 const GRID_WIDTH: f32 = 340.;
+
+const ROW_HEIGHT: f32 = 27.;
+/// Rows kept above a parent's marked folder when its column is first laid out.
+const REVEAL_CONTEXT: usize = 3;
 
 pub(super) struct BrowseAttempt {
     pub(super) serial: u64,
@@ -145,8 +150,32 @@ impl Folders {
         }
         if moved {
             self.scroll_to_open();
+            for path in self.recent_paths(MAX_COLUMNS) {
+                self.reveal_branch(path);
+            }
         }
         true
+    }
+
+    /// Scrolls a parent column to the folder that leads to the open folder.
+    fn reveal_branch(&self, path: &str) {
+        let child = std::iter::successors(Some(self.listing.path.as_str()), |p| parent(p))
+            .find(|child| parent(child) == Some(path));
+        if let Some(child) = child
+            && let Some(scroll) = self.scroll.get(path)
+            && let Some(index) = self
+                .listing_at(path)
+                .and_then(|l| l.entries.iter().position(|e| e.name == leaf(child)))
+        {
+            if scroll.bounds().size.height > px(0.) {
+                scroll.scroll_to_item(index);
+            } else {
+                // GPUI drops a request made before the first layout, so the offset is
+                // set directly; the layout clamps it to the end of the list.
+                let top = index.saturating_sub(REVEAL_CONTEXT) as f32 * ROW_HEIGHT;
+                scroll.set_offset(point(px(0.), px(-top)));
+            }
+        }
     }
 
     /// Brings the open folder, or the folder being opened beside it, into view.
@@ -183,7 +212,12 @@ impl Folders {
         }
         match result {
             Ok(listing) => {
-                self.parents.insert(path, ParentColumn::Ready(listing));
+                self.parents
+                    .insert(path.clone(), ParentColumn::Ready(listing));
+                // The keyboard cursor keeps its place in a column that reloads under it.
+                if self.cursor_path != path {
+                    self.reveal_branch(&path);
+                }
             }
             Err(error) => attempt.error = Some(error),
         }
@@ -222,6 +256,11 @@ impl Folders {
         } else {
             None
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn scroll_offset(&self, path: &str) -> Point<Pixels> {
+        self.scroll[path].offset()
     }
 
     fn clear_selection(&mut self) {
@@ -385,7 +424,7 @@ impl Desktop {
         width: f32,
         focused: bool,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let folders = &self.files[&id].folders;
         let paths = folders.columns();
         let error_column = folders
@@ -402,9 +441,7 @@ impl Desktop {
             .min_h_0()
             .flex()
             .overflow_x_scroll()
-            .track_scroll(&folders.columns_scroll)
-            .border_1()
-            .border_color(rgb(p.line));
+            .track_scroll(&folders.columns_scroll);
         // Vertical wheel movement scrolls the folder under the pointer, never the columns.
         columns.style().restrict_scroll_to_axis = Some(true);
         let open_width = GRID_WIDTH.min(width - 18.).max(COLUMN_WIDTH);
@@ -456,8 +493,13 @@ impl Desktop {
                     details.then(|| (t("files.modified").into(), t("files.size").into())),
                     p,
                 )
+                .id(SharedString::from(format!(
+                    "file-column-header-{id}-{index}"
+                )))
                 .debug_selector(move || format!("file-column-header-{index}"))
                 .h(px(24.))
+                // The rows below leave this room for their scrollbar.
+                .when(details, |d| d.pr(px(SCROLLBAR_WIDTH)))
                 .flex_none()
                 .border_b_1()
                 .border_color(rgb(p.line))
@@ -470,6 +512,15 @@ impl Desktop {
                     } else {
                         d.bg(rgb(p.session_header))
                     }
+                })
+                // A parent's header opens it; a child still loading is already on its way.
+                .when(!open && folders.pending_child() != Some(path), |d| {
+                    let target = path.to_owned();
+                    d.cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.selection)).text_color(rgb(p.fg)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.browse_files(id, Some(target.clone()), cx)
+                        }))
                 });
                 column = column.child(header);
             }
@@ -494,53 +545,92 @@ impl Desktop {
                 let mut rows = div()
                     .id(SharedString::from(format!("file-rows-{id}-{path}")))
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
                     .overflow_y_scroll()
                     .when_some(folders.scroll.get(path), |d, scroll| d.track_scroll(scroll));
                 for entry in &listing.entries {
                     rows = rows.child(self.file_row(id, path, entry, branch, focused, details, cx));
                 }
-                column = column.child(rows);
+                column = column.child(div().flex_1().min_h_0().flex().child(rows).when_some(
+                    folders.scroll.get(path),
+                    |d, scroll| {
+                        d.child(self.scrollbar(
+                            format!("file-scrollbar-{index}"),
+                            scroll,
+                            Axis::Vertical,
+                            cx,
+                        ))
+                    },
+                ));
             }
             columns = columns.child(column);
         }
-        columns
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(rgb(p.line))
+            .child(columns)
+            .child(self.scrollbar(
+                "file-columns-scrollbar".into(),
+                &folders.columns_scroll,
+                Axis::Horizontal,
+                cx,
+            ))
     }
 
-    pub(super) fn file_breadcrumbs(&self, id: FileId, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// One address bar; its folders are plain text that lights up under the pointer.
+    pub(super) fn file_breadcrumbs(&self, id: FileId, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
         let folders = &self.files[&id].folders;
         let path = &folders.listing.path;
         let mut bar = div()
             .id(("file-path", id))
-            .flex()
-            .flex_none()
-            .items_center()
+            .flex_1()
             .min_w_0()
+            .flex()
+            .items_center()
             .overflow_x_scroll()
-            .track_scroll(&folders.breadcrumb_scroll)
-            .gap_1();
+            .track_scroll(&folders.breadcrumb_scroll);
         if !path.is_empty() {
             for (index, target) in breadcrumbs(path).enumerate() {
                 let target_path = target.to_owned();
                 bar = bar.child(
-                    self.button(
-                        format!("file-crumb-{index}"),
-                        leaf(target).to_owned(),
-                        cx,
-                        move |s, _, cx| s.browse_files(id, Some(target_path.clone()), cx),
-                    )
-                    .flex_none(),
+                    self.button_base(format!("file-crumb-{index}"), cx, move |s, _, cx| {
+                        s.browse_files(id, Some(target_path.clone()), cx)
+                    })
+                    .flex_none()
+                    .px_1()
+                    .py_0()
+                    .rounded_sm()
+                    .when(target == path, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(leaf(target).to_owned()),
                 );
                 if target != path {
                     bar = bar.child(
                         div()
                             .flex_none()
-                            .child(UiIcon::ChevronRight.render(self.palette.fg)),
+                            .child(UiIcon::ChevronRight.render(p.muted)),
                     );
                 }
             }
         }
-        bar
+        div()
+            .debug_selector(|| "file-path".into())
+            .w_full()
+            .h(px(30.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.input))
+            .text_sm()
+            .child(bar)
     }
 
     fn file_row(
@@ -580,7 +670,7 @@ impl Desktop {
         .id(SharedString::from(name.clone()))
         .debug_selector(move || selector.clone())
         .w_full()
-        .h(px(27.))
+        .h(px(ROW_HEIGHT))
         .border_b_1()
         .border_color(rgb(if cursor { p.accent } else { p.line }))
         .when(selected, |d| d.bg(rgb(p.selection)))
