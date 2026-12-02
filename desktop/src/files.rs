@@ -1608,7 +1608,15 @@ mod tests {
     fn new_folders_and_renames_ask_for_a_name_and_wait_for_the_server(cx: &mut TestAppContext) {
         let (view, ui) = setup(cx);
         ui.simulate_resize(size(px(1200.), px(700.)));
+        // Requests only progress while the test drives this runtime.
+        let runtime = std::sync::Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
         let id = view.update(ui, |s, cx| {
+            s.runtime = runtime.clone();
             let (_, id) = files_tab(s, cx);
             s.files.get_mut(&id).unwrap().folders.listing = listing(
                 "/work",
@@ -1671,23 +1679,46 @@ mod tests {
         ui.simulate_input("reports");
         ui.simulate_keystrokes("enter");
         redraw(ui);
-        // The fixture host refuses the connection, so the request fails and the
-        // buttons are free again.
+        // A request in flight keeps the buttons disabled.
         view.read_with(ui, |s, _| {
             assert!(s.dialog.is_none());
             let tab = &s.files[&id];
-            assert_eq!((tab.busy, tab.error.as_deref()), (None, Some("Network")));
+            assert_eq!(
+                (tab.busy, tab.error.as_deref()),
+                (Some("files.working"), None)
+            );
+        });
+        click(ui, new_folder);
+        assert_eq!(dialog(ui), None);
+        view.update(ui, |s, cx| {
+            s.request_file_name(id, super::FileChange::NewFolder, cx)
+        });
+        assert_eq!(dialog(ui), None);
+
+        // The fixture host refuses the connection, which Windows reports only after
+        // a few seconds; the request then fails and the buttons are free again.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while view.read_with(ui, |s, _| s.files[&id].busy.is_some()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the refused request did not finish"
+            );
+            runtime
+                .block_on(async { tokio::time::sleep(std::time::Duration::from_millis(10)).await });
+            redraw(ui);
+        }
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.files[&id].error.as_deref(), Some("Network"));
             assert!(
                 s.file_change_target(id, super::FileChange::NewFolder)
                     .is_some()
             );
         });
-        // A request in flight keeps them disabled.
-        view.update(ui, |s, cx| {
-            s.files.get_mut(&id).unwrap().busy = Some("files.working");
-            s.request_file_name(id, super::FileChange::NewFolder, cx)
-        });
-        assert_eq!(dialog(ui), None);
+        click(ui, new_folder);
+        assert_eq!(
+            dialog(ui),
+            Some((super::FileChange::NewFolder, "/work".into(), String::new()))
+        );
     }
 
     #[::core::prelude::v1::test]
