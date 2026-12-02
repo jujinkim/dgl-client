@@ -156,6 +156,14 @@ enum Dialog {
         title: String,
         operation: DeleteOp,
     },
+    /// A name for a new remote folder in `target`, or for the entry at `target`.
+    FileName {
+        title: String,
+        id: workspace::FileId,
+        change: files::FileChange,
+        target: String,
+        input: Entity<TextInput>,
+    },
     /// Settings on `SettingsState::category`.
     Settings,
     LaunchEditor(launch_settings::Editor),
@@ -1119,7 +1127,9 @@ impl Render for Desktop {
                 Dialog::Host {
                     fields, key_auth, ..
                 } => ("host", host_dialog::focus_inputs(fields, *key_auth)),
-                Dialog::Prompt { input, .. } => ("prompt", vec![input.clone()]),
+                Dialog::Prompt { input, .. } | Dialog::FileName { input, .. } => {
+                    ("prompt", vec![input.clone()])
+                }
                 Dialog::Delete { .. } => ("delete", vec![]),
                 Dialog::Settings => (self.settings.category.kind(), vec![]),
                 Dialog::LaunchEditor(edit) => ("launch-editor", edit.inputs()),
@@ -1198,6 +1208,17 @@ impl Render for Desktop {
                             t("common.ok"),
                             cx,
                             |s, _, cx| s.accept_name(cx),
+                        ));
+                    }
+                    Dialog::FileName { title, input, .. } => {
+                        body = body
+                            .child(div().text_xl().child(title))
+                            .child(input.clone());
+                        footer = footer.child(self.button(
+                            "accept-file-name",
+                            t("common.ok"),
+                            cx,
+                            |s, _, cx| s.accept_file_name(cx),
                         ));
                     }
 

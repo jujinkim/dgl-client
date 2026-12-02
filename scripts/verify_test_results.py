@@ -13,7 +13,7 @@ TESTS = {
                                        'reattachToLastPresentedWindowPreviewsUntilPresented',
                                        'selectingCurtainAsksForASessionInsteadOfRestoring'],
     'MobileChromeTest': ['notificationPositionRespectsAnchorScreenInsetsAndKeyboard'],
-    'FileGridTest': ['gridCellsMarkFoldersAndSizeOnlyFiles'],
+    'FileGridTest': ['gridCellsMarkFoldersAndSizeOnlyFiles', 'onlyOneSelectedEntryCanBeRenamedAndNameClashesAreReadable'],
     'TabFilesTest': ['tabsToggleTheirBrowserAndClosingEndsIt', 'closingAsksOnlyWhileTransfersRunAndTabsShowTheirState'],
     'SettingsNavigationTest': ['compactBackReturnsToTheListThenCloses', 'directShortcutEntryBacksToTheList',
                                'twoPaneShowsGeneralAndBackCloses', 'categoryTextKeysExistInEveryLanguage'],

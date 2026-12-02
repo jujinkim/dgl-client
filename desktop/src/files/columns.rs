@@ -3,15 +3,14 @@ use crate::theme::Palette;
 use dgl_core::sftp::Entry;
 use std::collections::BTreeSet;
 
-const MAX_COLUMNS: usize = 3;
+/// The open folder and up to three of its parents.
+const MAX_COLUMNS: usize = 4;
 /// Parent folders keep a narrow name column; the open folder takes the rest as a grid.
 const COLUMN_WIDTH: f32 = 170.;
 const MODIFIED_WIDTH: f32 = 116.;
 const SIZE_WIDTH: f32 = 68.;
-/// Room the open folder needs before another parent column is shown.
+/// The open folder keeps at least this width; columns that do not fit scroll sideways.
 const GRID_WIDTH: f32 = 340.;
-/// Below this the open folder drops its detail cells so names stay readable.
-const DETAIL_MIN_WIDTH: f32 = 260.;
 
 pub(super) struct BrowseAttempt {
     pub(super) serial: u64,
@@ -57,6 +56,7 @@ pub(super) struct Folders {
     cursor_name: Option<String>,
     scroll: HashMap<String, ScrollHandle>,
     breadcrumb_scroll: ScrollHandle,
+    columns_scroll: ScrollHandle,
 }
 
 fn parent(path: &str) -> Option<&str> {
@@ -112,7 +112,8 @@ impl Folders {
             }
         };
         self.attempt = None;
-        if self.listing.path != listing.path {
+        let moved = self.listing.path != listing.path;
+        if moved {
             self.clear_selection();
             self.cursor_path.clone_from(&listing.path);
             self.cursor_name = None;
@@ -142,7 +143,15 @@ impl Folders {
         for path in paths {
             self.scroll.entry(path).or_default();
         }
+        if moved {
+            self.scroll_to_open();
+        }
         true
+    }
+
+    /// Brings the open folder, or the folder being opened beside it, into view.
+    pub(super) fn scroll_to_open(&self) {
+        self.columns_scroll.scroll_to_item(self.columns().len() - 1);
     }
 
     pub(super) fn missing_parents(&mut self) -> Vec<(String, u64)> {
@@ -189,11 +198,20 @@ impl Folders {
         paths
     }
 
-    fn pending_child(&self, columns: usize) -> Option<&str> {
+    fn pending_child(&self) -> Option<&str> {
         self.attempt
             .as_ref()
             .and_then(|a| a.path.as_deref())
-            .filter(|path| columns > 1 && parent(path) == Some(self.listing.path.as_str()))
+            .filter(|path| parent(path) == Some(self.listing.path.as_str()))
+    }
+
+    /// Paths shown as columns from left to right; a child still loading takes the
+    /// place of the oldest parent.
+    pub(super) fn columns(&self) -> Vec<&str> {
+        let child = self.pending_child();
+        let mut paths = self.recent_paths(MAX_COLUMNS - usize::from(child.is_some()));
+        paths.extend(child);
+        paths
     }
 
     fn listing_at(&self, path: &str) -> Option<&Listing> {
@@ -255,6 +273,31 @@ impl Folders {
         if *open != base {
             self.parents.remove(&base);
         }
+        None
+    }
+
+    /// Selects a created or renamed entry. Its folder's cached column is dropped so
+    /// the caller's refresh reloads it, and the selection survives that reload.
+    pub(super) fn reveal(&mut self, path: &str) {
+        let (Some(base), name) = (parent(path), leaf(path)) else {
+            return;
+        };
+        let base = base.to_owned();
+        self.select(&base, name, Modifiers::default());
+        self.set_cursor(&base, Some(name.to_owned()));
+        if self.listing.path != base {
+            self.parents.remove(&base);
+        }
+    }
+
+    /// After `from` was renamed to `to`, returns the folder to open when the open
+    /// folder moved with it; otherwise selects the renamed entry.
+    pub(super) fn after_rename(&mut self, from: &str, to: &str) -> Option<String> {
+        let open = &self.listing.path;
+        if open == from || open.starts_with(&format!("{from}/")) {
+            return Some(format!("{to}{}", &open[from.len()..]));
+        }
+        self.reveal(to);
         None
     }
 
@@ -342,29 +385,32 @@ impl Desktop {
         width: f32,
         focused: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let folders = &self.files[&id].folders;
-        let count = column_count(width);
-        let new_child = folders.pending_child(count);
-        let mut paths = folders.recent_paths(count - usize::from(new_child.is_some()));
-        paths.extend(new_child);
+        let paths = folders.columns();
         let error_column = folders
             .attempt
             .as_ref()
             .and_then(|a| a.path.as_deref())
             .filter(|p| paths.contains(p))
             .unwrap_or(&folders.listing.path);
+        let p = self.palette;
         let mut columns = div()
+            .id(("file-columns", id))
+            .debug_selector(|| "file-columns".into())
             .flex_1()
             .min_h_0()
             .flex()
+            .overflow_x_scroll()
+            .track_scroll(&folders.columns_scroll)
             .border_1()
-            .border_color(rgb(self.palette.line));
-        let open_width = width - 16. - COLUMN_WIDTH * (paths.len() - 1) as f32;
-        let p = self.palette;
+            .border_color(rgb(p.line));
+        // Vertical wheel movement scrolls the folder under the pointer, never the columns.
+        columns.style().restrict_scroll_to_axis = Some(true);
+        let open_width = GRID_WIDTH.min(width - 18.).max(COLUMN_WIDTH);
         for (index, path) in paths.iter().copied().enumerate() {
             let open = path == folders.listing.path || paths.len() == 1;
-            let details = open && open_width >= DETAIL_MIN_WIDTH;
+            let details = open;
             let branch = paths
                 .get(index + 1)
                 .copied()
@@ -378,19 +424,28 @@ impl Desktop {
             } else {
                 None
             };
+            // The open folder stands out with an accent frame and header; parents stay
+            // on the panel surface.
             let mut column = div()
                 .debug_selector(move || format!("file-column-{index}"))
                 .map(|d| {
                     if open {
-                        d.flex_1().min_w_0()
+                        d.flex_1()
+                            .min_w(px(open_width))
+                            .bg(rgb(p.bg))
+                            .border_1()
+                            .border_color(rgb(p.accent))
                     } else {
-                        d.w(px(COLUMN_WIDTH)).flex_none()
+                        d.w(px(COLUMN_WIDTH))
+                            .flex_none()
+                            .bg(rgb(p.panel))
+                            .text_color(rgb(p.muted))
+                            .when(index > 0, |d| d.border_l_1().border_color(rgb(p.line)))
                     }
                 })
                 .min_h_0()
                 .flex()
-                .flex_col()
-                .when(index > 0, |d| d.border_l_1().border_color(rgb(p.line)));
+                .flex_col();
             if !path.is_empty() {
                 let header = grid_row(
                     div()
@@ -406,8 +461,16 @@ impl Desktop {
                 .flex_none()
                 .border_b_1()
                 .border_color(rgb(p.line))
-                .bg(rgb(p.panel))
-                .text_xs();
+                .text_xs()
+                .map(|d| {
+                    if open {
+                        d.bg(rgb(p.accent_fill))
+                            .text_color(rgb(p.on_accent))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        d.bg(rgb(p.session_header))
+                    }
+                });
                 column = column.child(header);
             }
             if let Some(attempt) = attempt {
@@ -492,8 +555,9 @@ impl Desktop {
     ) -> Stateful<Div> {
         let tab = &self.files[&id];
         let folders = &tab.folders;
-        let selected = (folders.selection_path == path && folders.selected.contains(&entry.name))
-            || branch == Some(entry.name.as_str());
+        let selected = folders.selection_path == path && folders.selected.contains(&entry.name);
+        // The folder that leads to the next column marks the path to the open folder.
+        let branch = branch == Some(entry.name.as_str());
         let cursor = focused
             && folders.cursor_path == path
             && folders.cursor_name.as_ref() == Some(&entry.name);
@@ -520,13 +584,26 @@ impl Desktop {
         .border_b_1()
         .border_color(rgb(if cursor { p.accent } else { p.line }))
         .when(selected, |d| d.bg(rgb(p.selection)))
+        .when(branch, |d| {
+            d.bg(rgb(p.accent_fill))
+                .text_color(rgb(p.on_accent))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
         .when(directory || regular, |d| {
-            d.cursor_pointer()
-                .hover(move |d| d.bg(rgb(if selected { p.selection } else { p.hover })))
+            d.cursor_pointer().hover(move |d| {
+                d.bg(rgb(if branch {
+                    p.accent_fill
+                } else if selected {
+                    p.selection
+                } else {
+                    p.hover
+                }))
+            })
         })
         // Narrow parent columns keep the arrow that points to the next column.
         .when(directory && !details, |d| {
-            d.child(div().pr_2().child(UiIcon::ChevronRight.render(p.fg)))
+            let color = if branch { p.on_accent } else { p.fg };
+            d.child(div().pr_2().child(UiIcon::ChevronRight.render(color)))
         });
         if regular {
             let (path, name) = (path.clone(), name.clone());
@@ -563,14 +640,11 @@ impl Desktop {
     pub(super) fn file_arrows(
         &mut self,
         id: FileId,
-        width: f32,
         key: &Keystroke,
         cx: &mut Context<Self>,
     ) -> bool {
         let folders = &mut self.files.get_mut(&id).unwrap().folders;
-        let count = column_count(width);
-        let paths =
-            folders.recent_paths(count - usize::from(folders.pending_child(count).is_some()));
+        let paths = folders.columns();
         let index = paths
             .iter()
             .position(|p| *p == folders.cursor_path)
@@ -634,10 +708,6 @@ impl Desktop {
         }
         true
     }
-}
-
-fn column_count(width: f32) -> usize {
-    (((width - 16. - GRID_WIDTH) / COLUMN_WIDTH).max(0.) as usize + 1).clamp(1, MAX_COLUMNS)
 }
 
 /// One grid line: the name cell, then modification time and size cells on the right.
@@ -780,6 +850,39 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn created_and_renamed_entries_are_selected_and_moved_folders_reopen() {
+        let mut folders = Folders {
+            listing: folder("/work/inner", &["deep"]),
+            ..Default::default()
+        };
+        folders.parents.insert(
+            "/work".into(),
+            ParentColumn::Ready(folder("/work", &["inner", "other"])),
+        );
+        folders.reveal("/work/inner/new");
+        assert_eq!(folders.selection(), ["/work/inner/new"]);
+        assert_eq!(folders.cursor_path, "/work/inner");
+        assert!(folders.parents.contains_key("/work"));
+
+        assert_eq!(folders.after_rename("/work/other", "/work/else"), None);
+        assert_eq!(folders.selection(), ["/work/else"]);
+        assert!(!folders.parents.contains_key("/work"));
+
+        assert_eq!(
+            folders.after_rename("/work/inner", "/work/outer"),
+            Some("/work/outer".into())
+        );
+        folders.listing = folder("/work/inner/deep/x", &[]);
+        assert_eq!(
+            folders.after_rename("/work/inner", "/work/outer"),
+            Some("/work/outer/deep/x".into())
+        );
+        // A sibling that only shares the prefix is not the open folder's ancestor.
+        assert_eq!(folders.after_rename("/work/in", "/work/on"), None);
+        assert_eq!(folders.selection(), ["/work/on"]);
+    }
+
+    #[::core::prelude::v1::test]
     fn grid_cells_mark_folders_and_size_only_files() {
         let mut entry = folder("/", &["src"]).entries.remove(0);
         entry.size = Some(4096);
@@ -800,9 +903,5 @@ mod tests {
             modified_label(Some(1_700_000_000)).len(),
             "2023-11-14 22:13".len()
         );
-        // The open folder keeps its grid width before parents are added.
-        assert_eq!(column_count(300.), 1);
-        assert_eq!(column_count(16. + GRID_WIDTH + COLUMN_WIDTH), 2);
-        assert_eq!(column_count(2000.), MAX_COLUMNS);
     }
 }

@@ -83,6 +83,8 @@ class TabFilesTest {
         override fun trust(key: FileTabKey) {}
         override fun toggle(key: FileTabKey, name: String) {}
         override fun delete(key: FileTabKey, names: Set<String>) {}
+        override fun createFolder(key: FileTabKey, name: String) {}
+        override fun rename(key: FileTabKey, from: String, name: String) {}
         override fun copy(key: FileTabKey, request: FileCopy) {}
         override fun showTransfers(key: FileTabKey, open: Boolean) {}
         override fun clearFinished(key: FileTabKey) {}

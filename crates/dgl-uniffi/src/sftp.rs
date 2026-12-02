@@ -121,6 +121,22 @@ impl NativeFiles {
                 code: e.to_string(),
             })
     }
+    /// Creates `name` inside `parent` and returns the new folder's path.
+    pub fn create_folder(&self, parent: String, name: String) -> Result<String, CoreError> {
+        runtime()
+            .block_on(self.browser.create_folder(&parent, &name))
+            .map_err(|e| CoreError::Failure {
+                code: e.to_string(),
+            })
+    }
+    /// Renames an entry within its folder without replacing an existing name.
+    pub fn rename(&self, path: String, name: String) -> Result<String, CoreError> {
+        runtime()
+            .block_on(self.browser.rename(&path, &name))
+            .map_err(|e| CoreError::Failure {
+                code: e.to_string(),
+            })
+    }
     pub fn transfer(
         &self,
         documents: Box<dyn Documents>,

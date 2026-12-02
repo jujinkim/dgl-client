@@ -125,6 +125,30 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
             if (error != null) change(key) { it.copy(error = error) }
         }
     }
+    override fun createFolder(key: FileTabKey, name: String) =
+        changeName(key, name) { client, path -> client.createFolder(path, name) }
+    override fun rename(key: FileTabKey, from: String, name: String) =
+        changeName(key, name) { client, path -> client.rename(path.trimEnd('/') + "/" + from, name) }
+    /** Runs one name change in the open folder, then reloads it with [name] selected. */
+    private fun changeName(key: FileTabKey, name: String, run: (NativeFiles, String) -> Unit) {
+        val tab = owners[key] ?: return
+        val state = tabs.value[key] ?: return
+        val client = tab.native ?: return
+        val path = state.listing.path
+        if (!state.editable) return
+        change(key) { it.copy(working = true, error = null) }
+        scope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) { run(client, path) }
+                null
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { fileError((e as? CoreException.Failure)?.code ?: e.message ?: e.toString()) }
+            if (owners[key] !== tab) return@launch
+            change(key) { it.copy(working = false, selected = if (error == null) setOf(name) else it.selected) }
+            browse(key, path)
+            if (error != null) change(key) { it.copy(error = error) }
+        }
+    }
     override fun copy(key: FileTabKey, request: FileCopy) {
         val tab = owners[key] ?: return
         val job = tab.native?.transfer(documents, request.upload, request.sources, request.destination) ?: return

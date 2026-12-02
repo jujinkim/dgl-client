@@ -32,6 +32,8 @@ pub enum FilesError {
     PromiseBatch(String),
     #[error("Cancelled")]
     Cancelled,
+    #[error("Already exists: {0}")]
+    Exists(String),
 }
 pub type Result<T> = std::result::Result<T, FilesError>;
 
@@ -180,6 +182,26 @@ async fn remove_tree(remote: &SftpSession, path: &str) -> Result<()> {
         remote.remove_dir(folder.as_str()).await?;
     }
     Ok(())
+}
+
+/// Fails when anything, a dangling link included, already has this path.
+async fn vacant(remote: &SftpSession, path: &str) -> Result<()> {
+    match remote.symlink_metadata(path).await {
+        Ok(_) => Err(FilesError::Exists(path.into())),
+        Err(russh_sftp::client::error::Error::Status(status))
+            if status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn parent_of(path: &str) -> &str {
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some(("", _)) | None => "/",
+        Some((parent, _)) => parent,
+    }
 }
 
 /// Only absolute paths below the root can be removed.
@@ -344,19 +366,51 @@ impl Browser {
         for path in paths {
             removable(path)?;
         }
-        let files = self.connection().await?;
-        for path in paths {
-            let result = remove_tree(&files.remote, path).await;
-            if let Err(error) = result {
-                if matches!(&error, FilesError::Remote(e)
-                    if !matches!(e, russh_sftp::client::error::Error::Status(_)))
-                {
-                    self.forget_connection(&files).await;
-                }
-                return Err(error);
+        self.with_connection(async |files| {
+            for path in paths {
+                remove_tree(&files.remote, path).await?;
             }
+            Ok(())
+        })
+        .await
+    }
+    /// Creates the folder `name` inside `parent` and returns its path.
+    pub async fn create_folder(&self, parent: &str, name: &str) -> Result<String> {
+        if parent != "/" {
+            removable(parent)?;
         }
-        Ok(())
+        let path = child_path(parent, name)?;
+        self.with_connection(async |files| {
+            vacant(&files.remote, &path).await?;
+            Ok(files.remote.create_dir(path.as_str()).await?)
+        })
+        .await?;
+        Ok(path)
+    }
+    /// Renames an entry within its folder and returns the new path. An existing
+    /// entry with the new name is never replaced.
+    pub async fn rename(&self, path: &str, name: &str) -> Result<String> {
+        removable(path)?;
+        let target = child_path(parent_of(path), name)?;
+        if target != path {
+            self.with_connection(async |files| {
+                vacant(&files.remote, &target).await?;
+                Ok(files.remote.rename(path, target.as_str()).await?)
+            })
+            .await?;
+        }
+        Ok(target)
+    }
+    /// Runs one remote operation; a broken connection is dropped so the next one reconnects.
+    async fn with_connection<T>(&self, op: impl AsyncFnOnce(&Files) -> Result<T>) -> Result<T> {
+        let files = self.connection().await?;
+        let result = op(&files).await;
+        if matches!(&result, Err(FilesError::Remote(e))
+            if !matches!(e, russh_sftp::client::error::Error::Status(_)))
+        {
+            self.forget_connection(&files).await;
+        }
+        result
     }
     /// Queues a request; it starts once one of the [`ACTIVE_TRANSFERS`] slots is free.
     pub fn start(

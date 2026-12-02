@@ -11,18 +11,25 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,6 +44,7 @@ import kim.jujin.dglc.core.*
     var uploadTo by rememberSaveable { mutableStateOf("") }
     var downloadFrom by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var naming by rememberSaveable { mutableStateOf(Naming.None) }
     val chosen = state.listing.entries.filter { it.name in state.selected }
     val uploadFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) files.copy(key, FileCopy(true, uris.map(Uri::toString), uploadTo))
@@ -60,12 +68,17 @@ import kim.jujin.dglc.core.*
             // Folders can only be deleted for now, so a selection with any folder disables download.
             TextButton({ downloadFrom = ArrayList(chosen.map { path.trimEnd('/') + "/" + it.name }); download.launch(null) },
                 enabled = chosen.isNotEmpty() && chosen.all(FileEntry::regular)) { Text(t("files.download")) }
-            TextButton({ confirmDelete = true }, enabled = chosen.isNotEmpty() && !state.deleting) { Text(t("common.delete")) }
+            TextButton({ naming = Naming.Folder }, enabled = state.editable) { Text(t("files.new_folder")) }
+            TextButton({ naming = Naming.Rename }, enabled = state.editable && state.renameTarget != null) {
+                Text(t("common.rename_ellipsis"))
+            }
+            TextButton({ confirmDelete = true }, enabled = chosen.isNotEmpty() && !state.deleting && !state.working) { Text(t("common.delete")) }
         }
-        if (state.loading || state.deleting) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.loading || state.deleting || state.working) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(Modifier.padding(horizontal = 8.dp)) {
             state.listing.fallback?.let { Text(tr("files.fallback", it)) }
             if (state.deleting) Text(t("files.deleting"))
+            if (state.working) Text(t("files.working"))
             if (state.loading) Text(state.browsePath?.let { tr("files.loading_path", it) } ?: t("files.loading"))
             state.error?.let { error ->
                 Text(state.browsePath?.let { tr("files.path_error", it, error) } ?: error, color = MaterialTheme.colorScheme.error)
@@ -125,6 +138,18 @@ import kim.jujin.dglc.core.*
                 },
                 dismissButton = { TextButton({ confirmDelete = false }) { Text(t("common.cancel")) } })
         }
+        when (naming) {
+            Naming.None -> {}
+            Naming.Folder -> NameDialog(t("files.new_folder_title"), "", { naming = Naming.None }) {
+                naming = Naming.None; files.createFolder(key, it)
+            }
+            Naming.Rename -> state.renameTarget?.let { entry ->
+                NameDialog(t("files.rename_title"), entry.name, { naming = Naming.None }) {
+                    naming = Naming.None
+                    if (it != entry.name) files.rename(key, entry.name, it)
+                }
+            } ?: LaunchedEffect(Unit) { naming = Naming.None }
+        }
         if (state.transfers.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ files.showTransfers(key, !state.transfersOpen) }, Modifier.weight(1f)) {
@@ -167,6 +192,26 @@ import kim.jujin.dglc.core.*
             }
         }
     }
+}
+
+private enum class Naming { None, Folder, Rename }
+
+/** Asks for one entry name; Enter or OK submits it. A rename starts with the current name selected. */
+@Composable private fun NameDialog(title: String, initial: String, dismiss: () -> Unit, submit: (String) -> Unit) {
+    var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
+    val focus = remember { FocusRequester() }
+    val accept = { if (value.text.isNotEmpty()) submit(value.text) }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    AlertDialog(onDismissRequest = dismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(value, { value = it }, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true,
+                placeholder = { Text(t("common.name")) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { accept() }))
+        },
+        confirmButton = { TextButton(accept, enabled = value.text.isNotEmpty()) { Text(t("common.ok")) } },
+        dismissButton = { TextButton(dismiss) { Text(t("common.cancel")) } })
 }
 
 /** A row of the file grid with a bottom rule; detail cells draw their own left rule. */

@@ -8,6 +8,13 @@ use columns::{BrowseAttempt, Folders, ParentColumn};
 #[cfg(target_os = "linux")]
 pub(crate) use drag::LinuxDrag;
 
+/// A remote change that asks for a name first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum FileChange {
+    NewFolder,
+    Rename,
+}
+
 pub(super) struct FileBrowser {
     /// The terminal tab that shows this browser in place of its terminal.
     pub(super) tab: TabId,
@@ -21,7 +28,8 @@ pub(super) struct FileBrowser {
     error: Option<String>,
     jobs: Vec<Job>,
     jobs_open: bool,
-    deleting: bool,
+    /// The locale key of a running remote change; buttons that change files wait for it.
+    busy: Option<&'static str>,
     outgoing: drag::Outgoing,
     pressed: Option<(String, String, Point<Pixels>)>,
     dragged: bool,
@@ -370,7 +378,7 @@ impl Desktop {
                 error: None,
                 jobs: vec![],
                 jobs_open: false,
-                deleting: false,
+                busy: None,
                 outgoing: Default::default(),
                 pressed: None,
                 dragged: false,
@@ -392,8 +400,9 @@ impl Desktop {
         tab.error = None;
         let serial = tab.folders.next_request();
         let task = self.fetch_folder(id, path.clone(), serial, false, cx);
-        self.files.get_mut(&id).unwrap().folders.attempt =
-            Some(BrowseAttempt::loading(serial, path, task));
+        let folders = &mut self.files.get_mut(&id).unwrap().folders;
+        folders.attempt = Some(BrowseAttempt::loading(serial, path, task));
+        folders.scroll_to_open();
         cx.notify();
     }
     fn fetch_folder(
@@ -610,6 +619,8 @@ impl Desktop {
             ))
             .child(self.file_picker_button(id, true, cx))
             .child(self.file_picker_button(id, false, cx))
+            .child(self.file_change_button(id, FileChange::NewFolder, cx))
+            .child(self.file_change_button(id, FileChange::Rename, cx))
             .child(self.file_delete_button(id, cx));
         let header = div()
             .flex()
@@ -670,7 +681,9 @@ impl Desktop {
                 } else if key == "delete" || (key == "backspace" && e.keystroke.modifiers.platform)
                 {
                     s.request_file_delete(id);
-                } else if !s.file_arrows(id, width, &e.keystroke, cx) {
+                } else if key == "f2" {
+                    s.request_file_name(id, FileChange::Rename, cx);
+                } else if !s.file_arrows(id, &e.keystroke, cx) {
                     return;
                 }
                 w.prevent_default();
@@ -680,9 +693,7 @@ impl Desktop {
             .child(header)
             .child(self.file_breadcrumbs(id, cx))
             .child(tools)
-            .when(tab.deleting, |d| {
-                d.child(div().text_xs().child(t("files.deleting")))
-            })
+            .when_some(tab.busy, |d, key| d.child(div().text_xs().child(t(key))))
             .when_some(tab.error.clone(), |d, e| d.child(div().text_xs().child(e)));
         #[cfg(target_os = "linux")]
         {
@@ -839,7 +850,7 @@ impl Desktop {
     fn file_delete_button(&self, id: FileId, cx: &mut Context<Self>) -> Stateful<Div> {
         let tab = &self.files[&id];
         let name = format!("files-delete-{id}");
-        if tab.deleting || tab.folders.selected_entries().is_empty() {
+        if tab.busy.is_some() || tab.folders.selected_entries().is_empty() {
             self.disabled_file_button(name, t("common.delete"))
         } else {
             self.button(name, t("common.delete"), cx, move |s, _, _| {
@@ -854,7 +865,7 @@ impl Desktop {
             return;
         };
         let entries = tab.folders.selected_entries();
-        if tab.deleting || entries.is_empty() || self.dialog.is_some() {
+        if tab.busy.is_some() || entries.is_empty() || self.dialog.is_some() {
             return;
         }
         let labels = entries
@@ -884,10 +895,10 @@ impl Desktop {
         let Some(tab) = self.files.get_mut(&id) else {
             return;
         };
-        if tab.deleting || paths.is_empty() {
+        if tab.busy.is_some() || paths.is_empty() {
             return;
         }
-        tab.deleting = true;
+        tab.busy = Some("files.deleting");
         tab.error = None;
         let browser = tab.browser.clone();
         let removed = paths.clone();
@@ -903,7 +914,7 @@ impl Desktop {
                 let Some(tab) = s.files.get_mut(&id) else {
                     return;
                 };
-                tab.deleting = false;
+                tab.busy = None;
                 // Entries removed before a failure stay removed, so always reload.
                 match tab.folders.after_remove(&removed) {
                     Some(folder) => s.browse_files(id, Some(folder), cx),
@@ -911,6 +922,141 @@ impl Desktop {
                 }
                 if let Err(e) = result {
                     s.files.get_mut(&id).unwrap().error = Some(e);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn file_change_button(
+        &self,
+        id: FileId,
+        change: FileChange,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (key, label) = match change {
+            FileChange::NewFolder => ("files-new-folder", t("files.new_folder")),
+            FileChange::Rename => ("files-rename", t("common.rename_ellipsis")),
+        };
+        let name = format!("{key}-{id}");
+        if self.file_change_target(id, change).is_some() {
+            self.button(name, label, cx, move |s, _, cx| {
+                s.request_file_name(id, change, cx)
+            })
+        } else {
+            self.disabled_file_button(name, label)
+        }
+    }
+
+    /// The open folder for a new folder, or the single selected entry to rename.
+    fn file_change_target(&self, id: FileId, change: FileChange) -> Option<String> {
+        let tab = self.files.get(&id)?;
+        if tab.busy.is_some() {
+            return None;
+        }
+        let folders = &tab.folders;
+        match change {
+            FileChange::NewFolder => Some(folders.listing.path.clone()).filter(|p| !p.is_empty()),
+            FileChange::Rename => match folders.selection().as_slice() {
+                [path] => Some(path.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    /// Asks for a name; a rename starts from the current one.
+    pub(super) fn request_file_name(
+        &mut self,
+        id: FileId,
+        change: FileChange,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(target) = self.file_change_target(id, change) else {
+            return;
+        };
+        let (title, current) = match change {
+            FileChange::NewFolder => (t("files.new_folder_title"), ""),
+            FileChange::Rename => (
+                t("files.rename_title"),
+                target.rsplit('/').next().unwrap_or_default(),
+            ),
+        };
+        let input = cx.new(|cx| TextInput::selected(current, t("common.name"), cx));
+        self.dialog = Some(Dialog::FileName {
+            title: title.into(),
+            id,
+            change,
+            target,
+            input,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn accept_file_name(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::FileName {
+            id,
+            change,
+            target,
+            input,
+            ..
+        }) = self.dialog.clone()
+        else {
+            return;
+        };
+        if input.read(cx).is_composing() {
+            return;
+        }
+        let name = input.read(cx).content.to_string();
+        let Some(tab) = self.files.get_mut(&id) else {
+            self.dialog = None;
+            return;
+        };
+        if tab.busy.is_some() {
+            return;
+        }
+        self.dialog = None;
+        tab.busy = Some("files.working");
+        tab.error = None;
+        let browser = tab.browser.clone();
+        let task = self.runtime.spawn({
+            let target = target.clone();
+            async move {
+                match change {
+                    FileChange::NewFolder => browser.create_folder(&target, &name).await,
+                    FileChange::Rename => browser.rename(&target, &name).await,
+                }
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |s, cx| {
+                let Some(tab) = s.files.get_mut(&id) else {
+                    return;
+                };
+                tab.busy = None;
+                match result {
+                    Ok(Ok(path)) => {
+                        let moved = match change {
+                            FileChange::NewFolder => {
+                                tab.folders.reveal(&path);
+                                None
+                            }
+                            FileChange::Rename => tab.folders.after_rename(&target, &path),
+                        };
+                        match moved {
+                            Some(folder) => s.browse_files(id, Some(folder), cx),
+                            None => s.refresh_files(id, cx),
+                        }
+                    }
+                    Ok(Err(sftp::FilesError::Exists(path))) => {
+                        tab.error = Some(tr!("files.exists", path));
+                    }
+                    Ok(Err(e)) => tab.error = Some(e.to_string()),
+                    Err(e) => tab.error = Some(e.to_string()),
                 }
                 cx.notify();
             });
@@ -1159,11 +1305,10 @@ mod tests {
         assert!(group.contains(&panel.origin) && panel.right() <= group.right());
         assert!(ui.debug_bounds("terminal-area-2").is_some());
         assert!(ui.debug_bounds("tab-files-badge-1").is_some());
-        // The open folder keeps its grid width, so only one parent column fits beside it.
-        assert!(ui.debug_bounds("file-column-1").is_some());
-        assert!(ui.debug_bounds("file-column-2").is_none());
+        // Parent columns stay narrow and the open folder takes the remaining width.
+        assert!(ui.debug_bounds("file-column-3").is_none());
         let parent = ui.debug_bounds("file-column-0").unwrap();
-        let open_column = ui.debug_bounds("file-column-1").unwrap();
+        let open_column = ui.debug_bounds("file-column-2").unwrap();
         assert!(
             open_column.size.width > parent.size.width * 1.5,
             "{parent:?} {open_column:?}"
@@ -1392,6 +1537,157 @@ mod tests {
         redraw(ui);
         assert!(ui.debug_bounds("file-row-/work/next/readme").is_some());
         assert!(ui.debug_bounds("file-column-status-2").is_some());
+    }
+
+    #[gpui::test]
+    fn columns_scroll_sideways_to_the_open_folder(cx: &mut TestAppContext) {
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(700.), px(700.)));
+        let id = view.update(ui, |s, cx| {
+            let (_, id) = files_tab(s, cx);
+            let folders = &mut s.files.get_mut(&id).unwrap().folders;
+            folders.listing = listing("/a/b/c", &[("d", true, false)]);
+            for (path, child) in [("/a/b", "c"), ("/a", "b"), ("/", "a")] {
+                folders.parents.insert(
+                    path.into(),
+                    ParentColumn::Ready(listing(path, &[(child, true, false)])),
+                );
+            }
+            id
+        });
+        redraw(ui);
+        // As when the first listing arrives in a panel that is already shown.
+        view.update(ui, |s, cx| {
+            s.files[&id].folders.scroll_to_open();
+            cx.notify();
+        });
+        redraw(ui);
+        let visible = |ui: &mut VisualTestContext, selector: &'static str| {
+            let strip = ui.debug_bounds("file-columns").unwrap();
+            let column = ui.debug_bounds(selector).unwrap();
+            column.left() >= strip.left() - px(1.) && column.right() <= strip.right() + px(1.)
+        };
+        // Three parents and the open folder do not fit, so the first parent is out of view.
+        assert!(visible(ui, "file-column-3"));
+        assert!(!visible(ui, "file-column-0"));
+
+        let row = ui.debug_bounds("file-row-/a/b/c/d").unwrap().center();
+        ui.simulate_click(row, Modifiers::default());
+        redraw(ui);
+        let serial = view.read_with(ui, |s, _| {
+            let folders = &s.files[&id].folders;
+            assert_eq!(folders.columns(), ["/a", "/a/b", "/a/b/c", "/a/b/c/d"]);
+            folders.attempt.as_ref().unwrap().serial
+        });
+        view.update(ui, |s, cx| {
+            let folders = &mut s.files.get_mut(&id).unwrap().folders;
+            assert!(folders.finish(serial, Ok(listing("/a/b/c/d", &[("x", false, true)]))));
+            cx.notify();
+        });
+        redraw(ui);
+        redraw(ui);
+        // Opening a folder scrolls its column fully into view and the first parent out.
+        assert!(ui.debug_bounds("file-row-/a/b/c/d/x").is_some());
+        assert!(visible(ui, "file-column-3"));
+        assert!(!visible(ui, "file-column-0"));
+        let open = ui.debug_bounds("file-column-3").unwrap();
+        assert!(open.size.width >= px(330.), "{open:?}");
+
+        // Sideways wheel movement brings the parents back.
+        let strip = ui.debug_bounds("file-columns").unwrap();
+        ui.simulate_event(gpui::ScrollWheelEvent {
+            position: strip.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(2000.), px(0.))),
+            ..Default::default()
+        });
+        redraw(ui);
+        assert!(visible(ui, "file-column-0"));
+    }
+
+    #[gpui::test]
+    fn new_folders_and_renames_ask_for_a_name_and_wait_for_the_server(cx: &mut TestAppContext) {
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(1200.), px(700.)));
+        let id = view.update(ui, |s, cx| {
+            let (_, id) = files_tab(s, cx);
+            s.files.get_mut(&id).unwrap().folders.listing = listing(
+                "/work",
+                &[
+                    ("docs", true, false),
+                    ("a.txt", false, true),
+                    ("b.txt", false, true),
+                ],
+            );
+            id
+        });
+        redraw(ui);
+        let new_folder: &'static str = Box::leak(format!("files-new-folder-{id}").into_boxed_str());
+        let rename: &'static str = Box::leak(format!("files-rename-{id}").into_boxed_str());
+        let dialog = |ui: &mut VisualTestContext| {
+            view.read_with(ui, |s, cx| match &s.dialog {
+                Some(super::Dialog::FileName {
+                    change,
+                    target,
+                    input,
+                    ..
+                }) => Some((*change, target.clone(), input.read(cx).content.to_string())),
+                _ => None,
+            })
+        };
+
+        // Renaming needs exactly one selected entry and starts from its name.
+        click(ui, rename);
+        assert_eq!(dialog(ui), None);
+        click(ui, "file-row-/work/a.txt");
+        let command = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        let b = ui.debug_bounds("file-row-/work/b.txt").unwrap().center();
+        ui.simulate_click(b, command);
+        redraw(ui);
+        click(ui, rename);
+        assert_eq!(dialog(ui), None);
+        ui.simulate_click(b, command);
+        redraw(ui);
+        click(ui, rename);
+        assert_eq!(
+            dialog(ui),
+            Some((
+                super::FileChange::Rename,
+                "/work/a.txt".into(),
+                "a.txt".into()
+            ))
+        );
+        ui.simulate_keystrokes("escape");
+        redraw(ui);
+        assert_eq!(dialog(ui), None);
+
+        click(ui, new_folder);
+        assert_eq!(
+            dialog(ui),
+            Some((super::FileChange::NewFolder, "/work".into(), String::new()))
+        );
+        ui.simulate_input("reports");
+        ui.simulate_keystrokes("enter");
+        redraw(ui);
+        // The fixture host refuses the connection, so the request fails and the
+        // buttons are free again.
+        view.read_with(ui, |s, _| {
+            assert!(s.dialog.is_none());
+            let tab = &s.files[&id];
+            assert_eq!((tab.busy, tab.error.as_deref()), (None, Some("Network")));
+            assert!(
+                s.file_change_target(id, super::FileChange::NewFolder)
+                    .is_some()
+            );
+        });
+        // A request in flight keeps them disabled.
+        view.update(ui, |s, cx| {
+            s.files.get_mut(&id).unwrap().busy = Some("files.working");
+            s.request_file_name(id, super::FileChange::NewFolder, cx)
+        });
+        assert_eq!(dialog(ui), None);
     }
 
     #[::core::prelude::v1::test]

@@ -82,7 +82,18 @@ data class FileTabState(val title: String, val listing: FileListing = FileListin
     /** `host:port` of the server, shown when its host key needs to be verified. */
     val endpoint: String = "",
     /** Whether the transfer list is expanded; new transfers and new overwrite prompts expand it. */
-    val transfersOpen: Boolean = false)
+    val transfersOpen: Boolean = false,
+    /** A folder is being created or an entry renamed. */
+    val working: Boolean = false) {
+    /** The single selected entry of the open folder, the only selection that can be renamed. */
+    val renameTarget: FileEntry? get() = selected.singleOrNull()?.let { name -> listing.entries.firstOrNull { it.name == name } }
+    /** Whether the open folder can take a new folder or a rename now. */
+    val editable get() = listing.path.isNotEmpty() && !deleting && !working
+}
+/** Readable text for a failed file operation; a name clash names the existing path. */
+fun fileError(code: String): String =
+    if (code.startsWith(EXISTS)) tr("files.exists", code.removePrefix(EXISTS)) else code
+private const val EXISTS = "Already exists: "
 /** Where a transfer writes: a remote folder for uploads, a readable local folder name for downloads. */
 data class FileTarget(val upload: Boolean, val location: String)
 data class FileCopy(val upload: Boolean, val sources: List<String>, val destination: String)
@@ -97,6 +108,10 @@ interface FileTabs {
     fun toggle(key: FileTabKey, name: String)
     /** Removes the named entries of the current folder; folders are removed with their contents. */
     fun delete(key: FileTabKey, names: Set<String>)
+    /** Creates [name] in the open folder, then reloads it with the new folder selected. */
+    fun createFolder(key: FileTabKey, name: String)
+    /** Renames [from] in the open folder without replacing an existing [name], then selects it. */
+    fun rename(key: FileTabKey, from: String, name: String)
     fun copy(key: FileTabKey, request: FileCopy)
     fun showTransfers(key: FileTabKey, open: Boolean)
     /** Removes completed transfers from the list. */

@@ -313,6 +313,14 @@ impl Desktop {
                                 cx.stop_propagation();
                                 w.prevent_default();
                             }
+                            if let Some(Dialog::FileName { input, .. }) = &s.dialog
+                                && input.focus_handle(cx).is_focused(w)
+                                && !input.read(cx).is_composing()
+                            {
+                                s.accept_file_name(cx);
+                                cx.stop_propagation();
+                                w.prevent_default();
+                            }
                         }
                         _ => {}
                     }

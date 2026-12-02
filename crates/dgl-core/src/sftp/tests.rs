@@ -461,6 +461,16 @@ impl russh_sftp::server::Handler for FileFixture {
         Ok(Name { id, files })
     }
 
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        _: FileAttributes,
+    ) -> std::result::Result<Status, StatusCode> {
+        fs::create_dir(self.path(path.as_bytes())?).map_err(fixture_error)?;
+        Ok(fixture_status(id))
+    }
+
     async fn rmdir(
         &mut self,
         id: u32,
@@ -759,6 +769,68 @@ fn queue_slots_pass_in_join_order_and_survive_requests_that_left() {
     let Turn::Now(_again) = queue.join() else {
         panic!("a released slot is free again")
     };
+}
+
+#[tokio::test]
+async fn folders_are_created_and_entries_renamed_without_replacing_others() {
+    let remote = tempfile::tempdir().unwrap();
+    let (browser, _socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;
+    fs::create_dir(remote.path().join("work")).unwrap();
+    fs::write(remote.path().join("work/a.txt"), b"a").unwrap();
+    fs::write(remote.path().join("work/b.txt"), b"b").unwrap();
+
+    assert_eq!(
+        browser.create_folder("/work", "new").await.unwrap(),
+        "/work/new"
+    );
+    assert!(remote.path().join("work/new").is_dir());
+    assert_eq!(browser.create_folder("/", "top").await.unwrap(), "/top");
+    assert!(remote.path().join("top").is_dir());
+    for (parent, name) in [("/work", "new"), ("/work", "a.txt")] {
+        assert!(matches!(
+            browser.create_folder(parent, name).await,
+            Err(FilesError::Exists(_))
+        ));
+    }
+    for (parent, name) in [
+        ("/work", "a/b"),
+        ("/work", ".."),
+        ("/work", ""),
+        ("work", "x"),
+    ] {
+        assert!(matches!(
+            browser.create_folder(parent, name).await,
+            Err(FilesError::Name(_))
+        ));
+    }
+
+    assert_eq!(
+        browser.rename("/work/a.txt", "c.txt").await.unwrap(),
+        "/work/c.txt"
+    );
+    assert_eq!(fs::read(remote.path().join("work/c.txt")).unwrap(), b"a");
+    assert!(matches!(
+        browser.rename("/work/c.txt", "b.txt").await,
+        Err(FilesError::Exists(_))
+    ));
+    assert_eq!(fs::read(remote.path().join("work/b.txt")).unwrap(), b"b");
+    assert_eq!(
+        browser.rename("/work/c.txt", "c.txt").await.unwrap(),
+        "/work/c.txt"
+    );
+    assert_eq!(
+        browser.rename("/work/new", "old").await.unwrap(),
+        "/work/old"
+    );
+    assert!(remote.path().join("work/old").is_dir());
+    for (path, name) in [("/", "x"), ("/work/c.txt", "../x"), ("/work/c.txt", "")] {
+        assert!(matches!(
+            browser.rename(path, name).await,
+            Err(FilesError::Name(_))
+        ));
+    }
+    assert!(browser.rename("/work/missing", "x").await.is_err());
+    server.abort();
 }
 
 #[test]
