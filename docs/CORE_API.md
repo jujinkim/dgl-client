@@ -228,6 +228,10 @@ Kotlin 패키지 변경은 저장 키 교체나 초기 앱 데이터 자동 이�
 - `Operation::FocusPane { target, direction }` / JSON `focusPane`는 `%N`과 `L/R/U/D`만 허용한다. `select-pane -t '%N' -L/-R/-U/-D` 실행 뒤 창의 실제 활성 패널을 다시 조회하고 입력 PaneTarget(포커스 세대)·화면을 함께 갱신한다. 현재 표시 패널과 다른 시작 target은 StaleGeneration으로 거부한다.
 - 같은 세션의 외부 창·활성 pane 선택을 반영한다. 다른 세션으로의 이동은 따라가지 않는다. 출력 target은 pane별 렌더링 식별자, 입력 target은 현재 포커스를 사용한다.
 - 데스크톱 resize는 터미널별 한 요청만 진행하며 이후 크기는 최신 값으로 병합한다. 요청 완료 후 달라진 최신 크기를 보낸다.
+- SSH 연결마다 한 번, 연결을 막지 않고 이전 연결이 남긴 control client를 SIGTERM으로 정리한다. tmux는 보낼 출력이 밀린 채 끊긴
+  control client를 끝내지 않기 때문이다. 같은 사용자·같은 tmux 경로·DGL의 attach 인자·부모 PID 1·1분 이상·`list-clients`에 없음을
+  모두 만족할 때만 대상이며, 하나라도 읽지 못하면 보내지 않는다. 세션·pane·원격 작업은 바꾸지 않는다.
+  tmux 3.3a는 끝나지 못한 client도 목록에 남겨 정리하지 않는다. Windows psmux와 Local 연결은 대상이 아니다.
 - `Action::ClaimSize { force }` / JSON `claimSize`(`force` 기본 false)는 대상 없는 `select-window`로 이 control client를 현재 창의
   최근 클라이언트로 만들어 tmux 기본 `window-size latest`에서 창이 이 클라이언트의 요청 크기를 따르게 한다. 선택 창·pane은 바꾸지 않는다.
   `select-window`의 크기 변경은 지연 적용되므로 같은 왕복에 `refresh-client -C`를 보내 즉시 적용·캡처한다. 크기가 다른 창을 DGL이 선택할 때도 같다.

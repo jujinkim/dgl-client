@@ -483,3 +483,98 @@ async fn host_key_mismatch_blocks_authentication() {
     fixture.connect().await.close().await;
     assert_eq!(fixture.peer.authentications.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn orphan_cleanup_signals_only_old_unlisted_control_clients_of_this_user() {
+    use std::{os::unix::fs::PermissionsExt, os::unix::process::ExitStatusExt, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let write = |name: &str, text: String| {
+        std::fs::write(path(name), text).unwrap();
+        std::fs::set_permissions(path(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let uid = Command::new("id").arg("-u").output().unwrap().stdout;
+    let uid = String::from_utf8(uid).unwrap().trim().to_owned();
+    let tmux = path("tmux it's");
+    let attach = format!("{tmux} -u -C attach-session");
+    let other = (uid.parse::<u32>().unwrap() + 1).to_string();
+    // (signalled, parent, user, age, arguments); real processes stand in for the clients.
+    let rows = [
+        (true, "1", &uid, "01:00", format!("{attach} -t $2")),
+        (
+            true,
+            "1",
+            &uid,
+            "30-03:07:31",
+            format!("{attach} -f ignore-size -t $12"),
+        ),
+        (false, "1", &uid, "02:00", format!("{attach} -t $3")), // listed by tmux
+        (false, "77", &uid, "02:00", format!("{attach} -t $2")),
+        (false, "1", &other, "02:00", format!("{attach} -t $2")),
+        (false, "1", &uid, "00:59", format!("{attach} -t $2")),
+        (false, "1", &uid, "02:00", format!("{attach} -t $2x")),
+        (false, "1", &uid, "02:00", format!("{attach} -t name")),
+        (false, "1", &uid, "02:00", format!("{attach} -r -t $2")),
+        (
+            false,
+            "1",
+            &uid,
+            "02:00",
+            format!("{tmux} -L x -u -C attach-session -t $2"),
+        ),
+        (
+            false,
+            "1",
+            &uid,
+            "02:00",
+            "/other/tmux -u -C attach-session -t $2".into(),
+        ),
+        (false, "1", &uid, "02:00", format!("sh -c {attach} -t $2")),
+        (
+            false,
+            "1",
+            &uid,
+            "02:00",
+            format!("{tmux} -u new-session -d"),
+        ),
+    ];
+    for listing in ["ok", "fails"] {
+        let mut children: Vec<_> = rows
+            .iter()
+            .map(|_| Command::new("sleep").arg("30").spawn().unwrap())
+            .collect();
+        let table: String = rows
+            .iter()
+            .zip(&children)
+            .map(|((_, ppid, uid, age, args), c)| {
+                format!("  {} {ppid} {uid} {age} {args}\n", c.id())
+            })
+            .collect();
+        std::fs::write(path("table"), table).unwrap();
+        write("ps", format!("#!/bin/sh\ncat '{}'\n", path("table")));
+        let exit = if listing == "ok" { 0 } else { 1 };
+        write(
+            "tmux it's",
+            format!(
+                "#!/bin/sh\necho 999999\necho {}\nexit {exit}\n",
+                children[2].id()
+            ),
+        );
+        let status = Command::new("/bin/sh")
+            .args(["-c", &orphans_script(&tmux).unwrap()])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::thread::sleep(Duration::from_millis(200));
+        let mut signalled = vec![];
+        for child in &mut children {
+            signalled.push(child.try_wait().unwrap().map(|s| s.signal()) == Some(Some(15)));
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let expected: Vec<_> = rows.iter().map(|r| r.0 && listing == "ok").collect();
+        assert_eq!(signalled, expected, "client listing {listing}");
+    }
+}

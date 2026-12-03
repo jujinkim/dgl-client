@@ -2021,6 +2021,7 @@ async fn run(
                 _ = fetch_paste_buffers(&ssh, paste_rx, pasted_tx) => unreachable!(),
                 result = check_connections(&ssh, shared.clone(), &mut check_rx, checked_tx) => result,
                 _ = observe_agents(&ssh, shared.clone(), tmux) => unreachable!(),
+                _ = end_orphans(&ssh, tmux) => unreachable!(),
             };
             if result == Err(Error::Network) {
                 ssh.abort();
@@ -2116,6 +2117,13 @@ async fn fetch_paste_buffers(
         if results.send((scope, result)).await.is_err() {
             break;
         }
+    }
+    std::future::pending().await
+}
+/// Best effort, once per connection and beside it; a failure changes nothing.
+async fn end_orphans(ssh: &Transport, tmux: bool) {
+    if tmux && let Some(ssh) = ssh.as_ssh() {
+        let _ = ssh.end_orphans().await;
     }
     std::future::pending().await
 }

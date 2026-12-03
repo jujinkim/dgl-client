@@ -420,13 +420,26 @@ impl Ssh {
     /// not count while other clients are attached, until `Operation::CountSize`.
     pub async fn control(&self, id: &str, ignore_size: bool) -> Result<Stream> {
         command::target(id, '$')?;
+        // `exec` leaves no shell between sshd and the client, so a client that outlives its
+        // connection is a child of pid 1, as `end_orphans` expects.
         self.process(&format!(
-            "{} -u -C attach-session{} -t {}",
+            "exec {} -u -C attach-session{} -t {}",
             command::quote(self.tmux.as_deref().ok_or(Error::NotReady)?)?,
             if ignore_size { " -f ignore-size" } else { "" },
             command::target(id, '$')?
         ))
         .await
+    }
+    /// Ends control clients left behind by earlier connections. tmux never finishes a control
+    /// client whose connection dropped while output to it was pending, so each one would keep
+    /// a process here and file descriptors in the tmux server.
+    pub async fn end_orphans(&self) -> Result<()> {
+        if self.windows_host {
+            return Ok(());
+        }
+        let script = orphans_script(self.tmux.as_deref().ok_or(Error::NotReady)?)?;
+        let command = format!("/bin/sh -c '{}'", script.replace('\'', "'\\''"));
+        self.execute_limited(&command, 64 * 1024).await.map(|_| ())
     }
     /// A command that keeps running on its own channel; its stdin and stdout are the stream.
     pub async fn process(&self, command: &str) -> Result<Stream> {
@@ -459,6 +472,33 @@ impl Ssh {
         let _ = tokio::time::timeout(Duration::from_secs(2), &mut self.handle).await;
         let _ = self.socket.0.shutdown(std::net::Shutdown::Both);
     }
+}
+/// Signals only this user's processes that have the exact arguments of `Ssh::control`, whose
+/// connection is gone (parent is pid 1), that are at least a minute old, and that the tmux
+/// server no longer lists as clients. If any of it cannot be read, nothing is signalled.
+/// tmux 3.3a keeps listing such a client, so there it stays.
+fn orphans_script(tmux: &str) -> Result<String> {
+    Ok(format!(
+        r#"dgl_tmux={}
+dgl_uid=$(id -u) || exit 0
+dgl_ps=$(LC_ALL=C ps -A -ww -o pid= -o ppid= -o uid= -o etime= -o args=) || exit 0
+dgl_live=$("$dgl_tmux" -u list-clients -F '#{{client_pid}}') || exit 0
+dgl_live=" $(echo $dgl_live) "
+printf '%s\n' "$dgl_ps" | while read -r pid ppid uid age args; do
+  [ "$ppid" = 1 ] && [ "$uid" = "$dgl_uid" ] || continue
+  case $age in 00:[0-9][0-9]) continue ;; *:*) ;; *) continue ;; esac
+  id=${{args#"$dgl_tmux -u -C attach-session "}}
+  [ "$id" != "$args" ] || continue
+  id=${{id#-f ignore-size }}
+  case $id in '-t $'*) id=${{id#-t ?}} ;; *) continue ;; esac
+  case $id in '' | *[!0-9]*) continue ;; esac
+  case $pid in '' | *[!0-9]*) continue ;; esac
+  case $dgl_live in *" $pid "*) continue ;; esac
+  kill -TERM "$pid"
+done 2>/dev/null
+exit 0"#,
+        command::quote(tmux)?
+    ))
 }
 pub fn public_key(credential: &Credential) -> Result<String> {
     russh::keys::decode_secret_key(
