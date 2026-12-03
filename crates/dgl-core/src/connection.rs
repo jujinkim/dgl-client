@@ -2513,7 +2513,12 @@ impl Actor<'_> {
                                 self.shared.clone(),
                                 id,
                                 *self.size,
-                                self.remembered.clone(),
+                                // Over SSH tmux's own active pane: a remembered pane must not
+                                // undo a selection another client made meanwhile.
+                                match self.ssh {
+                                    Transport::Local(_) => self.remembered.clone(),
+                                    Transport::Ssh(_) => None,
+                                },
                                 self.reattach,
                             )
                             .await?,
