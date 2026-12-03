@@ -12,7 +12,7 @@
 | Android | JDK 17, SDK 37 (compile)·36 (target), Build Tools 36.0.0, NDK 29.0.14206865 |
 | Gradle | Wrapper 9.7.0, AGP 9.3.3, Kotlin 2.4.21, Compose 1.9.3 |
 | 터미널 assets | Node.js/npm, CI Node.js 22.23.4, `web/package-lock.json` |
-| macOS | Xcode 26.6 + Metal Toolchain, ARM64 검증 경로 |
+| macOS | Xcode 27.2 + Metal Toolchain, ARM64 검증 경로 |
 | Linux | Ubuntu 24.04 x86_64, X11/Wayland 개발 라이브러리·Vulkan 드라이버([목록](LINUX.md)) |
 | Windows | VS 2022 C++·Windows SDK·CMake, Rust MSVC x64, Python·Git |
 
