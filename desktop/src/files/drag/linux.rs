@@ -32,7 +32,8 @@ impl LinuxDrag {
         enabled: bool,
     ) -> Vec<DragEvent> {
         let mut events = Vec::new();
-        if !self.tried && enabled {
+        // GPUI's test platform deliberately panics when asked for a raw handle.
+        if !self.tried && enabled && !cfg!(test) {
             self.tried = true;
             let pending = self.pending.clone();
             self.wayland = FileDnd::attach(window, move || {

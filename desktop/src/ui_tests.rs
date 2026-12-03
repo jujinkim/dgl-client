@@ -1103,10 +1103,10 @@ fn status_action_dialogs_restore_focus_and_block_terminal_input(cx: &mut TestApp
         assert!(view.read_with(cx, |s, _| s.dialog.is_none()));
         assert!(cx.update(|w, cx| terminal.focus_handle(cx).is_focused(w)));
     }
-    cx.simulate_keystrokes(if cfg!(target_os = "windows") {
-        "ctrl-shift-p"
-    } else {
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-,"
+    } else {
+        "ctrl-shift-p"
     });
     redraw(cx);
     assert!(view.read_with(cx, |s, _| matches!(s.dialog, Some(Dialog::Settings))));
