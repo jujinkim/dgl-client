@@ -2,7 +2,10 @@
 
 배포 기준은 **Ubuntu 24.04 이상 x86_64, X11·Wayland**입니다. 배포 바이너리는 Ubuntu 24.04에서
 빌드합니다. Vulkan을 지원하는 그래픽 드라이버, 시스템 폰트, 파일 선택용 XDG Desktop Portal이 필요합니다.
-현재 Linux 네이티브 빌드·AppImage 실행·X11/Wayland 실기 인수는 아직 수행하지 않았습니다.
+2026-12-03 [수동 CI](https://github.com/jujinkim/dgl-client/actions/runs/47042580278)(Ubuntu 24.04, 커밋 `1d16639`)에서
+네이티브 빌드, 단위·격리 Local tmux·스크립트 검사와 AppImage 생성·추출 검사를 통과했습니다.
+AppImage GUI 실행, Secret Service 실제 저장과 X11/Wayland 실기 인수는 아직 수행하지 않았습니다.
+이 AppImage는 [GitHub v0.2.12 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.12)에 있습니다.
 
 ## Local과 SSH
 
@@ -38,6 +41,8 @@ python3 scripts/verify_app_versions.py --linux
 수동 [Build Linux Rust candidate](../.github/workflows/linux-build.yml)도 같은 경로를 사용합니다.
 산출물은 `artifacts/rust-candidate/linux/DaGaLi-<version>-x86_64.AppImage`, `build.json`, `SHA256SUMS`입니다.
 Release 실행 파일, 아이콘, desktop entry, Rust·시스템 라이브러리 라이선스, 빌드 메타데이터를 포함합니다.
+`Cargo.lock`의 libc는 0.2.189로 고정합니다. GPUI가 쓰는 `xattr 0.2.3`이 참조하는 `ENOATTR`를 libc 0.2.190부터
+Linux에서 제거해 그 이상에서는 컴파일되지 않습니다.
 appimagetool 1.9.1과 type2-runtime 20251108은 URL·SHA-256을 고정하고 캐시도 매번 검증합니다.
 패키징 검사는 AppImage 추출과 실행 파일 해시를 확인하며 GUI 실행 통과를 뜻하지 않습니다.
 호스트의 glibc·C++ 런타임·그래픽 드라이버를 사용하고 tmux는 번들하지 않습니다.

@@ -40,7 +40,7 @@ Windows psmux 어댑터는 -CC 시작 프레임, 명시적 세션, 세션별 win
 ## 저장과 플랫폼 경계
 
 Android Keystore, macOS Keychain, Windows CURRENT_USER DPAPI, Linux Secret Service를 플랫폼 어댑터로 제공합니다.
-보호 저장 실패 시 평문 저장으로 대체하지 않습니다. Linux AppImage 패키징은 [LINUX.md](LINUX.md)를 따르며 Linux 네이티브 실행 검증은 하지 않았습니다.
+보호 저장 실패 시 평문 저장으로 대체하지 않습니다. Linux AppImage 패키징은 [LINUX.md](LINUX.md)를 따르며 Linux는 CI 빌드·검사만 통과했고 GUI 실행 검증은 하지 않았습니다.
 앱 ID와 Kotlin 제품·테스트 패키지의 루트는 `kim.jujin.dglc`입니다.
 소스 경로·import·계측 실행명·검증기·생성 번역 목록도 같은 패키지를 사용합니다.
 모듈 리소스 namespace는 `.shared`·`.mobile`·`.bindings` 접미사를 둡니다. UniFFI 생성 패키지는 `uniffi.dgl_core`입니다.

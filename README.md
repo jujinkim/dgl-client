@@ -48,6 +48,8 @@ pane 동기화 계약은 [tmux 창 동기화](docs/TMUX_WINDOW_SYNC.md)를 참�
 ## 플랫폼과 배포 상태
 
 현재 버전은 **0.2.12 개발용 후보**입니다. 아래 빌드 경로와 실기 검증 범위를 구분합니다.
+데스크톱 사전 릴리스는 [GitHub v0.2.12](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.12)에서 받습니다
+(macOS ARM64 ZIP·Windows x64 ZIP·Linux x86_64 AppImage, `SHA256SUMS`). Android는 포함하지 않고 별도로 배포합니다.
 두 플랫폼의 **설정 → 앱 정보**에서 버전·앱 사이트·GitHub 저장소를 확인합니다.
 데스크톱 타이틀바에는 `DaGaLi v0.2.12 - <선택된 탭 제목>`을 표시합니다.
 
@@ -56,7 +58,7 @@ pane 동기화 계약은 [tmux 창 동기화](docs/TMUX_WINDOW_SYNC.md)를 참�
 | Android 14–16 | Rust + Compose/xterm.js, 네 ABI APK | 에뮬레이터 검사 기록 있음. 실제 기기·키보드·네트워크 전환 인수는 남음 |
 | macOS ARM64 | Rust + GPUI/alacritty_terminal, 로컬 ad-hoc `.app` | 빌드·단위·SSH/tmux 검사. 실제 GUI·Keychain 인수는 남음 |
 | Windows x64 | Rust + GPUI/alacritty_terminal, MSVC 빌드·미서명 포터블 ZIP(우선)·선택적 Store MSIX·수동 CI | 네이티브 빌드·DPAPI·GUI 확인은 사용자 담당. Store 제출은 후속 |
-| Linux x86_64 | Rust + GPUI, Ubuntu 24.04 이상·X11/Wayland·AppImage | 빌드/패키징 경로 추가. 네이티브 빌드·실기 인수 대기([Linux 안내](docs/LINUX.md)) |
+| Linux x86_64 | Rust + GPUI, Ubuntu 24.04 이상·X11/Wayland·AppImage | Ubuntu 24.04 CI에서 네이티브 빌드·단위·격리 Local 검사와 AppImage 생성·추출 검사 통과. GUI 실행·실기 인수는 남음([Linux 안내](docs/LINUX.md)) |
 | iOS/iPadOS | 미구현 | 이 저장소에 앱 소스·Swift/Xcode 빌드 타깃 없음 |
 
 앱 ID는 Android applicationId / macOS 번들 ID / Windows AUMID / Linux desktop entry 모두 `kim.jujin.dglc`입니다.

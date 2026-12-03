@@ -7,8 +7,8 @@
 
 - [ ] SFTP 탐색기와 Finder·Windows 탐색기·Linux 파일 관리자(X11·Wayland) 사이에서 일반 파일을 양방향으로 끌어 놓고, 폴더나 심볼릭 링크가 섞인 업로드의 전체 거절과 기존 파일 보존을 확인. 터미널 분할과 파일 탐색기를 함께 열고 초점·키 입력도 실제 창에서 확인. Windows 실기 확인은 사용자 담당.
 - [ ] Android 시스템 선택기가 업로드에서 일반 파일 여러 개를 선택하도록 표시하는지 확인하고, 다운로드 저장 폴더의 기존 파일에 대한 덮어쓰기·취소를 실기에서 확인.
-- [ ] Ubuntu 24.04 x86_64 네이티브 빌드·단위 검사·AppImage 패키징/추출/실행 및 X11·Wayland 각각의
-  시작→Local 연결→입력→종료 인수([Linux 절차](docs/LINUX.md)). 이 macOS 작업 환경에서는 미수행.
+- [ ] Ubuntu 24.04 x86_64 AppImage GUI 실행, Secret Service 실제 저장 및 X11·Wayland 각각의
+  시작→Local 연결→입력→종료 인수([Linux 절차](docs/LINUX.md)). 빌드·단위·패키징/추출은 CI에서 통과, 실행은 미수행.
 - [ ] Windows psmux 3.4 이상 실제 여러 세션 조회·전환·이름 변경·화면 복원·출력 흐름·작업 유지 인수.
   공통 fixture와 Windows MSVC 빌드 경로 유지는 실제 psmux·DPAPI·GUI 통과를 뜻하지 않음.
 

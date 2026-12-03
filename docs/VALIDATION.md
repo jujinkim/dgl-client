@@ -38,7 +38,8 @@ CI 성공은 서명·공개 릴리스·실기 인수 완료를 뜻하지 않습�
 
 ## 남은 한계
 
-- Linux 네이티브 빌드·AppImage 생성/실행·X11/Wayland 시작→Local 연결→입력→종료 인수는 미수행입니다.
+- Linux 네이티브 빌드·단위·격리 Local 검사와 AppImage 생성·추출 검사는 Ubuntu 24.04 CI에서 통과했습니다(2026-12-03, `1d16639`).
+  AppImage GUI 실행과 X11/Wayland 시작→Local 연결→입력→종료 인수는 미수행입니다.
   [LINUX.md](LINUX.md)의 명령과 수동 workflow로 확인합니다. macOS의 Linux 전용 모듈 API 타입 검사는 네이티브 인수가 아닙니다.
 - psmux 프레임·프로세스 fixture는 세션 범위·전환·이름 변경·캡처/출력 순서를 검사합니다.
   Windows psmux의 실제 ConPTY 화면·흐름·입력·클라이언트 종료·작업 유지와 DPAPI·GUI는 별도 사용자 인수입니다.
