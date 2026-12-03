@@ -117,12 +117,13 @@ pub trait NativeTooltip: Sized {
 impl NativeTooltip for Stateful<Div> {
     fn native_tooltip(self, text: impl Into<String>) -> Self {
         let text = text.into();
-        #[cfg(target_os = "linux")]
+        // Tests take the Linux path too: GPUI rejects a second tooltip on one element.
+        #[cfg(any(target_os = "linux", test))]
         let element = self.tooltip({
             let text = text.clone();
             move |_, cx| cx.new(|_| LinuxTooltip(text.clone())).into()
         });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", test)))]
         let element = self;
         element.child(
             canvas(
@@ -460,9 +461,9 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 struct LinuxTooltip(String);
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 impl Render for LinuxTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()

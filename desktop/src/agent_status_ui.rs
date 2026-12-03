@@ -770,12 +770,13 @@ impl Desktop {
                 )
                 .child(div().min_w_0().truncate().child(t("agent_status.title"))),
             )
-            .child(
-                self.button("agent-status-open", UiIcon::Info, cx, |s, _, _| {
-                    s.toggle_agent_status(true)
-                })
-                .native_tooltip(t("agent_status.open_details")),
-            );
+            .child(self.icon_button(
+                "agent-status-open",
+                UiIcon::Info,
+                t("agent_status.open_details"),
+                cx,
+                |s, _, _| s.toggle_agent_status(true),
+            ));
         let mut panel = div()
             .debug_selector(|| "agent-status-panel".into())
             .flex_shrink_0()

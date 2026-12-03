@@ -186,13 +186,13 @@ impl Desktop {
                 .child(div().pl_2().pr_1().text_color(rgb(p.muted)).child(title));
             for (index, &(label, description, action)) in actions.iter().enumerate() {
                 category = category.child(
-                    self.button(
+                    self.icon_button(
                         format!("tmux-{tab_id}-{key}-{index}"),
                         label,
+                        description,
                         cx,
                         move |s, w, cx| s.pane_action(tab_id, action, w, cx),
                     )
-                    .native_tooltip(description)
                     .when(!enabled, |d| d.opacity(0.35).cursor_default()),
                 );
             }

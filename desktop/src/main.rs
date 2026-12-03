@@ -856,21 +856,42 @@ impl Desktop {
         let button = self.button_base(id, cx, action);
         self.labelled(button, label)
     }
+    /// An icon-only button whose tooltip differs from the icon's default description.
+    fn icon_button(
+        &self,
+        id: impl Into<SharedString>,
+        icon: UiIcon,
+        tooltip: impl Into<String>,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let button = self.button_base(id, cx, action);
+        self.icon_labelled(button, icon, tooltip)
+    }
+    /// An element takes one tooltip only, so callers must not add a second one.
+    fn icon_labelled(
+        &self,
+        button: Stateful<Div>,
+        icon: UiIcon,
+        tooltip: impl Into<String>,
+    ) -> Stateful<Div> {
+        button
+            .flex()
+            .items_center()
+            .justify_center()
+            .native_tooltip(tooltip)
+            .child(
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .child(icon.render(self.palette.fg)),
+            )
+    }
     fn labelled(&self, button: Stateful<Div>, label: impl Into<ButtonLabel>) -> Stateful<Div> {
         match label.into() {
             ButtonLabel::Text(text) => self.outlined(button).child(text),
-            ButtonLabel::Icon(icon) => button
-                .flex()
-                .items_center()
-                .justify_center()
-                .native_tooltip(icon.description())
-                .child(
-                    div()
-                        .h(px(20.))
-                        .flex()
-                        .items_center()
-                        .child(icon.render(self.palette.fg)),
-                ),
+            ButtonLabel::Icon(icon) => self.icon_labelled(button, icon, icon.description()),
             ButtonLabel::IconText(icon, text) => self
                 .outlined(button)
                 .flex()

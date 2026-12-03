@@ -669,16 +669,16 @@ impl Desktop {
                             .when(!browse, |d| d.opacity(0.35)),
                         )
                         .child(
-                            self.button(
+                            self.icon_button(
                                 format!("refresh-sessions-{id}"),
                                 UiIcon::Refresh,
+                                t("workspace.refresh_sessions"),
                                 cx,
                                 move |s, _, cx| {
                                     s.refresh_host(&refresh_host, cx);
                                     cx.notify();
                                 },
                             )
-                            .native_tooltip(t("workspace.refresh_sessions"))
                             .w(px(28.))
                             .px_0()
                             .flex_shrink_0()
@@ -919,8 +919,7 @@ impl Desktop {
                         .p_0()
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .native_tooltip(t("common.settings")),
+                        .justify_center(),
                     ),
             )
     }
@@ -1268,26 +1267,20 @@ impl Desktop {
             .flex_shrink_0()
             .h_full();
         if self.workspace.groups.len() > 1 {
-            tools = tools.child(
-                self.button(format!("merge-{id}"), UiIcon::Merge, cx, move |s, w, cx| {
+            tools = tools.child(self.button(
+                format!("merge-{id}"),
+                UiIcon::Merge,
+                cx,
+                move |s, w, cx| {
                     s.workspace.merge(id);
                     s.save_layout();
                     s.group_focus(s.workspace.active, w, cx);
-                })
-                .native_tooltip(t("workspace.merge_groups")),
-            );
+                },
+            ));
         }
-        for (axis, label, description) in [
-            (
-                Axis::Horizontal,
-                UiIcon::SplitHorizontal,
-                t("workspace.split_screen_horizontally"),
-            ),
-            (
-                Axis::Vertical,
-                UiIcon::SplitVertical,
-                t("workspace.split_screen_vertically"),
-            ),
+        for (axis, label) in [
+            (Axis::Horizontal, UiIcon::SplitHorizontal),
+            (Axis::Vertical, UiIcon::SplitVertical),
         ] {
             let enabled = self.workspace.can_split(id, axis, width, height);
             tools = tools.child(
@@ -1302,7 +1295,6 @@ impl Desktop {
                         }
                     },
                 )
-                .native_tooltip(description)
                 .when(!enabled, |d| d.opacity(0.35).cursor_default()),
             );
         }
