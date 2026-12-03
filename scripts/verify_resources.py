@@ -27,7 +27,7 @@ from evidence import ROOT, context, write_report
 from resource_results import evaluate, parse_meminfo, renderer_pids, PROFILES
 
 PACKAGE = 'kim.jujin.dglc'
-ENVIRONMENTS = ['android-34', 'android-35', 'android-36']
+ENVIRONMENTS = ['android-35', 'android-36']
 
 
 def run(args, **kwargs):

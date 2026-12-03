@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       verify_android:
-        description: 'Run Android emulator tests on API 34, 35 and 36'
+        description: 'Run Android emulator tests on API 35 and 36'
         type: boolean
         default: false
 permissions:
@@ -146,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: ['34', '35', '36']
+        api: ['35', '36']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

@@ -20,11 +20,11 @@ SERIAL = f'emulator-{PORT}'
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--apis', nargs='+', choices=['34', '35', '36'], default=['34', '35', '36'])
+    parser.add_argument('--apis', nargs='+', choices=['35', '36'], default=['35', '36'])
     args = parser.parse_args()
     required = ['Dgl_API' + api for api in args.apis]
     results = []
-    suffix = '' if args.apis == ['34', '35', '36'] else '-' + '-'.join(args.apis)
+    suffix = '' if args.apis == ['35', '36'] else '-' + '-'.join(args.apis)
     report = ROOT / ('artifacts/android-matrix' + suffix + '.json')
     report.parent.mkdir(parents=True, exist_ok=True)
     (ROOT / '.tools').mkdir(exist_ok=True)

@@ -339,7 +339,7 @@ Debug APK는 `android-debug` artifact로 수집합니다.
 |---|---|
 | `verify_packaging` | Release·계측 APK, Gradle·Cargo·npm 의존성 감사, 라이선스·배포 검사 |
 | `verify_ssh` | Rust 엔진 SSH/tmux 3.3a·3.7c 통합 검사, 로그를 artifact로 수집 |
-| `verify_android` | Android API 34·35·36 계측 |
+| `verify_android` | Android API 35·36 계측 |
 
 입력은 기본 꺼짐입니다. **Build Windows Rust candidate**는 별도 수동 workflow이며
 Windows MSVC 빌드·ZIP만 수행합니다(`msix` 입력을 켜면 미서명 MSIX 추가).
