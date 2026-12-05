@@ -10,8 +10,8 @@ interface ClientConnection {
     /** Snapshot the notification inbox may ingest: empty unless the core is observing agents. */
     val observedAgents: AgentSnapshot get() = agents.value
     val agentSetup: MutableStateFlow<String?> get() = MutableStateFlow(null)
-    /** `status` adds detailed status collection to an `install`; other operations ignore it. */
-    fun configureAgents(operation: String, token: String? = null, status: Boolean = false) {}
+    /** Mutations require explicit permission for each CLI in changeAgents. */
+    fun configureAgents(operation: String, token: String? = null, statusAgents: Set<String> = emptySet(), changeAgents: Set<String> = emptySet()) {}
     val refreshing: MutableStateFlow<Boolean>
     val host: HostProfile
     val status: MutableStateFlow<ConnectionStatus>

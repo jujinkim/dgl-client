@@ -3752,7 +3752,12 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     add_terminal(&view, ui);
     ui.simulate_resize(gpui::size(px(1200.), px(800.)));
     view.update(ui, |s, cx| {
-        s.agents.hud.snapshot = Some(("$1".into(), agent_status_snapshot()));
+        let mut snapshot = agent_status_snapshot();
+        let mut outside = snapshot.observations[0].clone();
+        outside.session = "$2".into();
+        outside.run = "outside".into();
+        snapshot.observations.push(outside);
+        s.agents.hud.snapshot = Some(("$1".into(), snapshot));
         cx.notify();
     });
     redraw(ui);
@@ -3761,9 +3766,12 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     let hosts = ui.debug_bounds("host-section").unwrap();
     assert!(panel.top() >= hosts.bottom());
     assert!(panel.bottom() <= sidebar.bottom() && panel.right() <= sidebar.right());
-    let bounds = ui.debug_bounds("agent-status-row-run%1-parent").unwrap();
+    let bounds = ui.debug_bounds("agent-status-run%1-parent").unwrap();
     assert!(bounds.left() >= panel.left() && bounds.right() <= panel.right());
-    assert!(ui.debug_bounds("agent-status-row-run%2-parent").is_none());
+    assert!(ui.debug_bounds("agent-status-run%2-parent").is_none());
+    assert!(ui.debug_bounds("agent-status-outside-parent").is_none());
+    assert!(ui.debug_bounds("agent-status-limit-five_hour").is_some());
+    assert!(ui.debug_bounds("agent-status-limit-seven_day").is_some());
     let open = panel.size.height;
     let toggle = ui.debug_bounds("agent-status-toggle").unwrap();
     ui.simulate_click(toggle.center(), Modifiers::default());
@@ -3772,23 +3780,30 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     let folded = ui.debug_bounds("agent-status-panel").unwrap();
     assert!(folded.size.height < open);
     assert_eq!(folded.bottom(), sidebar.bottom());
-    // A row of the open panel shows the same details as the chip.
+    // The header also opens a larger view of the same tab.
     let toggle = ui.debug_bounds("agent-status-toggle").unwrap();
     ui.simulate_click(toggle.center(), Modifiers::default());
     redraw(ui);
     assert!(!view.read_with(ui, |s, _| s.agents.hud.collapsed));
-    let row = ui.debug_bounds("agent-status-row-run%1-parent").unwrap();
-    ui.simulate_click(row.center(), Modifiers::default());
+    let expand = ui.debug_bounds("agent-status-open").unwrap();
+    ui.simulate_click(expand.center(), Modifiers::default());
     redraw(ui);
     view.read_with(ui, |s, _| {
         assert!(matches!(s.dialog, Some(Dialog::AgentStatus)));
         assert!(s.agents.hud.from_sidebar);
     });
     assert!(ui.debug_bounds("agent-status-popover").is_some());
+    assert!(ui.debug_bounds("agent-status-outside-parent").is_none());
     let close = ui.debug_bounds("close-agent-status").unwrap();
     ui.simulate_click(close.center(), Modifiers::default());
     redraw(ui);
     assert!(view.read_with(ui, |s, _| s.dialog.is_none()));
+    view.update(ui, |s, cx| {
+        s.agents.hud.snapshot.as_mut().unwrap().0 = "$2".into();
+        cx.notify();
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("agent-status-outside-parent").is_some());
     // The agents category flips each field and saves it on this device.
     view.update(ui, |s, cx| {
         s.dialog = Some(Dialog::Settings);

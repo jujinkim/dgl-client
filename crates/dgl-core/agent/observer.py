@@ -77,6 +77,7 @@ PHASE_POLL_INTERVAL = 4  # seconds between native query starts for each CLI
 PHASE_MAX_AGE = 12  # seconds since the last successful sample for a live run
 MOD_NAME = 'dgl-agent-status'
 PLUGIN_DIRS = 'CLAUDE_CODE_PLUGIN_DIRS'
+ACCOUNT_PROVIDERS = frozenset(('Codex', 'Grok'))
 STATUS_KIND = {'Claude': 'mod', 'Agy': 'statusline', 'Codex': 'hooks', 'Grok': 'files'}
 SOURCES = ('mod', 'statusline', 'hook', 'file', 'command')
 ALERTS = ('rate_limit', 'billing_error', 'authentication_failed')
@@ -89,6 +90,7 @@ CATEGORIES = set(PART_NAMES.values()) | {'autocompact_buffer', 'free', 'deferred
 CODEX_EFFORT_EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostModelRequest', 'Stop')
 GROK_FILE_EVENTS = ('SessionStart', 'Stop', 'StopFailure')
 MISSING = object()
+ABSENT_SETTING = object()
 
 
 def digest(value):
@@ -1158,7 +1160,7 @@ def update_phase(db, run_key, actor, agent, event, payload, kind, seq, at):
         state['base'] = 'working'
     if agent == 'Grok':
         state['quota_scope'] = account_scope(agent)
-    state.update(seq=seq, at=at)
+    state.update(agent=agent, seq=seq, at=at)
     db.execute('INSERT OR REPLACE INTO phases VALUES(?,?,?)', (run_key, actor, json.dumps(state)))
 
 
@@ -1172,7 +1174,7 @@ def statusline_phase(db, run_key, payload):
     # A provider's tool/review cycle may still need the hook's finer-grained reason.
     if native in ('idle', 'error'):
         state['calls'] = []
-    state.update(base=AGY_STATES.get(native, 'unknown'), confirming=confirming, at=now_ms())
+    state.update(agent='Agy', base=AGY_STATES.get(native, 'unknown'), confirming=confirming, at=now_ms())
     if not state.get('calls'):
         state.pop('seq', None)
     db.execute("INSERT OR REPLACE INTO phases VALUES(?,'parent',?)", (run_key, json.dumps(state)))
@@ -1605,13 +1607,20 @@ def account_scope(agent):
     return digest(agent + ':' + str(home.resolve()))
 
 
+def account_providers(db):
+    row = db.execute("SELECT value FROM meta WHERE key='account_limits'").fetchone()
+    if row == ('1',):  # All providers in previous installations.
+        return ACCOUNT_PROVIDERS
+    return ACCOUNT_PROVIDERS.intersection(row or ())
+
+
 def cached_account(agent):
     """One quota request per CLI home/minute across all polling processes."""
     scope = account_scope(agent)
     now = now_ms()
     with closing(database()) as db, db:
         # database() has acquired the write transaction while ensuring the epoch exists.
-        if db.execute("SELECT value FROM meta WHERE key='account_limits'").fetchone() != ('1',):
+        if agent not in account_providers(db):
             return {}
         row = db.execute('SELECT sampled,data FROM quotas WHERE scope=?', (scope,)).fetchone()
         if row and 0 <= now - row[0] < 60000:
@@ -1683,7 +1692,7 @@ class LiveCollector:
                     phases[run] = (at, phase)
             return phases
 
-    def sample(self, observations, pids, procs, hook_phases, bindings, limits_enabled):
+    def sample(self, observations, pids, procs, hook_phases, bindings, limit_agents):
         self.superseded = {run: seq for run, seq in self.superseded.items() if run in pids}
         with self.lock:
             self.live_runs = set(pids)
@@ -1702,7 +1711,7 @@ class LiveCollector:
             quota = {}
             eligible = {o['run'] for o in parents if (agent == 'Codex' and o['run'] in phases) or
                         (agent == 'Grok' and hook_phases.get((o['run'], 'parent'), {}).get('quota_scope') == account_scope(agent))}
-            if limits_enabled and eligible:
+            if eligible and agent in limit_agents:
                 quota = self.fetch('limits-' + agent, lambda a=agent: cached_account(a), 5)
             for o in parents:
                 run_key = o['run']
@@ -1743,7 +1752,7 @@ def poll(tmux, session, after, epoch, live=None):
                                  actor='parent', last=None, supported=[]))
     result = dict(server=server, epoch='', cursor=0, gap=False, observations=observations, events=[])
     statuses, phases, bindings = {}, {}, {}
-    limits_enabled = False
+    limit_agents = frozenset()
     if DB.exists():
         # Read-only polling never creates a helper directory or a database.
         with closing(sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True, timeout=0.8)) as db:
@@ -1778,7 +1787,7 @@ def poll(tmux, session, after, epoch, live=None):
                         phases[(run_key, actor)] = json.loads(raw)
             if 'threads' in tables:
                 bindings = {key: run_key for key, run_key in db.execute('SELECT thread,run FROM threads') if run_key in runs}
-            limits_enabled = db.execute("SELECT value FROM meta WHERE key='account_limits'").fetchone() == ('1',)
+            limit_agents = account_providers(db)
             try:
                 # A database written by an older helper has no status table yet.
                 for run_key, actor, encoded in db.execute('SELECT run,actor,data FROM status'):
@@ -1803,9 +1812,9 @@ def poll(tmux, session, after, epoch, live=None):
         status = wire_status(statuses.get((obs['run'], obs['actor'])), mod)
         if status:
             obs['status'] = status
-    result['account_limits'] = limits_enabled
+    result['account_limits'] = bool(limit_agents)
     if live:
-        live.sample(observations, pids, procs, phases, bindings, limits_enabled)
+        live.sample(observations, pids, procs, phases, bindings, limit_agents)
     return result
 
 
@@ -2072,7 +2081,12 @@ def mod_dir():
 
 
 def saved_path(agent):
-    return ROOT / ('claude-mod.json' if agent == 'Claude' else 'statusline-%s.json' % agent)
+    if agent == 'Claude':
+        return ROOT / 'claude-mod.json'
+    legacy = ROOT / 'statusline-Agy.json'
+    if legacy.exists() or legacy.is_symlink():
+        return legacy
+    return ROOT / 'statusline-Agy-v2.json'
 
 
 def read_saved(agent):
@@ -2085,7 +2099,15 @@ def read_saved(agent):
     raw = read_limited(path, 4 * 1024 * 1024)
     if raw is None:
         raise ValueError('invalid saved state')
-    return json.loads(raw)
+    saved = json.loads(raw)
+    if agent == 'Agy':
+        if path.name == 'statusline-Agy-v2.json':
+            if not isinstance(saved, dict):
+                raise ValueError('invalid saved statusLine')
+            return saved.get('statusLine', ABSENT_SETTING)
+        if saved is None:
+            return ABSENT_SETTING  # Legacy backups stored null for an absent key.
+    return saved
 
 
 def plugin_dirs(data):
@@ -2113,8 +2135,8 @@ def claude_status(data, want):
         result = copy.deepcopy(data)
         env = result.setdefault('env', {})
         original = env.get(PLUGIN_DIRS)
-        env[PLUGIN_DIRS] = original + ':' + folder if original else folder
-        return result, ('write', {'env': 'env' in data, 'value': original})
+        env[PLUGIN_DIRS] = os.pathsep.join((original, folder)) if original else folder
+        return result, ('write', {'env': 'env' in data, 'present': PLUGIN_DIRS in data.get('env', {}), 'value': original})
     if not installed:
         return data, (('delete',) if saved is not MISSING else None)
     result = copy.deepcopy(data)
@@ -2123,8 +2145,8 @@ def claude_status(data, want):
     prior = saved if isinstance(saved, dict) else {}
     if remaining:
         env[PLUGIN_DIRS] = os.pathsep.join(remaining)
-    elif prior.get('value') == '':
-        env[PLUGIN_DIRS] = ''
+    elif prior.get('value') == '' or (prior.get('present') and prior.get('value') is None):
+        env[PLUGIN_DIRS] = prior['value']
     else:
         env.pop(PLUGIN_DIRS)
     if not env and not prior.get('env'):
@@ -2149,11 +2171,12 @@ def agy_status(data, tmux, want):
             line.update({k: original[k] for k in ('padding', 'stack_with_default') if k in original})
         else:
             line['stack_with_default'] = True
-        return dict(copy.deepcopy(data), statusLine=line), ('write', original)
+        prior = {} if current is MISSING else {'statusLine': current}
+        return dict(copy.deepcopy(data), statusLine=line), ('write', prior)
     if not installed:
         return data, (('delete',) if saved is not MISSING else None)
     result = copy.deepcopy(data)
-    if saved is MISSING or saved is None:
+    if saved is MISSING or saved is ABSENT_SETTING:
         result.pop('statusLine')
     else:
         result['statusLine'] = saved
@@ -2433,6 +2456,7 @@ def inspect(tmux):
                 raw = b''
         configs.append(dict(agent=agent, path=str(path), version=version, supported=supported,
                             installed=installed, experimental=adapter.experimental, error=error,
+                            detail_path=str(status_paths().get(agent, path)) if agent in ('Claude', 'Agy') else None,
                             capabilities=CAPABILITIES[agent],
                             events=hook_events(agent, version) if supported else [],
                             status_collection=status_collection(agent, data, supported)))
@@ -2444,12 +2468,15 @@ def inspect(tmux):
             raw = b''
         token_parts.append(str(path) + ':' + digest(raw.hex()))
     helper_hash = digest(HELPER.read_bytes().hex()) if HELPER.exists() else ''
-    limits = False
+    limits = frozenset()
     if DB.is_file():
         with closing(sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True)) as db:
-            limits = db.execute("SELECT value FROM meta WHERE key='account_limits'").fetchone() == ('1',)
-    token = digest('|'.join(token_parts) + helper_hash + str(configs) + str(limits))
-    return dict(token=token, account_limits=limits, configs=configs, python=sys.version.split()[0], tmux=run([tmux, '-V']),
+            limits = account_providers(db)
+    for c in configs:
+        if c['agent'] in ACCOUNT_PROVIDERS:
+            c['status_collection'].update(supported=c['supported'], installed=c['agent'] in limits)
+    token = digest('|'.join(token_parts) + helper_hash + str(configs))
+    return dict(token=token, account_limits=bool(limits), configs=configs, python=sys.version.split()[0], tmux=run([tmux, '-V']),
                 helper=str(HELPER), database=str(DB))
 
 
@@ -2484,7 +2511,10 @@ def encode(data):
     return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode()
 
 
-def configure(tmux, token, install, source, status=False):
+def configure(tmux, token, install, source, status=False, status_agents=(), change_agents=()):
+    allowed = set(change_agents)
+    if not allowed or not allowed.issubset(EVENTS) or not set(status_agents).issubset(allowed):
+        raise ValueError('select the CLI settings to change')
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = ROOT / 'install.lock'
     fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -2492,18 +2522,20 @@ def configure(tmux, token, install, source, status=False):
         preview = inspect(tmux)
         if token != preview['token']:
             raise ValueError('configuration changed; inspect again')
-        if install and not any(c['supported'] for c in preview['configs']):
+        targets = [c for c in preview['configs'] if c['agent'] in allowed]
+        if install and not any(c['supported'] for c in targets):
             raise ValueError('unsupported CLI version')
         changes, saved, write_mod, drop_mod = [], [], False, False
-        configs = {c['agent']: c for c in preview['configs']}
-        for c in preview['configs']:
+        configs = {c['agent']: c for c in targets}
+        selected = (allowed if status else set(status_agents)) if install else set()
+        for c in targets:
             if c['error'] or (install and not c['supported']):
                 continue
             path = Path(c['path'])
             raw, data = ADAPTERS[c['agent']].load(path)
-            new = transformed(data, c['agent'], tmux, install and c['supported'], c['events'])
+            new = transformed(data, c['agent'], tmux, install, c['events']) if install or c['installed'] else data
             if c['agent'] == 'Claude':
-                want = install and status and c['status_collection']['supported']
+                want = 'Claude' in selected and c['status_collection']['supported']
                 try:
                     new, action = claude_status(new, want)
                 except ValueError:
@@ -2516,8 +2548,8 @@ def configure(tmux, token, install, source, status=False):
             if data != new:
                 changes.append((path, raw, encode(new)))
         agy = configs.get('Agy')
-        if agy and 'Agy' in status_paths():
-            want = install and status and agy['supported'] and agy['status_collection']['supported']
+        if agy and (not install or (agy['supported'] and agy['status_collection']['supported'])):
+            want = 'Agy' in selected and agy['status_collection']['supported']
             path = status_paths()['Agy']
             try:
                 raw, data = load_settings(path)
@@ -2566,16 +2598,28 @@ def configure(tmux, token, install, source, status=False):
             remove_mod()
         if install or DB.exists():
             with database() as db:
-                db.execute("INSERT OR REPLACE INTO meta VALUES('account_limits', ?)", ('1' if install and status else '0',))
-                db.execute('DELETE FROM quotas')
+                limits = account_providers(db) - allowed
+                limits |= {a for a in ACCOUNT_PROVIDERS if a in selected and configs.get(a, {}).get('supported')}
+                # Old observers recognize only '1'. A single-CLI selection grants them no access.
+                value = '1' if limits == ACCOUNT_PROVIDERS else next(iter(limits), '0')
+                db.execute("INSERT OR REPLACE INTO meta VALUES('account_limits', ?)", (value,))
+                for agent in allowed & ACCOUNT_PROVIDERS:
+                    db.execute('DELETE FROM quotas WHERE scope=?', (account_scope(agent),))
         if not install and DB.exists():
             # Keep bounded history, but don't present a removed integration's old
             # observations as live. A later actual hook can establish a new observation.
             with database() as db:
-                db.execute('DELETE FROM latest')
-                db.execute('DELETE FROM status')
-                db.execute('DELETE FROM threads')
-                db.execute('DELETE FROM phases')
+                for agent in allowed:
+                    # Older phase rows lack an agent field. Hooks recorded their owner in latest
+                    # and status. Standalone statusline phases carry the AGY confirming field.
+                    db.execute('''DELETE FROM phases WHERE json_extract(data,'$.agent')=?
+                                  OR (?='Agy' AND json_type(data,'$.confirming') IS NOT NULL)
+                                  OR run IN (SELECT run FROM latest WHERE json_extract(data,'$.agent')=?
+                                             UNION SELECT run FROM status WHERE agent=?)''', (agent,) * 4)
+                    db.execute("DELETE FROM latest WHERE json_extract(data,'$.agent')=?", (agent,))
+                    db.execute('DELETE FROM status WHERE agent=?', (agent,))
+                if 'Codex' in allowed:
+                    db.execute('DELETE FROM threads')
                 db.execute("UPDATE meta SET value=? WHERE key='epoch'", (uuid.uuid4().hex,))
         return inspect(tmux)
     finally:
@@ -2611,6 +2655,8 @@ def main(source=''):
     p.add_argument('--event')
     p.add_argument('--token', default='')
     p.add_argument('--status', action='store_true')
+    p.add_argument('--change-agent', action='append', choices=list(EVENTS), default=[])
+    p.add_argument('--status-agent', action='append', choices=list(EVENTS), default=[])
     args = p.parse_args()
     global TMUX_ARGS, MUX_EXE
     TMUX_ARGS, MUX_EXE = json.loads(args.tmux_args), args.tmux
@@ -2634,7 +2680,7 @@ def main(source=''):
             result = inspect(args.tmux)
         else:
             result = configure(args.tmux, args.token, args.action == 'install',
-                               source or Path(__file__).read_text(), args.status)
+                               source or Path(__file__).read_text(), args.status, args.status_agent, args.change_agent)
         print(('\x1e' if args.framed else '') + json.dumps(result, ensure_ascii=False))
     except SystemExit:
         raise

@@ -78,22 +78,28 @@ import kotlinx.serialization.json.*
     val setup by client.agentSetup.collectAsState()
     val preview = setup?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
     val token = preview?.get("token")?.jsonPrimitive?.content
-    val collections = preview?.get("configs")?.jsonArray.orEmpty().mapNotNull { runCatching { it.jsonObject["status_collection"]?.jsonObject }.getOrNull() }
+    val configs = preview?.get("configs")?.jsonArray.orEmpty().map { it.jsonObject }
     fun flag(o: JsonObject, name: String) = o[name]?.jsonPrimitive?.booleanOrNull == true
-    val collectable = collections.any { flag(it, "supported") } || preview?.get("configs")?.jsonArray.orEmpty().any { flag(it.jsonObject, "supported") }
-    // Install without the flag removes detailed collection, so the box starts as it is installed now.
-    var collect by remember(token) { mutableStateOf(preview?.let { flag(it, "account_limits") } == true || collections.any { flag(it, "installed") }) }
+    var changes by remember(client, token) { mutableStateOf(emptySet<String>()) }
+    fun removable(c: JsonObject): Boolean {
+        val detail = c["status_collection"]?.jsonObject
+        return flag(c, "installed") || (detail != null && (flag(detail, "installed") || flag(detail, "replaced")))
+    }
+    val targets = configs.filter { it["agent"]?.jsonPrimitive?.content in changes }
+    var selected by remember(client, token) {
+        mutableStateOf(configs.filter { it["status_collection"]?.jsonObject?.let { sc -> flag(sc, "installed") } == true }
+            .mapNotNull { it["agent"]?.jsonPrimitive?.content }.toSet())
+    }
     AlertDialog(onDismissRequest = dismiss, title = { Text(tr("agent.hooks_named", client.host.alias)) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(t("agent.optional_setup_existing_kept"))
-            BorderedButton({ client.configureAgents("inspect") }) { Text(t("agent.inspect_before_install")) }
+            BorderedButton({ changes = emptySet(); client.configureAgents("inspect") }) { Text(t("agent.inspect_before_install")) }
             if (preview == null) Text(t("agent.inspecting"))
             preview?.get("error")?.jsonPrimitive?.content?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (token != null) {
                 Text("Python ${preview["python"]?.jsonPrimitive?.content} · ${preview["tmux"]?.jsonPrimitive?.content}")
                 Text(tr("agent.helper_observation_storage", preview["helper"]?.jsonPrimitive?.content, preview["database"]?.jsonPrimitive?.content))
-                preview["configs"]?.jsonArray?.forEach { item ->
-                    val c = item.jsonObject
+                configs.forEach { c ->
                     Text("${c["agent"]?.jsonPrimitive?.content}: ${c["version"]?.jsonPrimitive?.content}\n${c["path"]?.jsonPrimitive?.content}")
                     Text(if (c["installed"]?.jsonPrimitive?.boolean == true) t("agent.installed_check_activation_detail") else t("agent.not_installed"))
                     Text(if (c["supported"]?.jsonPrimitive?.boolean == true) tr("agent.added_hooks", c["events"]?.jsonArray?.joinToString { it.jsonPrimitive.content }) else t("agent.unverified_cli_version"))
@@ -101,27 +107,46 @@ import kotlinx.serialization.json.*
                     c["error"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Text(tr("agent.available_event_types", c["capabilities"]?.jsonArray?.joinToString { it.jsonPrimitive.content }))
                     c["limitations"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }?.let { Text(it) }
+                    val agent = c["agent"]?.jsonPrimitive?.content
+                    if (agent != null && (flag(c, "supported") || removable(c))) {
+                        c["detail_notice"]?.jsonPrimitive?.content?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        AgentHookChoice(agent, "agent.changes.allow", agent in changes) {
+                            changes = if (it) changes + agent else changes - agent
+                        }
+                    }
                     c["status_collection"]?.let { runCatching { it.jsonObject }.getOrNull() }?.let { sc ->
                         agentCollectionKey(flag(sc, "supported"), flag(sc, "installed"), flag(sc, "replaced"))?.let {
                             Text(t(it), color = if (flag(sc, "replaced")) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified)
                         }
+                        if (agent != null && agent in changes && flag(c, "supported") && flag(sc, "supported")) {
+                            AgentHookChoice(agent, "agent_status.collect", agent in selected) {
+                                selected = if (it) selected + agent else selected - agent
+                            }
+                        }
                     }
                 }
                 Text(t("agent.codex_trust_hooks"))
-                if (collectable) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(collect, role = Role.Checkbox) { collect = it },
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        AccentCheckbox(collect, null)
-                        Text(t("agent_status.collect"), Modifier.padding(start = 4.dp))
-                    }
-                    Text(t("agent_status.collect_description"), style = MaterialTheme.typography.bodySmall)
-                    Text(t("agent_status.collect.restart"), style = MaterialTheme.typography.bodySmall)
-                }
-                BorderedButton({ client.configureAgents("install", token, collectable && collect) }) { Text(t("agent.install_integration")) }
-                BorderedButton({ client.configureAgents("remove", token) }) { Text(t("agent.remove_dagali_hooks_only")) }
+                Text(t("agent_status.collect_description"), style = MaterialTheme.typography.bodySmall)
+                Text(t("agent_status.collect.restart"), style = MaterialTheme.typography.bodySmall)
+                BorderedButton({
+                    client.configureAgents("install", token, selected intersect changes, changes)
+                    changes = emptySet()
+                }, enabled = targets.isNotEmpty() && targets.all { flag(it, "supported") }) { Text(t("agent.install_integration")) }
+                BorderedButton({
+                    client.configureAgents("remove", token, changeAgents = changes)
+                    changes = emptySet()
+                }, enabled = targets.any(::removable)) { Text(t("agent.remove_dagali_hooks_only")) }
             }
         }
     }, confirmButton = { BorderedButton(dismiss) { Text(t("common.close")) } })
+}
+
+@Composable private fun AgentHookChoice(agent: String, label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Checkbox, onValueChange = change),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        AccentCheckbox(checked, null)
+        Text("${agentName(agent)} · ${t(label)}", Modifier.padding(start = 4.dp))
+    }
 }
 
 @Composable internal fun AgentNotifications(model: AppModel, dismiss: () -> Unit) {

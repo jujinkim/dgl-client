@@ -58,8 +58,6 @@ internal val LocalAppModel = staticCompositionLocalOf<AppModel?> { null }
 // Height removed by IME only; system bars/cutouts already belong to the logical viewport.
 internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { WindowInsets(0) }
 
-private data class AgentStatusTarget(val client: ClientConnection, val fromSidebar: Boolean = false)
-
 @Composable internal fun MobileAppIcon() {
     Image(AppIcon, contentDescription = "DaGaLi", modifier = Modifier.size(24.dp)
         .clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp)))
@@ -84,9 +82,9 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
     var settings by remember { mutableStateOf<SettingsLaunch?>(null) }
     var agentDetails by remember { mutableStateOf<Pair<ClientConnection, String?>?>(null) }
     var notifications by remember { mutableStateOf(false) }
-    var agentStatus by remember { mutableStateOf<AgentStatusTarget?>(null) }
+    var agentStatus by remember { mutableStateOf<ClientConnection?>(null) }
     LaunchedEffect(selected, connections) {
-        if (agentStatus?.let { it.client !== selected || it.client !in connections } == true) agentStatus = null
+        if (agentStatus?.let { it !== selected || it !in connections } == true) agentStatus = null
     }
     val mobileTabState = rememberLazyListState()
     val captureFocus = rememberAppFocusCapture()
@@ -190,7 +188,7 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
                         }, hostActions = {
                             val client = selected
                             if (client != null && local.preferences.agentStatus.statusBar) key(client) {
-                                AgentStatusChip(client, local.preferences.agentStatus) { agentStatus = AgentStatusTarget(client) }
+                                AgentStatusChip(client, local.preferences.agentStatus) { agentStatus = client }
                             }
                             if (files != null && client != null) OpenFilesButton(model, client, selectedFiles != null)
                         })
@@ -253,9 +251,9 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
                                         }
                                     }
                                 }
-                                if (wide && local.preferences.agentStatus.sidebar) {
+                                if (local.preferences.agentStatus.sidebar) {
                                     key(selected) { AgentStatusSidebar(selected, local.preferences.agentStatus) {
-                                        selected?.let { agentStatus = AgentStatusTarget(it, fromSidebar = true) }
+                                        agentStatus = selected
                                     } }
                                 }
                             }
@@ -302,7 +300,7 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
                     }, status?.message?.takeIf { status.phase in setOf(Phase.Failed, Phase.Reconnecting, Phase.MissingSession) }).filter { it.isNotEmpty() }.distinct().joinToString(" · "),
                         Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                     selected?.takeIf { local.preferences.agentStatus.statusBar }?.let { client -> key(client) {
-                        AgentStatusChip(client, local.preferences.agentStatus, wide = true) { agentStatus = AgentStatusTarget(client) }
+                        AgentStatusChip(client, local.preferences.agentStatus, wide = true) { agentStatus = client }
                     } }
                     selected?.let { client ->
                         if (files != null) OpenFilesButton(model, client, selectedFiles != null)
@@ -315,9 +313,9 @@ private data class AgentStatusTarget(val client: ClientConnection, val fromSideb
         if (selectedFiles != null || selected == null || explorer || settings != null || notifications || agentStatus != null || agentDetails != null) SideEffect { model.visibleConnection = null }
         agentDetails?.let { (client, pane) -> AgentDetails(client, model, pane) { agentDetails = null } }
         if (notifications && !mobileLayout) AgentNotifications(model) { notifications = false }
-        agentStatus?.takeIf { it.client === selected && it.client in connections }?.let { target ->
-            if (mobileLayout) AgentStatusSheet(target.client, local.preferences.agentStatus, target.fromSidebar) { agentStatus = null }
-            else AgentStatusDialog(target.client, local.preferences.agentStatus, target.fromSidebar) { agentStatus = null }
+        agentStatus?.takeIf { it === selected && it in connections }?.let { target ->
+            if (mobileLayout) AgentStatusSheet(target, local.preferences.agentStatus) { agentStatus = null }
+            else AgentStatusDialog(target, local.preferences.agentStatus) { agentStatus = null }
         }
         agentError?.let { message -> AlertDialog(onDismissRequest = { model.agentNavigationError.value = null }, text = { Text(message) }, confirmButton = { BorderedButton({ model.agentNavigationError.value = null }) { Text(t("common.close")) } }) }
         if (adding || edit != null) HostEditor(model, edit, mobileLayout, { adding = false; edit = null })

@@ -21,12 +21,19 @@ pub enum Agent {
 }
 impl Agent {
     pub const ALL: [Self; 4] = [Self::Codex, Self::Claude, Self::Agy, Self::Grok];
-    pub fn label(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude",
+            Self::Agy => "Agy",
+            Self::Grok => "Grok",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
             Self::Agy => "AGY",
             Self::Grok => "Grok Build",
+            _ => self.key(),
         }
     }
     /// A CLI's own executable name, as `ps` or tmux `pane_current_command` reports it.
@@ -783,7 +790,7 @@ pub(crate) async fn setup(
     .await
     .map_err(|_| Error::Network)?
 }
-/// Helper arguments for `Action::AgentSetup`; `--status` is passed for an install only.
+/// Common setup arguments. Mutations also require an explicit CLI scope.
 pub fn setup_args<'a>(operation: &'a str, token: Option<&'a str>, status: bool) -> Vec<&'a str> {
     let mut args = vec![operation];
     if let Some(token) = token {
@@ -794,6 +801,28 @@ pub fn setup_args<'a>(operation: &'a str, token: Option<&'a str>, status: bool) 
     }
     args
 }
+
+pub(crate) fn selected_setup_args<'a>(
+    operation: &'a str,
+    token: Option<&'a str>,
+    status: bool,
+    selected: &[Agent],
+    changes: &[Agent],
+) -> Vec<&'a str> {
+    let mut args = setup_args(operation, token, status);
+    if operation != "inspect" {
+        for agent in Agent::ALL.into_iter().filter(|a| changes.contains(a)) {
+            args.extend(["--change-agent", agent.key()]);
+        }
+    }
+    if operation == "install" && !status {
+        for agent in Agent::ALL.into_iter().filter(|a| selected.contains(a)) {
+            args.extend(["--status-agent", agent.key()]);
+        }
+    }
+    args
+}
+
 fn limitations(agent: &str) -> &'static str {
     match agent {
         "Codex" => t("agent.limit.questions_not_collected"),
@@ -809,6 +838,14 @@ fn localize_setup(mut value: serde_json::Value) -> serde_json::Value {
     }
     if let Some(configs) = value.get_mut("configs").and_then(|v| v.as_array_mut()) {
         for c in configs.iter_mut().filter(|c| c.is_object()) {
+            let detail_path = c["detail_path"].as_str().unwrap_or("");
+            let notice = match c["agent"].as_str() {
+                Some("Claude") => tr!("agent.changes.claude", detail_path),
+                Some("Agy") => tr!("agent.changes.agy", detail_path),
+                Some("Codex" | "Grok") => t("agent.changes.quota").to_owned(),
+                _ => String::new(),
+            };
+            c["detail_notice"] = notice.into();
             let limitations = limitations(c["agent"].as_str().unwrap_or(""));
             c["limitations"] = limitations.into();
             if c["error"].as_str().is_some_and(|e| !e.is_empty()) {
@@ -1417,7 +1454,8 @@ mod tests {
             "token": "t",
             "configs": [
                 {"agent": "Codex", "error": "config"},
-                {"agent": "Claude", "error": ""},
+                {"agent": "Claude", "detail_path": "/custom/claude.json", "error": ""},
+                {"agent": "Agy", "detail_path": "/custom/agy.json", "error": ""},
             ],
         }));
         assert_eq!(value["configs"][0]["limitations"], limitations("Codex"));
@@ -1425,6 +1463,18 @@ mod tests {
         assert_ne!(value["configs"][0]["error"], "config");
         assert_eq!(value["configs"][1]["limitations"], "");
         assert_eq!(value["configs"][1]["error"], "");
+        assert_eq!(
+            value["configs"][0]["detail_notice"],
+            t("agent.changes.quota")
+        );
+        assert_eq!(
+            value["configs"][1]["detail_notice"],
+            tr!("agent.changes.claude", "/custom/claude.json")
+        );
+        assert_eq!(
+            value["configs"][2]["detail_notice"],
+            tr!("agent.changes.agy", "/custom/agy.json")
+        );
         assert!(value.get("error").is_none());
         let failed = localize_setup(serde_json::json!({"error": "failed"}));
         assert_ne!(failed["error"], "failed");
@@ -1790,8 +1840,30 @@ mod tests {
             ["install", "--token", "t"]
         );
         assert_eq!(
-            setup_args("remove", Some("t"), true),
-            ["remove", "--token", "t"]
+            selected_setup_args("remove", Some("t"), false, &[], &[Agent::Grok]),
+            ["remove", "--token", "t", "--change-agent", "Grok"]
+        );
+        assert_eq!(
+            selected_setup_args(
+                "install",
+                Some("t"),
+                false,
+                &[Agent::Claude, Agent::Grok],
+                &[Agent::Claude, Agent::Grok]
+            ),
+            [
+                "install",
+                "--token",
+                "t",
+                "--change-agent",
+                "Claude",
+                "--change-agent",
+                "Grok",
+                "--status-agent",
+                "Claude",
+                "--status-agent",
+                "Grok"
+            ]
         );
         use crate::connection::Action;
         let Action::AgentSetup { status, .. } = serde_json::from_value(
@@ -1808,6 +1880,19 @@ mod tests {
             panic!("agentSetup action");
         };
         assert!(status);
+        let Action::AgentSetup {
+            status,
+            status_agents,
+            ..
+        } = serde_json::from_value(serde_json::json!(
+            {"action": "agentSetup", "operation": "install", "token": "t", "statusAgents": ["Grok"]}
+        ))
+        .unwrap()
+        else {
+            panic!("agentSetup action")
+        };
+        assert!(!status);
+        assert_eq!(status_agents, [Agent::Grok]);
     }
     #[test]
     fn status_settings_default_to_everything_but_cost() {

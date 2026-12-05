@@ -42,8 +42,10 @@ class AgentStatusUiTest {
         assertEquals(outside, agentStatusFocus(snapshot, "$2", "%8", 1))
         assertNull(agentStatusFocus(snapshot, "$3", "%8", 1))
         assertNull(agentStatusFocus(snapshot, null, "%8", 1))
-        assertEquals(listOf("%2", "%2", "%1", "%3"), agentStatusOrder(snapshot.inSession("$1"), "%2").map { it.pane })
-        assertEquals(5, agentStatusOrder(snapshot.observations, "%2").size)
+        assertEquals(listOf("%2", "%2", "%3"), snapshot.tabStatus("$1", "%2", 1).map { it.pane })
+        assertEquals(listOf(outside), snapshot.tabStatus("$2", "%8", 1))
+        assertTrue(snapshot.tabStatus(null, "%8", 1).isEmpty())
+        assertTrue(snapshot.tabStatus("$1", "%2", 10_000).isEmpty())
     }
 
     @Test fun hookSettingsExplainStatusCollectionState() {

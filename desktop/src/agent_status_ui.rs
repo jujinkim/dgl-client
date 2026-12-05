@@ -17,11 +17,28 @@ pub(crate) struct Hud {
     pub from_sidebar: bool,
     /// The sidebar panel is folded.
     pub collapsed: bool,
-    /// "Include detailed status collection" in the integration dialog; `None` follows inspect.
-    pub collect: Option<bool>,
+    /// Pending choices belong to a single inspection, never to a host preference.
+    pub choices: Option<HookChoices>,
     /// Supplies the selected session and a server-wide poll in UI tests.
     #[cfg(test)]
     pub snapshot: Option<(String, Snapshot)>,
+}
+
+#[derive(Clone)]
+pub(super) struct HookChoices {
+    pub token: String,
+    pub changes: Vec<Agent>,
+    pub detailed: Vec<Agent>,
+}
+
+impl HookChoices {
+    pub fn new(token: &str, preview: &serde_json::Value) -> Self {
+        Self {
+            token: token.into(),
+            changes: vec![],
+            detailed: installed_collections(preview),
+        }
+    }
 }
 
 /// The active pane's parent CLI, if this session has observed one.
@@ -38,6 +55,19 @@ fn focused<'a>(
         .filter(|o| o.session == session && Some(o.pane.as_str()) == pane)
         .filter(|o| snapshot.has_display_status(o, now))
         .min_by_key(|o| (o.actor != "parent", o.status.is_none()))
+}
+
+/// A tab is attached to one tmux session. Other panes in it remain visible in the HUD.
+fn tab_observations(state: &dgl_core::connection::State, now: u64) -> Vec<&Observation> {
+    let mut observations: Vec<_> = state
+        .agents
+        .observations
+        .iter()
+        .filter(|o| state.session.as_deref() == Some(o.session.as_str()))
+        .filter(|o| state.agents.has_display_status(o, now))
+        .collect();
+    observations.sort_by_key(|o| state.pane.as_deref() != Some(o.pane.as_str()));
+    observations
 }
 
 fn percent(value: f64) -> String {
@@ -137,11 +167,10 @@ impl Desktop {
         self.agents.hud.from_sidebar = from_sidebar;
         self.dialog = (!open).then_some(Dialog::AgentStatus);
     }
-    fn gauge(&self, fraction: f64, color: u32, width: Option<f32>) -> Div {
+    fn gauge(&self, fraction: f64, color: u32) -> Div {
         div()
             .h(px(6.))
-            .when_some(width, |d, w| d.w(px(w)).flex_shrink_0())
-            .when(width.is_none(), |d| d.w_full())
+            .w_full()
             .rounded_full()
             .overflow_hidden()
             .bg(rgb(self.palette.line))
@@ -270,7 +299,7 @@ impl Desktop {
         )
     }
 
-    /// The popover listing every agent of the active connection.
+    /// The active tab's detailed status in a larger popover.
     pub(super) fn render_agent_status_panel(
         &self,
         window: &Window,
@@ -357,24 +386,17 @@ impl Desktop {
         )
     }
 
-    /// The chip opens this session's details. The sidebar opens the full host list.
     fn agent_status_details(&self) -> Div {
         let body = div().flex().flex_col().gap_3();
         let Some(state) = self.hud_state() else {
             return body;
         };
         let now = agent::now_ms();
-        let snapshot = &state.agents;
-        let observations = snapshot
-            .observations
-            .iter()
-            .filter(|o| {
-                self.agents.hud.from_sidebar || state.session.as_deref() == Some(o.session.as_str())
-            })
-            .filter(|o| snapshot.has_display_status(o, now));
-        observations.fold(body, |body, o| {
-            body.child(self.observation_status(&state, o, now))
-        })
+        body.children(
+            tab_observations(&state, now)
+                .into_iter()
+                .map(|o| self.observation_status(&state, o, now)),
+        )
     }
 
     fn observation_status(
@@ -386,11 +408,11 @@ impl Desktop {
         let p = self.palette;
         let settings = &self.local.preferences.agent_status;
         let status = o.status.as_ref();
+        let id = format!("agent-status-{}-{}", o.run, o.actor);
         let mut block = div()
-            .id(SharedString::from(format!(
-                "agent-status-{}-{}",
-                o.run, o.actor
-            )))
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_1()
@@ -539,7 +561,7 @@ impl Desktop {
                             }),
                     )
                     .when_some(used, |d, used| {
-                        d.child(self.gauge(used / 100., self.limit_color(used), None))
+                        d.child(self.gauge(used / 100., self.limit_color(used)))
                     }),
             );
         }
@@ -592,7 +614,7 @@ impl Desktop {
         }
         if let Some(value) = percent_used {
             section = section.child(
-                self.gauge(value / 100., p.accent, None)
+                self.gauge(value / 100., p.accent)
                     .debug_selector(|| "agent-status-context-gauge".into()),
             );
         }
@@ -715,7 +737,7 @@ impl Desktop {
         Some(section)
     }
 
-    /// The collapsible panel under the host list: one line per agent with mini gauges.
+    /// Show the active tab’s details directly below the host list.
     pub(crate) fn agent_status_sidebar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let settings = &self.local.preferences.agent_status;
         if !settings.sidebar {
@@ -723,16 +745,14 @@ impl Desktop {
         }
         let state = self.hud_state()?;
         let now = agent::now_ms();
-        let mut observations = state
-            .agents
-            .observations
-            .iter()
-            .filter(|o| state.agents.has_display_status(o, now))
-            .peekable();
-        observations.peek()?;
+        let observations = tab_observations(&state, now);
+        if observations.is_empty() {
+            return None;
+        }
         let p = self.palette;
         let collapsed = self.agents.hud.collapsed;
         let header = div()
+            .flex_shrink_0()
             .relative()
             .flex()
             .items_center()
@@ -779,6 +799,7 @@ impl Desktop {
             ));
         let mut panel = div()
             .debug_selector(|| "agent-status-panel".into())
+            .max_h(relative(0.5))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -789,68 +810,22 @@ impl Desktop {
         if collapsed {
             return Some(panel);
         }
-        let mut list = div()
-            .id("agent-status-panel-list")
-            .max_h(px(160.))
+        let list = div()
+            .id(SharedString::from(format!(
+                "agent-status-panel-list-{}-{}",
+                state.handle, observations[0].session
+            )))
+            .min_h_0()
+            .max_h(px(280.))
             .overflow_y_scroll()
-            .flex()
-            .flex_col()
             .px_2()
-            .pb_1()
-            .text_xs();
-        for o in observations {
-            let status = o.status.as_ref();
-            let model = status
-                .filter(|_| settings.model)
-                .and_then(|s| s.model.as_ref())
-                .and_then(|m| m.name.as_deref().or(m.id.as_deref()));
-            let context = status
-                .filter(|_| settings.context)
-                .and_then(AgentStatus::context_percent);
-            let limit = settings
-                .usage
-                .then(|| top_limit(state.agents.limits_for(o)))
-                .flatten();
-            let dim = status.is_some_and(|s| s.is_stale(now));
-            let phase = state.agents.phase_of(o, now).known_label();
-            let label = std::iter::once(o.agent.label())
-                .chain(phase)
-                .chain(model)
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let mut row = self
-                .button_base(
-                    format!("agent-status-row-{}-{}", o.run, o.actor),
-                    cx,
-                    |s, _, _| s.toggle_agent_status(true),
-                )
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .text_color(rgb(if dim { p.muted } else { p.fg }))
-                .child(self.agent_icon(o.agent, 13.))
-                .child(div().flex_1().min_w_0().truncate().child(label));
-            if let Some(value) = context {
-                row = row
-                    .child(self.gauge(value / 100., p.accent, Some(28.)))
-                    .child(div().flex_shrink_0().child(format!("{}%", percent(value))));
-            }
-            if let Some((title, used)) = limit {
-                row = row
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .max_w(px(48.))
-                            .truncate()
-                            .text_color(rgb(p.muted))
-                            .child(title.title()),
-                    )
-                    .child(self.gauge(used / 100., self.limit_color(used), Some(28.)))
-                    .child(div().flex_shrink_0().child(format!("{}%", percent(used))));
-            }
-            list = list.child(row);
-        }
+            .child(
+                div().flex().flex_col().gap_2().children(
+                    observations
+                        .into_iter()
+                        .map(|o| self.observation_status(&state, o, now)),
+                ),
+            );
         panel = panel.child(list);
         Some(panel)
     }
@@ -933,24 +908,16 @@ impl Desktop {
                 fields,
             ))
     }
-
-    /// The integration dialog's choice to install the detailed status collectors.
-    pub(crate) fn collect_choice(&self, preview: &serde_json::Value) -> bool {
-        self.agents
-            .hud
-            .collect
-            .unwrap_or_else(|| installed_collection(preview))
-    }
 }
 
-/// Whether inspect found a status collector of ours already installed.
-pub(crate) fn installed_collection(preview: &serde_json::Value) -> bool {
-    preview["account_limits"].as_bool() == Some(true)
-        || preview["configs"].as_array().is_some_and(|configs| {
-            configs
-                .iter()
-                .any(|c| c["status_collection"]["installed"].as_bool() == Some(true))
-        })
+pub(super) fn installed_collections(preview: &serde_json::Value) -> Vec<Agent> {
+    preview["configs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["status_collection"]["installed"].as_bool() == Some(true))
+        .filter_map(|c| Agent::from_command(c["agent"].as_str()?))
+        .collect()
 }
 
 /// A CLI's detailed collection state from inspect, `None` when it has nothing to install.
@@ -961,12 +928,16 @@ pub(crate) fn collection_state(config: &serde_json::Value) -> Option<String> {
     }
     Some(if state["replaced"].as_bool() == Some(true) {
         t("agent_status.collect.replaced").to_owned()
-    } else if state["installed"].as_bool() == Some(true) {
+    } else if state["installed"].as_bool() == Some(true)
+        && matches!(state["kind"].as_str(), Some("mod" | "statusline"))
+    {
         format!(
             "{} · {}",
             t("agent_status.collect.installed"),
             t("agent_status.collect.restart")
         )
+    } else if state["installed"].as_bool() == Some(true) {
+        t("agent_status.collect.installed").to_owned()
     } else {
         t("agent_status.not_collected").to_owned()
     })
@@ -977,7 +948,7 @@ mod tests {
     // Not `super::*`: GPUI's `test` attribute would replace the standard one.
     use super::{
         Agent, AgentStatus, AgentStatusSettings, Observation, Snapshot, UsageLimit, agent,
-        collection_state, focused, installed_collection, status_summary, t,
+        collection_state, focused, installed_collections, status_summary, t,
     };
     use dgl_core::agent::{AccountInfo, CacheUsage, ContextUsage, ModelInfo};
     use dgl_core::tr;
@@ -1115,7 +1086,9 @@ mod tests {
             {"agent": "Agy", "status_collection": {"supported": true, "installed": false, "replaced": true, "kind": "statusline"}},
             {"agent": "Grok"}
         ]});
-        assert!(installed_collection(&preview));
+        let choices = super::HookChoices::new("inspection", &preview);
+        assert!(choices.changes.is_empty());
+        assert_eq!(choices.detailed, vec![Agent::Claude]);
         let configs = preview["configs"].as_array().unwrap();
         assert_eq!(collection_state(&configs[0]), None);
         assert!(
@@ -1128,6 +1101,6 @@ mod tests {
             Some(t("agent_status.collect.replaced"))
         );
         assert_eq!(collection_state(&configs[3]), None);
-        assert!(!installed_collection(&serde_json::json!({})));
+        assert!(installed_collections(&serde_json::json!({})).is_empty());
     }
 }

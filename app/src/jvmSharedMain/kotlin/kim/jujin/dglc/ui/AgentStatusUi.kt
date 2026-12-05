@@ -1,7 +1,6 @@
 package kim.jujin.dglc.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -21,7 +20,7 @@ import kim.jujin.dglc.core.*
 import kotlin.math.roundToLong
 
 // Agent status HUD: the status chip, the full panel (dialog on wide screens, bottom sheet on
-// phones), the sidebar summary and the settings card body.
+// phones), the sidebar details and the settings card body.
 
 internal fun agentPercentText(value: Double): String = value.roundToLong().toString()
 
@@ -36,9 +35,8 @@ internal fun agentStatusFocus(snapshot: AgentSnapshot, session: String?, pane: S
         .minWithOrNull(compareBy<AgentObservation> { it.actor != "parent" }
         .thenBy { it.status == null })
 
-/** Panel order: the focused pane's agents first, then the rest in snapshot order. */
-internal fun agentStatusOrder(observations: List<AgentObservation>, pane: String?): List<AgentObservation> =
-    observations.sortedByDescending { it.pane == pane }
+internal fun AgentSnapshot.tabStatus(session: String?, pane: String?, now: Long): List<AgentObservation> =
+    inSession(session).filter { hasDisplayStatus(it, now) }.sortedByDescending { it.pane == pane }
 
 /** Known, enabled status values for the status button's accessibility description. */
 internal fun agentStatusSummary(status: AgentStatus?, limits: List<UsageLimit>, settings: AgentStatusSettings): String {
@@ -107,7 +105,17 @@ private fun categoryColor(category: String, dark: Boolean, scheme: ColorScheme):
     val session by client.session.collectAsState()
     val pane by client.pane.collectAsState()
     val now = System.currentTimeMillis()
-    val focus = agentStatusFocus(snapshot, session, pane, now) ?: return
+    val focus = agentStatusFocus(snapshot, session, pane, now)
+    if (focus == null) {
+        // A phone has no sidebar beside the terminal. Keep the tab details reachable
+        // when the selected pane is a shell and another pane has an agent.
+        if (!wide && snapshot.tabStatus(session, pane, now).isNotEmpty()) {
+            IconButton(open, Modifier.size(48.dp)) {
+                Icon(UiIcons.info, t("agent_status.open_details"), Modifier.size(16.dp))
+            }
+        }
+        return
+    }
     val phase = agentPhaseLabel(snapshot.phaseOf(focus, now))
     val status = focus.status
     val stale = status?.isStale(now) == true
@@ -144,14 +152,18 @@ private fun categoryColor(category: String, dark: Boolean, scheme: ColorScheme):
     }
 }
 
-@Composable private fun AgentStatusPanel(client: ClientConnection, settings: AgentStatusSettings, fromSidebar: Boolean, modifier: Modifier) {
+@Composable private fun AgentStatusPanel(client: ClientConnection, settings: AgentStatusSettings, modifier: Modifier) {
     val snapshot by client.agents.collectAsState()
     val remote by client.remote.collectAsState()
     val session by client.session.collectAsState()
     val pane by client.pane.collectAsState()
     val now = System.currentTimeMillis()
-    val observations = agentStatusOrder(
-        (if (fromSidebar) snapshot.observations else snapshot.inSession(session)).filter { snapshot.hasDisplayStatus(it, now) }, pane)
+    val observations = snapshot.tabStatus(session, pane, now)
+    AgentStatusRows(observations, snapshot, remote, settings, now, modifier)
+}
+
+@Composable private fun AgentStatusRows(observations: List<AgentObservation>, snapshot: AgentSnapshot, remote: RemoteState,
+    settings: AgentStatusSettings, now: Long, modifier: Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         observations.forEachIndexed { index, o ->
             if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -269,76 +281,55 @@ private fun categoryColor(category: String, dark: Boolean, scheme: ColorScheme):
 }
 
 /** The full panel for wide screens. */
-@Composable internal fun AgentStatusDialog(client: ClientConnection, settings: AgentStatusSettings, fromSidebar: Boolean, dismiss: () -> Unit) {
+@Composable internal fun AgentStatusDialog(client: ClientConnection, settings: AgentStatusSettings, dismiss: () -> Unit) {
     AlertDialog(onDismissRequest = dismiss, title = { Text(t("agent_status.title")) }, text = {
-        AgentStatusPanel(client, settings, fromSidebar, Modifier.verticalScroll(rememberScrollState()))
+        AgentStatusPanel(client, settings, Modifier.verticalScroll(rememberScrollState()))
     }, confirmButton = { BorderedButton(dismiss) { Text(t("common.close")) } })
 }
 
 /** The full panel for phones, in the same bottom sheet form as tmux navigation. */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun AgentStatusSheet(client: ClientConnection, settings: AgentStatusSettings, fromSidebar: Boolean, dismiss: () -> Unit) {
+@Composable internal fun AgentStatusSheet(client: ClientConnection, settings: AgentStatusSettings, dismiss: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet) {
         // A weighted child needs a finite height before the sheet computes its anchors.
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp)) {
             Text(t("agent_status.title"), Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            AgentStatusPanel(client, settings, fromSidebar, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp))
+            AgentStatusPanel(client, settings, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp))
             BorderedButton(dismiss, modifier = Modifier.fillMaxWidth()) { Text(t("common.close")) }
         }
     }
 }
 
-/** Collapsible summary at the bottom of the wide sidebar: one line per agent with mini gauges. */
+/** The active tab’s full details below the host list. */
 @Composable internal fun AgentStatusSidebar(client: ClientConnection?, settings: AgentStatusSettings, openDetails: () -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(true) }
     if (client == null) return
     val snapshot by client.agents.collectAsState()
     val pane by client.pane.collectAsState()
     val now = System.currentTimeMillis()
-    val observations = agentStatusOrder(snapshot.observations.filter { snapshot.hasDisplayStatus(it, now) }, pane)
+    val session by client.session.collectAsState()
+    val remote by client.remote.collectAsState()
+    val observations = snapshot.tabStatus(session, pane, now)
     if (observations.isEmpty()) return
-    Column(Modifier.fillMaxWidth()) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(expanded, role = Role.Button) { expanded = it }
-            .semantics { stateDescription = t(if (expanded) "common.collapse" else "common.expand") }.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight)
-            Text(t("agent_status.title"), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight / 2)) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).heightIn(min = 48.dp).toggleable(expanded, role = Role.Button) { expanded = it }
+                    .semantics { stateDescription = t(if (expanded) "common.collapse" else "common.expand") }.padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight)
+                    Text(t("agent_status.title"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                }
+                IconButton(openDetails) { Icon(UiIcons.info, t("agent_status.open_details")) }
+            }
+            if (expanded) key(session) {
+                AgentStatusRows(observations, snapshot, remote, settings, now,
+                    Modifier.weight(1f, fill = false).heightIn(max = 280.dp).verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp))
+            }
         }
-        if (expanded) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            observations.forEach { o -> AgentStatusLine(o, agentPhaseLabel(snapshot.phaseOf(o, now)), snapshot.limitsFor(o), settings, o.status?.isStale(now) == true, openDetails) }
-            TextButton(openDetails) { Text(t("agent_status.open_details")) }
-        }
-    }
-}
-
-@Composable private fun AgentStatusLine(o: AgentObservation, phase: String?, limits: List<UsageLimit>, settings: AgentStatusSettings, stale: Boolean, open: () -> Unit) {
-    val s = o.status
-    val small = MaterialTheme.typography.labelSmall
-    Column(Modifier.fillMaxWidth().clickable(onClick = open).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(LauncherIcons.agent(o.agent), null, Modifier.size(14.dp))
-            val model = if (settings.model) s?.model?.let { it.name ?: it.id } else null
-            Text(listOfNotNull(agentName(o.agent) + if (o.actor != "parent") t("agent.subagent_suffix") else "", phase, model).joinToString(" · "),
-                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (stale) Text(t("agent_status.stale"), style = small, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        s?.alert?.let(::agentAlertLabel)?.let { Text(it, style = small, color = MaterialTheme.colorScheme.error) }
-        val context = if (settings.context) s?.contextPercent() else null
-        val top = if (settings.usage) agentTopLimit(limits) else null
-        if (context != null || top != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            context?.let { MiniGauge("${t("agent_status.field.context")} ${agentPercentText(it)}%", it, Modifier.weight(1f)) }
-            top?.let { limit -> limit.used()?.let { MiniGauge("${limit.title()} ${agentPercentText(it)}%", it, Modifier.weight(1f)) } }
-        }
-    }
-}
-
-@Composable private fun MiniGauge(label: String, percent: Double, modifier: Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Gauge(percent / 100, Modifier.height(4.dp), color = gaugeColor(percent))
     }
 }
 

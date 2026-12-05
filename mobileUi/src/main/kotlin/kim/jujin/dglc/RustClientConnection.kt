@@ -26,9 +26,15 @@ class RustClientConnection(
 ) : ClientConnection {
     override val agents = MutableStateFlow(AgentSnapshot())
     override val agentSetup = MutableStateFlow<String?>(null)
-    override fun configureAgents(operation: String, token: String?, status: Boolean) {
+    override fun configureAgents(operation: String, token: String?, statusAgents: Set<String>, changeAgents: Set<String>) {
         agentSetup.value = null
-        action(buildJsonObject { put("action", "agentSetup"); put("operation", operation); token?.let { put("token", it) }; put("status", status) })
+        action(buildJsonObject {
+            put("action", "agentSetup")
+            put("operation", operation)
+            token?.let { put("token", it) }
+            putJsonArray("changeAgents") { changeAgents.forEach { add(it) } }
+            putJsonArray("statusAgents") { statusAgents.forEach { add(it) } }
+        })
     }
     override val refreshing = MutableStateFlow(false)
     @Volatile private var refreshRequest: ULong? = null

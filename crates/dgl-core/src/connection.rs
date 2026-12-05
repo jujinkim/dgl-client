@@ -239,6 +239,11 @@ pub enum Action {
         /// `install` only: also install detailed status collection (`--status`).
         #[serde(default)]
         status: bool,
+        #[serde(default, rename = "statusAgents")]
+        status_agents: Vec<crate::agent::Agent>,
+        /// CLI user settings the user authorized this operation to modify.
+        #[serde(default, rename = "changeAgents")]
+        change_agents: Vec<crate::agent::Agent>,
     },
     Refresh,
     Snapshot,
@@ -870,11 +875,22 @@ impl Connection {
             Action::Manage { operation } => {
                 Command::new(operation)?;
             }
-            // `status` only adds `--status` to an install; other operations ignore it.
             Action::AgentSetup {
-                operation, token, ..
+                operation,
+                token,
+                status_agents,
+                change_agents,
+                ..
             } => {
                 if !["inspect", "install", "remove"].contains(&operation.as_str()) {
+                    return Err(Error::InvalidArgument);
+                }
+                if operation != "inspect"
+                    && (change_agents.is_empty()
+                        || !status_agents
+                            .iter()
+                            .all(|agent| change_agents.contains(agent)))
+                {
                     return Err(Error::InvalidArgument);
                 }
                 if operation != "inspect"
@@ -2772,8 +2788,16 @@ impl Actor<'_> {
                 operation,
                 token,
                 status,
+                status_agents,
+                change_agents,
             } => {
-                let args = crate::agent::setup_args(operation, token.as_deref(), *status);
+                let args = crate::agent::selected_setup_args(
+                    operation,
+                    token.as_deref(),
+                    *status,
+                    status_agents,
+                    change_agents,
+                );
                 let result = crate::agent::setup(self.ssh, &args).await.unwrap_or_else(
                     |_| serde_json::json!({"error": t("agent.error.integration_check_failed")}),
                 );

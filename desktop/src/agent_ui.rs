@@ -387,13 +387,15 @@ impl Desktop {
     }
 
     fn inspect_agent_hooks(&mut self, connection: &Arc<Connection>) {
-        self.agents.hud.collect = None;
+        self.agents.hud.choices = None;
         self.submit(
             connection,
             Action::AgentSetup {
                 operation: "inspect".into(),
                 token: None,
                 status: false,
+                status_agents: vec![],
+                change_agents: vec![],
             },
         );
     }
@@ -435,6 +437,16 @@ impl Desktop {
                         preview[field].as_str().unwrap_or(t("agent.unknown"))
                     ));
                 }
+                let choices = self
+                    .agents
+                    .hud
+                    .choices
+                    .as_ref()
+                    .filter(|c| c.token == token)
+                    .cloned()
+                    .unwrap_or_else(|| crate::agent_status_ui::HookChoices::new(token, preview));
+                let mut can_install = !choices.changes.is_empty();
+                let mut can_remove = false;
                 if let Some(configs) = preview["configs"].as_array() {
                     for c in configs {
                         body = body.child(tr!(
@@ -454,15 +466,31 @@ impl Desktop {
                             },
                             c["events"]
                         ));
-                        if let Some(collection) = crate::agent_status_ui::collection_state(c) {
-                            body = body.child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "agent-status-collection-{}",
-                                        c["agent"].as_str().unwrap_or("")
-                                    )))
-                                    .child(collection),
-                            );
+                        if let Some(agent) = c["agent"].as_str().and_then(Agent::from_command) {
+                            let supported = c["supported"].as_bool() == Some(true);
+                            let detail = &c["status_collection"];
+                            let removable = c["installed"].as_bool() == Some(true)
+                                || detail["installed"].as_bool() == Some(true)
+                                || detail["replaced"].as_bool() == Some(true);
+                            let checked = choices.changes.contains(&agent);
+                            if checked {
+                                can_install &= supported;
+                                can_remove |= removable;
+                            }
+                            if supported || removable {
+                                if let Some(notice) = c["detail_notice"].as_str() {
+                                    body = body.child(div().text_sm().child(notice.to_owned()));
+                                }
+                                body =
+                                    body.child(self.hook_choice_button(agent, &choices, false, cx));
+                            }
+                            if let Some(collection) = crate::agent_status_ui::collection_state(c) {
+                                body = body.child(collection);
+                                if checked && supported {
+                                    body = body
+                                        .child(self.hook_choice_button(agent, &choices, true, cx));
+                                }
+                            }
                         }
                         if c["experimental"].as_bool() == Some(true) {
                             body = body.child(t("agent.experimental_unverified"));
@@ -484,44 +512,46 @@ impl Desktop {
                         .child(t("agent.codex_trust_hooks_install"))
                         .native_tooltip(t("agent.codex_trust_hooks_real_event")),
                 );
-                let collect = self.collect_choice(preview);
-                body = body
-                    .child(self.button(
-                        "agent-status-collect",
-                        (
-                            if collect {
-                                UiIcon::CheckboxChecked
-                            } else {
-                                UiIcon::Checkbox
-                            },
-                            t("agent_status.collect"),
-                        ),
-                        cx,
-                        move |s, _, _| s.agents.hud.collect = Some(!collect),
-                    ))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(self.palette.muted))
-                            .child(t("agent_status.collect_description")),
-                    );
-                for (op, label) in [
-                    ("install", t("agent.install_integration")),
-                    ("remove", t("agent.remove_dagali_hooks_only")),
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(self.palette.muted))
+                        .child(t("agent_status.collect_description")),
+                );
+                for (op, label, available) in [
+                    ("install", t("agent.install_integration"), can_install),
+                    ("remove", t("agent.remove_dagali_hooks_only"), can_remove),
                 ] {
+                    if !available {
+                        continue;
+                    }
                     let c = connection.clone();
+                    let change_agents = choices.changes.clone();
                     let token = token.to_owned();
+                    let status_agents = if op == "install" {
+                        choices
+                            .detailed
+                            .iter()
+                            .copied()
+                            .filter(|a| change_agents.contains(a))
+                            .collect::<Vec<_>>()
+                    } else {
+                        vec![]
+                    };
                     body = body.child(self.button(
                         format!("agent-{op}"),
                         label,
                         cx,
                         move |s, _, _| {
+                            s.agents.hud.choices = None;
                             s.submit(
                                 &c,
                                 Action::AgentSetup {
                                     operation: op.into(),
                                     token: Some(token.clone()),
-                                    status: op == "install" && collect,
+                                    status: false,
+                                    status_agents: status_agents.clone(),
+                                    change_agents: change_agents.clone(),
                                 },
                             );
                         },
@@ -530,6 +560,47 @@ impl Desktop {
             }
         }
         body
+    }
+    fn hook_choice_button(
+        &self,
+        agent: Agent,
+        choices: &crate::agent_status_ui::HookChoices,
+        detail: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut next = choices.clone();
+        let (list, label, id) = if detail {
+            (
+                &mut next.detailed,
+                t("agent_status.collect"),
+                "agent-status-collect",
+            )
+        } else {
+            (
+                &mut next.changes,
+                t("agent.changes.allow"),
+                "agent-config-consent",
+            )
+        };
+        let checked = list.contains(&agent);
+        if checked {
+            list.retain(|a| *a != agent);
+        } else {
+            list.push(agent);
+        }
+        self.button(
+            format!("{id}-{}", agent.key()),
+            (
+                if checked {
+                    UiIcon::CheckboxChecked
+                } else {
+                    UiIcon::Checkbox
+                },
+                format!("{} · {}", agent.label(), label),
+            ),
+            cx,
+            move |s, _, _| s.agents.hud.choices = Some(next.clone()),
+        )
     }
     pub fn recent_agents(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut body = div().id("recent-agents").flex().flex_col().gap_2();

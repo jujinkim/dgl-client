@@ -73,13 +73,13 @@ class AgentObserverTest(unittest.TestCase):
             before = observer.inspect('/bin/tmux')
             path.write_text('{"theme":"changed"}')
             with self.assertRaisesRegex(ValueError, 'changed'):
-                observer.configure('/bin/tmux', before['token'], True, SOURCE.read_text())
+                observer.configure('/bin/tmux', before['token'], True, SOURCE.read_text(), change_agents=observer.EVENTS)
             self.assertFalse(observer.HELPER.exists())
             fresh = observer.inspect('/bin/tmux')
-            installed = observer.configure('/bin/tmux', fresh['token'], True, SOURCE.read_text())
+            installed = observer.configure('/bin/tmux', fresh['token'], True, SOURCE.read_text(), change_agents=observer.EVENTS)
             self.assertTrue(all(c['installed'] for c in installed['configs']))
             self.assertTrue(list(self.root.glob('Codex.json.dgl-backup-*')))
-            removed = observer.configure('/bin/tmux', installed['token'], False, '')
+            removed = observer.configure('/bin/tmux', installed['token'], False, '', change_agents=observer.EVENTS)
             self.assertFalse(any(c['installed'] for c in removed['configs']))
             self.assertEqual(json.loads(path.read_text()), {'theme': 'changed'})
         with patch.object(observer, 'run', return_value='0.1.0'), patch.object(observer.shutil, 'which', return_value='/bin/unknown'):
@@ -89,7 +89,7 @@ class AgentObserverTest(unittest.TestCase):
         with patch.object(observer.shutil, 'which', return_value=None), patch.object(observer, 'run', return_value='tmux 3.3a'):
             preview = observer.inspect('/bin/tmux')
             with self.assertRaisesRegex(ValueError, 'unsupported'):
-                observer.configure('/bin/tmux', preview['token'], True, SOURCE.read_text())
+                observer.configure('/bin/tmux', preview['token'], True, SOURCE.read_text(), change_agents=observer.EVENTS)
 
     def test_atomic_replace_rejects_external_changes_and_symlinks(self):
         path = self.root / 'settings.json'
@@ -254,7 +254,7 @@ class AgentObserverTest(unittest.TestCase):
                 observation = dict(agent='Codex', actor='parent', pane='%1', run='run')
                 if hook_phase:
                     observation.update(phase=hook_phase, phase_seq=1)
-                live.sample([observation], {'run': 2}, {}, hook if hook_phase else {}, {}, False)
+                live.sample([observation], {'run': 2}, {}, hook if hook_phase else {}, {}, set())
                 return observation.get('phase'), observation.get('phase_seq')
 
             self.assertEqual(phase(), (None, None))
@@ -426,7 +426,7 @@ class AgentObserverTest(unittest.TestCase):
             self.assertTrue(configs['Codex']['supported'])
             self.assertTrue(configs['Agy']['error'])
             self.assertTrue(configs['Grok']['error'])
-            installed = observer.configure('/bin/tmux', preview['token'], True, SOURCE.read_text())
+            installed = observer.configure('/bin/tmux', preview['token'], True, SOURCE.read_text(), change_agents=observer.EVENTS)
             self.assertTrue(installed['configs'][0]['installed'])
             self.assertEqual((self.root / 'Agy.json').read_text(), '{invalid')
 
@@ -727,7 +727,7 @@ class AgentObserverTest(unittest.TestCase):
                 return 'codex-cli 0.163.0' if 'codex' in args[0] else 'Claude Code 2.1.310' if 'claude' in args[0] else 'tmux 3.3a'
             with patch.object(observer, 'run', side_effect=version), patch.object(observer.shutil, 'which', side_effect=lambda s: '/bin/' + s):
                 preview = observer.inspect('/bin/tmux')
-                observer.configure('/bin/tmux', preview['token'], False, '')
+                observer.configure('/bin/tmux', preview['token'], False, '', change_agents=observer.EVENTS)
             removed = observer.poll('/bin/tmux', '$1', gap['cursor'], gap['epoch'])
             self.assertNotEqual(removed['epoch'], gap['epoch'])
             self.assertEqual(removed['events'], [])
@@ -949,7 +949,7 @@ class AgentObserverTest(unittest.TestCase):
             self.assertNotIn('alert', observer.poll('/bin/tmux', '', 0, '')['observations'][0]['status'])
         # Removal clears status rows with the rest of the live state.
         with patch.object(observer, 'run', return_value='tmux 3.3a'), patch.object(observer.shutil, 'which', return_value=None):
-            observer.configure('/bin/tmux', observer.inspect('/bin/tmux')['token'], False, '')
+            observer.configure('/bin/tmux', observer.inspect('/bin/tmux')['token'], False, '', change_agents=observer.EVENTS)
         with observer.database() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM status').fetchone()[0], 0)
 
@@ -986,7 +986,7 @@ class AgentObserverTest(unittest.TestCase):
             self.assertNoSecrets(obs, fixture)
             # The saved original runs with the same bytes; its stdout and exit code are relayed.
             original = {'type': 'command', 'command': "cat; printf '\\377'; echo \"$DGL_FIXTURE_ENV\"; exit 3", 'padding': 1}
-            observer.saved_path('Agy').write_text(json.dumps(original))
+            (observer.ROOT / 'statusline-Agy.json').write_text(json.dumps(original))  # legacy installation
             with patch.object(observer.sys, 'stdin', self.statusline_input(raw)), patch.dict(os.environ, {'DGL_FIXTURE_ENV': 'kept'}):
                 code, out = observer.statusline('Agy', '/bin/tmux')
             self.assertEqual((code, out), (3, raw + b'\xffkept\n'))
@@ -1001,11 +1001,11 @@ class AgentObserverTest(unittest.TestCase):
             # A disabled or self-referencing original is not run.
             for value in ({'type': 'command', 'command': 'echo hidden', 'enabled': False},
                           {'type': 'command', 'command': observer.tee_command('/bin/tmux')}, None):
-                observer.saved_path('Agy').write_text(json.dumps(value))
+                (observer.ROOT / 'statusline-Agy.json').write_text(json.dumps(value))
                 with patch.object(observer.sys, 'stdin', self.statusline_input(raw)):
                     self.assertEqual(observer.statusline('Agy', '/bin/tmux'), (0, b''))
             # Oversized input is relayed whole but never parsed or recorded.
-            observer.saved_path('Agy').write_text(json.dumps({'type': 'command', 'command': 'wc -c'}))
+            (observer.ROOT / 'statusline-Agy.json').write_text(json.dumps({'type': 'command', 'command': 'wc -c'}))
             big = b'{' + b' ' * (observer.INPUT_LIMIT + 10) + b'}'
             with patch.object(observer, 'record_statusline', side_effect=AssertionError('parsed')), \
                     patch.object(observer.sys, 'stdin', self.statusline_input(big)):
@@ -1030,7 +1030,7 @@ class AgentObserverTest(unittest.TestCase):
         with patch.object(observer, 'TEE_TIMEOUT', 1.0), patch.object(observer, 'record_statusline'):
             for command, code, out in cases:
                 with self.subTest(command=command):
-                    observer.saved_path('Agy').write_text(json.dumps({'type': 'command', 'command': command}))
+                    observer.saved_path('Agy').write_text(json.dumps({'statusLine': {'type': 'command', 'command': command}}))
                     started = time.monotonic()
                     with patch.object(observer.sys, 'stdin', self.statusline_input(b'{}')):
                         self.assertEqual(observer.statusline('Agy', '/bin/tmux'), (code, out))
@@ -1053,7 +1053,63 @@ class AgentObserverTest(unittest.TestCase):
         return patch.object(observer, 'run', side_effect=version), patch.object(observer.shutil, 'which', side_effect=lambda s: '/bin/' + s)
 
     def configure(self, install, status=False):
-        return observer.configure('/bin/tmux', observer.inspect('/bin/tmux')['token'], install, SOURCE.read_text(), status)
+        return observer.configure('/bin/tmux', observer.inspect('/bin/tmux')['token'], install, SOURCE.read_text(), status, change_agents=observer.EVENTS)
+
+    def test_configuration_writes_require_scoped_consent(self):
+        run, which = self.versions()
+        with run, which:
+            agy_settings = self.root / 'agy-settings.json'
+            original = {'statusLine': {'type': 'command', 'command': 'echo private-command'}}
+            agy_settings.write_text(json.dumps(original))
+            def apply(agents, details=(), install=True):
+                token = observer.inspect('tmux')['token']
+                return observer.configure('tmux', token, install, SOURCE.read_text(),
+                                          status_agents=details, change_agents=agents)
+            for install, scope, detail in [(True, [], []), (False, [], []), (True, ['Claude'], ['Agy'])]:
+                with self.assertRaisesRegex(ValueError, 'select'):
+                    apply(scope, detail, install)
+            self.assertFalse(observer.ROOT.exists())
+            self.assertEqual(list(self.root.iterdir()), [agy_settings])
+            preview = apply(['Agy'])
+            self.assertEqual(agy_settings.read_bytes(), json.dumps(original).encode())
+            self.assertFalse(observer.saved_path('Agy').exists())
+            self.assertFalse((self.root / 'Claude.json').exists())
+            self.assertEqual(next(c for c in preview['configs'] if c['agent'] == 'Agy')['detail_path'], str(agy_settings))
+            self.assertNotIn('private-command', json.dumps(preview))
+
+            apply(['Claude', 'Agy', 'Codex'], ['Claude', 'Agy', 'Codex'])
+            preserved = [agy_settings, self.root / 'Agy.json', observer.saved_path('Agy'),
+                         self.root / 'Claude.json', observer.mod_dir() / 'hooks/register.ts']
+            before = {path: path.read_bytes() for path in preserved}
+            preview = apply(['Grok'], ['Grok'])
+            self.assertEqual([c['agent'] for c in preview['configs'] if not c['status_collection']['installed']], [])
+            preview = apply(['Grok'], install=False)
+            self.assertEqual({c['agent'] for c in preview['configs'] if c['status_collection']['installed']},
+                             {'Claude', 'Agy', 'Codex'})
+            self.assertEqual({p: p.read_bytes() for p in preserved}, before)
+            apply(['Agy'], install=False)
+            self.assertEqual(json.loads(agy_settings.read_bytes()), original)
+            self.assertEqual((self.root / 'Claude.json').read_bytes(), before[self.root / 'Claude.json'])
+
+    def test_detailed_install_per_agent_and_legacy_all(self):
+        run, which = self.versions()
+        with run, which:
+            self.configure(True, status=True)  # existing bulk installs remain enabled
+            for agent in ('Codex', 'Grok', 'Claude', 'Agy'):
+                result = observer.configure('/bin/tmux', observer.inspect('/bin/tmux')['token'],
+                                            True, SOURCE.read_text(), status_agents=[agent], change_agents=observer.EVENTS)
+                installed = {c['agent'] for c in result['configs'] if c['status_collection']['installed']}
+                self.assertEqual(installed, {agent})
+                self.assertTrue(all(c['installed'] for c in result['configs']))
+                with observer.database() as db:
+                    self.assertEqual(observer.account_providers(db), {agent} & {'Codex', 'Grok'})
+                with patch.object(observer, 'account_sample', return_value={}) as sample:
+                    observer.cached_account('Codex')
+                    observer.cached_account('Grok')
+                    self.assertEqual([c.args[0] for c in sample.call_args_list],
+                                     [agent] if agent in ('Codex', 'Grok') else [])
+            result = self.configure(False)
+            self.assertFalse(any(c['status_collection']['installed'] for c in result['configs']))
 
     def test_status_install_remove_restores_settings_and_detects_replacement(self):
         claude_path, agy_path = self.root / 'Claude.json', self.root / 'agy-settings.json'
@@ -1067,7 +1123,7 @@ class AgentObserverTest(unittest.TestCase):
             preview = {c['agent']: c for c in observer.inspect('/bin/tmux')['configs']}
             self.assertEqual(preview['Claude']['status_collection'], {'supported': True, 'installed': False, 'replaced': False, 'kind': 'mod'})
             self.assertEqual(preview['Agy']['status_collection'], {'supported': True, 'installed': False, 'replaced': False, 'kind': 'statusline'})
-            self.assertEqual(preview['Codex']['status_collection'], {'supported': False, 'installed': False, 'replaced': False, 'kind': 'hooks'})
+            self.assertEqual(preview['Codex']['status_collection'], {'supported': True, 'installed': False, 'replaced': False, 'kind': 'hooks'})
             self.assertEqual(preview['Grok']['status_collection']['kind'], 'files')
             installed = {c['agent']: c for c in self.configure(True, status=True)['configs']}
             self.assertTrue(installed['Claude']['status_collection']['installed'])
@@ -1082,7 +1138,7 @@ class AgentObserverTest(unittest.TestCase):
             line = json.loads(agy_path.read_text())['statusLine']
             self.assertTrue(observer.owned_tee(line))
             self.assertEqual((line['padding'], line['stack_with_default']), (1, False))
-            self.assertEqual(json.loads(observer.saved_path('Agy').read_text()), agy_original['statusLine'])
+            self.assertEqual(observer.read_saved('Agy'), agy_original['statusLine'])
             self.assertEqual(observer.saved_path('Agy').stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(agy_path.read_text())['theme'], 'dark')
             # Reinstalling is idempotent.
@@ -1147,7 +1203,8 @@ class AgentObserverTest(unittest.TestCase):
 
     def test_status_install_without_prior_settings_restores_absent_keys(self):
         claude_path, agy_path = self.root / 'Claude.json', self.root / 'agy-settings.json'
-        cases = [({}, {}), ({'env': {}}, {'statusLine': None}), ({'env': {'CLAUDE_CODE_PLUGIN_DIRS': ''}}, {'theme': 'x'})]
+        cases = [({}, {}), ({'env': {}}, {'statusLine': None}), ({'env': {'CLAUDE_CODE_PLUGIN_DIRS': ''}}, {'theme': 'x'}),
+                 ({'env': {'CLAUDE_CODE_PLUGIN_DIRS': None}}, {})]
         run, which = self.versions()
         with run, which:
             for claude_original, agy_original in cases:
@@ -1162,10 +1219,7 @@ class AgentObserverTest(unittest.TestCase):
                     self.assertEqual(sorted(line), ['command', 'stack_with_default', 'type'])
                     self.configure(False)
                     self.assertEqual(json.loads(claude_path.read_text()), claude_original)
-                    expected = dict(agy_original)
-                    if expected.get('statusLine', 0) is None:
-                        expected.pop('statusLine')  # a null statusLine is restored as absent, the same setting
-                    self.assertEqual(json.loads(agy_path.read_text()), expected)
+                    self.assertEqual(json.loads(agy_path.read_text()), agy_original)
             # Unsupported or unreadable settings are never rewritten and do not block hooks.
             agy_path.write_text('{broken')
             claude_path.write_text(json.dumps({'env': 'not an object'}))

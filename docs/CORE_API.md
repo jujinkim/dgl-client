@@ -38,6 +38,7 @@
   단계가 Ready/Restoring일 때만 true다. UniFFI `NativeConnection.accepts_output(target_json)`이 같은 판정을 노출한다.
 - `Command { requestId, operation }`: 세션/창/패널 생성·선택·이름 변경·분할·resize·삭제,
   창 크기 되찾기(`claimSize`), 새로고침, snapshot, `checkConnection`. raw shell/control 문자열을 일반 UI에 노출하지 않는다.
+- `Action::AgentSetup`의 `inspect`는 설정 경로와 변경 내용을 조회한다. `install`·`remove`는 검사 결과의 `token`과 사용자가 해당 작업에 동의한 CLI 목록 `changeAgents`를 요구한다. 설치할 때 `statusAgents`는 그중 상세 수집을 선택한 CLI만 담는다.
 - `dgl_core::Error`: 필드 없는 enum이다. Authentication, HostKeyUnknown, HostKeyChanged, Network, Protocol,
   MissingSession, Storage, StorageUnavailable, StorageLocked, LocalToolMissing, LocalToolUnsupported, LocalToolPermission,
   InvalidArgument, QueueFull, NotReady, StaleGeneration, Cancelled, Closed.

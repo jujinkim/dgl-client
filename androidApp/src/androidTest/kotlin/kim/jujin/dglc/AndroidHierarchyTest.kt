@@ -133,6 +133,18 @@ class AndroidHierarchyTest {
                 assertNull(node(t("agent.phase.unknown")))
                 assertNull(node(t("agent_status.field.usage")))
                 click("닫기")
+                // Leave the agent in another pane of this session and open the same details.
+                scenario.onActivity {
+                    second.remote.value = second.remote.value.copy(panes = second.remote.value.panes.map { it.copy(active = false) } +
+                        RemotePane("%3", "@2", 80, 24, true, "", "sh", "셸"))
+                    second.pane.value = "%3"
+                    second.agents.value = second.agents.value.copy(observed_at = System.currentTimeMillis())
+                }
+                clickNode(await(t("agent_status.open_details")))
+                await("Codex")
+                assertNull(node("Claude"))
+                click("닫기")
+                scenario.onActivity { first.agents.value = first.agents.value.copy(observed_at = System.currentTimeMillis()) }
                 click("연결 하나 · 개발")
                 awaitPrefix("에이전트 상태 자세히 · Claude")
                 click("호스트")
