@@ -152,7 +152,7 @@ def windows_process_rows():
         stamp = row.get('Started')
         if isinstance(stamp, int):
             yield (row['ProcessId'], row['ParentProcessId'], str(stamp), row['Name'], row.get('CommandLine') or '',
-                   stamp // 10000000 - 11644473600)
+                   stamp // 10000000 - 11644473600, None, None)
 
 
 def posix_process_rows():
@@ -163,18 +163,18 @@ def posix_process_rows():
         if len(entry) == 2 and entry[0].isdigit():
             arguments[int(entry[0])] = entry[1]
     # comm must be the final column: macOS truncates non-final comm to 15 bytes.
-    for line in run(['ps', '-ww', '-axo', 'pid=,ppid=,lstart=,comm=']).splitlines():
-        parts = line.split(None, 7)
-        if len(parts) < 8 or not parts[0].isdigit() or not parts[1].isdigit():
+    for line in run(['ps', '-ww', '-axo', 'pid=,ppid=,pgid=,tpgid=,lstart=,comm=']).splitlines():
+        parts = line.split(None, 9)
+        if len(parts) < 10 or not all(n.lstrip('-').isdigit() for n in parts[:4]):
             continue
-        pid, parent = int(parts[0]), int(parts[1])
-        start, exe = ' '.join(parts[2:7]), parts[7]
-        yield pid, parent, start, exe, arguments.get(pid, ''), started(start)
+        pid, parent, pgid, tpgid = map(int, parts[:4])
+        start, exe = ' '.join(parts[4:9]), parts[9]
+        yield pid, parent, start, exe, arguments.get(pid, ''), started(start), pgid, tpgid
 
 
 def processes():
     result = {}
-    for pid, parent, start, exe, args, born in windows_process_rows() if WINDOWS else posix_process_rows():
+    for pid, parent, start, exe, args, born, pgid, tpgid in windows_process_rows() if WINDOWS else posix_process_rows():
         agent = None
         name = Path(exe).name
         if WINDOWS:
@@ -210,7 +210,7 @@ def processes():
             managed = '--managed-daemon' in args.split()
         result[pid] = {'parent': parent, 'token': digest(f'{pid}:{start}:{exe}'), 'agent': agent,
                        'launcher': bool(agent and launcher), 'daemon': daemon, 'managed': bool(managed),
-                       'started': born,
+                       'started': born, 'pgid': pgid, 'tpgid': tpgid,
                        # Only thread IDs a Codex TUI was started with (`codex resume <id>`) and whether it
                        # reopens one (`resume`/`fork`) instead of starting its own; kept in memory.
                        'threads': frozenset(t.lower() for t in UUID_TEXT.findall(args)) if agent == 'Codex' else frozenset(),
@@ -267,16 +267,16 @@ def psmux_topology(tmux, session, procs):
         if scope > 0xffffffff:
             continue
         try:
-            rows = run([tmux, 'list-panes', '-a', '-t', sid, '-F', '#{window_id}|#{pane_id}|#{pane_pid}'])
+            rows = run([tmux, 'list-panes', '-a', '-t', sid, '-F', '#{window_id}|#{pane_id}|#{pane_pid}|#{pane_current_command}'])
         except subprocess.CalledProcessError:
             continue  # Session closed between the two reads.
         for row in rows.splitlines():
-            ids = re.fullmatch(r'@(\d+)\|%(\d+)\|(\d+)', row)
+            ids = re.fullmatch(r'@(\d+)\|%(\d+)\|(\d+)\|(.*)', row)
             if ids:
-                window, pane, pid = map(int, ids.groups())
+                window, pane, pid = map(int, ids.groups()[:3])
                 if max(window, pane) <= 0xffffffff and pid in procs:
                     panes.append(dict(session=sid, window='@' + str(scope << 32 | window),
-                                      pane='%' + str(scope << 32 | pane), pid=pid))
+                                      pane='%' + str(scope << 32 | pane), pid=pid, command=ids[4]))
     return server, panes, procs
 
 
@@ -865,6 +865,30 @@ def pane_clis(server, panes, procs):
                     continue
                 found.append((pane, pid, run_id(server, pane['pane'], proc['token'])))
     return found
+
+
+def foreground_runs(clis, procs):
+    """One outermost CLI in each pane's foreground job. Never choose by hook recency."""
+    by_pane = {}
+    for pane, pid, run_key in clis:
+        proc = procs[pid]
+        if WINDOWS:
+            command = pane['command'].replace('\\', '/').rsplit('/', 1)[-1].lower().removesuffix('.exe')
+            if command != proc['agent'].lower() and not (proc.get('launcher') and command in ('node', 'nodejs')):
+                continue
+        else:
+            foreground = procs.get(pane['pid'], {}).get('tpgid')
+            if not foreground or foreground <= 0 or proc.get('pgid') != foreground or proc.get('tpgid') != foreground:
+                continue
+        by_pane.setdefault(pane['pane'], {})[pid] = run_key
+    result = {}
+    for pane, candidates in by_pane.items():
+        # Claude may start other Claude processes within its own foreground job.
+        roots = [pid for pid in candidates if not any(
+            other != pid and descendant(pid, other, procs) for other in candidates)]
+        if len(roots) == 1:
+            result[pane] = candidates[roots[0]]
+    return result
 
 
 def process_cwd(pid):
@@ -1744,13 +1768,15 @@ def poll(tmux, session, after, epoch, live=None):
     server, panes, procs = topology(tmux, session)
     observations = []
     pids = {}
-    for pane, pid, run_key in pane_clis(server, panes, procs):
+    clis = pane_clis(server, panes, procs)
+    for pane, pid, run_key in clis:
         # The pid stays internal: it only maps a Claude mod file to its pane.
         pids[run_key] = pid
         observations.append(dict(session=pane['session'], window=pane['window'], pane=pane['pane'],
                                  run=run_key, agent=procs[pid]['agent'],
                                  actor='parent', last=None, supported=[]))
-    result = dict(server=server, epoch='', cursor=0, gap=False, observations=observations, events=[])
+    result = dict(server=server, epoch='', cursor=0, gap=False, observations=observations, events=[],
+                  foreground_runs=foreground_runs(clis, procs))
     statuses, phases, bindings = {}, {}, {}
     limit_agents = frozenset()
     if DB.exists():

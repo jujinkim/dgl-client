@@ -445,6 +445,20 @@ impl Desktop {
         }
         self.tick_shortcut_drag(cx);
         self.tick_agents(cx);
+        if matches!(self.dialog, Some(Dialog::AgentStatus))
+            && !self.hud_state().is_some_and(|state| {
+                state
+                    .agents
+                    .foreground_status(
+                        state.session.as_deref(),
+                        state.pane.as_deref(),
+                        dgl_core::agent::now_ms(),
+                    )
+                    .is_some()
+            })
+        {
+            self.dismiss_dialog(cx);
+        }
         self.tick_cloud_sync(cx);
         let mut changed = self.tick_files(cx);
         let mut save_hosts = false;

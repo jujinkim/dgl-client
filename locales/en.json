@@ -151,6 +151,7 @@
   "agent_status.observed_ago": "Observed {0} ago",
   "agent_status.open_details": "Agent status details",
   "agent_status.remaining": "{0}% remaining",
+  "agent_status.resize_panel": "Resize host list and agent status",
   "agent_status.show_sidebar": "Show at sidebar bottom",
   "agent_status.show_status_bar": "Show in status bar",
   "agent_status.stale": "Observation is stale",

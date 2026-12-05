@@ -30,22 +30,21 @@ class AgentStatusUiTest {
     @Test fun statusChipFollowsTheSelectedSessionAndPrefersItsFocusedPane() {
         val status = AgentStatus(at = 1, model = ModelInfo("model"))
         val outside = observation("%8", "Grok", status).copy(session = "$2", window = "@2")
-        val snapshot = AgentSnapshot(valid = true, observations = listOf(
+        val focus = observation("%2", "Claude", status)
+        val snapshot = AgentSnapshot(valid = true, foreground_runs = listOf("%1", "%2", "%3", "%8").associateWith { "run$it" }, observations = listOf(
             outside,
-            observation("%1", "Codex"), observation("%2", "Claude", status, actor = "sub"), observation("%2", "Claude", status),
+            focus.copy(run = "older-claude"), focus.copy(actor = "sub"), focus,
+            observation("%1", "Codex"), observation("%1", "Codex", status, actor = "sub"),
             observation("%3", "Agy").copy(phase = "idle")))
-        assertEquals(observation("%2", "Claude", status), agentStatusFocus(snapshot, "$1", "%2", 1))
-        assertNull(agentStatusFocus(snapshot, "$1", "%1", 1))
-        assertEquals("idle", agentStatusFocus(snapshot, "$1", "%3", 1)?.phase)
-        assertNull(agentStatusFocus(snapshot, "$1", "%2", 10_000))
-        assertNull(agentStatusFocus(snapshot, "$1", "%9", 1))
-        assertEquals(outside, agentStatusFocus(snapshot, "$2", "%8", 1))
-        assertNull(agentStatusFocus(snapshot, "$3", "%8", 1))
-        assertNull(agentStatusFocus(snapshot, null, "%8", 1))
-        assertEquals(listOf("%2", "%2", "%3"), snapshot.tabStatus("$1", "%2", 1).map { it.pane })
-        assertEquals(listOf(outside), snapshot.tabStatus("$2", "%8", 1))
-        assertTrue(snapshot.tabStatus(null, "%8", 1).isEmpty())
-        assertTrue(snapshot.tabStatus("$1", "%2", 10_000).isEmpty())
+        assertEquals(focus, snapshot.foregroundStatus("$1", "%2", 1))
+        assertNull(snapshot.foregroundStatus("$1", "%1", 1))
+        assertEquals("idle", snapshot.foregroundStatus("$1", "%3", 1)?.phase)
+        assertNull(snapshot.foregroundStatus("$1", "%2", 10_000))
+        assertNull(snapshot.foregroundStatus("$1", "%9", 1))
+        assertEquals(outside, snapshot.foregroundStatus("$2", "%8", 1))
+        assertNull(snapshot.foregroundStatus("$3", "%8", 1))
+        assertNull(snapshot.foregroundStatus(null, "%8", 1))
+        assertNull(snapshot.copy(foreground_runs = emptyMap()).foregroundStatus("$1", "%2", 1))
     }
 
     @Test fun hookSettingsExplainStatusCollectionState() {

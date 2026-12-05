@@ -1,5 +1,7 @@
 package kim.jujin.dglc.core
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable data class AgentNotificationSettings(val questions: Boolean = true, val responses: Boolean = true, val errors: Boolean = true, val os: Boolean = false)
@@ -13,7 +15,9 @@ import kotlinx.serialization.Serializable
 /** Which agent status parts are shown; mirrors Rust `AgentStatusSettings`. Not synced. */
 @Serializable data class AgentStatusSettings(val statusBar: Boolean = true, val sidebar: Boolean = true, val account: Boolean = true,
     val usage: Boolean = true, val context: Boolean = true, val breakdown: Boolean = true, val cache: Boolean = true,
-    val model: Boolean = true, val effort: Boolean = true, val cost: Boolean = false)
+    val model: Boolean = true, val effort: Boolean = true, val cost: Boolean = false,
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val sidebarHeightPercent: Int? = null)
 
 /** Mirrors Rust `agent::AgentStatus` with its wire names. `null` is unknown and never means zero. */
 @Serializable data class AgentStatus(val at: Long? = null, val sources: List<String> = emptyList(), val model: ModelInfo? = null,
@@ -113,9 +117,16 @@ fun formatDurationS(secs: Long): String {
     }
 }
 @Serializable data class AgentSnapshot(val server: String = "", val epoch: String = "", val cursor: Long = 0, val gap: Boolean = false,
-    val observations: List<AgentObservation> = emptyList(), val events: List<AgentEvent> = emptyList(), val valid: Boolean = false, val observed_at: Long = 0, val account_limits: Boolean = false) {
+    val observations: List<AgentObservation> = emptyList(), val events: List<AgentEvent> = emptyList(), val valid: Boolean = false, val observed_at: Long = 0, val account_limits: Boolean = false,
+    val foreground_runs: Map<String, String> = emptyMap()) {
     fun hasFreshPoll(now: Long) = valid && now - observed_at < 10_000
     fun current(now: Long) = hasFreshPoll(now) && !gap
+    /** Mirrors Rust Snapshot::foreground_status for the active tab's status panel. */
+    fun foregroundStatus(session: String?, pane: String?, now: Long): AgentObservation? {
+        val run = foreground_runs[pane] ?: return null
+        return observations.firstOrNull { it.session == session && it.pane == pane && it.run == run &&
+            it.actor == "parent" && hasDisplayStatus(it, now) }
+    }
     /** Mirrors Rust `Snapshot::agent_in_pane`: a CLI process in a fresh poll; unknown state is null. */
     fun agentInPane(pane: String, now: Long): String? =
         if (hasFreshPoll(now)) observations.firstOrNull { it.pane == pane }?.agent else null

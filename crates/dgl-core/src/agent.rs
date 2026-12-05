@@ -2,7 +2,7 @@
 use crate::{Error, Result, command, ssh::Ssh};
 use crate::{i18n::t, tr};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HELPER: &str = include_str!("../agent/observer.py");
@@ -522,6 +522,8 @@ pub struct Snapshot {
     pub gap: bool,
     pub account_limits: bool,
     pub observations: Vec<Observation>,
+    /// Pane ID to the run identified as its foreground TUI in this process poll.
+    pub foreground_runs: BTreeMap<String, String>,
     pub events: Vec<AgentEvent>,
     pub valid: bool,
     pub observed_at: u64,
@@ -577,6 +579,22 @@ impl Snapshot {
         self.has_fresh_poll(now)
             && (observation.status.is_some()
                 || self.phase_of(observation, now) != LivePhase::Unknown)
+    }
+    pub fn foreground_status(
+        &self,
+        session: Option<&str>,
+        pane: Option<&str>,
+        now: u64,
+    ) -> Option<&Observation> {
+        let (session, pane) = (session?, pane?);
+        let run = self.foreground_runs.get(pane)?;
+        self.observations.iter().find(|o| {
+            o.session == session
+                && o.pane == pane
+                && o.run == *run
+                && o.actor == "parent"
+                && self.has_display_status(o, now)
+        })
     }
     pub fn has_display_details(&self, observation: &Observation, now: u64) -> bool {
         self.has_display_status(observation, now)
@@ -673,8 +691,17 @@ impl Snapshot {
             .map_or(&[], |s| s.limits.as_slice())
     }
     pub fn validate(&self) -> Result<()> {
-        if self.observations.len() > 2048 || self.events.len() > 2048 {
+        if self.observations.len() > 2048
+            || self.events.len() > 2048
+            || self.foreground_runs.len() > self.observations.len()
+        {
             return Err(Error::Protocol);
+        }
+        for (pane, run) in &self.foreground_runs {
+            command::target(pane, '%')?;
+            if run.len() > 128 {
+                return Err(Error::Protocol);
+            }
         }
         for o in &self.observations {
             command::target(&o.session, '$')?;
@@ -1088,6 +1115,9 @@ pub(crate) async fn basic_for_transport(
 pub struct AgentStatusSettings {
     pub status_bar: bool,
     pub sidebar: bool,
+    /// User-selected share of sidebar height. An unset value fits the panel to its contents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_height_percent: Option<u8>,
     pub account: bool,
     pub usage: bool,
     pub context: bool,
@@ -1102,6 +1132,7 @@ impl Default for AgentStatusSettings {
         Self {
             status_bar: true,
             sidebar: true,
+            sidebar_height_percent: None,
             account: true,
             usage: true,
             context: true,

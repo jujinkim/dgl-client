@@ -120,7 +120,7 @@ class PreferencesTest {
             directory.resolve("settings.json").writeText("""{"preferences":{"agentStatus":{"cost":true,"statusBar":false,"future":1}}}""")
             val partial = repository.read().preferences.agentStatus
             assertEquals(AgentStatusSettings(cost = true, statusBar = false), partial)
-            val state = repository.read().let { it.copy(preferences = it.preferences.copy(agentStatus = partial.copy(sidebar = false, cache = false))) }
+            val state = repository.read().let { it.copy(preferences = it.preferences.copy(agentStatus = partial.copy(sidebar = false, cache = false, sidebarHeightPercent = 58))) }
             repository.save(state)
             assertEquals(state, LocalRepository(directory).read())
         } finally { directory.deleteRecursively() }

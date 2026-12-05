@@ -148,13 +148,17 @@ class AgentObserverTest(unittest.TestCase):
         def mux(args):
             if 'list-sessions' in args:
                 return '$1\n$2'
-            return '@0|%0|' + ('10' if '$1' in args else '20')
+            return '@0|%0|' + ('10' if '$1' in args else '20') + '|claude.exe'
         procs = {pid: {'agent': 'Claude', 'token': str(pid), 'parent': 0} for pid in [10, 20]}
         with patch.object(observer, 'WINDOWS', True), patch.object(observer, 'processes', return_value=procs), \
                 patch.object(observer, 'run', side_effect=mux), patch.object(observer.os, 'getppid', return_value=20):
             _, panes, _ = observer.topology('psmux')
             self.assertEqual([p['pane'] for p in panes], ['%4294967296', '%8589934592'])
             self.assertEqual(observer.resolve('Claude', 'psmux')[1], panes[1])
+            clis = observer.pane_clis('server', panes, procs)
+            self.assertEqual(set(observer.foreground_runs(clis, procs)), {p['pane'] for p in panes})
+            panes[0]['command'] = 'pwsh.exe'
+            self.assertEqual(set(observer.foreground_runs(clis, procs)), {panes[1]['pane']})
 
     def test_windows_config_commands_roundtrip_paths_as_data(self):
         with patch.object(observer, 'WINDOWS', True), patch.object(observer, 'HELPER', Path('C:/user & %example%/DGL/observer.py')):
@@ -342,6 +346,31 @@ class AgentObserverTest(unittest.TestCase):
         self.assertEqual([p['session'] for p in every], ['$1', '$2'])
         self.assertEqual([p['session'] for p in attached], ['$1'])
 
+    def test_poll_identifies_only_the_foreground_tui_in_each_pane(self):
+        panes = [dict(session='$1', window='@1', pane='%1', pid=1), dict(session='$1', window='@1', pane='%2', pid=8)]
+        def process(pid, parent, agent, group, foreground):
+            return dict(parent=parent, agent=agent, token=str(pid), pgid=group, tpgid=foreground)
+        procs = {1: process(1, 0, None, 1, 3), 2: process(2, 1, 'Claude', 2, 3),
+                 4: process(4, 3, 'Claude', 3, 3), 3: process(3, 1, 'Claude', 3, 3),
+                 8: process(8, 0, None, 8, 9), 9: process(9, 8, 'Grok', 9, 9)}
+        expected = {p: observer.run_id('server', p, str(pid)) for p, pid in [('%1', 3), ('%2', 9)]}
+        with patch.object(observer, 'topology', return_value=('server', panes, procs)):
+            def poll():
+                return observer.poll('tmux', '', 0, '')
+            result = poll()
+            self.assertEqual(result['foreground_runs'], expected)
+            self.assertEqual(len(result['observations']), 4)
+            # Different live jobs, same group (e.g. a pipeline): cannot assign a single TUI.
+            procs[4]['parent'] = 1
+            self.assertNotIn('%1', poll()['foreground_runs'])
+            # The shell regains its terminal while the Claude processes still exist.
+            for pid in [1, 2, 3, 4]:
+                procs[pid]['tpgid'] = 1
+            self.assertEqual(poll()['foreground_runs'], {'%2': expected['%2']})
+            for pid in [1, 2, 3, 4]:
+                procs[pid]['tpgid'] = 2
+            self.assertEqual(poll()['foreground_runs']['%1'], observer.run_id('server', '%1', '2'))
+
     def test_helper_output_has_codes_not_ui_copy(self):
         source = SOURCE.read_text(encoding='utf-8')
         self.assertFalse(any('\uac00' <= c <= '\ud7a3' for c in source), 'UI copy belongs to the app catalog')
@@ -359,7 +388,7 @@ class AgentObserverTest(unittest.TestCase):
         def ps(args):
             if args[-1] == 'pid=,args=':
                 return '\n'.join(r.split(None, 1)[0] + ' ' + r.split(None, 8)[8] for r in rows)
-            return '\n'.join(' '.join(r.split(None, 8)[:8]) for r in rows)
+            return '\n'.join(' '.join(r.split(None, 8)[:2] + ['1', '1'] + r.split(None, 8)[2:8]) for r in rows)
         with patch.object(observer, 'run', side_effect=ps):
             procs = observer.processes()
         self.assertEqual([pid for pid, p in procs.items() if p['agent']], [3, 4, 7, 8])
@@ -450,7 +479,7 @@ class AgentObserverTest(unittest.TestCase):
         def ps(args):
             if args[-1] == 'pid=,args=':
                 return '\n'.join(r.split(None, 1)[0] + ' ' + r.split(None, 8)[8] for r in rows)
-            return '\n'.join(' '.join(r.split(None, 8)[:8]) for r in rows)
+            return '\n'.join(' '.join(r.split(None, 8)[:2] + ['1', '1'] + r.split(None, 8)[2:8]) for r in rows)
         with patch.object(observer, 'run', side_effect=ps):
             procs = observer.processes()
         self.assertEqual([pid for pid, p in procs.items() if p['agent']], [2, 6])
@@ -592,7 +621,7 @@ class AgentObserverTest(unittest.TestCase):
         def ps(argv):
             if argv[-1] == 'pid=,args=':
                 return '\n'.join('%d %s' % kv for kv in args.items())
-            return '\n'.join('%d 0 Fri Oct 23 12:00:00 2026 /opt/bin/codex' % pid for pid in args)
+            return '\n'.join('%d 0 1 1 Fri Oct 23 12:00:00 2026 /opt/bin/codex' % pid for pid in args)
         with patch.object(observer, 'run', side_effect=ps):
             table = observer.processes()
         self.assertEqual(table[1]['threads'], frozenset({old}))

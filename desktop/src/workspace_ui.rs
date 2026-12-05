@@ -8,6 +8,9 @@ pub(crate) struct PointerState {
     pub dragging_host: Option<String>,
     pub host_drop: Option<Option<String>>,
     pub resizing: Option<Vec<bool>>,
+    pub resizing_agent_panel: bool,
+    pub agent_panel_percent: Option<u8>,
+    pub sidebar_bounds: Bounds<Pixels>,
     pub scroll_drag: Option<crate::scrollbar::ScrollDrag>,
     pub split_bounds: HashMap<Vec<bool>, Bounds<Pixels>>,
     pub group_bounds: HashMap<GroupId, Bounds<Pixels>>,
@@ -376,6 +379,20 @@ impl Desktop {
                 }
                 if !e.dragging() {
                     s.pointer.scroll_drag = None;
+                    if s.pointer.resizing_agent_panel {
+                        s.pointer.resizing_agent_panel = false;
+                        s.pointer.agent_panel_percent = None;
+                        cx.notify();
+                    }
+                } else if s.pointer.resizing_agent_panel {
+                    let bounds = s.pointer.sidebar_bounds;
+                    if bounds.size.height > px(0.) {
+                        let fraction = f32::from(bounds.bottom() - e.position.y)
+                            / f32::from(bounds.size.height);
+                        s.pointer.agent_panel_percent =
+                            Some((fraction * 100.).round().clamp(15., 75.) as u8);
+                        cx.notify();
+                    }
                 } else if let Some(drag) = &s.pointer.scroll_drag {
                     drag.move_to(e.position);
                     cx.notify();
@@ -423,6 +440,15 @@ impl Desktop {
                     cx.notify();
                 }
                 s.pointer.scroll_drag = None;
+                if e.button == MouseButton::Left
+                    && std::mem::take(&mut s.pointer.resizing_agent_panel)
+                {
+                    if let Some(percent) = s.pointer.agent_panel_percent.take() {
+                        s.local.preferences.agent_status.sidebar_height_percent = Some(percent);
+                        s.save();
+                    }
+                    cx.notify();
+                }
                 if s.pointer.resizing.take().is_some() {
                     s.save_layout();
                     cx.notify();
@@ -459,6 +485,7 @@ impl Desktop {
     /// it reads `Desktop` only, never the window or a terminal.
     pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let sidebar_view = cx.entity();
         let mut sidebar = div()
             .debug_selector(|| "session-sidebar".into())
             .w(px(SIDEBAR_WIDTH))
@@ -466,6 +493,17 @@ impl Desktop {
             .h_full()
             .flex()
             .flex_col()
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        sidebar_view.update(cx, |s, _| s.pointer.sidebar_bounds = bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .bg(rgb(p.panel))
             .border_r_1()
             .border_color(rgb(p.line))

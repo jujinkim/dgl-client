@@ -252,7 +252,9 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                                     }
                                 }
                                 if (local.preferences.agentStatus.sidebar) {
-                                    key(selected) { AgentStatusSidebar(selected, local.preferences.agentStatus) {
+                                    key(selected) { AgentStatusSidebar(selected, local.preferences.agentStatus, saveHeight = { percent ->
+                                        model.modify { it.copy(preferences = it.preferences.copy(agentStatus = it.preferences.agentStatus.copy(sidebarHeightPercent = percent))) }
+                                    }) {
                                         agentStatus = selected
                                     } }
                                 }

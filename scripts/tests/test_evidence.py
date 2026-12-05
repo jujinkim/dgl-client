@@ -109,7 +109,7 @@ class TestInventoryTests(unittest.TestCase):
     def test_selected_instrumentation_requires_each_named_result(self):
         name = 'kim.jujin.dglc.AndroidHierarchyTest.compactRowsExpansionPanelDetailsAndSelectedHostActions'
         cls, method = name.rsplit('.', 1)
-        self.assertEqual({name}, expected_for_selection(cls))
+        self.assertEqual({name, cls + '.dragResizesTheForegroundAgentPanel'}, expected_for_selection(cls))
         self.assertEqual({name}, expected_for_selection(cls + '#' + method))
         output = (f'INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\n'
                   'INSTRUMENTATION_STATUS_CODE: 0\nOK (1 test)\n')

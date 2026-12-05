@@ -3639,6 +3639,7 @@ fn agent_status_snapshot() -> dgl_core::agent::Snapshot {
     Snapshot {
         valid: true,
         observed_at: now,
+        foreground_runs: [("%1".into(), "run%1".into()), ("%2".into(), "run%2".into())].into(),
         observations: vec![
             Observation {
                 phase: LivePhase::Working,
@@ -3658,14 +3659,14 @@ fn agent_status_chip_fits_and_opens_details(cx: &mut TestAppContext) {
         let mut snapshot = agent_status_snapshot();
         snapshot.observations[0].phase = Default::default();
         snapshot.observations[0].status = None;
-        s.agents.hud.snapshot = Some(("$1".into(), snapshot));
+        s.agents.hud.snapshot = Some(("$1".into(), "%1".into(), snapshot));
         cx.notify();
     });
     redraw(ui);
     assert!(ui.debug_bounds("agent-status-chip").is_none());
     assert!(ui.debug_bounds("agent-status-panel").is_none());
     view.update(ui, |s, cx| {
-        s.agents.hud.snapshot = Some(("$1".into(), agent_status_snapshot()));
+        s.agents.hud.snapshot = Some(("$1".into(), "%1".into(), agent_status_snapshot()));
         cx.notify();
     });
     for width in [420., 640., 1200.] {
@@ -3753,11 +3754,20 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     ui.simulate_resize(gpui::size(px(1200.), px(800.)));
     view.update(ui, |s, cx| {
         let mut snapshot = agent_status_snapshot();
+        let mut previous = snapshot.observations[0].clone();
+        previous.run = "older-claude".into();
+        previous.status.as_mut().unwrap().at = Some(dgl_core::agent::now_ms() - 7_200_000);
+        snapshot.observations.insert(0, previous);
+        snapshot.observations[2].phase = dgl_core::agent::LivePhase::Working;
         let mut outside = snapshot.observations[0].clone();
         outside.session = "$2".into();
+        outside.pane = "%3".into();
         outside.run = "outside".into();
+        snapshot
+            .foreground_runs
+            .insert("%3".into(), outside.run.clone());
         snapshot.observations.push(outside);
-        s.agents.hud.snapshot = Some(("$1".into(), snapshot));
+        s.agents.hud.snapshot = Some(("$1".into(), "%1".into(), snapshot));
         cx.notify();
     });
     redraw(ui);
@@ -3769,10 +3779,34 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     let bounds = ui.debug_bounds("agent-status-run%1-parent").unwrap();
     assert!(bounds.left() >= panel.left() && bounds.right() <= panel.right());
     assert!(ui.debug_bounds("agent-status-run%2-parent").is_none());
+    assert!(
+        ui.debug_bounds("agent-status-older-claude-parent")
+            .is_none()
+    );
     assert!(ui.debug_bounds("agent-status-outside-parent").is_none());
     assert!(ui.debug_bounds("agent-status-limit-five_hour").is_some());
     assert!(ui.debug_bounds("agent-status-limit-seven_day").is_some());
-    let open = panel.size.height;
+    let divider = ui.debug_bounds("agent-status-resize").unwrap().center();
+    let moved = gpui::point(divider.x, divider.y - px(75.));
+    ui.simulate_mouse_down(divider, gpui::MouseButton::Left, Modifiers::default());
+    ui.simulate_mouse_move(moved, gpui::MouseButton::Left, Modifiers::default());
+    ui.simulate_mouse_up(moved, gpui::MouseButton::Left, Modifiers::default());
+    redraw(ui);
+    let resized = ui.debug_bounds("agent-status-panel").unwrap();
+    let hosts_after = ui.debug_bounds("host-section").unwrap();
+    assert!(resized.size.height > panel.size.height + px(55.));
+    assert!(hosts_after.size.height < hosts.size.height - px(55.));
+    let saved = view.read_with(ui, |s, _| {
+        dgl_core::model::LocalState::read(&s.path).unwrap()
+    });
+    assert!(
+        saved
+            .preferences
+            .agent_status
+            .sidebar_height_percent
+            .is_some()
+    );
+    let open = resized.size.height;
     let toggle = ui.debug_bounds("agent-status-toggle").unwrap();
     ui.simulate_click(toggle.center(), Modifiers::default());
     redraw(ui);
@@ -3785,6 +3819,10 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     ui.simulate_click(toggle.center(), Modifiers::default());
     redraw(ui);
     assert!(!view.read_with(ui, |s, _| s.agents.hud.collapsed));
+    assert_eq!(
+        ui.debug_bounds("agent-status-panel").unwrap().size.height,
+        open
+    );
     let expand = ui.debug_bounds("agent-status-open").unwrap();
     ui.simulate_click(expand.center(), Modifiers::default());
     redraw(ui);
@@ -3793,13 +3831,20 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
         assert!(s.agents.hud.from_sidebar);
     });
     assert!(ui.debug_bounds("agent-status-popover").is_some());
+    assert!(
+        ui.debug_bounds("agent-status-older-claude-parent")
+            .is_none()
+    );
+    assert!(ui.debug_bounds("agent-status-run%2-parent").is_none());
     assert!(ui.debug_bounds("agent-status-outside-parent").is_none());
     let close = ui.debug_bounds("close-agent-status").unwrap();
     ui.simulate_click(close.center(), Modifiers::default());
     redraw(ui);
     assert!(view.read_with(ui, |s, _| s.dialog.is_none()));
     view.update(ui, |s, cx| {
-        s.agents.hud.snapshot.as_mut().unwrap().0 = "$2".into();
+        let (session, pane, _) = s.agents.hud.snapshot.as_mut().unwrap();
+        *session = "$2".into();
+        *pane = "%3".into();
         cx.notify();
     });
     redraw(ui);

@@ -151,6 +151,7 @@
   "agent_status.observed_ago": "{0} 전 관측",
   "agent_status.open_details": "에이전트 상태 자세히",
   "agent_status.remaining": "한도 {0}% 남음",
+  "agent_status.resize_panel": "호스트 목록과 에이전트 상태의 높이 조절",
   "agent_status.show_sidebar": "사이드바 아래에 표시",
   "agent_status.show_status_bar": "하단 상태바에 표시",
   "agent_status.stale": "관측이 오래됨",

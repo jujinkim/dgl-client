@@ -87,7 +87,7 @@ class AndroidHierarchyTest {
                 suspend fun checkChip(observation: AgentObservation) {
                     scenario.onActivity {
                         first.agents.value = AgentSnapshot(server = "server", valid = true, observed_at = System.currentTimeMillis(),
-                            observations = listOf(observation))
+                            observations = listOf(observation), foreground_runs = mapOf("%1" to observation.run))
                     }
                     val prefix = "에이전트 상태 자세히 · Claude" + observation.status?.model?.name?.let { " · $it" }.orEmpty()
                     val button = awaitPrefix(prefix)
@@ -122,7 +122,8 @@ class AndroidHierarchyTest {
                 scenario.onActivity {
                     val codex = AgentObservation("$2", "@2", "%2", "other-session", "parent", "Codex",
                         status = AgentStatus(at = System.currentTimeMillis(), model = ModelInfo(name = "검토 모델")))
-                    val poll = first.agents.value.copy(observed_at = System.currentTimeMillis(), observations = listOf(claude, codex))
+                    val poll = first.agents.value.copy(observed_at = System.currentTimeMillis(), observations = listOf(claude, codex),
+                        foreground_runs = mapOf("%1" to claude.run, "%2" to codex.run))
                     first.agents.value = poll
                     second.agents.value = poll
                 }
@@ -133,17 +134,17 @@ class AndroidHierarchyTest {
                 assertNull(node(t("agent.phase.unknown")))
                 assertNull(node(t("agent_status.field.usage")))
                 click("닫기")
-                // Leave the agent in another pane of this session and open the same details.
+                // A shell in the active pane has no status chip for the other pane's Codex.
                 scenario.onActivity {
                     second.remote.value = second.remote.value.copy(panes = second.remote.value.panes.map { it.copy(active = false) } +
                         RemotePane("%3", "@2", 80, 24, true, "", "sh", "셸"))
                     second.pane.value = "%3"
                     second.agents.value = second.agents.value.copy(observed_at = System.currentTimeMillis())
                 }
-                clickNode(await(t("agent_status.open_details")))
-                await("Codex")
-                assertNull(node("Claude"))
-                click("닫기")
+                instrumentation.waitForIdleSync()
+                instrumentation.uiAutomation.waitForIdle(100, 5000)
+                instrumentation.uiAutomation.clearCache()
+                assertNull(find(instrumentation.uiAutomation.rootInActiveWindow) { it.contentDescription?.startsWith(t("agent_status.open_details")) == true })
                 scenario.onActivity { first.agents.value = first.agents.value.copy(observed_at = System.currentTimeMillis()) }
                 click("연결 하나 · 개발")
                 awaitPrefix("에이전트 상태 자세히 · Claude")
@@ -226,6 +227,46 @@ class AndroidHierarchyTest {
                 assertTrue(first.writes.isEmpty()); assertTrue(second.writes.isEmpty())
             } finally {
                 scenario.onActivity { app.connections.value = oldConnections; app.selected.value = oldSelected; app.update(previous) }
+            }
+        }
+    }
+    @Test fun dragResizesTheForegroundAgentPanel() = runBlocking<Unit> {
+        val client = Connection("검증 호스트")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var app: AppModel
+            lateinit var previous: LocalState
+            var connections = emptyList<ClientConnection>()
+            var selected: ClientConnection? = null
+            var wide = false
+            scenario.onActivity {
+                app = (it.application as DglApplication).connections().app
+                previous = app.local.value; connections = app.connections.value; selected = app.selected.value
+                wide = it.resources.configuration.screenWidthDp >= 840
+                app.modify { state -> state.copy(preferences = state.preferences.copy(language = "ko", agentStatus = AgentStatusSettings())) }
+                val now = System.currentTimeMillis()
+                val claude = AgentObservation("$1", "@1", "%1", "current", "parent", "Claude", phase = "idle")
+                val old = claude.copy(run = "older", status = AgentStatus(at = now - 7_200_000, model = ModelInfo(name = "old-model")))
+                client.agents.value = AgentSnapshot(valid = true, observed_at = now, observations = listOf(old, claude),
+                    foreground_runs = mapOf("%1" to claude.run))
+                app.connections.value = listOf(client); app.selected.value = client
+            }
+            try {
+                if (!wide) click("호스트")
+                val label = t("agent_status.resize_panel")
+                val divider = bounds(await(label))
+                assertNull(node("old-model"))
+                val x = divider.centerX()
+                val y = divider.centerY()
+                val delta = (72 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
+                val swipe = instrumentation.uiAutomation.executeShellCommand("input swipe $x $y $x ${y - delta} 350")
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(swipe).use { it.readBytes() }
+                withTimeout(5000) {
+                    while (bounds(await(label)).top >= divider.top - delta / 3) delay(30)
+                }
+                assertNotNull(app.local.value.preferences.agentStatus.sidebarHeightPercent)
+                assertTrue(client.writes.isEmpty())
+            } finally {
+                scenario.onActivity { app.connections.value = connections; app.selected.value = selected; app.update(previous) }
             }
         }
     }

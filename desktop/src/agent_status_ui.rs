@@ -1,9 +1,9 @@
 //! Agent status HUD: the status-bar chip, its popover, the sidebar panel and the
 //! settings card. Only observed phases and collected values are displayed.
 use super::*;
-use dgl_core::agent::{
-    self, Agent, AgentStatus, AgentStatusSettings, Observation, Snapshot, UsageLimit,
-};
+#[cfg(test)]
+use dgl_core::agent::Snapshot;
+use dgl_core::agent::{self, Agent, AgentStatus, AgentStatusSettings, Observation, UsageLimit};
 
 const POPOVER_WIDTH: f32 = 400.;
 
@@ -19,9 +19,9 @@ pub(crate) struct Hud {
     pub collapsed: bool,
     /// Pending choices belong to a single inspection, never to a host preference.
     pub choices: Option<HookChoices>,
-    /// Supplies the selected session and a server-wide poll in UI tests.
+    /// Supplies the selected session, pane and server-wide poll in UI tests.
     #[cfg(test)]
-    pub snapshot: Option<(String, Snapshot)>,
+    pub snapshot: Option<(String, String, Snapshot)>,
 }
 
 #[derive(Clone)]
@@ -39,35 +39,6 @@ impl HookChoices {
             detailed: installed_collections(preview),
         }
     }
-}
-
-/// The active pane's parent CLI, if this session has observed one.
-fn focused<'a>(
-    snapshot: &'a Snapshot,
-    session: Option<&str>,
-    pane: Option<&str>,
-    now: u64,
-) -> Option<&'a Observation> {
-    let session = session?;
-    snapshot
-        .observations
-        .iter()
-        .filter(|o| o.session == session && Some(o.pane.as_str()) == pane)
-        .filter(|o| snapshot.has_display_status(o, now))
-        .min_by_key(|o| (o.actor != "parent", o.status.is_none()))
-}
-
-/// A tab is attached to one tmux session. Other panes in it remain visible in the HUD.
-fn tab_observations(state: &dgl_core::connection::State, now: u64) -> Vec<&Observation> {
-    let mut observations: Vec<_> = state
-        .agents
-        .observations
-        .iter()
-        .filter(|o| state.session.as_deref() == Some(o.session.as_str()))
-        .filter(|o| state.agents.has_display_status(o, now))
-        .collect();
-    observations.sort_by_key(|o| state.pane.as_deref() != Some(o.pane.as_str()));
-    observations
 }
 
 fn percent(value: f64) -> String {
@@ -152,10 +123,10 @@ impl Desktop {
     pub(crate) fn hud_state(&self) -> Option<Arc<dgl_core::connection::State>> {
         let state = self.active_tab()?.connection.state();
         #[cfg(test)]
-        if let Some((session, snapshot)) = &self.agents.hud.snapshot {
+        if let Some((session, pane, snapshot)) = &self.agents.hud.snapshot {
             let mut state = (*state).clone();
             state.session = Some(session.clone());
-            state.pane = Some("%1".into());
+            state.pane = Some(pane.clone());
             state.agents = snapshot.clone();
             return Some(Arc::new(state));
         }
@@ -209,12 +180,10 @@ impl Desktop {
         }
         let state = self.hud_state()?;
         let now = agent::now_ms();
-        let observation = focused(
-            &state.agents,
-            state.session.as_deref(),
-            state.pane.as_deref(),
-            now,
-        )?;
+        let observation =
+            state
+                .agents
+                .foreground_status(state.session.as_deref(), state.pane.as_deref(), now)?;
         let status = observation.status.as_ref();
         let summary = status.map_or_else(String::new, |s| {
             status_summary(s, state.agents.limits_for(observation), settings)
@@ -343,8 +312,7 @@ impl Desktop {
             )
             .child(
                 div()
-                    .id("agent-status-list")
-                    .debug_selector(|| "agent-status-list".into())
+                    .id("agent-status-details")
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.modal.scroll)
@@ -387,16 +355,18 @@ impl Desktop {
     }
 
     fn agent_status_details(&self) -> Div {
-        let body = div().flex().flex_col().gap_3();
-        let Some(state) = self.hud_state() else {
-            return body;
-        };
-        let now = agent::now_ms();
-        body.children(
-            tab_observations(&state, now)
-                .into_iter()
-                .map(|o| self.observation_status(&state, o, now)),
-        )
+        let mut body = div();
+        if let Some(state) = self.hud_state() {
+            let now = agent::now_ms();
+            if let Some(o) =
+                state
+                    .agents
+                    .foreground_status(state.session.as_deref(), state.pane.as_deref(), now)
+            {
+                body = body.child(self.observation_status(&state, o, now));
+            }
+        }
+        body
     }
 
     fn observation_status(
@@ -417,8 +387,6 @@ impl Desktop {
             .flex_col()
             .gap_1()
             .pb_2()
-            .border_b_1()
-            .border_color(rgb(p.line))
             .child(
                 div()
                     .flex()
@@ -426,14 +394,9 @@ impl Desktop {
                     .gap_1()
                     .child(self.agent_icon(o.agent, 15.))
                     .child(div().flex_1().min_w_0().truncate().child(format!(
-                        "{} · {}{}",
+                        "{} · {}",
                         o.agent.label(),
                         hierarchy::target_label(&state.remote, Some(&o.session), Some(&o.pane)),
-                        if o.actor != "parent" {
-                            t("agent.subagent_suffix")
-                        } else {
-                            ""
-                        }
                     ))),
             );
         if let Some(phase) = state.agents.phase_of(o, now).known_label() {
@@ -745,12 +708,16 @@ impl Desktop {
         }
         let state = self.hud_state()?;
         let now = agent::now_ms();
-        let observations = tab_observations(&state, now);
-        if observations.is_empty() {
-            return None;
-        }
+        let observation =
+            state
+                .agents
+                .foreground_status(state.session.as_deref(), state.pane.as_deref(), now)?;
         let p = self.palette;
         let collapsed = self.agents.hud.collapsed;
+        let height = self
+            .pointer
+            .agent_panel_percent
+            .or(settings.sidebar_height_percent);
         let header = div()
             .flex_shrink_0()
             .relative()
@@ -799,34 +766,59 @@ impl Desktop {
             ));
         let mut panel = div()
             .debug_selector(|| "agent-status-panel".into())
-            .max_h(relative(0.5))
+            .max_h(relative(if height.is_some() { 0.75 } else { 0.5 }))
+            .when(!collapsed, |d| {
+                d.when_some(height, |d, percent| {
+                    d.h(relative(f32::from(percent.clamp(15, 75)) / 100.))
+                })
+            })
             .flex_shrink_0()
             .flex()
             .flex_col()
             .border_t_1()
             .border_color(rgb(p.line))
-            .py_1()
+            .pb_1()
+            .when(!collapsed, |d| {
+                d.child(
+                    div()
+                        .id("agent-status-resize")
+                        .debug_selector(|| "agent-status-resize".into())
+                        .w_full()
+                        .h(px(10.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_row_resize()
+                        .native_tooltip(t("agent_status.resize_panel"))
+                        .hover(move |d| d.bg(rgb(p.line)))
+                        .child(div().w(px(30.)).h(px(3.)).rounded_full().bg(rgb(p.muted)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, cx| {
+                                w.prevent_default();
+                                s.pointer.resizing_agent_panel = true;
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
             .child(header);
         if collapsed {
             return Some(panel);
         }
-        let list = div()
+        let details = div()
             .id(SharedString::from(format!(
-                "agent-status-panel-list-{}-{}",
-                state.handle, observations[0].session
+                "agent-status-panel-details-{}-{}",
+                state.handle, observation.run
             )))
             .min_h_0()
-            .max_h(px(280.))
+            .when(height.is_none(), |d| d.max_h(px(280.)))
+            .when(height.is_some(), |d| d.flex_1())
             .overflow_y_scroll()
             .px_2()
-            .child(
-                div().flex().flex_col().gap_2().children(
-                    observations
-                        .into_iter()
-                        .map(|o| self.observation_status(&state, o, now)),
-                ),
-            );
-        panel = panel.child(list);
+            .child(self.observation_status(&state, observation, now));
+        panel = panel.child(details);
         Some(panel)
     }
 
@@ -948,7 +940,7 @@ mod tests {
     // Not `super::*`: GPUI's `test` attribute would replace the standard one.
     use super::{
         Agent, AgentStatus, AgentStatusSettings, Observation, Snapshot, UsageLimit, agent,
-        collection_state, focused, installed_collections, status_summary, t,
+        collection_state, installed_collections, status_summary, t,
     };
     use dgl_core::agent::{AccountInfo, CacheUsage, ContextUsage, ModelInfo};
     use dgl_core::tr;
@@ -1042,6 +1034,9 @@ mod tests {
         let snapshot = Snapshot {
             valid: true,
             observed_at: 1_000,
+            foreground_runs: ["%1", "%2", "%3", "%8"]
+                .map(|pane| (pane.to_owned(), format!("run{pane}parent")))
+                .into(),
             observations: vec![
                 Observation {
                     session: "$2".into(),
@@ -1053,16 +1048,29 @@ mod tests {
                     phase: agent::LivePhase::Idle,
                     ..observation("%3", "parent", None)
                 },
-                observation("%2", "sub", Some(full_status())),
+                Observation {
+                    run: "older-claude".into(),
+                    ..observation("%2", "parent", Some(full_status()))
+                },
+                Observation {
+                    run: "run%2parent".into(),
+                    ..observation("%2", "sub", Some(full_status()))
+                },
+                observation("%1", "sub", Some(full_status())),
                 observation("%2", "parent", Some(full_status())),
             ],
             ..Default::default()
         };
-        let focus = |session, pane| focused(&snapshot, session, pane, 1_001);
+        let focus = |session, pane| snapshot.foreground_status(session, pane, 1_001);
         assert_eq!(focus(Some("$1"), Some("%2")).unwrap().actor, "parent");
+        assert_eq!(focus(Some("$1"), Some("%2")).unwrap().run, "run%2parent");
         assert!(focus(Some("$1"), Some("%1")).is_none());
         assert_eq!(focus(Some("$1"), Some("%3")).unwrap().pane, "%3");
-        assert!(focused(&snapshot, Some("$1"), Some("%2"), 11_000).is_none());
+        assert!(
+            snapshot
+                .foreground_status(Some("$1"), Some("%2"), 11_000)
+                .is_none()
+        );
         assert!(focus(Some("$1"), Some("%9")).is_none());
         assert_eq!(focus(Some("$2"), Some("%8")).unwrap().pane, "%8");
         assert!(focus(Some("$3"), Some("%8")).is_none());

@@ -19,6 +19,7 @@ EXPECTED_ANDROID = {
     'kim.jujin.dglc.AgentNotificationTest.channelPermissionAndClickIntentRetainOnlyEventId',
     'kim.jujin.dglc.AgentNotificationTest.nativeInboxDeduplicatesVisibleReadAndDoesNotResolveObservation',
     'kim.jujin.dglc.AndroidHierarchyTest.compactRowsExpansionPanelDetailsAndSelectedHostActions',
+    'kim.jujin.dglc.AndroidHierarchyTest.dragResizesTheForegroundAgentPanel',
     'kim.jujin.dglc.AndroidMobileInputTest.mobileLayoutImeComposerAndSharedPreference',
     'kim.jujin.dglc.AndroidPlatformTest.windowPanesKeepIndependentScreensAndOnlyTheContainerRequestsSize',
     'kim.jujin.dglc.FileSyncTest.persistedDocumentTransportMergesProtectsSecretsAndRetriesFailedWrites',
