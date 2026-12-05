@@ -38,6 +38,9 @@ CLI 설치·로그인은 원격 환경에서 준비하며 DGL은 기존 프로�
 체크박스를 누르면 메뉴가 열린 채 이 기기에 서비스별 선택 상태를 저장합니다. Bypass 매개변수와 옵션 정의는 [파일 동기화](CLOUD_SYNC.md#데이터-범위)로 공유되지만 체크 상태는 기기마다 유지합니다. 각 체크박스 위에는 작은 이름 라벨이 표시됩니다. 좁은 창에서도 서비스명과 Bypass는 고정되며, 오른쪽의 추가 옵션은 등록 순서대로 가로로 스크롤할 수 있습니다. 전체 이름과 설명은 데스크톱에서 마우스를 올리거나 Android에서 길게 눌러 확인합니다.
 
 Claude Code의 기본 옵션 **Code Mode**는 처음에 꺼져 있습니다. Bypass가 꺼진 상태에서 Code Mode를 체크하고 서비스명을 누르면 POSIX 셸에 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude`를 보냅니다. 첫 사용 확인은 Claude Code가 터미널에 표시합니다. 설정에서 삭제한 옵션은 다음 실행에도 삭제된 상태를 유지합니다. [Claude Code 공식 문서](https://code.claude.com/docs/en/code-mode#try-code-mode)
+
+Git 저장소에서 **Worktree**를 체크한 뒤 서비스명을 누르면 새 Git 워크트리에서 세션을 시작합니다. Claude Code, Codex, Grok Build가 지원하며 각각 `claude --worktree`, `codex --worktree`, `grok --worktree`로 실행합니다. 기본값은 꺼짐입니다. [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) · [Codex CLI](https://developers.openai.com/codex/cli/reference/) · [Grok Build 워크트리](https://docs.grok.com/build/features/worktrees)
+
 실행 메뉴에는 AGY·Grok Build 배지를 표시하지 않습니다. 두 CLI의 에이전트 관측은 실험 지원입니다. AGY의 로컬 수신 범위와 Grok Build의 남은 검증 항목은 아래 검증 표에 있습니다.
 
 ## 사용 방법

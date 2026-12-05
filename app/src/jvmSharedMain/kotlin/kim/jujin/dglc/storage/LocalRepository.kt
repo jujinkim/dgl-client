@@ -13,7 +13,9 @@ class LocalRepository(private val directory: File) {
     @Synchronized fun read(): LocalState {
         if (!file.exists()) return LocalState()
         check(file.length() <= MAX_FILE_BYTES) { "Settings file exceeds limit" }
-        return json.decodeFromString<LocalState>(file.readText())
+        val state = json.decodeFromString<LocalState>(file.readText())
+        val launches = state.preferences.agentLaunch.mapValues { (agent, launch) -> launch.upgradeDefaults(agent) }
+        return state.copy(preferences = state.preferences.copy(agentLaunch = launches))
     }
     @Synchronized fun save(value: LocalState) {
         directory.mkdirs()

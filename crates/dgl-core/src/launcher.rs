@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 pub const LAUNCH_AGENTS: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::Agy, Agent::Grok];
 
 impl Agent {
+    fn supports_worktree(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex | Self::Grok)
+    }
+
     pub fn executable(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -77,9 +81,14 @@ pub struct AgentLaunch {
     #[serde(default, rename = "bypassChecked")]
     pub bypass_checked: bool,
     pub options: Vec<LaunchOption>,
+    /// Missing in older settings. Once upgraded, edits and deletions are authoritative.
+    #[serde(default, rename = "defaultsVersion")]
+    pub(crate) defaults_version: u32,
 }
 
 impl AgentLaunch {
+    pub(crate) const DEFAULTS_VERSION: u32 = 1;
+
     pub fn defaults(agent: Agent) -> Self {
         let options = if agent == Agent::Claude {
             vec![LaunchOption {
@@ -97,11 +106,40 @@ impl AgentLaunch {
             Agent::Codex => "--yolo",
             Agent::Grok => "--always-approve",
         };
-        Self {
+        let mut launch = Self {
             bypass: bypass.into(),
             bypass_checked: false,
             options,
+            defaults_version: 0,
+        };
+        launch.upgrade_defaults(agent);
+        launch
+    }
+
+    pub(crate) fn upgrade_defaults(&mut self, agent: Agent) {
+        if self.defaults_version >= Self::DEFAULTS_VERSION {
+            return;
         }
+        if agent.supports_worktree()
+            && !self.options.iter().any(|option| {
+                if option.kind != OptionKind::Argument {
+                    return false;
+                }
+                let flag = option.value.split_whitespace().next().unwrap_or("");
+                flag == "--worktree"
+                    || flag.starts_with("--worktree=")
+                    || (agent != Agent::Codex && flag == "-w")
+            })
+        {
+            self.options.push(LaunchOption {
+                name: "Worktree".into(),
+                description: crate::i18n::t("launcher.worktree_description").into(),
+                kind: OptionKind::Argument,
+                value: "--worktree".into(),
+                checked: false,
+            });
+        }
+        self.defaults_version = Self::DEFAULTS_VERSION;
     }
 
     pub fn command(&self, agent: Agent, powershell: bool) -> Option<Vec<u8>> {
@@ -194,6 +232,55 @@ mod tests {
         assert_eq!(
             line,
             "& { $dglPrevious = @($env:MODE, $env:LABEL); try { $env:MODE = '1'; $env:LABEL = 'a b''c=$HOME'; claude --custom  \"two words\" --model  'my model'   --resume } finally { $env:MODE = $dglPrevious[0]; $env:LABEL = $dglPrevious[1]; } }\r"
+        );
+    }
+
+    #[test]
+    fn worktree_is_opt_in_for_supported_agents_on_both_shells() {
+        for agent in LAUNCH_AGENTS {
+            let mut launch = AgentLaunch::defaults(agent);
+            let worktree = launch.options.iter_mut().find(|o| o.value == "--worktree");
+            if agent == Agent::Agy {
+                assert!(worktree.is_none());
+                continue;
+            }
+            let worktree = worktree.unwrap();
+            assert_eq!(worktree.kind, OptionKind::Argument);
+            assert!(!worktree.checked);
+            worktree.checked = true;
+            for powershell in [false, true] {
+                assert_eq!(
+                    launch.command(agent, powershell).unwrap(),
+                    format!("{} --worktree\r", agent.executable()).as_bytes()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn upgrade_keeps_existing_options_and_recognizes_named_worktrees() {
+        let old = br#"{"preferences":{"agentLaunch":{
+            "Claude":{"bypass":"--custom","options":[]},
+            "Codex":{"bypass":"--yolo","bypassChecked":true,"options":[{"name":"Model","value":"--model x","checked":true}]},
+            "Grok":{"bypass":"","options":[{"name":"Named","value":"--worktree=feature","checked":true}]}
+        }}}"#;
+        let state = LocalState::decode(old).unwrap();
+        let launch = &state.preferences.agent_launch;
+        assert_eq!(launch[&Agent::Claude].options.len(), 1);
+        assert_eq!(launch[&Agent::Claude].options[0].value, "--worktree");
+        assert_eq!(launch[&Agent::Codex].options[1].value, "--worktree");
+        assert_eq!(
+            launch[&Agent::Codex].command(Agent::Codex, false).unwrap(),
+            b"codex --yolo --model x\r"
+        );
+        assert_eq!(launch[&Agent::Grok].options.len(), 1);
+        assert_eq!(
+            launch[&Agent::Grok].command(Agent::Grok, false).unwrap(),
+            b"grok --worktree=feature\r"
+        );
+        assert_eq!(
+            LocalState::decode(&serde_json::to_vec(&state).unwrap()).unwrap(),
+            state
         );
     }
 

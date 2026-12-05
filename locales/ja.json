@@ -449,6 +449,7 @@
   "launcher.terminal_input_tools": "ターミナル入力ツール",
   "launcher.terminal_not_ready": "ターミナルはまだ準備できていません。",
   "launcher.visible": "表示中",
+  "launcher.worktree_description": "新しい Git ワークツリーでセッションを開始",
   "mobile.connection_menu": "現在のホスト {0} の接続メニュー",
   "mobile.current_host": "現在のホスト: {0}",
   "mobile.manage_tmux": "tmux の管理",

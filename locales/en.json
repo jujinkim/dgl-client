@@ -449,6 +449,7 @@
   "launcher.terminal_input_tools": "Terminal input tools",
   "launcher.terminal_not_ready": "The terminal is not ready yet.",
   "launcher.visible": "Visible",
+  "launcher.worktree_description": "Start the session in a new Git worktree",
   "mobile.connection_menu": "Connection menu for current host {0}",
   "mobile.current_host": "Current host: {0}",
   "mobile.manage_tmux": "Manage tmux",

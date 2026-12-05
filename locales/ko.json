@@ -449,6 +449,7 @@
   "launcher.terminal_input_tools": "터미널 입력 도구",
   "launcher.terminal_not_ready": "터미널이 아직 준비되지 않았습니다.",
   "launcher.visible": "표시됨",
+  "launcher.worktree_description": "새 Git 워크트리에서 세션 시작",
   "mobile.connection_menu": "현재 호스트 {0} 연결 메뉴",
   "mobile.current_host": "현재 호스트: {0}",
   "mobile.manage_tmux": "tmux 관리",

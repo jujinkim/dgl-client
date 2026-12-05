@@ -2,6 +2,8 @@ package kim.jujin.dglc.core
 
 import kotlinx.serialization.Serializable
 
+private const val LAUNCH_DEFAULTS_VERSION = 1
+
 @Serializable enum class LaunchAgent(val label: String, val executable: String, val defaultBypass: String) {
     Claude("Claude Code", "claude", "--dangerously-skip-permissions"),
     Codex("Codex", "codex", "--yolo"),
@@ -10,7 +12,7 @@ import kotlinx.serialization.Serializable
 
     fun defaults() = AgentLaunch(defaultBypass, if (this == Claude) listOf(
         LaunchOption("Code Mode", t("launcher.code_mode_description"), OptionKind.Environment, "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1")
-    ) else emptyList())
+    ) else emptyList()).upgradeDefaults(this)
 }
 
 @Serializable enum class OptionKind { Environment, Argument }
@@ -32,7 +34,27 @@ private val simpleValue = Regex("[A-Za-z0-9_./-]*")
         }
 }
 
-@Serializable data class AgentLaunch(val bypass: String, val options: List<LaunchOption>, val bypassChecked: Boolean = false) {
+@Serializable data class AgentLaunch(
+    val bypass: String, val options: List<LaunchOption>, val bypassChecked: Boolean = false,
+    val defaultsVersion: Int = 0,
+) {
+    internal fun upgradeDefaults(agent: LaunchAgent): AgentLaunch {
+        if (defaultsVersion >= LAUNCH_DEFAULTS_VERSION) return this
+        val supported = when (agent) {
+            LaunchAgent.Claude, LaunchAgent.Codex, LaunchAgent.Grok -> true
+            LaunchAgent.Agy -> false
+        }
+        val alreadyConfigured = options.any {
+            val flag = it.value.trimStart().takeWhile { ch -> !ch.isWhitespace() }
+            it.kind == OptionKind.Argument && (flag == "--worktree" || flag.startsWith("--worktree=") ||
+                (agent != LaunchAgent.Codex && flag == "-w"))
+        }
+        val updated = if (supported && !alreadyConfigured) options + LaunchOption(
+            "Worktree", t("launcher.worktree_description"), OptionKind.Argument, "--worktree"
+        ) else options
+        return copy(options = updated, defaultsVersion = LAUNCH_DEFAULTS_VERSION)
+    }
+
     /** Preserve the user’s shell argument fragments on the selected host. */
     fun command(agent: LaunchAgent, powershell: Boolean = false): String? {
         val env = mutableListOf<String>()

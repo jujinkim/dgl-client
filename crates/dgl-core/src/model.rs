@@ -210,7 +210,10 @@ impl LocalState {
                 }
             }
         }
-        let state: Self = serde_json::from_value(value).map_err(|_| Error::InvalidArgument)?;
+        let mut state: Self = serde_json::from_value(value).map_err(|_| Error::InvalidArgument)?;
+        for (&agent, launch) in &mut state.preferences.agent_launch {
+            launch.upgrade_defaults(agent);
+        }
         state.validate()?;
         Ok(state)
     }

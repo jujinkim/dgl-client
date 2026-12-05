@@ -137,15 +137,28 @@ class CliLauncherTest {
             val agent = LaunchAgent.Claude
             val first = repo.read()
             val initial = first.preferences.launchFor(agent)
-            assertFalse(initial.options.single().checked)
+            assertEquals(listOf("Code Mode", "Worktree"), initial.options.map { it.name })
+            assertTrue(initial.options.none { it.checked })
             assertFalse(initial.bypassChecked)
             val checked = initial.copy(bypassChecked = true, options = initial.options.map { it.copy(checked = true) })
             repo.save(first.copy(preferences = first.preferences.updateLaunch(agent) { checked }))
             val reloaded = LocalRepository(dir).read()
-            assertEquals("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --dangerously-skip-permissions\r",
+            assertEquals("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --dangerously-skip-permissions --worktree\r",
                 reloaded.preferences.launchFor(agent).command(agent))
             repo.save(reloaded.copy(preferences = reloaded.preferences.updateLaunch(agent) { it.copy(options = emptyList()) }))
             assertTrue(LocalRepository(dir).read().preferences.launchFor(agent).options.isEmpty())
+
+            dir.resolve("settings.json").writeText("""{"preferences":{"agentLaunch":{
+                "Claude":{"bypass":"--custom","options":[]},
+                "Codex":{"bypass":"--yolo","bypassChecked":true,"options":[]},
+                "Grok":{"bypass":"","options":[{"name":"Named","value":"-w feature","checked":true}]}
+            }}}""")
+            val migrated = repo.read()
+            assertEquals(listOf("Worktree"), migrated.preferences.launchFor(agent).options.map { it.name })
+            assertEquals("codex --yolo\r", migrated.preferences.launchFor(LaunchAgent.Codex).command(LaunchAgent.Codex))
+            assertEquals(listOf("Named"), migrated.preferences.launchFor(LaunchAgent.Grok).options.map { it.name })
+            repo.save(migrated)
+            assertEquals(migrated, repo.read())
         } finally { dir.deleteRecursively() }
     }
 
@@ -170,6 +183,18 @@ class CliLauncherTest {
             }
             assertEquals(8, second.writes.size)
             assertTrue(first.writes.isEmpty())
+            for (agent in LaunchAgent.entries) {
+                val config = agent.defaults()
+                val worktree = config.options.singleOrNull { it.value == "--worktree" }
+                if (agent == LaunchAgent.Agy) {
+                    assertNull(worktree)
+                } else {
+                    assertEquals(OptionKind.Argument, assertNotNull(worktree).kind)
+                    val selected = config.copy(options = config.options.map { it.copy(checked = it == worktree) })
+                    assertTrue(CliLaunchRequest(second).send(agent, second, true, selected))
+                    assertEquals("${agent.executable} --worktree\r", second.writes.last().decodeToString())
+                }
+            }
         }
     }
 

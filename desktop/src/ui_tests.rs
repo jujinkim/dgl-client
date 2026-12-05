@@ -2527,16 +2527,21 @@ fn launcher_layout_disabled_actions_dismissal_and_focus(cx: &mut TestAppContext)
         assert_eq!(option.left(), longest.right());
         assert_eq!(option.top(), longest.top());
         assert!(menu.contains(&option.center()));
-        cx.simulate_click(option.center(), Modifiers::default());
+        let worktree = cx.debug_bounds("launch-Claude Code-option-1").unwrap();
+        assert_eq!(worktree.left(), option.right());
+        assert!(menu.contains(&worktree.center()));
+        cx.simulate_click(worktree.center(), Modifiers::default());
         redraw(cx);
         assert!(view.read_with(cx, |s, _| s.launcher.opened.is_some()));
         assert!(terminal.read_with(cx, |t, cx| t.captured_inputs(cx).is_empty()));
         assert!(view.read_with(cx, |s, _| {
             let saved = dgl_core::model::LocalState::read(&s.path).unwrap();
-            saved.preferences.agent_launch[&dgl_core::agent::Agent::Claude].options[0].checked
-                == (theme == "light")
+            let options = &saved.preferences.agent_launch[&dgl_core::agent::Agent::Claude].options;
+            !options[0].checked
+                && options[1].value == "--worktree"
+                && options[1].checked == (theme == "light")
         }));
-        assert!(menu.size.width < px(300.));
+        assert!((menu.right() - worktree.right()).abs() <= px(2.));
         for (normal, bypass) in [
             ("launch-Claude Code-normal", "launch-Claude Code-bypass"),
             ("launch-Codex-normal", "launch-Codex-bypass"),
@@ -2612,19 +2617,21 @@ fn launcher_settings_edit_options_bypass_and_delete_the_default(cx: &mut TestApp
     view.read_with(cx, |s, _| {
         let config = &LocalState::read(&s.path).unwrap().preferences.agent_launch[&Agent::Claude];
         assert_eq!(config.bypass, "--custom");
-        assert_eq!(config.options[1].value, "--model 'two words'");
-        assert_eq!(config.options[1].description, "Select the model");
-        assert_eq!(config.options[1].kind, OptionKind::Argument);
+        assert_eq!(config.options[1].value, "--worktree");
+        assert_eq!(config.options[2].value, "--model 'two words'");
+        assert_eq!(config.options[2].description, "Select the model");
+        assert_eq!(config.options[2].kind, OptionKind::Argument);
     });
-    click(cx, "launch-option-edit-Claude-1");
+    click(cx, "launch-option-edit-Claude-2");
     cx.simulate_keystrokes(&format!("{}-a", crate::platform::EDIT_MODIFIER));
     cx.simulate_input("Changed");
     click(cx, "save-launch-editor");
-    click(cx, "launch-option-delete-Claude-0");
+    click(cx, "launch-option-delete-Claude-1");
     view.read_with(cx, |s, _| {
         let config = &LocalState::read(&s.path).unwrap().preferences.agent_launch[&Agent::Claude];
-        assert_eq!(config.options.len(), 1);
-        assert_eq!(config.options[0].name, "Changed");
+        assert_eq!(config.options.len(), 2);
+        assert_eq!(config.options[0].name, "Code Mode");
+        assert_eq!(config.options[1].name, "Changed");
     });
 }
 
@@ -2638,7 +2645,7 @@ fn launcher_scrolls_only_options_and_keeps_labels_above_checks(cx: &mut TestAppC
             let options = &mut config.options;
             let mut long = options[0].clone();
             long.name = "A long option name with more text than the visible label".into();
-            options.extend(vec![long; 12]);
+            options.resize(13, long);
         });
         cx.notify();
     });
@@ -2650,10 +2657,10 @@ fn launcher_scrolls_only_options_and_keeps_labels_above_checks(cx: &mut TestAppC
     let bypass = cx.debug_bounds("launch-Claude Code-bypass").unwrap();
     let strip = cx.debug_bounds("launch-options-Claude Code").unwrap();
     let label = cx
-        .debug_bounds("launch-Claude Code-option-1-label")
+        .debug_bounds("launch-Claude Code-option-2-label")
         .unwrap();
     let check = cx
-        .debug_bounds("launch-Claude Code-option-1-check")
+        .debug_bounds("launch-Claude Code-option-2-check")
         .unwrap();
     assert!(normal.left() >= px(0.) && strip.right() <= px(420.));
     assert_eq!(normal.right(), bypass.left());

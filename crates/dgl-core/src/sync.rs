@@ -113,6 +113,8 @@ impl SharedLaunch {
             })
         };
         AgentLaunch {
+            // A shared definition is the complete option list, including any deletions.
+            defaults_version: AgentLaunch::DEFAULTS_VERSION,
             bypass: self.bypass.clone(),
             bypass_checked: previous.is_some_and(|p| p.bypass_checked),
             options: self
@@ -742,6 +744,7 @@ mod tests {
         local.preferences.agent_launch.insert(
             crate::agent::Agent::Claude,
             crate::launcher::AgentLaunch {
+                defaults_version: AgentLaunch::DEFAULTS_VERSION,
                 bypass: "PRIVATE-LAUNCH-ARG".into(),
                 bypass_checked: true,
                 options: vec![],
@@ -894,6 +897,7 @@ mod tests {
         local.preferences.agent_launch.insert(
             crate::agent::Agent::Claude,
             crate::launcher::AgentLaunch {
+                defaults_version: AgentLaunch::DEFAULTS_VERSION,
                 bypass: "PRIVATE-LAUNCH-ARG".into(),
                 bypass_checked: true,
                 options: vec![],
@@ -1243,7 +1247,7 @@ mod tests {
         // Code Mode keeps this device's check; arriving options arrive unchecked.
         assert_eq!(
             got.options.iter().map(|o| o.checked).collect::<Vec<_>>(),
-            [true, false, false]
+            [true, false, false, false]
         );
         assert!(!b.local.preferences.agent_launch.contains_key(&Agent::Codex));
         // Toggling a check is not a shared edit.
