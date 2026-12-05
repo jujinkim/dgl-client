@@ -34,9 +34,8 @@ use input::{
 };
 use paint::{CellLayer, Run, Runs, paint_grid};
 pub use window::WindowTerminal;
-/// Emulator answers (DA, DSR, cursor position, OSC queries) go straight to the
-/// connection, never through `Terminal::send`: an idle screen answering a query must
-/// not claim the tmux window's size from the screen the user operates.
+/// Replies that the renderer forwards bypass `Terminal::send` so an idle screen
+/// answering a query never claims the tmux window's size.
 ///
 /// OSC 52 clipboard writes wait in `clipboard` until the output that carried them is
 /// applied: only live output may set the system clipboard (`Terminal::apply_output`).
@@ -50,6 +49,7 @@ impl EventListener for Listener {
                     .0
                     .target()
                     .filter(|t| self.1.as_ref().is_none_or(|id| id == &t.pane_id))
+                    && forward_pty_reply(&t.pane_id, &text)
                 {
                     let _ = self.0.input(t, text.into_bytes());
                 }
@@ -63,6 +63,15 @@ impl EventListener for Listener {
             _ => {}
         }
     }
+}
+fn forward_pty_reply(pane: &str, reply: &str) -> bool {
+    // tmux answers DA1, DA2 and standard status/cursor queries itself. Control
+    // clients also see the queries, but a second reply can reach the next prompt.
+    pane == "shell"
+        || !matches!(
+            reply.as_bytes(),
+            [0x1b, b'[', b'?' | b'>', .., b'c'] | b"\x1b[0n" | [0x1b, b'[', b'0'..=b'9', .., b'R']
+        )
 }
 /// Largest OSC 52 text (decoded UTF-8 bytes) a remote program may put on the clipboard.
 const MAX_CLIPBOARD_STORE: usize = dgl_core::connection::MAX_CLIPBOARD_TEXT;
@@ -1135,6 +1144,33 @@ mod tests {
             last_session: None,
             last_pane: None,
         }
+    }
+    #[test]
+    fn device_attributes_and_status_replies_only_reach_the_plain_ssh_shell() {
+        use alacritty_terminal::event::{Event, EventListener};
+        use std::cell::RefCell;
+
+        struct Writes(RefCell<Vec<String>>);
+        impl EventListener for &Writes {
+            fn send_event(&self, event: Event) {
+                if let Event::PtyWrite(text) = event {
+                    self.0.borrow_mut().push(text);
+                }
+            }
+        }
+        let writes = Writes(RefCell::default());
+        let mut term = super::Term::new(Default::default(), &GridSize(80, 24), &writes);
+        let mut parser: super::Processor = super::Processor::new();
+        parser.advance(&mut term, b"\x1b[?1049h\x1b[0");
+        parser.advance(&mut term, b"c\x1b[>c\x1b[?1049l\x1b[5n\x1b[6n\x1b[?2004$p");
+        let replies = writes.0.into_inner();
+        assert_eq!(replies.len(), 5);
+        assert!(replies.iter().all(|r| super::forward_pty_reply("shell", r)));
+        let pane: Vec<_> = replies
+            .iter()
+            .filter(|r| super::forward_pty_reply("%0", r))
+            .collect();
+        assert_eq!(pane, ["\x1b[?2004;2$y"]);
     }
     #[gpui::test]
     fn only_live_osc52_writes_reach_the_clipboard(cx: &mut TestAppContext) {

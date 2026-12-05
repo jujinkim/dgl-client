@@ -362,6 +362,13 @@
   };
   // Remote escape sequences cannot access the clipboard.
   term.parser.registerOscHandler(52, () => true);
+  // tmux answers DA1, DA2 and standard status/cursor queries itself. Control
+  // clients also see the queries, but a second reply can reach the next prompt.
+  if (pane !== 'shell') {
+    term.parser.registerCsiHandler({ final: 'c' }, () => true);
+    term.parser.registerCsiHandler({ prefix: '>', final: 'c' }, () => true);
+    term.parser.registerCsiHandler({ final: 'n' }, params => params[0] === 5 || params[0] === 6);
+  }
   // Native WebView focus alone cannot detect the xterm editor losing DOM focus.
   host.addEventListener('focusin', () => post({ type: 'editor-focus', focused: true }));
   let pasteCapture = null;

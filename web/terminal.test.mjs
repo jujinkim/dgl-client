@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import xterm from '../app/src/androidMain/assets/terminal/xterm.js';
 
 const asset = name => readFileSync(new URL(`../app/src/androidMain/assets/terminal/${name}`, import.meta.url), 'utf8');
 const terminalSource = asset('terminal.js');
@@ -100,7 +101,7 @@ function resizeObserver() {
 // The xterm surface terminal.js uses. Registered callbacks land on the instance
 // so tests can drive them; subclasses add only the state their tests inspect.
 class FakeTerminal {
-  parser = { registerOscHandler() {} };
+  parser = { registerOscHandler() {}, registerCsiHandler() {} };
   renders = new Set(); focuses = 0;
   open(host) { this.host = host; }
   dispose() {} refresh() {}
@@ -192,6 +193,28 @@ test('terminal bridge forwards text and raw mouse input through distinct channel
   terminal.binary('a'.repeat(65537));
   terminal.data('한'.repeat(21846));
   assert.deepEqual(messages, []);
+});
+
+test('only the plain SSH shell answers device attributes and standard status queries', async () => {
+  // Use the shipped parser without opening a browser viewport.
+  class ParserTerminal extends xterm.Terminal { open() {} }
+  const r = loadTerminal({ Terminal: ParserTerminal });
+  r.window.outputPane('%0');
+  const [shell, pane] = r.terminals;
+  const write = (term, data) => new Promise(done => term.write(data, done));
+  r.messages.length = 0;
+  for (const term of [shell, pane]) {
+    await write(term, '\x1b[?1049h\x1b[');
+    await write(term, 'c\x1b[>0');
+    await write(term, 'c\x1b[?1049l\x1b[5n\x1b[6n\x1b[?6n');
+  }
+  assert.deepEqual(r.messages.map(m => [m.pane, m.data]), [
+    ['shell', '\x1b[?1;2c'], ['shell', '\x1b[>0;276;0c'], ['shell', '\x1b[0n'],
+    ['shell', '\x1b[1;1R'], ['shell', '\x1b[?1;1R'], ['%0', '\x1b[?1;1R'],
+  ]);
+  pane.input('\x1b[?6c');
+  assert.equal(r.messages.at(-1).data, '\x1b[?6c');
+  shell.dispose(); pane.dispose();
 });
 
 test('composer captures the renderer paste once, blocks background input and enforces encoded size', () => {
