@@ -72,7 +72,7 @@ TESTS = {
                       'unknownKeysAndFinishedTextPassThrough',
                       'translationsReorderArgumentsWithoutInterpretingUserData',
                       'switchingLanguageRefreshesLabelsAndKeepsInputLiteral'],
-    'AgentNavigationTest': ['detailsSelectTheConnectionAndRejectARecreatedPane'],
+    'AgentNavigationTest': ['detailsSelectTheConnectionAndRejectARecreatedPane', 'notificationTitleUsesTheEventHostAndSession'],
     'HierarchyTest': ['panelStateSeparatesRunsOtherPanesAndOtherConnections', 'sharedHierarchyProjection',
                        'liveTitlesFollowActivePanesWithoutChangingIdentity',
                        'tabTitlesFollowActiveWindowAndPaneAndIgnoreOtherSessions',

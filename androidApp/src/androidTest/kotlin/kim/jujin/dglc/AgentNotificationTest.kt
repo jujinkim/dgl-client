@@ -54,11 +54,11 @@ class AgentNotificationTest {
         assertNotNull(manager.getNotificationChannel(AgentNotifications.CHANNEL))
         manager.cancelAll()
         instrumentation.uiAutomation.revokeRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
-        notifications.show(notice)
+        notifications.show(notice, emptyList())
         assertTrue(manager.activeNotifications.isEmpty())
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         try {
-            notifications.show(notice)
+            notifications.show(notice, emptyList())
             val deadline = System.currentTimeMillis() + 5000
             while (manager.activeNotifications.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(50)
             val sent = manager.activeNotifications.single()
@@ -66,11 +66,12 @@ class AgentNotificationTest {
             assertEquals(R.drawable.ic_notification, sent.notification.smallIcon.resId)
             assertNotNull(sent.notification.contentIntent)
             assertEquals(notice.key, sent.tag)
+            assertEquals("Claude · host · $0 · %0", sent.notification.extras.getCharSequence("android.title").toString())
             assertEquals(agentMessage(notice.event.kind), sent.notification.extras.getCharSequence("android.text").toString())
-            notifications.show(notice)
+            notifications.show(notice, emptyList())
             assertEquals(1, manager.activeNotifications.size)
             for (agent in listOf("Agy", "Grok")) {
-                notifications.show(AgentNotice("host", event("permission-$agent", agent)))
+                notifications.show(AgentNotice("host", event("permission-$agent", agent)), emptyList())
                 val updateDeadline = System.currentTimeMillis() + 5000
                 fun updated() = manager.activeNotifications.singleOrNull()?.notification?.extras?.getCharSequence("android.title")?.toString()?.startsWith(agentName(agent)) == true
                 while (!updated() && System.currentTimeMillis() < updateDeadline) Thread.sleep(50)

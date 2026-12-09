@@ -24,24 +24,11 @@ pub fn authorize() -> bool {
     }
     true
 }
-pub fn show(notice: &Notice) -> bool {
+pub fn show(notice: &Notice, title: String) -> bool {
     if !initialize() {
         return false;
     }
-    let values = [
-        notice.id(),
-        format!(
-            "{} · {}{}",
-            notice.event.agent.label(),
-            notice.event.pane,
-            if notice.event.actor != "parent" {
-                t("agent.subagent_suffix")
-            } else {
-                ""
-            }
-        ),
-        notice.event.kind.label().to_string(),
-    ];
+    let values = [notice.id(), title, notice.event.kind.label().to_string()];
     let c: Option<Vec<_>> = values.into_iter().map(|s| CString::new(s).ok()).collect();
     let Some(c) = c else {
         return false;

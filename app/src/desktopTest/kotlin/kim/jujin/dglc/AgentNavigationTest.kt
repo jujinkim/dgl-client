@@ -39,6 +39,23 @@ class AgentNavigationTest {
         override fun close() {}
     }
 
+    @Test fun notificationTitleUsesTheEventHostAndSession() {
+        val source = Connection("개발 서버", "dev")
+        source.agents.value = AgentSnapshot(server = "server")
+        source.remote.value = RemoteState(sessions = listOf(RemoteSession("$1", "다른 세션", 1), RemoteSession("$2", "배포", 0)))
+        val otherServer = Connection("other")
+        otherServer.agents.value = AgentSnapshot(server = "previous")
+        otherServer.remote.value = RemoteState(sessions = listOf(RemoteSession("$2", "이전 세션", 1)))
+        val connections = listOf(otherServer, source)
+        val event = AgentEvent("e", 1, "server", "r", "parent", "$2", "@1", "%3", "Codex", "Response", "Stop", 1)
+        val notice = AgentNotice(source.agentEndpoint, event)
+        assertEquals("Codex · 개발 서버 · 배포 · %3", notice.notificationTitle(connections))
+        source.remote.value = RemoteState()
+        assertEquals("Codex · 개발 서버 · $2 · %3", notice.notificationTitle(connections))
+        val child = notice.copy(event = event.copy(actor = "child"))
+        assertEquals("Codex · ${source.agentEndpoint} · $2 · %3${t("agent.subagent_suffix")}", child.notificationTitle(listOf(otherServer)))
+    }
+
     @Test fun detailsSelectTheConnectionAndRejectARecreatedPane() {
         val directory = Files.createTempDirectory("dgl-agent-navigation").toFile()
         val credentials = object : CredentialStore {

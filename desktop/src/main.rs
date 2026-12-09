@@ -452,7 +452,7 @@ impl Desktop {
             self.agents.inbox.recent.push_front(notice.clone());
             eprintln!(
                 "DGL_NOTIFICATION_PROBE_REQUESTED={}",
-                notifications::show(&notice)
+                notifications::show(&notice, None)
             );
             cx.notify();
         }

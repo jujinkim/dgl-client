@@ -42,9 +42,9 @@ impl Desktop {
         let sources: Vec<_> = self
             .tabs
             .iter()
-            .map(|tab| (endpoint(&tab.host), tab.connection.state()))
+            .map(|tab| (tab, endpoint(&tab.host), tab.connection.state()))
             .collect();
-        for (tab, (key, state)) in self.tabs.iter().zip(&sources) {
+        for (tab, key, state) in &sources {
             if state.agents.current(now) && state.phase == Phase::Ready {
                 if self.dialog.is_none()
                     && !self.snackbar.showing_action_feedback()
@@ -58,15 +58,24 @@ impl Desktop {
         }
         let observed = sources
             .iter()
-            .filter(|(_, state)| state.observing_agents())
-            .map(|(key, state)| (key.as_str(), &state.agents));
+            .filter(|(_, _, state)| state.observing_agents())
+            .map(|(_, key, state)| (key.as_str(), &state.agents));
         for notice in self.agents.inbox.tick(
             observed,
             &visible,
             &self.local.preferences.agent_notifications,
             now,
         ) {
-            if !notifications::show(&notice) {
+            let source = sources
+                .iter()
+                .filter(|(_, key, state)| {
+                    *key == notice.endpoint
+                        && state.agents.server == notice.event.server
+                        && state.observing_agents()
+                })
+                .max_by_key(|(_, _, state)| state.session_list_revision)
+                .map(|(tab, _, state)| (tab.host.alias.as_str(), &state.remote));
+            if !notifications::show(&notice, source) {
                 self.agents.status = "agent.os_notification_request_failed".into();
             }
         }

@@ -242,6 +242,8 @@ Rust `Inbox::tick` 하나가 데스크톱과 Android의 모든 연결을 같은 
 이미 화면에서 읽은 이벤트는 이후 탭을 바꾸어도 OS에 뒤늦게 알리지 않는다.
 앱이 전면이고 대상 패널이 보이면 OS 요청을 생략한다. 데스크톱과 Android 분할 그룹에서 실제 보이는 모든 연결의 패널도 포함한다. 좁은 창·최소 공간 부족 시 숨겨진 그룹은 제외한다.
 
+OS 알림 제목은 `Codex · 개발 서버 · 배포 · %3`처럼 에이전트 이름, DGL 호스트 별칭, 이벤트가 발생한 tmux 세션 이름, pane ID 순서로 표시한다. 세션 목록에 해당 ID가 없으면 이름 자리에 세션 ID를 표시한다.
+
 - macOS: UserNotifications, 번들 ID `kim.jujin.dglc`. 패키지 `.app`에서 사용한다.
 - Windows: ZIP판은 자체 AUMID·사용자 Start Menu 바로가기·COM 알림 활성화, Store MSIX판은 패키지 ID와 매니페스트 선언 활성화. [등록·실기 절차](WINDOWS.md#7-에이전트-알림).
 - Linux: 세션 D-Bus의 freedesktop `org.freedesktop.Notifications`. `DBUS_SESSION_BUS_ADDRESS`가 없으면 OS 알림을 보내지 않는다. 실기 표시·클릭은 미검증([Linux 안내](LINUX.md)).

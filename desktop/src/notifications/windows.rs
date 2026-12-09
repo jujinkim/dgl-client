@@ -205,19 +205,9 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
 }
-pub fn show(notice: &Notice) -> bool {
+pub fn show(notice: &Notice, title: String) -> bool {
     let result = (|| -> ::windows::core::Result<()> {
         let doc = XmlDocument::new()?;
-        let title = format!(
-            "{} · {}{}",
-            notice.event.agent.label(),
-            notice.event.pane,
-            if notice.event.actor != "parent" {
-                dgl_core::i18n::t("agent.subagent_suffix")
-            } else {
-                ""
-            }
-        );
         doc.LoadXml(&HSTRING::from(format!("<toast launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>", xml(&notice.id()), xml(&title), xml(notice.event.kind.label()))))?;
         let toast = ToastNotification::CreateToastNotification(&doc)?;
         match package_id() {

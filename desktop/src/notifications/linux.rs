@@ -9,9 +9,8 @@ pub fn initialize() -> bool {
 pub fn authorize() -> bool {
     initialize()
 }
-pub fn show(notice: &Notice) -> bool {
+pub fn show(notice: &Notice, title: String) -> bool {
     let id = notice.id();
-    let title = format!("{} · {}", notice.event.agent.label(), notice.event.pane);
     let body = notice.event.kind.label().to_string();
     if !initialize() {
         return false;
