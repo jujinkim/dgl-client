@@ -35,10 +35,9 @@ SSH 연결이 끊기면 다시 접속해 서버에 남아 있는 tmux 세션의 
 
 ## 플랫폼과 배포 상태
 
-소스 버전은 **0.2.16 개발용 후보**입니다. 앱에서 설치한 버전은 **설정 → 앱 정보**에서 확인합니다.
+소스 버전은 **0.2.17 개발용 후보**입니다. 앱에서 설치한 버전은 **설정 → 앱 정보**에서 확인합니다.
 
-- Linux x86_64는 DEB 또는 AppImage로 배포합니다. [v0.2.16 Linux 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.16)
-- macOS ARM64와 Windows x64는 ZIP으로 배포합니다. [v0.2.12 데스크톱 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.12)
+- Linux x86_64는 DEB와 AppImage로, macOS ARM64와 Windows x64는 ZIP으로 배포합니다. [v0.2.17 데스크톱 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.17)
 - Android는 별도로 배포합니다.
 
 | 플랫폼 | 구현·산출물 | 확인 범위 |
