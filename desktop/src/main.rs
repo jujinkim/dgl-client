@@ -23,6 +23,8 @@ mod key_file;
 mod launch_settings;
 mod launcher;
 mod launcher_accessibility;
+#[cfg(any(target_os = "linux", test))]
+mod linux_titlebar;
 mod local_host;
 mod modal;
 mod native_tooltips;
@@ -1438,11 +1440,19 @@ impl Render for Desktop {
             }
             self.modal.finish(window);
         }
-        native_tooltips::root(self.launch_access.finish(
+        let root =
+            self.launch_access
+                .finish(root, self.launcher.opened.is_some(), self.dialog.is_none());
+        #[cfg(target_os = "linux")]
+        let root = linux_titlebar::frame(
             root,
-            self.launcher.opened.is_some(),
-            self.dialog.is_none(),
-        ))
+            &self.window_title,
+            self.palette,
+            window.window_decorations(),
+            window,
+            cx,
+        );
+        native_tooltips::root(root)
     }
 }
 fn main() {
@@ -1474,6 +1484,11 @@ fn main() {
                 WindowOptions {
                     show: cfg!(target_os = "linux"),
                     app_id: Some("kim.jujin.dglc".into()),
+                    // GPUI 0.2.2 otherwise records Server even on Wayland compositors
+                    // that do not implement the xdg-decoration protocol.
+                    #[cfg(target_os = "linux")]
+                    window_decorations: (cx.compositor_name() == "Wayland")
+                        .then_some(WindowDecorations::Client),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
                         title: Some(app_info::base_title().into()),

@@ -250,6 +250,9 @@ def generate():
                Path("app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/AppIcon.kt"): compose_vector(geometry)}
     # Render every ICO entry at its own size instead of shrinking the 1024px tile.
     frames = [tile(geometry, size) for size in ICO_SIZES]
+    for size, frame in zip(ICO_SIZES, frames):
+        if size in (48, 256):
+            outputs[ART / f"linux-{size}.png"] = png(frame)
     ico = BytesIO()
     frames[-1].save(ico, format="ICO", sizes=[(size, size) for size in ICO_SIZES],
                     append_images=frames[:-1])

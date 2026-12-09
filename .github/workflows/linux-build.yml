@@ -31,17 +31,29 @@ jobs:
         run: |
           python3 scripts/package_rust_linux.py
           python3 scripts/verify_app_versions.py --linux
-      - name: Check runtime libraries on Ubuntu 26.04
+      - name: Check runtime libraries and installed launcher icon on Ubuntu 26.04
         run: |
           docker run --rm -v "$PWD/artifacts/rust-candidate/linux:/packages:ro" ubuntu:26.04 bash -euc '
             apt-get update -qq
-            apt-get install -y --no-install-recommends /packages/*.deb mesa-vulkan-drivers
+            apt-get install -y --no-install-recommends /packages/*.deb mesa-vulkan-drivers python3-gi gir1.2-gtk-3.0
             cd /tmp
             /packages/*.AppImage --appimage-extract >/dev/null
             for elf in /usr/bin/dgl-desktop squashfs-root/usr/bin/dgl-desktop /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so; do
               ldd -r "$elf" > dependencies.txt
               if grep -E "not found|undefined symbol" dependencies.txt; then exit 1; fi
             done
+            python3 - <<PY
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gio, Gtk
+          app = Gio.DesktopAppInfo.new("kim.jujin.dglc.desktop")
+          theme = Gtk.IconTheme.new()
+          theme.set_custom_theme("hicolor")
+          for size in (48, 256):
+              icon = theme.lookup_by_gicon(app.get_icon(), size, 0)
+              assert icon and icon.get_filename().endswith(f"/{size}x{size}/apps/kim.jujin.dglc.png")
+              assert icon.load_icon().get_width() == size
+          PY
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

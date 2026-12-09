@@ -70,8 +70,9 @@ Python 3.9 이상을 사용합니다. Windows에서는 가상환경 실행 파�
   `desktop/build.rs`는 Windows target에서만 `app.rc`를 컴파일하고 실행 파일의 ID `1`에 연결합니다.
   GPUI 0.2.2의 기존 `LoadImageW`·창 클래스 아이콘 경로를 사용합니다.
   Windows SDK `rc.exe`는 기존 필수 도구이며 별도 변환기는 일반 빌드에 필요하지 않습니다.
-- Linux: `scripts/package_rust_linux.py`가 `icon.png`를 DEB와 AppImage의 `usr/share/icons/hicolor/1024x1024/apps/kim.jujin.dglc.png`에 넣습니다.
-  AppImage 루트에도 `kim.jujin.dglc.png`와 `.DirIcon`을 둡니다. 별도 Linux 전용 이미지는 생성하지 않습니다.
+- Linux: DEB와 AppImage에 `linux-48.png`와 `linux-256.png`를 넣습니다. Ubuntu의 hicolor 테마가 조회하는
+  `48x48/apps`와 `256x256/apps`에 데스크톱 항목과 같은 이름인 `kim.jujin.dglc.png`로 설치합니다.
+  AppImage 루트의 `kim.jujin.dglc.png`와 `.DirIcon`은 1024px `icon.png`를 사용합니다.
 - Windows MSIX: `desktop/resources/windows/msix/Assets/`의 `Square44x44Logo`(44px)·`Square150x150Logo`(150px)·
   `StoreLogo`(50px)는 ICO와 같은 둥근 타일을 배율 100 크기로 직접 렌더한 PNG입니다. `AppxManifest.xml`이 참조하며
   재생성·`--check`에 포함합니다.

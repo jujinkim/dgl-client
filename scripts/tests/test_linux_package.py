@@ -44,7 +44,9 @@ class LinuxPackageTests(unittest.TestCase):
                     self.assertTrue((dest / package.DOC_DIR / "NOTICE").is_file())
                     self.assertTrue((dest / package.DOC_DIR / "copyright").is_file())
                     self.assertTrue((dest / package.ENTRY).is_file())
-                    self.assertTrue((dest / package.ICON).is_file())
+                    for size in (48, 256):
+                        icon = dest / f"usr/share/icons/hicolor/{size}x{size}/apps/kim.jujin.dglc.png"
+                        self.assertEqual(struct.unpack_from(">II", icon.read_bytes(), 16), (size, size))
                     self.assertFalse((dest / "usr/bin/tmux").exists())
                     libs = dest / "usr/lib"
                     libs.mkdir()

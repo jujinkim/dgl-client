@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
 DOC_DIR = Path("usr/share/doc/dagali")
 ENTRY = Path("usr/share/applications/kim.jujin.dglc.desktop")
-ICON = Path("usr/share/icons/hicolor/1024x1024/apps/kim.jujin.dglc.png")
+ICON_NAME = "kim.jujin.dglc.png"
 BINARY = Path("usr/bin/dgl-desktop")
 TOOLS = {
     "appimagetool": ("https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
@@ -77,12 +77,15 @@ def verify_executable(path):
 
 def stage(binary, root, version):
     verify_executable(binary)
-    for path in [BINARY, ENTRY, ICON, DOC_DIR / "copyright"]:
+    for path in [BINARY, ENTRY, DOC_DIR / "copyright"]:
         (root / path).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binary, root / BINARY)
     (root / BINARY).chmod(0o755)
     (root / ENTRY).write_text(DESKTOP)
-    shutil.copy2(ROOT / "assets/app-icon/icon.png", root / ICON)
+    for size in (48, 256):
+        icons = root / f"usr/share/icons/hicolor/{size}x{size}/apps"
+        icons.mkdir(parents=True)
+        shutil.copy2(ROOT / f"assets/app-icon/linux-{size}.png", icons / ICON_NAME)
     docs = root / DOC_DIR
     shutil.copy2(ROOT / "LICENSE", docs / "copyright")
     for source in ["desktop/NOTICE", "desktop/LICENSE-APACHE-GPUI", "licenses/simple-icons-LICENSE.md", "docs/LINUX.md"]:
@@ -97,8 +100,8 @@ def prepare_appimage(appdir):
     (appdir / "AppRun").write_text(APP_RUN)
     (appdir / "AppRun").chmod(0o755)
     shutil.copy2(appdir / ENTRY, appdir / ENTRY.name)
-    for name in [ICON.name, ".DirIcon"]:
-        shutil.copy2(appdir / ICON, appdir / name)
+    for name in [ICON_NAME, ".DirIcon"]:
+        shutil.copy2(ROOT / "assets/app-icon/icon.png", appdir / name)
     docs = appdir / DOC_DIR
     runtime_notices = ROOT / "desktop/resources/linux"
     provenance = json.loads((runtime_notices / "AppImage-runtime-source.json").read_text())
@@ -121,7 +124,7 @@ Maintainer: Jujin Kim <jujinkim@users.noreply.github.com>
 Section: x11
 Priority: optional
 Homepage: https://ddal.ggak.life
-Depends: libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libvulkan1
+Depends: libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libvulkan1, hicolor-icon-theme
 Recommends: mesa-vulkan-drivers | vulkan-icd, fontconfig, xdg-desktop-portal
 Suggests: tmux
 Description: GUI terminal for persistent SSH and tmux sessions
