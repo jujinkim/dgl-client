@@ -242,9 +242,24 @@ impl Ssh {
         self.execute_limited(command, 4 * 1024 * 1024).await
     }
     async fn execute_limited(&self, command: &str, limit: usize) -> Result<(u32, Vec<u8>)> {
+        self.execute_output(command, limit, false)
+            .await
+            .map(|(code, out, _)| (code, out))
+    }
+    pub(crate) async fn execute_inventory(&self, command: &str) -> Result<Vec<u8>> {
+        let (code, out, err) = self.execute_output(command, 4 * 1024 * 1024, true).await?;
+        crate::transport::inventory_output(code, out, &err)
+    }
+    async fn execute_output(
+        &self,
+        command: &str,
+        limit: usize,
+        read_stderr: bool,
+    ) -> Result<(u32, Vec<u8>, Vec<u8>)> {
         tokio::time::timeout(Duration::from_secs(15), async {
             let mut channel = self.process(command).await?;
             let mut out = Vec::new();
+            let mut err = Vec::new();
             let mut exit = None;
             while let Some(m) = channel.wait().await {
                 match m {
@@ -256,11 +271,18 @@ impl Ssh {
                         }
                         out.extend_from_slice(&data);
                     }
+                    ChannelMsg::ExtendedData { data, ext: 1 } if read_stderr => {
+                        if err.len() + data.len() > limit {
+                            let _ = channel.close().await;
+                            return Err(Error::Protocol);
+                        }
+                        err.extend_from_slice(&data);
+                    }
                     ChannelMsg::ExitStatus { exit_status } => exit = Some(exit_status),
                     _ => {}
                 }
             }
-            Ok((exit.ok_or(Error::Network)?, out))
+            Ok((exit.ok_or(Error::Network)?, out, err))
         })
         .await
         .map_err(|_| Error::Network)?

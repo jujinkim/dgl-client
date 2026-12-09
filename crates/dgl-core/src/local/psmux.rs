@@ -120,19 +120,13 @@ impl Adapter {
     }
 }
 pub(crate) async fn inventory(local: &Transport) -> Result<Vec<u8>> {
-    let (code, sessions) = local
-        .execute_args(&[
+    let sessions = local
+        .psmux_sessions(&[
             "list-sessions".into(),
             "-F".into(),
             "s|#{session_id}|#{q:session_name}|#{session_attached}".into(),
         ])
         .await?;
-    if code != 0 {
-        if sessions.is_empty() {
-            return Ok(Vec::new());
-        }
-        return Err(Error::Protocol);
-    }
     let mut out = Vec::new();
     for row in sessions.split(|b| *b == b'\n').filter(|s| !s.is_empty()) {
         let row = row.strip_suffix(b"\r").unwrap_or(row);

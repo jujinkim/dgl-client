@@ -229,6 +229,47 @@ async fn isolated_local_inventory_management_input_detach_and_reconnect() {
     restored.join().await;
     reader.abort();
 }
+#[tokio::test]
+#[ignore = "requires explicit DGL_LOCAL_TMUX; uses a private socket"]
+async fn session_inventory_after_external_exit_and_restart() {
+    let fixture = Fixture::new();
+    let session = fixture
+        .external(&["new-session", "-d", "-P", "-F", "#{session_id}"])
+        .trim()
+        .to_owned();
+    let config = LocalConfig {
+        last_session: Some(session.clone()),
+        ..fixture.config.clone()
+    };
+    let tab = Connection::start_local(config.clone());
+    let reader = drain(&tab);
+    until(&tab, || tab.state().phase == Phase::Ready).await;
+    let attached = tab.state().session_list_revision;
+    fixture.external(&["set-option", "-s", "exit-empty", "off"]);
+    fixture.external(&["kill-session", "-t", &session]);
+    until(&tab, || {
+        let s = tab.state();
+        s.phase == Phase::MissingSession
+            && s.remote.sessions.is_empty()
+            && s.session_list_revision > attached
+    })
+    .await;
+    tab.close();
+    tab.join().await;
+    reader.abort();
+    let reopened = Connection::start_local(config);
+    until(&reopened, || {
+        reopened.state().phase == Phase::MissingSession
+    })
+    .await;
+    let first = reopened.state().session_list_revision;
+    assert!(first > attached);
+    reopened.action(Action::Refresh).unwrap();
+    until(&reopened, || reopened.state().session_list_revision > first).await;
+    assert!(reopened.state().remote.sessions.is_empty());
+    reopened.close();
+    reopened.join().await;
+}
 /// The next synced buffer text, or `None` once `wait` passes without one.
 async fn clipboard(c: &Connection, wait: Duration) -> Option<String> {
     let deadline = tokio::time::Instant::now() + wait;

@@ -368,6 +368,64 @@ fn host_drag_commits_order_and_cancel_preserves_it_across_reload(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn newer_host_listing_closes_missing_tabs_and_clears_their_resume_target(cx: &mut TestAppContext) {
+    use dgl_core::connection::Phase;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (view, ui) = setup_with_runtime(cx, Arc::new(runtime));
+    view.update(ui, |s, cx| {
+        let host = ordered_host("a", Some("$1"));
+        s.local.hosts.push(host.clone());
+        let other = s.create_tab(
+            ordered_host("b", Some("$1")),
+            Credential::default(),
+            None,
+            cx,
+        );
+        let picker = s.create_tab(ordered_host("a", None), Credential::default(), None, cx);
+        let live = s.create_tab(
+            ordered_host("a", Some("$2")),
+            Credential::default(),
+            None,
+            cx,
+        );
+        let gone = s.create_tab(host.clone(), Credential::default(), None, cx);
+        let mut list = (*s.active_tab().unwrap().connection.state()).clone();
+        // Inventories started before a tab was bound cannot close it.
+        list.phase = Phase::Selecting;
+        assert!(!s.reconcile_session_tabs(&[(host.clone(), Arc::new(list.clone()))], cx));
+        list.session_list_revision = dgl_core::connection::session_list_revision() + 1;
+        list.remote.sessions = dgl_core::model::sessions(&[b"$2|renamed|0".to_vec()]).unwrap();
+        let mut older = list.clone();
+        list.session_list_revision += 1;
+        older.remote.sessions.clear();
+        assert!(s.reconcile_session_tabs(
+            &[
+                (host.clone(), Arc::new(list.clone())),
+                (host.clone(), Arc::new(older))
+            ],
+            cx
+        ));
+        assert_eq!(s.workspace.selected(), Some(live));
+        assert_eq!(s.workspace.group_for(gone), None);
+        assert_eq!(s.host_tab("a"), Some(live));
+        assert_eq!(
+            super::LocalState::read(&s.path).unwrap().hosts[0].last_session,
+            None
+        );
+        list.session_list_revision += 1;
+        list.remote.sessions.clear();
+        assert!(s.reconcile_session_tabs(&[(host, Arc::new(list))], cx));
+        assert_eq!(
+            s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [other, picker]
+        );
+    });
+}
+
+#[gpui::test]
 fn manual_reconnect_replaces_connection_in_place(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     view.update(ui, |s, cx| {
@@ -548,19 +606,6 @@ fn session_clicks_reuse_tabs_across_groups_keep_entities_and_host_history(cx: &m
         recovering.remote = Default::default();
         tab.update_session(&recovering);
         assert_eq!(tab.label(), "b · renamed · Editor · Building 😀");
-        let mut missing = metadata;
-        missing.phase = dgl_core::connection::Phase::MissingSession;
-        missing.remote.sessions.clear();
-        s.tabs
-            .iter_mut()
-            .find(|t| t.id == b1)
-            .unwrap()
-            .update_session(&missing);
-        assert_eq!(s.session_tab("b", "$1"), Some(b1));
-        assert_eq!(
-            s.active_tab().unwrap().label(),
-            "b · renamed · Editor · Building 😀"
-        );
         let notice: dgl_core::agent::Notice = serde_json::from_value(serde_json::json!({
             "endpoint":"fixture@127.0.0.1:1", "read":false,
             "event":{"id":"reuse", "seq":1, "server":"old", "run":"old", "actor":"parent",
@@ -1660,6 +1705,7 @@ fn add_terminal_at_port(
             connection,
             terminal: terminal.clone(),
             last_sequence: 0,
+            session_check: Default::default(),
             session: None,
             session_name: None,
             session_title: None,
@@ -3343,7 +3389,7 @@ fn host_probes_list_without_tabs_and_close_with_their_host(cx: &mut TestAppConte
     // Idle: the connection closes and its last rows stay as a read-only cache.
     view.update(ui, |s, _| {
         s.probes.get_mut("a").unwrap().used -= super::host_tree::PROBE_IDLE;
-        s.tick_probes();
+        s.tick_probes(&mut Vec::new());
         let probe = &s.probes["a"];
         assert!(probe.connection.is_none() && probe.cached.is_some());
         assert!(s.tree_source("a").unwrap().connection.is_none());
@@ -3364,7 +3410,7 @@ fn host_probes_list_without_tabs_and_close_with_their_host(cx: &mut TestAppConte
         );
         s.expanded.insert(super::host_tree::expand_key("a"));
         s.local.hosts.clear();
-        s.tick_probes();
+        s.tick_probes(&mut Vec::new());
         assert!(s.probes.is_empty());
     });
 }

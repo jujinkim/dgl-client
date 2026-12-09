@@ -92,11 +92,41 @@ impl Transport {
             }
         }
     }
+    /// Read the complete inventory, retaining diagnostics to distinguish an absent
+    /// server from a permissions or command failure with no stdout.
+    pub async fn inventory(&self) -> Result<Vec<u8>> {
+        if self.psmux() {
+            return crate::local::psmux::inventory(self).await;
+        }
+        let command = Command::inventory();
+        match self {
+            Self::Ssh(s) => {
+                let wire =
+                    command.shell_with_executable(s.tmux.as_deref().ok_or(Error::NotReady)?)?;
+                s.execute_inventory(&wire).await
+            }
+            Self::Local(l) => {
+                let mut args = command.argv()?;
+                args.insert(0, "-u".into());
+                l.execute_inventory(&args).await
+            }
+        }
+    }
+    pub async fn psmux_sessions(&self, args: &[String]) -> Result<Vec<u8>> {
+        match self {
+            Self::Local(l) => l.execute_inventory(args).await,
+            Self::Ssh(s) => {
+                s.execute_inventory(&ssh::windows_process(
+                    s.tmux.as_deref().ok_or(Error::NotReady)?,
+                    args,
+                    None,
+                )?)
+                .await
+            }
+        }
+    }
     pub async fn execute_tmux(&self, command: &Command) -> Result<(u32, Vec<u8>)> {
         if self.psmux() {
-            if command.wire == Command::inventory().wire {
-                return Ok((0, crate::local::psmux::inventory(self).await?));
-            }
             let mut args = command.argv()?;
             if let Some(i) = args.iter().position(|s| s == "-t")
                 && let Some(id) = args.get(i + 1).filter(|s| s.starts_with(['@', '%']))
@@ -188,6 +218,58 @@ impl Transport {
             && let Some(s) = std::sync::Arc::into_inner(s)
         {
             s.close().await;
+        }
+    }
+}
+
+/// A missing tmux socket and a socket left by a stopped server are both empty lists.
+pub(crate) fn inventory_output(code: u32, stdout: Vec<u8>, stderr: &[u8]) -> Result<Vec<u8>> {
+    if code == 0 {
+        return Ok(stdout);
+    }
+    let message = String::from_utf8_lossy(stderr);
+    let message = message.trim();
+    if code == 1
+        && stdout.is_empty()
+        && !message.contains('\n')
+        && (message.starts_with("no server running on ")
+            || message.starts_with("error connecting to ")
+                && message.ends_with("(No such file or directory)")
+            // An empty server can outlive its last session: list-sessions prints no
+            // rows, then list-windows reports that there is no target.
+            || matches!(message, "no sessions" | "no server running" | "no current target"))
+    {
+        Ok(Vec::new())
+    } else {
+        Err(Error::InvalidArgument)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_failed_inventory_only_means_empty_for_an_absent_server() {
+        let read = |code, out: &[u8], err: &[u8]| inventory_output(code, out.to_vec(), err);
+        assert_eq!(
+            read(1, b"", b"no server running on /tmp/test\n"),
+            Ok(vec![])
+        );
+        assert_eq!(
+            read(
+                1,
+                b"",
+                b"error connecting to /tmp/test (No such file or directory)"
+            ),
+            Ok(vec![])
+        );
+        for (code, out, err) in [
+            (1, &b""[..], &b""[..]),
+            (1, b"", b"error connecting to /tmp/test (Permission denied)"),
+            (127, b"", b"tmux: not found"),
+            (1, b"s|$0|work|1", b"no server running on /tmp/test"),
+        ] {
+            assert_eq!(read(code, out, err), Err(Error::InvalidArgument));
         }
     }
 }

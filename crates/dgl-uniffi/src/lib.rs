@@ -12,6 +12,10 @@ uniffi::setup_scaffolding!();
 pub fn configure_language(preference: String, system_locale: String) {
     dgl_core::i18n::configure(&preference, &system_locale);
 }
+#[uniffi::export]
+pub fn session_list_revision() -> u64 {
+    dgl_core::connection::session_list_revision()
+}
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {

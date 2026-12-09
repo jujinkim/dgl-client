@@ -22,6 +22,27 @@ use std::{
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
+static SESSION_LIST_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Queries started before a tab was bound cannot invalidate its session.
+pub fn session_list_revision() -> u64 {
+    SESSION_LIST_REVISION.load(Ordering::Relaxed)
+}
+
+struct Listing {
+    revision: u64,
+    remote: RemoteState,
+}
+impl Listing {
+    fn begin() -> u64 {
+        SESSION_LIST_REVISION.fetch_add(1, Ordering::Relaxed) + 1
+    }
+    fn publish(self, state: &mut State) {
+        state.session_list_revision = self.revision;
+        state.remote = self.remote;
+    }
+}
+
 pub const MAX_RETRIES: u8 = 3;
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 /// Matches tmux's own one-second subscription check.
@@ -69,6 +90,9 @@ pub struct State {
     /// Render identities are independent of the active input pane.
     pub render_targets: BTreeMap<String, PaneTarget>,
     pub remote: RemoteState,
+    /// Zero until this connection generation has a complete tmux inventory.
+    #[serde(default)]
+    pub session_list_revision: u64,
     pub fingerprint: Option<String>,
     pub error: Option<Error>,
     #[serde(default)]
@@ -568,6 +592,7 @@ impl Connection {
                 window: None,
                 render_targets: BTreeMap::new(),
                 remote: Default::default(),
+                session_list_revision: 0,
                 fingerprint: trusted.clone(),
                 error: None,
                 retry: RetryState::default(),
@@ -638,6 +663,7 @@ impl Connection {
             shared.cancelled.lock().unwrap().clear();
             shared.update(|s| {
                 s.phase = Phase::Closed;
+                s.session_list_revision = 0;
                 s.checking = false;
                 s.retry.wait_seconds = None;
                 s.retry.stopped = false;
@@ -1029,7 +1055,7 @@ struct MetadataPoll {
     due: tokio::time::Instant,
     last: Vec<Vec<u8>>,
     /// At most one read-only listing. Dropping the set cancels its worker on detach.
-    inventory: JoinSet<Result<RemoteState>>,
+    inventory: JoinSet<Result<Listing>>,
 }
 impl MetadataPoll {
     async fn next(&mut self) -> Incoming {
@@ -1309,18 +1335,19 @@ impl Control {
         self.titles.covered_by_refresh();
         let mut all = ops.to_vec();
         all.extend([Operation::Sessions, Operation::Windows, Operation::Panes]);
+        let revision = Listing::begin();
         let mut replies = self.commands(&all).await?;
         let lists = replies.split_off(ops.len());
         let [sessions, windows, panes] = <[_; 3]>::try_from(lists).unwrap();
         let remote = model::remote(&sessions?, &windows?, &panes?)?;
-        self.apply_listing(remote);
+        self.apply_listing(Listing { revision, remote });
         replies.into_iter().collect()
     }
-    fn apply_listing(&mut self, remote: RemoteState) {
+    fn apply_listing(&mut self, listing: Listing) {
         let (client, was_fitting) = (self.client, self.fits);
         let mut now_fits = false;
         self.shared.update(|s| {
-            s.remote = remote;
+            listing.publish(s);
             if s.session
                 .as_ref()
                 .is_some_and(|id| !s.remote.sessions.iter().any(|v| &v.id == id))
@@ -1417,10 +1444,10 @@ impl Control {
             poll.due = tokio::time::Instant::now() + METADATA_POLL;
         }
     }
-    async fn finish_inventory(&mut self, result: Result<RemoteState>) -> Result<()> {
-        let remote = result?;
-        if self.shared.state.lock().unwrap().remote != remote {
-            self.apply_listing(remote);
+    async fn finish_inventory(&mut self, result: Result<Listing>) -> Result<()> {
+        let listing = result?;
+        if self.shared.state.lock().unwrap().remote != listing.remote {
+            self.apply_listing(listing);
             self.sync_screens(false, false).await?;
         }
         Ok(())
@@ -1714,22 +1741,18 @@ fn restore_modes(fields: &[u16]) -> String {
     ));
     modes
 }
-async fn list(ssh: &Transport) -> Result<RemoteState> {
-    let (code, bytes) = ssh.execute_tmux(&Command::inventory()).await?;
+async fn list(ssh: &Transport) -> Result<Listing> {
+    let revision = Listing::begin();
+    let bytes = ssh.inventory().await?;
     let rows: Vec<_> = bytes
         .split(|b| *b == b'\n')
         .filter(|s| !s.is_empty())
         .map(<[u8]>::to_vec)
         .collect();
-    if code != 0 {
-        // Without a server there is no session to list; a later listing failure is an error.
-        return if rows.is_empty() {
-            Ok(RemoteState::default())
-        } else {
-            Err(Error::InvalidArgument)
-        };
-    }
-    model::inventory(&rows)
+    Ok(Listing {
+        revision,
+        remote: model::inventory(&rows)?,
+    })
 }
 fn resolve_target(
     remote: &RemoteState,
@@ -2062,6 +2085,7 @@ async fn run(
             if let Some(fingerprint) = observed.lock().unwrap().clone() {
                 s.fingerprint = Some(fingerprint);
             }
+            s.session_list_revision = 0;
             s.generation.connection = s
                 .generation
                 .connection
@@ -2432,7 +2456,7 @@ enum Incoming {
     Refresh,
     Title,
     Metadata,
-    Inventory(Result<RemoteState>),
+    Inventory(Result<Listing>),
     Visibility,
     Paste(PasteScope, Result<(u32, Vec<u8>)>),
 }
@@ -2518,11 +2542,16 @@ impl Actor<'_> {
     async fn start(&mut self) -> Result<()> {
         match &mut self.remote {
             Remote::Tmux(control) => {
-                let remote = list(self.ssh).await?;
+                let listing = list(self.ssh).await?;
                 let session = self.shared.state.lock().unwrap().session.clone();
-                self.shared.update(|s| s.remote = remote.clone());
+                let exists = listing
+                    .remote
+                    .sessions
+                    .iter()
+                    .any(|s| Some(&s.id) == session.as_ref());
+                self.shared.update(|s| listing.publish(s));
                 match session {
-                    Some(id) if remote.sessions.iter().any(|s| s.id == id) => {
+                    Some(id) if exists => {
                         *control = Some(
                             attach(
                                 self.ssh,
@@ -2673,9 +2702,9 @@ impl Actor<'_> {
         {
             let _ = c.stream.close().await;
         }
-        let remote = list(self.ssh).await?;
+        let listing = list(self.ssh).await?;
         self.shared.update(|s| {
-            s.remote = remote;
+            listing.publish(s);
             s.window = None;
             s.displaced = false;
             s.render_targets.clear();
@@ -2698,7 +2727,7 @@ impl Actor<'_> {
                 Remote::Tmux(Some(c)) => c.refresh_screen_if_needed(false).await,
                 Remote::Tmux(None) => list(self.ssh)
                     .await
-                    .map(|remote| self.shared.update(|s| s.remote = remote)),
+                    .map(|listing| self.shared.update(|s| listing.publish(s))),
                 Remote::Shell(_) => Ok(()),
             }
         };
@@ -2807,8 +2836,8 @@ impl Actor<'_> {
             Action::Refresh => match &mut self.remote {
                 Remote::Tmux(Some(c)) => c.refresh_screen_if_needed(false).await,
                 Remote::Tmux(None) => {
-                    let remote = list(self.ssh).await?;
-                    self.shared.update(|s| s.remote = remote);
+                    let listing = list(self.ssh).await?;
+                    self.shared.update(|s| listing.publish(s));
                     Ok(())
                 }
                 Remote::Shell(_) => Ok(()),
@@ -2886,7 +2915,11 @@ impl Actor<'_> {
                 // The refresh may have moved the active pane.
                 .inspect_err(|_| c.dirty = true)?
         } else {
-            resolve_target(&list(self.ssh).await?, session, window, pane)?
+            let listing = list(self.ssh).await?;
+            let selected = resolve_target(&listing.remote, session, window, pane);
+            // Even a rejected click on a stale row supplies a new inventory.
+            self.shared.update(|s| listing.publish(s));
+            selected?
         };
         let current = self.shared.state.lock().unwrap().session.clone();
         if let Some(c) = control
@@ -2923,8 +2956,8 @@ impl Actor<'_> {
                 if code != 0 {
                     return Err(Error::InvalidArgument);
                 }
-                let remote = list(self.ssh).await?;
-                self.shared.update(|s| s.remote = remote);
+                let listing = list(self.ssh).await?;
+                self.shared.update(|s| listing.publish(s));
                 return Ok(());
             }
             Remote::Shell(_) => return Err(Error::NotReady),

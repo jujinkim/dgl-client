@@ -257,7 +257,10 @@ impl crate::Desktop {
     }
     /// Drains probe completions and closes idle probes. Returns whether anything shown
     /// changed, and the sessions created through a probe, to open as tabs.
-    pub(crate) fn tick_probes(&mut self) -> (bool, Vec<(HostProfile, Arc<State>, String)>) {
+    pub(crate) fn tick_probes(
+        &mut self,
+        listings: &mut Vec<(HostProfile, Arc<State>)>,
+    ) -> (bool, Vec<(HostProfile, Arc<State>, String)>) {
         let now = Instant::now();
         let mut changed = false;
         let mut created = Vec::new();
@@ -290,6 +293,9 @@ impl crate::Desktop {
                 }
                 let state = connection.state();
                 if state.sequence != probe.last_sequence {
+                    if state.session_list_revision > 0 && state.browses_sessions() {
+                        listings.push((probe.host.clone(), state.clone()));
+                    }
                     probe.last_sequence = state.sequence;
                     changed = true;
                 }

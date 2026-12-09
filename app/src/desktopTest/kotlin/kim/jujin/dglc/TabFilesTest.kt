@@ -57,6 +57,17 @@ class TabFilesTest {
             model.closeFiles(FileTabKey("h", null))
             assertTrue(shell in model.connections.value)
             assertFalse(FileTabKey("h", null) in model.filesShown.value)
+            val pending = FileTabKey("h", "\$2")
+            val browser = files.tabs.value.getValue(pending)
+            files.tabs.value += pending to browser.copy(transfers = mapOf(1L to FileProgress(queued = true)))
+            shell.sessionListing.value = SessionListing(1, emptySet())
+            model.reconcileSessionTabs()
+            assertTrue(second in model.connections.value, "a missing session waits for its transfer")
+            files.tabs.value += pending to browser.copy(transfers = mapOf(1L to FileProgress(done = true)))
+            model.reconcileSessionTabs()
+            assertFalse(second in model.connections.value)
+            assertTrue(pending in files.closed)
+
         } finally { model.close(); directory.deleteRecursively() }
     }
     @Test fun closingAsksOnlyWhileTransfersRunAndTabsShowTheirState() {
@@ -94,6 +105,7 @@ class TabFilesTest {
         override fun shutdown() {}
     }
     private class Connection(override val host: HostProfile) : ClientConnection {
+        override val sessionListing = MutableStateFlow<SessionListing?>(null)
         override val refreshing = MutableStateFlow(false)
         override val status = MutableStateFlow(ConnectionStatus())
         override val remote = MutableStateFlow(RemoteState())

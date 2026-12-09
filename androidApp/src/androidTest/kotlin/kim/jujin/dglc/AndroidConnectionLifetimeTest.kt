@@ -242,22 +242,23 @@ class AndroidConnectionLifetimeTest {
             checked.await()
             withTimeout(10_000) { client.status.first { it.acceptsInput && it.recoveryMessage == null } }
             assertEquals(target, client.captureInputTarget())
-            stage = "deleted session stays missing after automatic resume"
+            stage = "deleted session tab closes after automatic resume"
             instrumentation.runOnMainSync { app.modify { it.copy(preferences = it.preferences.copy(keepConnectionsInBackground = false)) } }
             shell("input keyevent KEYCODE_HOME")
             withTimeout(10_000) { client.status.first { it.phase == Phase.Disconnected } }
             admin.execute("tmux " + TmuxWire.killSession(session).wire)
             shell("am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n kim.jujin.dglc/.MainActivity")
-            withTimeout(10_000) { client.status.first { it.phase == Phase.MissingSession } }
+            waitUntil { client !in app.connections.value && client.status.value.phase == Phase.Disconnected }
             instrumentation.runOnMainSync { client.onResume(); client.onResume() }
             delay(200)
-            assertEquals(Phase.MissingSession, client.status.value.phase)
+            assertEquals(Phase.Disconnected, client.status.value.phase)
             assertNull(client.pane.value)
             assertTrue(client.remote.value.sessions.none { it.id == session })
             stage = "authentication failure cannot reserve automatic resume"
             instrumentation.runOnMainSync {
                 app.credentials.write(host.id, Credential(privateKey = "invalid-private-key"))
-                client.connect()
+                app.open(host.copy(lastSession = null, lastPane = null))
+                client = app.selected.value!!
             }
             withTimeout(10_000) { client.status.first { it.phase == Phase.Failed } }
             val failedGeneration = client.generation

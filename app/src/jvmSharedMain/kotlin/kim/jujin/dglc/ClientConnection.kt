@@ -1,9 +1,17 @@
 package kim.jujin.dglc
 
 import kim.jujin.dglc.core.*
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 
+/** One completed host-wide inventory. Revisions order query starts across native connections. */
+data class SessionListing(val revision: Long, val ids: Set<String>)
+
 interface ClientConnection {
+    val sessionListing: StateFlow<SessionListing?>? get() = null
+    /** Queries already in flight when the current tab target was requested. */
+    val sessionListFloor: Long get() = 0
+
     /** Adapter lifetime generation; read-only and independent of terminal size changes. */
     val generation: Long get() = 0L
     val agents: MutableStateFlow<AgentSnapshot> get() = MutableStateFlow(AgentSnapshot())

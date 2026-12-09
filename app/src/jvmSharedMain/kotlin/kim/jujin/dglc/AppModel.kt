@@ -3,10 +3,7 @@ package kim.jujin.dglc
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.LocalRepository
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.*
 
 typealias ConnectionFactory = (HostProfile, CredentialStore, StateFlow<LocalState>, ((LocalState) -> LocalState) -> Unit) -> ClientConnection
 class AppModel(val repository: LocalRepository, val credentials: CredentialStore, val storageDescription: String,
@@ -77,6 +74,8 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     /** UI state owned by one connection, created lazily and guarded by this model's lock. */
     private class ConnectionResources {
         var sessionJob: Job? = null
+        var checkedRevision = 0L
+        var missingSession: String? = null
         var shortcutInput: ShortcutInput? = null
         var titles: SessionTitleCache? = null
         var composer: TextComposer? = null
@@ -134,11 +133,13 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     var fileTabs: FileTabs? = null
     /** Tabs that show their SFTP browser instead of the terminal, by the tab's host and current session. */
     val filesShown = MutableStateFlow<Set<FileTabKey>>(emptySet())
-    fun filesKey(client: ClientConnection) = FileTabKey(client.host.id, client.session.value)
+    private fun tabSession(client: ClientConnection) = client.session.value
+        ?: reservations.entries.firstOrNull { it.value === client }?.key?.second
+    @Synchronized fun filesKey(client: ClientConnection) = FileTabKey(client.host.id, tabSession(client))
     /** Shows the SFTP browser of [client]'s tab, opening it at the pane folder or the server default folder. */
     fun showFiles(client: ClientConnection) {
         val files = fileTabs ?: return
-        val session = client.session.value
+        val session = filesKey(client).session
         files.open(client.host, session, client.pane.value, client.remote.value.sessions.find { it.id == session }?.name)
         synchronized(this) {
             filesShown.value += FileTabKey(client.host.id, session)
@@ -233,9 +234,12 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
 
     /** Reserve the host/session before connect() can start asynchronous work. */
     private fun createConnection(host: HostProfile): ClientConnection {
-        val connection = connectionFactory(host, credentials, local, ::modify)
-        host.lastSession?.let { reservations[host.id to it] = connection }
         val id = java.util.UUID.randomUUID().toString()
+        val connection = connectionFactory(host, credentials, local) { change ->
+            // A queued recent-target save cannot restore a tab that was just removed.
+            synchronized(this) { if (id in tabClients) modify(change) }
+        }
+        host.lastSession?.let { reservations[host.id to it] = connection }
         tabClients[id] = connection
         connections.value += connection
         expandedHosts.value += host.id
@@ -310,23 +314,77 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     fun disconnectSelected(client: ClientConnection, hostId: String) {
         if (isSelectedHost(client, hostId)) client.disconnect()
     }
-    fun removeConnection(connection: ClientConnection) {
-        val composer = synchronized(this) {
-            val owned = resources.remove(connection)
-            owned?.sessionJob?.cancel()
-            reservations.entries.removeAll { it.value === connection }
-            val id = tabId(connection)
-            if (id != null) { workspace.value = workspace.value.close(id); tabClients.remove(id) }
-            connections.value -= connection
-            if (selected.value == connection) selected.value = tabClient(workspace.value.activeTab)
-            claimFocusedSizes()
-            owned?.shortcutInput?.clear()
-            owned?.composer
+    /** Run on the platform UI dispatcher, which also owns SFTP tabs and transfers. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun observeSessionTabs() {
+        val inventories = combine(connections, hostProbes) { tabs, probes ->
+            (tabs + probes.values.filter { it.live }.map { it.client }).mapNotNull { it.sessionListing }
+        }.distinctUntilChanged().flatMapLatest { sources ->
+            if (sources.isEmpty()) flowOf(Unit) else combine(sources) { Unit }
         }
-        // Native state polling can call modify(); never close a native owner under this lock.
-        composer?.close()
-        closeFiles(filesKey(connection))
-        connection.close()
+        val transfers = fileTabs?.tabs?.map { tabs -> tabs.filterValues { it.activeTransfers() > 0 }.keys }?.distinctUntilChanged()
+        merge(inventories, transfers?.map { Unit } ?: emptyFlow()).collect { reconcileSessionTabs() }
+    }
+    /** A tab or live probe can confirm the disappearance of any session on the same host. */
+    internal fun reconcileSessionTabs() {
+        val closing = synchronized(this) {
+            val sources = connections.value + hostProbes.value.values.filter { it.live }.map { it.client }
+            val listings = sources.mapNotNull { client -> client.sessionListing?.value?.let { client.host to it } }
+            val closing = mutableListOf<() -> Unit>()
+            for (client in connections.value) {
+                val owned = resources[client] ?: continue
+                val session = tabSession(client) ?: continue
+                if (client.status.value.phase == Phase.Shell) continue
+                val floor = client.sessionListFloor
+                if (floor >= owned.checkedRevision) {
+                    owned.checkedRevision = floor
+                    owned.missingSession = null
+                }
+                val latest = listings.asSequence().filter { (host, list) ->
+                    list.revision > owned.checkedRevision && sameHost(host, client.host)
+                }.maxByOrNull { it.second.revision }?.second
+                if (latest != null) {
+                    owned.checkedRevision = latest.revision
+                    owned.missingSession = session.takeUnless { it in latest.ids }
+                }
+                val key = FileTabKey(client.host.id, session)
+                if (owned.missingSession != session || activeTransfers(key) > 0) continue
+                val saved = local.value.hosts.firstOrNull { sameHost(it, client.host) && it.lastSession == session }
+                if (saved != null) {
+                    runCatching { update(local.value.copy(hosts = local.value.hosts.map {
+                        if (it === saved) it.copy(lastSession = null, lastPane = null) else it
+                    })) }.onFailure { backgroundConnectionError.value = t("connection.recent_save_failed") }
+                }
+                detachConnection(client, key)?.let(closing::add)
+            }
+            closing
+        }
+        closing.forEach { it() }
+    }
+    private fun sameHost(a: HostProfile, b: HostProfile) =
+        a.id == b.id && a.username == b.username && a.port == b.port && a.hostname.equals(b.hostname, ignoreCase = true)
+
+    fun removeConnection(connection: ClientConnection) {
+        val close = synchronized(this) { detachConnection(connection, filesKey(connection)) }
+        close?.invoke()
+    }
+    /** Detach under the model lock. Native polling can call modify(), so dispose outside it. */
+    private fun detachConnection(connection: ClientConnection, key: FileTabKey): (() -> Unit)? {
+        if (connection !in connections.value) return null
+        val owned = resources.remove(connection)
+        owned?.sessionJob?.cancel()
+        reservations.entries.removeAll { it.value === connection }
+        val id = tabId(connection)
+        if (id != null) { workspace.value = workspace.value.close(id); tabClients.remove(id) }
+        connections.value -= connection
+        if (selected.value == connection) selected.value = tabClient(workspace.value.activeTab)
+        claimFocusedSizes()
+        owned?.shortcutInput?.clear()
+        return {
+            owned?.composer?.close()
+            closeFiles(key)
+            connection.close()
+        }
     }
     fun disconnectAll() { connections.value.forEach { it.disconnect() } }
 

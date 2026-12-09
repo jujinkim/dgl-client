@@ -54,6 +54,7 @@ class AndroidConnectionRuntime(private val application: DglApplication) {
             }
         }
         app.sendAgentNotification = notifications::show
+        scope.launch { app.observeSessionTabs() }
         scope.launch {
             val phases = app.connections.flatMapLatest { clients ->
                 if (clients.isEmpty()) flowOf(emptyList()) else combine(clients.map { it.status }) { states -> states.map { it.phase } }

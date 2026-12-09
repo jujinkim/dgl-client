@@ -8,7 +8,7 @@
 | 모듈 | 소유권 |
 |---|---|
 | `crates/dgl-core` | 순수 모델/설정/입력, SSH·Local, tmux/psmux 파싱·명령·레이아웃, 연결·복구·출력 제어 |
-| `crates/dgl-uniffi` | Android용 외부 객체(`NativeConnection`·`NativeAgentInbox`·`NativeFiles`·`NativeFileTransfer`)·JSON/바이트 변환·`CoreError` 변환, async `shutdown`. 함수는 `configure_language`, `generate_key`·`public_key`, `encode_terminal_input`, `new_sync_document`·`exchange_sync`·`acknowledge_sync`, `export_settings`·`import_settings`다. Kotlin은 연결 상태·출력·전송 경과를 polling한다. SFTP의 `Documents` 콜백은 Android 문서 제공자의 파일 접근을 담당한다 |
+| `crates/dgl-uniffi` | Android용 외부 객체(`NativeConnection`·`NativeAgentInbox`·`NativeFiles`·`NativeFileTransfer`)·JSON/바이트 변환·`CoreError` 변환, async `shutdown`. 함수는 `configure_language`, `session_list_revision`, `generate_key`·`public_key`, `encode_terminal_input`, `new_sync_document`·`exchange_sync`·`acknowledge_sync`, `export_settings`·`import_settings`다. Kotlin은 연결 상태·출력·전송 경과를 polling한다. SFTP의 `Documents` 콜백은 Android 문서 제공자의 파일 접근을 담당한다 |
 | `desktop` | GPUI 후보(macOS·Windows·Linux), 터미널 엔진/그리기/IME/포커스, OS 보안 저장 |
 | `:coreBindings` | 빌드 산출물만 보유: `scripts/build_rust_android.py`가 만드는 생성 Kotlin 바인딩(`src/main/kotlin/uniffi`, JNA 로딩 포함)·`jniLibs`, `scripts/collect_rust_notices.py`가 만드는 Rust 고지 assets |
 | `:mobileUi` | Rust 연결 어댑터(`RustClientConnection`·`RustAgentInbox`·`RustKeyTools`·`RustFileSync`·`RustFileTabs`·`RustLocalization`). Compose·ViewModel은 없다 |
@@ -24,6 +24,7 @@
 언어 중립 API 명세이고 실제 후보는 아래 매핑을 사용한다. 모듈 경로·`State` 필드로 적은 이름은 실제 Rust 타입이다.
 
 - `ConnectionHandle`: 생성 후 재사용하지 않는 opaque ID. `close` 이후 모든 일반 호출은 `Closed`.
+- `State.session_list_revision`은 현재 연결에서 마지막으로 반영한 tmux 전체 목록의 조회 시작 번호다. 현재 세대에서 목록을 받기 전에는 0이다. UI는 탭 대상을 정할 때 `session_list_revision()`을 읽고 그보다 나중에 시작한 같은 호스트의 조회 결과로 탭을 정리한다.
 - `flow::Generation { connection, pane, size }`: 연결(`State.generation`)마다 하나인 u64 카운터 묶음이며 패널별 세대는 없다.
   시작값은 `{1, 0, 0}`이다.
   - `connection`: SSH 연결 시도·세션 하나가 끝날 때(재접속 전)와 종료 시 증가하며 이때 `pane`/`window`/`render_targets`를 비운다.

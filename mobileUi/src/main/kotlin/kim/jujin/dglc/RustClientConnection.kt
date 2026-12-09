@@ -40,6 +40,9 @@ class RustClientConnection(
     @Volatile private var refreshRequest: ULong? = null
     override val status = MutableStateFlow(ConnectionStatus())
     override val remote = MutableStateFlow(RemoteState())
+    override val sessionListing = MutableStateFlow<SessionListing?>(null)
+    @Volatile override var sessionListFloor = uniffi.dgl_core.sessionListRevision().toLong()
+        private set
     override val session = MutableStateFlow<String?>(null)
     override val pane = MutableStateFlow<String?>(null)
     override val trustRequest = MutableStateFlow<UnknownHostKey?>(null)
@@ -110,6 +113,7 @@ class RustClientConnection(
 
     @Synchronized override fun connect() {
         if (closed) return
+        sessionListFloor = uniffi.dgl_core.sessionListRevision().toLong()
         val restoring = (native != null && status.value.phase != Phase.TrustRequired) || recovery.pending ||
             (surface != null && session.value != null)
         backgroundResume.cancel(); userStopped = false
@@ -303,6 +307,14 @@ class RustClientConnection(
         if (status.value.checking != checking) trace("checking=$checking")
         if (status.value.acceptsInput != nextStatus.acceptsInput) trace("input-enabled=${nextStatus.acceptsInput}")
         status.value = nextStatus
+        if (fresh) {
+            val revision = s.getValue("session_list_revision").jsonPrimitive.long
+            if (revision == 0L || phase !in setOf(Phase.Selecting, Phase.Ready, Phase.MissingSession)) {
+                sessionListing.value = null
+            } else if (sessionListing.value?.revision != revision) {
+                sessionListing.value = SessionListing(revision, remote.value.sessions.mapTo(mutableSetOf()) { it.id })
+            }
+        }
         if (phase == Phase.Ready && (lastSession != session.value || lastPane != pane.value)) {
             lastSession = session.value; lastPane = pane.value
             if (!recentPending) { recentPending = true; scope.launch(NonCancellable) { saveRecent() } }
@@ -619,12 +631,16 @@ class RustClientConnection(
     override fun selectTarget(session: String, window: String?, pane: String?) {
         if (this.session.value == session && (pane == null || this.pane.value == pane) &&
             (window == null || status.value.window == window)) return
+        if (this.session.value != session) sessionListFloor = uniffi.dgl_core.sessionListRevision().toLong()
         action(buildJsonObject {
         put("action", "selectTarget"); put("session", session)
         window?.let { put("window", it) }; pane?.let { put("pane", it) }
         })
     }
-    override fun selectSession(id: String) = action(buildJsonObject { put("action", "selectSession"); put("id", id) })
+    override fun selectSession(id: String) {
+        if (session.value != id) sessionListFloor = uniffi.dgl_core.sessionListRevision().toLong()
+        action(buildJsonObject { put("action", "selectSession"); put("id", id) })
+    }
     override fun selectPane(id: String) = action(buildJsonObject { put("action", "selectPane"); put("id", id) })
     override fun createSession(name: String) = manage(TmuxCommand.newSession(name))
     @Synchronized override fun createSession(name: String, created: (String) -> Unit) {
@@ -779,6 +795,7 @@ class RustClientConnection(
         resizes.reset()
         appliedSequence = -1L
         decodedState = null
+        sessionListing.value = null
         observingAgents = false
         recovery.reset()
         presentation.unbind()

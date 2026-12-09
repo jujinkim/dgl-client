@@ -83,6 +83,7 @@ struct Tab {
     connection: Arc<Connection>,
     terminal: Entity<Terminal>,
     last_sequence: u64,
+    session_check: session_tabs::SessionCheck,
     session: Option<String>,
     /// The tmux session name shown on the tab's first line.
     session_name: Option<String>,
@@ -465,6 +466,7 @@ impl Desktop {
         let mut changed = self.tick_files(cx);
         let mut save_hosts = false;
         let mut created = Vec::new();
+        let mut listings = Vec::new();
         // Drags autoscroll and snackbar gauges animate from this loop.
         let mut active = resumed || cx.has_active_drag() || self.snackbar.is_timed();
         let scroll_assist = dgl_core::scroll::ScrollAssist::from_preference(
@@ -500,6 +502,9 @@ impl Desktop {
                 }
             }
             if state.sequence != tab.last_sequence {
+                if state.session_list_revision > 0 && state.browses_sessions() {
+                    listings.push((tab.host.clone(), state.clone()));
+                }
                 if tab.host.id == local_host::ID && state.phase == Phase::Ready {
                     let recent = local_host::Recent {
                         session: state.session.clone(),
@@ -607,7 +612,7 @@ impl Desktop {
                 changed = true;
             }
         }
-        let (probes_changed, probe_created) = self.tick_probes();
+        let (probes_changed, probe_created) = self.tick_probes(&mut listings);
         changed |= probes_changed;
         for (host, state, session) in probe_created {
             if self
@@ -618,6 +623,7 @@ impl Desktop {
                 changed = true;
             }
         }
+        changed |= self.reconcile_session_tabs(&listings, cx);
         // Deferred focus claims of tabs still visible, once their connection is back.
         let visible = self.terminal_tabs();
         let due = self

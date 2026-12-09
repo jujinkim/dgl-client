@@ -40,7 +40,7 @@ TESTS = {
                                   'failuresStayDimmedAndResizeAloneDoesNotStartRecovery'],
     'WorkspaceTest': ['imeProjectionKeepsEveryGroupAndLogicalTerminalSize', 'splitMoveMergeSelectionAndEmptyGroups', 'minimumSpaceGroupLimitAndResizePreserveLayout',
                       'validatedDropsAndCancelledDragsDoNotMutateState', 'geometryOnlyPersistenceAndMalformedFilesStartEmpty',
-                      'sessionsReserveBeforeConnectAndReuseAcrossGroups', 'createdSessionsOpenLikeTheirRowsOnlyForTheirGeneration',
+                      'sessionsReserveBeforeConnectAndReuseAcrossGroups', 'freshHostListingsCloseOnlyTabsForMissingSessions', 'createdSessionsOpenLikeTheirRowsOnlyForTheirGeneration',
                       'staleConnectionGenerationsRejectDelayedTargetsAndModalGates',
                       'notificationsReuseSessionTabsAndObserveEveryVisibleConnection',
                       'titleUpdatesFollowForegroundAndVisibleGroupsWithoutSurfaceSubscriptions',

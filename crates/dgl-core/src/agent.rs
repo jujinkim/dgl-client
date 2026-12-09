@@ -1074,12 +1074,7 @@ pub(crate) async fn basic_for_transport(
         return basic_snapshot(ssh).await;
     }
     // Without Python the verified multiplexer inventory still supplies the pane's current command.
-    let (code, data) = transport
-        .execute_tmux(&command::Command::inventory())
-        .await?;
-    if code != 0 {
-        return Err(Error::NotReady);
-    }
+    let data = transport.inventory().await?;
     let rows = data
         .split(|b| *b == b'\n')
         .filter(|line| !line.is_empty())

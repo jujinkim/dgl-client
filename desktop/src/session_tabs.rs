@@ -35,6 +35,26 @@ fn route<'a>(
     }
 }
 
+#[derive(Default)]
+pub(super) struct SessionCheck {
+    revision: u64,
+    missing: bool,
+}
+impl SessionCheck {
+    fn bound() -> Self {
+        Self {
+            revision: dgl_core::connection::session_list_revision(),
+            missing: false,
+        }
+    }
+}
+fn same_host(a: &HostProfile, b: &HostProfile) -> bool {
+    a.id == b.id
+        && a.username == b.username
+        && a.port == b.port
+        && a.hostname.eq_ignore_ascii_case(&b.hostname)
+}
+
 pub(super) struct PendingTarget {
     pub session: String,
     pub window: Option<String>,
@@ -140,6 +160,79 @@ impl Tab {
     }
 }
 impl Desktop {
+    /// A live tab or probe lists the entire host. Apply the newest inventory before
+    /// closing anything, since independent connections can finish out of order.
+    pub(super) fn reconcile_session_tabs(
+        &mut self,
+        listings: &[(HostProfile, Arc<State>)],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut missing = Vec::new();
+        for tab in &mut self.tabs {
+            let Some(session) = &tab.session else {
+                continue;
+            };
+            if listings.is_empty() && !tab.session_check.missing
+                || tab.connection.state().phase == Phase::Shell
+            {
+                continue;
+            }
+            if let Some((_, state)) = listings
+                .iter()
+                .filter(|(host, s)| {
+                    s.session_list_revision > tab.session_check.revision
+                        && same_host(host, &tab.host)
+                })
+                .max_by_key(|(_, s)| s.session_list_revision)
+            {
+                tab.session_check.revision = state.session_list_revision;
+                tab.session_check.missing = !state.remote.sessions.iter().any(|s| &s.id == session);
+            }
+            if tab.session_check.missing {
+                missing.push((tab.id, tab.host.clone(), session.clone()));
+            }
+        }
+        let selected = self.workspace.selected();
+        let mut closed = false;
+        let mut save_hosts = false;
+        for (id, host, session) in missing {
+            // Closing a tab cancels its file jobs. Let them finish first.
+            if self
+                .tab_files(id)
+                .is_some_and(|files| self.running_transfers(files) > 0)
+            {
+                continue;
+            }
+            if host.id == local_host::ID && self.recent_local.session.as_ref() == Some(&session) {
+                self.recent_local = Default::default();
+                if let Err(e) = self
+                    .recent_local
+                    .save(&self.path.with_file_name("local-session.json"))
+                {
+                    self.snackbar
+                        .show_snackbar(tr!("app.settings_save_failed", e));
+                }
+            } else if let Some(saved) = self
+                .local
+                .hosts
+                .iter_mut()
+                .find(|h| same_host(h, &host) && h.last_session.as_ref() == Some(&session))
+            {
+                saved.last_session = None;
+                saved.last_pane = None;
+                save_hosts = true;
+            }
+            self.close_tab(id);
+            closed = true;
+        }
+        if save_hosts {
+            self.save();
+        }
+        if self.workspace.selected() != selected && self.dialog.is_none() {
+            self.focus_active_terminal(cx);
+        }
+        closed
+    }
     /// Focuses the active tab's terminal, or its SFTP browser while that is shown.
     pub(super) fn focus_active_terminal(&self, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab() {
@@ -218,6 +311,7 @@ impl Desktop {
         // turn, before another selection can be dispatched.
         let id = self.workspace.add_tab();
         let session = host.last_session.clone();
+        let session_check = SessionCheck::bound();
         let (connection, terminal) = self.connect(&host, credential, trusted, cx);
         self.expanded.insert(host_tree::expand_key(&host.id));
         self.tabs.push(Tab {
@@ -233,6 +327,7 @@ impl Desktop {
             files_shown: false,
             refresh: None,
             last_sequence: 0,
+            session_check,
         });
         self.activate_tab(id);
         id
@@ -281,6 +376,7 @@ impl Desktop {
         if !self.tabs.iter().any(|t| t.id == id) {
             return;
         }
+        let session_check = SessionCheck::bound();
         let (connection, terminal) = self.connect(&host, credential, trusted, cx);
         // Drafts and pending requests carry the old connection's request IDs.
         self.composers.remove(&id);
@@ -294,6 +390,7 @@ impl Desktop {
         tab.refresh = None;
         tab.pending_target = None;
         tab.last_sequence = 0;
+        tab.session_check = session_check;
         self.release(old);
         self.activate_tab(id);
     }
@@ -357,6 +454,7 @@ impl Desktop {
             Route::Bind(id) => {
                 let tab = self.tabs.iter_mut().find(|t| t.id == id).unwrap();
                 // Reserve before submitting or waiting for a selection completion.
+                tab.session_check = SessionCheck::bound();
                 tab.session = Some(session.into());
                 let target_state = tab.connection.state();
                 let target = PendingTarget {

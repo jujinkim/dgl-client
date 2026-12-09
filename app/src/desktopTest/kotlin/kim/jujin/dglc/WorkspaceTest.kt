@@ -127,6 +127,50 @@ class WorkspaceTest {
             assertNull(model.terminalFont(reopened).overrideSize.value)
         }
     }
+    @Test fun freshHostListingsCloseOnlyTabsForMissingSessions() = runBlocking {
+        withModel { model, created ->
+            val host = HostProfile("a", "A", "server", username = "test")
+            val dead = host.copy(lastSession = "dead", lastPane = "%2")
+            model.modify { it.copy(hosts = listOf(dead)) }
+            model.open(host)
+            val picker = created.last()
+            model.openHostSession(host.copy(id = "b"), "dead")
+            val otherHost = created.last()
+            model.openHostSession(host, "live")
+            val live = created.last()
+            model.openHostSession(host, "dead")
+            val missing = created.last()
+            missing.sessionListFloor = 3L
+            val missingTab = model.tabId(missing)!!
+            // No successful inventory, or a result from before the target was bound.
+            model.reconcileSessionTabs()
+            live.sessionListing.value = SessionListing(3L, setOf("live"))
+            model.reconcileSessionTabs()
+            assertEquals(0, missing.closes)
+            assertSame(missing, model.selected.value)
+            // A newer source includes both sessions. A late response from a peer is older.
+            missing.sessionListing.value = SessionListing(5L, setOf("dead", "live"))
+            live.sessionListing.value = SessionListing(4L, setOf("live"))
+            model.reconcileSessionTabs()
+            assertEquals(0, missing.closes)
+            live.sessionListing.value = SessionListing(6L, setOf("live"))
+            model.reconcileSessionTabs()
+            assertEquals(1, missing.closes)
+            assertNull(model.tabClient(missingTab))
+            assertSame(live, model.selected.value)
+            assertNull(model.local.value.hosts.single().lastSession)
+            assertNull(model.repository.read().hosts.single().lastPane)
+            // Exercise the observer used by the Android runtime with an empty inventory.
+            val watcher = launch { model.observeSessionTabs() }
+            try {
+                live.sessionListing.value = SessionListing(7L, emptySet())
+                withTimeout(2000) { while (live in model.connections.value) yield() }
+                assertEquals(listOf(picker, otherHost), model.connections.value)
+                assertEquals(1, live.closes)
+                assertEquals(1, missing.closes)
+            } finally { watcher.cancelAndJoin() }
+        }
+    }
     @Test fun createdSessionsOpenLikeTheirRowsOnlyForTheirGeneration() = runBlocking {
         withModel { model, created ->
             model.workspaceEnabled = true
@@ -514,6 +558,8 @@ class WorkspaceTest {
         fun becomeReady() { attached = true; waiting.also { waiting = null }?.invoke() }
         override fun setTitleUpdatesEnabled(enabled: Boolean) { titleUpdates = enabled }
         override val agents = MutableStateFlow(AgentSnapshot())
+        override val sessionListing = MutableStateFlow<SessionListing?>(null)
+        override var sessionListFloor = 0L
         override var generation = 0L
         override val refreshing = MutableStateFlow(false)
         override val status = MutableStateFlow(ConnectionStatus())

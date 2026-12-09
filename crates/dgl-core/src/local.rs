@@ -133,6 +133,18 @@ pub(crate) fn host_command(path: &std::path::Path) -> tokio::process::Command {
     command.kill_on_drop(true);
     command
 }
+async fn read_limited(stream: impl tokio::io::AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    stream
+        .take((limit + 1) as u64)
+        .read_to_end(&mut out)
+        .await
+        .map_err(io_error)?;
+    if out.len() > limit {
+        return Err(Error::Protocol);
+    }
+    Ok(out)
+}
 impl Local {
     pub fn diagnostic(&self) -> Probe {
         Probe {
@@ -151,26 +163,42 @@ impl Local {
     pub(crate) async fn execute_args(&self, args: &[String]) -> Result<(u32, Vec<u8>)> {
         self.execute_args_limited(args, LIMIT).await
     }
+    pub(crate) async fn execute_inventory(&self, args: &[String]) -> Result<Vec<u8>> {
+        let (code, out, err) = self.execute_output(args, LIMIT, true).await?;
+        crate::transport::inventory_output(code, out, &err)
+    }
     async fn execute_args_limited(&self, args: &[String], limit: usize) -> Result<(u32, Vec<u8>)> {
+        self.execute_output(args, limit, false)
+            .await
+            .map(|(code, out, _)| (code, out))
+    }
+    async fn execute_output(
+        &self,
+        args: &[String],
+        limit: usize,
+        read_stderr: bool,
+    ) -> Result<(u32, Vec<u8>, Vec<u8>)> {
         let mut command = self.command(args);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(if read_stderr {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
         let mut child = command.spawn().map_err(io_error)?;
-        let mut stdout = child.stdout.take().ok_or(Error::Network)?;
+        let stdout = child.stdout.take().ok_or(Error::Network)?;
+        let stderr = child.stderr.take();
         let result = tokio::time::timeout(TIMEOUT, async {
-            let mut out = Vec::new();
-            (&mut stdout)
-                .take((limit + 1) as u64)
-                .read_to_end(&mut out)
-                .await
-                .map_err(io_error)?;
-            if out.len() > limit {
-                return Err(Error::Protocol);
-            }
+            let (out, err) = tokio::try_join!(read_limited(stdout, limit), async {
+                match stderr {
+                    Some(stderr) => read_limited(stderr, limit).await,
+                    None => Ok(Vec::new()),
+                }
+            })?;
             let status = child.wait().await.map_err(io_error)?;
-            Ok((status.code().unwrap_or(1) as u32, out))
+            Ok((status.code().ok_or(Error::Network)? as u32, out, err))
         })
         .await
         .unwrap_or(Err(Error::Network));
