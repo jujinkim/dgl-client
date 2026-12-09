@@ -77,6 +77,17 @@ impl std::fmt::Debug for Credential {
         f.write_str("Credential([redacted])")
     }
 }
+/// Device-local preference for the frame drawn by the Linux desktop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinuxWindowDecorations {
+    Always,
+    Never,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
@@ -98,6 +109,7 @@ pub struct Preferences {
     /// Desktop idle pacing: `system` follows the OS power saving mode, `always` or `off`
     /// override it. Unknown values are kept and behave as `system`. Stays on this device.
     pub desktop_power_saving: String,
+    pub linux_window_decorations: LinuxWindowDecorations,
     /// Desktop opt-in: copy remote tmux paste buffers to the local clipboard when they
     /// change (tmux 3.4+). Off by default. Stays on this device.
     pub desktop_tmux_buffer_clipboard: bool,
@@ -133,6 +145,7 @@ impl Default for Preferences {
             font_size: 12,
             terminal_font_family: String::new(),
             desktop_power_saving: "system".into(),
+            linux_window_decorations: LinuxWindowDecorations::Auto,
             desktop_tmux_buffer_clipboard: false,
             scrollback: 5000,
             terminal_scroll_assist: "auto".into(),
@@ -151,8 +164,30 @@ impl Default for Preferences {
 }
 
 #[cfg(test)]
-mod keyboard_tests {
-    use super::LocalState;
+mod preference_tests {
+    use super::{LinuxWindowDecorations, LocalState};
+
+    #[test]
+    fn linux_window_decorations_round_trip_and_unknown_modes_use_auto() {
+        use LinuxWindowDecorations::{Always, Auto, Never};
+        for (value, mode, saved) in [
+            ("auto", Auto, "auto"),
+            ("always", Always, "always"),
+            ("never", Never, "never"),
+            ("future", Auto, "auto"),
+        ] {
+            let source = serde_json::json!({"preferences": {"linuxWindowDecorations": value, "fontSize": 19}});
+            let local = LocalState::decode(source.to_string().as_bytes()).unwrap();
+            assert_eq!(local.preferences.linux_window_decorations, mode);
+            assert_eq!(local.preferences.font_size, 19);
+            let encoded = serde_json::to_value(&local).unwrap();
+            assert_eq!(encoded["preferences"]["linuxWindowDecorations"], saved);
+            assert_eq!(
+                LocalState::decode(encoded.to_string().as_bytes()).unwrap(),
+                local
+            );
+        }
+    }
 
     #[test]
     fn keyboard_modes_round_trip_and_old_settings_use_auto() {

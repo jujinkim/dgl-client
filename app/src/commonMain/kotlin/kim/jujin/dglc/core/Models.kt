@@ -32,6 +32,8 @@ class Credential(val password: String = "", val privateKey: String = "", val pas
     val terminalFontFamily: String = "",
     /** Desktop idle pacing (system/always/off); unused on Android, kept for the shared settings format. */
     val desktopPowerSaving: String = "system",
+    /** Linux app-drawn window frame (auto/always/never). Kept for the shared local settings format. */
+    val linuxWindowDecorations: String = "auto",
     /** Desktop opt-in tmux paste buffer to clipboard copy; unused on Android, kept for the shared settings format. */
     val desktopTmuxBufferClipboard: Boolean = false,
     /** Wheel/drag over a mouse-less alternate screen: auto (agent CLI panes), on, off. Mirrors Rust `ScrollAssist`. */

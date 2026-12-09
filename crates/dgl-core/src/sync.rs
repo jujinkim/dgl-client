@@ -734,6 +734,7 @@ pub fn save_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::LinuxWindowDecorations;
     fn exchange(
         cache: Option<Cache>,
         local: &LocalState,
@@ -834,6 +835,7 @@ mod tests {
         );
         local.preferences.terminal_font_family = "PRIVATE-FONT".into();
         local.preferences.theme = "dark".into();
+        local.preferences.linux_window_decorations = LinuxWindowDecorations::Never;
         local.preferences.accent = Default::default();
         let encoded = export_settings(&local).unwrap();
         for secret in [
@@ -849,6 +851,7 @@ mod tests {
             "lastSession",
             "language",
             "terminalFontFamily",
+            "linuxWindowDecorations",
         ] {
             assert!(!encoded.contains(secret), "{secret}");
         }
@@ -871,6 +874,10 @@ mod tests {
             local.hosts[0].credential_ref
         );
         assert_eq!(restored.preferences.language, "system");
+        assert_eq!(
+            restored.preferences.linux_window_decorations,
+            LinuxWindowDecorations::Auto
+        );
         assert!(restored.trust.is_empty());
         assert!(restored.preferences.terminal_font_family.is_empty());
     }
@@ -987,6 +994,7 @@ mod tests {
         );
         local.preferences.terminal_font_family = "PRIVATE-FONT".into();
         local.preferences.desktop_power_saving = "always".into();
+        local.preferences.linux_window_decorations = LinuxWindowDecorations::Always;
         local.preferences.desktop_tmux_buffer_clipboard = true;
         local.preferences.terminal_scroll_assist = "off".into();
         let out = exchange(Some(a.cache), &local, doc.as_bytes(), &[]).unwrap();
@@ -1010,6 +1018,7 @@ mod tests {
             "agentLaunch",
             "bypassChecked",
             "desktopPowerSaving",
+            "linuxWindowDecorations",
             "desktopTmuxBufferClipboard",
             "terminalScrollAssist",
             "privateKey",

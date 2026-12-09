@@ -225,8 +225,13 @@ struct Desktop {
     chrome: chrome::Chrome,
 }
 impl Desktop {
-    fn new(runtime: Arc<tokio::runtime::Runtime>, path: PathBuf, cx: &mut Context<Self>) -> Self {
-        let (local, error) = match LocalState::read(&path) {
+    fn new(
+        runtime: Arc<tokio::runtime::Runtime>,
+        path: PathBuf,
+        initial_state: dgl_core::Result<LocalState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (local, error) = match initial_state {
             Ok(s) => (s, None),
             Err(e) => (
                 LocalState::default(),
@@ -1591,6 +1596,7 @@ impl Render for Desktop {
             root,
             &self.window_title,
             self.palette,
+            self.local.preferences.linux_window_decorations,
             window.window_decorations(),
             window,
             cx,
@@ -1609,11 +1615,14 @@ fn main() {
     let path = platform::data_dir()
         .expect("application data directory unavailable")
         .join("settings.json");
-    let language = LocalState::read(&path)
-        .unwrap_or_default()
-        .preferences
-        .language;
-    dgl_core::i18n::configure(&language, &i18n::system_locale());
+    let initial_state = LocalState::read(&path);
+    let preferences = initial_state.as_ref().ok().map(|s| &s.preferences);
+    let language = preferences.map_or("system", |p| p.language.as_str());
+    dgl_core::i18n::configure(language, &i18n::system_locale());
+    #[cfg(target_os = "linux")]
+    let decorations = preferences
+        .map(|p| p.linux_window_decorations)
+        .unwrap_or_default();
     Application::new()
         .with_assets(launcher::Assets)
         .run(move |cx: &mut App| {
@@ -1627,11 +1636,11 @@ fn main() {
                 WindowOptions {
                     show: cfg!(target_os = "linux"),
                     app_id: Some("kim.jujin.dglc".into()),
-                    // GPUI 0.2.2 otherwise records Server even on Wayland compositors
-                    // that do not implement the xdg-decoration protocol.
                     #[cfg(target_os = "linux")]
-                    window_decorations: (cx.compositor_name() == "Wayland")
-                        .then_some(WindowDecorations::Client),
+                    window_decorations: Some(linux_titlebar::requested_decorations(
+                        decorations,
+                        cx.compositor_name(),
+                    )),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
                         title: Some(app_info::base_title().into()),
@@ -1643,7 +1652,7 @@ fn main() {
                     #[cfg(target_os = "windows")]
                     windows_ime::install(window).expect("Windows IME handler unavailable");
                     cx.new(|cx| {
-                        let mut desktop = Desktop::new(runtime, path, cx);
+                        let mut desktop = Desktop::new(runtime, path, initial_state, cx);
                         desktop.launch_access =
                             launcher_accessibility::LauncherAccessibility::install(window, cx);
                         #[cfg(not(target_os = "linux"))]

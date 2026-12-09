@@ -33,7 +33,7 @@ fn setup_with_runtime(
                 .as_nanos()
         ))
         .join("settings.json");
-    cx.add_window_view(|_, cx| Desktop::new(runtime, path, cx))
+    cx.add_window_view(|_, cx| Desktop::new(runtime, path, Ok(Default::default()), cx))
 }
 pub(super) fn redraw(cx: &mut VisualTestContext) {
     cx.update(|w, _| w.refresh());
@@ -1793,6 +1793,7 @@ fn accent_presets_hex_modes_restore_and_modal_input_isolation(cx: &mut TestAppCo
         cx.simulate_click(bounds.center(), Modifiers::default());
         redraw(cx);
     };
+    scroll_detail_to(&view, cx, "accent-preset-#E6BB24");
     click("accent-preset-#E6BB24", cx);
     assert_eq!(input.read_with(cx, |i, _| i.content.to_string()), "#E6BB24");
     for mode in ["accent-system", "accent-default", "accent-custom"] {
@@ -1840,7 +1841,8 @@ fn accent_presets_hex_modes_restore_and_modal_input_isolation(cx: &mut TestAppCo
     assert!(cx.update(|w, cx| input.focus_handle(cx).is_focused(w)));
     assert!(terminal.read_with(cx, |t, cx| t.captured_inputs(cx).is_empty()));
     let (path, runtime) = view.read_with(cx, |s, _| (s.path.clone(), s.runtime.clone()));
-    let restored = cx.update(|_, cx| cx.new(|cx| Desktop::new(runtime, path, cx)));
+    let stored = dgl_core::model::LocalState::read(&path);
+    let restored = cx.update(|_, cx| cx.new(|cx| Desktop::new(runtime, path, stored, cx)));
     assert_eq!(
         restored.read_with(cx, |s, cx| s.accent_input.read(cx).content.to_string()),
         "#AB12CD"
@@ -4161,6 +4163,16 @@ fn settings_categories_render_only_their_controls(cx: &mut TestAppContext) {
         redraw(ui);
         view.read_with(ui, |s, _| {
             assert!(s.modal.built("cancel-dialog"));
+            for id in [
+                "decorations-auto",
+                "decorations-always",
+                "decorations-never",
+            ] {
+                assert_eq!(
+                    s.modal.built(id),
+                    cfg!(target_os = "linux") && *category == SettingsCategory::General
+                );
+            }
             for nav in SettingsCategory::ALL {
                 assert!(s.modal.built(nav.nav_id()), "{}", nav.nav_id());
             }

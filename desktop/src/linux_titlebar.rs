@@ -1,23 +1,108 @@
-//! Client-side window decorations for Wayland compositors such as Mutter.
-use crate::{native_tooltips::NativeTooltip, platform, theme::Palette};
+//! App-drawn window decorations for Linux.
+use crate::{Desktop, native_tooltips::NativeTooltip, platform, theme::Palette};
 use dgl_core::i18n::t;
+use dgl_core::model::LinuxWindowDecorations;
 use gpui::{prelude::*, *};
 use std::cell::Cell;
+
+impl Desktop {
+    pub(super) fn window_decorations_setting(&self, cx: &mut Context<Self>) -> AnyElement {
+        use LinuxWindowDecorations::{Always, Auto, Never};
+        let selected = self.local.preferences.linux_window_decorations;
+        let choices = [
+            (
+                Auto,
+                "decorations-auto",
+                t("settings.window_decorations_auto"),
+            ),
+            (
+                Always,
+                "decorations-always",
+                t("settings.window_decorations_always"),
+            ),
+            (
+                Never,
+                "decorations-never",
+                t("settings.window_decorations_never"),
+            ),
+        ]
+        .into_iter()
+        .map(|(mode, id, label)| {
+            self.settings_choice(id, label, selected == mode, cx, move |s, window, cx| {
+                s.set_window_decorations(mode, window, cx);
+            })
+            .into_any_element()
+        })
+        .collect();
+        self.settings_stack(
+            Some(t("settings.window_decorations").into()),
+            Some(t("settings.window_decorations_description").into()),
+            choices,
+        )
+        .into_any_element()
+    }
+
+    fn set_window_decorations(
+        &mut self,
+        mode: LinuxWindowDecorations,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.local.preferences.linux_window_decorations;
+        if mode == previous {
+            return;
+        }
+        self.local.preferences.linux_window_decorations = mode;
+        if !self.save() {
+            self.local.preferences.linux_window_decorations = previous;
+            return;
+        }
+        // GPUI's X11 backend borrows its callbacks during input dispatch. A decoration
+        // request invokes an appearance callback, so issue it after input dispatch returns.
+        cx.spawn_in(window, async move |view, cx| {
+            let _ = view.update_in(cx, |s, window, cx| {
+                if s.local.preferences.linux_window_decorations == mode {
+                    window.request_decorations(requested_decorations(mode, cx.compositor_name()));
+                    window.refresh();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+pub(super) fn requested_decorations(
+    mode: LinuxWindowDecorations,
+    compositor: &str,
+) -> WindowDecorations {
+    match mode {
+        LinuxWindowDecorations::Always => WindowDecorations::Client,
+        // GPUI 0.2.2 otherwise reports Server on Wayland without xdg-decoration.
+        LinuxWindowDecorations::Auto if compositor == "Wayland" => WindowDecorations::Client,
+        LinuxWindowDecorations::Auto | LinuxWindowDecorations::Never => WindowDecorations::Server,
+    }
+}
 
 pub(super) fn frame(
     content: Stateful<Div>,
     title: &str,
     palette: Palette,
+    mode: LinuxWindowDecorations,
     decorations: Decorations,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let Decorations::Client { tiling } = decorations else {
-        return content.into_any_element();
-    };
     if window.is_fullscreen() {
         return content.into_any_element();
     }
+    let tiling = match (mode, decorations) {
+        (LinuxWindowDecorations::Never, _)
+        | (LinuxWindowDecorations::Auto, Decorations::Server) => {
+            return content.into_any_element();
+        }
+        (_, Decorations::Client { tiling }) => tiling,
+        (LinuxWindowDecorations::Always, Decorations::Server) => Tiling::default(),
+    };
     let maximized = window.is_maximized();
     let controls = window.window_controls();
     let bar = titlebar(title, palette, controls, maximized, window, cx);
@@ -213,13 +298,16 @@ fn resize_edges(mut frame: Div, tiling: Tiling) -> Div {
         ),
     ] {
         if visible {
-            frame = frame.child(area.absolute().occlude().cursor(cursor).on_mouse_down(
-                MouseButton::Left,
-                move |_, w, cx| {
-                    w.start_window_resize(side);
-                    cx.stop_propagation();
-                },
-            ));
+            frame = frame.child(
+                area.debug_selector(move || format!("resize-{side:?}"))
+                    .absolute()
+                    .occlude()
+                    .cursor(cursor)
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                        w.start_window_resize(side);
+                        cx.stop_propagation();
+                    }),
+            );
         }
     }
     frame
@@ -227,23 +315,61 @@ fn resize_edges(mut frame: Div, tiling: Tiling) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Palette, frame};
+    use super::{Desktop, Palette, frame, requested_decorations};
+    use crate::ui_tests::redraw;
+    use dgl_core::model::{
+        LinuxWindowDecorations::{Always, Auto, Never},
+        LocalState,
+    };
     use gpui::{
-        Bounds, Context, Decorations, IntoElement, Modifiers, Render, TestAppContext, Tiling,
-        Window, div, prelude::*, px,
+        Bounds, Context, Decorations, Entity, IntoElement, Modifiers, Render, TestAppContext,
+        Tiling, VisualTestContext, Window, WindowDecorations, div, prelude::*, px,
     };
 
-    struct Preview(Decorations);
+    #[test]
+    fn requests_match_the_preference_on_wayland_and_x11() {
+        for compositor in ["Wayland", "X11"] {
+            assert_eq!(
+                requested_decorations(Always, compositor),
+                WindowDecorations::Client
+            );
+            assert_eq!(
+                requested_decorations(Never, compositor),
+                WindowDecorations::Server
+            );
+        }
+        assert_eq!(
+            requested_decorations(Auto, "Wayland"),
+            WindowDecorations::Client
+        );
+        assert_eq!(
+            requested_decorations(Auto, "X11"),
+            WindowDecorations::Server
+        );
+    }
+
+    struct Preview {
+        desktop: Entity<Desktop>,
+        reported: Decorations,
+    }
     impl Render for Preview {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (mode, settings) = self.desktop.update(cx, |s, cx| {
+                (
+                    s.local.preferences.linux_window_decorations,
+                    s.window_decorations_setting(cx),
+                )
+            });
             frame(
                 div()
                     .id("workspace")
                     .debug_selector(|| "workspace".into())
-                    .size_full(),
+                    .size_full()
+                    .child(settings),
                 "DaGaLi",
                 Palette::new(false),
-                self.0,
+                mode,
+                self.reported,
                 window,
                 cx,
             )
@@ -252,18 +378,68 @@ mod tests {
 
     #[gpui::test]
     fn client_frame_reserves_space_and_closes_the_window(cx: &mut TestAppContext) {
-        let (view, ui) = cx.add_window_view(|_, _| Preview(Decorations::Server));
-        crate::ui_tests::redraw(ui);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let runtime = std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let (view, ui) = cx.add_window_view(|_, cx| Preview {
+            desktop: cx.new(|cx| Desktop::new(runtime, path.clone(), LocalState::read(&path), cx)),
+            reported: Decorations::Server,
+        });
+        redraw(ui);
         let viewport = ui.update(|w, _| Bounds::new(Default::default(), w.viewport_size()));
         assert!(ui.debug_bounds("linux-titlebar").is_none());
         assert_eq!(ui.debug_bounds("workspace").unwrap(), viewport);
+        let choose = |ui: &mut VisualTestContext, id: &'static str, mode| {
+            let position = ui.debug_bounds(id).unwrap().center();
+            ui.simulate_click(position, Modifiers::default());
+            redraw(ui);
+            assert_eq!(
+                LocalState::read(&path)
+                    .unwrap()
+                    .preferences
+                    .linux_window_decorations,
+                mode
+            );
+        };
         view.update(ui, |view, cx| {
-            view.0 = Decorations::Client {
+            view.reported = Decorations::Client {
+                tiling: Tiling {
+                    left: true,
+                    ..Default::default()
+                },
+            };
+            cx.notify();
+        });
+        redraw(ui);
+        assert!(ui.debug_bounds("linux-titlebar").is_some());
+        // Even with a reported client frame, Never releases the whole content area.
+        choose(ui, "decorations-never", Never);
+        assert_eq!(ui.debug_bounds("workspace").unwrap(), viewport);
+        choose(ui, "decorations-always", Always);
+        assert!(ui.debug_bounds("resize-Left").is_none());
+        assert!(ui.debug_bounds("resize-Right").is_some());
+        // Always still draws when the WM reports a system frame.
+        view.update(ui, |view, cx| {
+            view.reported = Decorations::Server;
+            cx.notify();
+        });
+        redraw(ui);
+        assert!(ui.debug_bounds("resize-Left").is_some());
+        ui.update(|w, _| w.toggle_fullscreen());
+        redraw(ui);
+        assert_eq!(ui.debug_bounds("workspace").unwrap(), viewport);
+        ui.update(|w, _| w.toggle_fullscreen());
+        redraw(ui);
+        assert!(ui.debug_bounds("workspace").unwrap().top() > viewport.top());
+        choose(ui, "decorations-auto", Auto);
+        assert_eq!(ui.debug_bounds("workspace").unwrap(), viewport);
+        view.update(ui, |view, cx| {
+            view.reported = Decorations::Client {
                 tiling: Tiling::default(),
             };
             cx.notify();
         });
-        crate::ui_tests::redraw(ui);
+        redraw(ui);
         let bar = ui.debug_bounds("linux-titlebar").unwrap();
         let workspace = ui.debug_bounds("workspace").unwrap();
         let interior = viewport.inset(px(1.));
@@ -276,10 +452,10 @@ mod tests {
             assert!(bar.contains(&ui.debug_bounds(id).unwrap().center()));
         }
         ui.update(|w, _| w.toggle_fullscreen());
-        crate::ui_tests::redraw(ui);
+        redraw(ui);
         assert_eq!(ui.debug_bounds("workspace").unwrap(), viewport);
         ui.update(|w, _| w.toggle_fullscreen());
-        crate::ui_tests::redraw(ui);
+        redraw(ui);
         let close = ui.debug_bounds("window-close").unwrap().center();
         ui.simulate_click(close, Modifiers::default());
         ui.run_until_parked();

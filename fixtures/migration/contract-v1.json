@@ -685,6 +685,7 @@
           "androidInputCorrection": "off",
           "terminalFontFamily": "",
           "desktopPowerSaving": "system",
+          "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
@@ -768,6 +769,7 @@
           "androidInputCorrection": "off",
           "terminalFontFamily": "",
           "desktopPowerSaving": "system",
+          "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
@@ -850,6 +852,7 @@
           "androidInputCorrection": "off",
           "terminalFontFamily": "",
           "desktopPowerSaving": "system",
+          "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
@@ -999,6 +1002,7 @@
           "androidInputCorrection": "off",
           "terminalFontFamily": "",
           "desktopPowerSaving": "system",
+          "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
@@ -1106,6 +1110,7 @@
           "androidInputCorrection": "off",
           "terminalFontFamily": "",
           "desktopPowerSaving": "system",
+          "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
@@ -1236,6 +1241,7 @@
           "androidInputCorrection": "off",
           "terminalFontFamily": "",
           "desktopPowerSaving": "system",
+          "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
@@ -1299,6 +1305,7 @@
           "androidInputCorrection": "off",
           "terminalFontFamily": "",
           "desktopPowerSaving": "system",
+          "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
@@ -1381,6 +1388,7 @@
           "androidInputCorrection": "off",
           "terminalFontFamily": "",
           "desktopPowerSaving": "system",
+          "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}

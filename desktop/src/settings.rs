@@ -405,6 +405,8 @@ impl Desktop {
                     Some("theme"),
                 )
                 .into_any_element(),
+                #[cfg(target_os = "linux")]
+                self.window_decorations_setting(cx),
             ],
         );
         let accent = self.accent_settings(cx);
