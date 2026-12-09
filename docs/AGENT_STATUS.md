@@ -138,6 +138,7 @@ Grok의 `subagentType`·대화 ID와 AGY의 `conversationId`를 분리하며, �
 
 - **Claude Code**(2.1.310 이상): mod는 Claude Code 프로세스 안에서 실행되는 플러그인 훅 모듈이다. `session.measure`·`turn.complete`·`session.end`만 구독한다.
   1초에 최대 한 번 `~/.local/share/dgl-agent/v1/claude/<CLAUDE_PID>.json`에 화이트리스트 값만 쓰고, 모든 단계를 예외 처리해 세션을 방해하지 않는다. 세션 ID는 SHA-256으로만 남긴다.
+  컨텍스트 게이지의 분자는 마지막 API 응답의 입력 토큰 수이고, 분모는 Claude가 현재 세션에 적용한 자동 압축 창이다. 같은 1M 모델에서 80k를 사용해도 창이 400k면 20%, 1M이면 8%로 표시한다. 자동 압축을 끄면 모델의 전체 창을 사용하고, 세션 창을 확인할 수 없으면 사용 토큰 수만 표시한다. 압축이 실제로 시작되는 기준은 별도로 표시한다. Claude에서 `/autocompact`로 현재 창을 확인할 수 있다. [Claude Code의 자동 압축 창](https://code.claude.com/docs/en/model-config#set-the-auto-compact-window)
   도우미 poll은 관측된 Claude 프로세스 PID로 파일을 찾는다. PID는 앱으로 보내지 않는다. 6시간보다 오래된 파일, 심볼릭 링크, 불완전한 JSON, PID 불일치, 프로세스 시작 전 표본은 무시하고, 24시간 지난 파일은 Claude `SessionStart` 훅 때 정리한다.
   구성 행은 범주·이름·토큰·종류만 남기고 메모리 파일 경로·MCP 도구·에이전트 목록은 버린다. `claude auth status`는 호출하지 않는다.
   상세 수집 없이도 훅으로 모델(`PostModelSwitch`)·추론 수준·경보는 수집한다.

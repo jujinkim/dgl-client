@@ -1377,7 +1377,8 @@ const writes = []
 const $ = {
   process: { hookEnv: async () => ({ CLAUDE_PID: '42' }) },
   clock: { now: async () => 1763790000000, after: () => undefined },
-  session: { id: async () => 'session', identity: async () => JSON.parse(identity) },
+  session: { id: async () => 'session', identity: async () => JSON.parse(identity),
+    usage: async () => ({ context: { window: 200000 } }) },
   fs: { write: async (path, text) => { writes.push(JSON.parse(text)) } },
 }
 await handlers['session.measure']($, { context: { tokens: 1000, window: 200000, percent: 0.5 },
@@ -1398,6 +1399,71 @@ process.stdout.write(JSON.stringify(writes))
                     [doc] = json.loads(result.stdout)
                     status = observer.status_from_claude_mod(doc, 42, doc['at'])
                     self.assertEqual((status or {}).get('account', {}).get('kind'), kind)
+
+    @unittest.skipUnless(node_strips_types(), 'node with TypeScript type stripping is not on PATH')
+    def test_claude_context_tracks_the_session_compaction_window(self):
+        harness = r"""
+import { register } from './register.ts'
+const handlers = {}
+register((name, fn) => { handlers[name] = fn })
+let now = 1763790000000
+let breakdown
+const writes = []
+const measured = { tokens: 80000, window: 1000000, percent: 8 }
+const $ = {
+  process: { hookEnv: async () => ({ CLAUDE_PID: '42' }) },
+  clock: { now: async () => now },
+  session: {
+    id: async () => 'session', identity: async () => ({ deny: 'user tier' }),
+    usage: async () => ({ context: { ...measured, breakdown }, rateLimits: [] }),
+  },
+  fs: { write: async (_, text) => writes.push(JSON.parse(text)) },
+}
+const measure = async (changed = ['context']) => {
+  now += 2000
+  await handlers['session.measure']($, { changed, context: measured, rateLimits: [] }, async () => ({}))
+}
+const summary = (size, enabled) => ({
+  rawMaxTokens: size, isAutoCompactEnabled: enabled, autoCompactThreshold: enabled ? size - 33000 : undefined,
+  totalTokens: 81000, categories: [], apiUsage: null,
+})
+breakdown = summary(400000, true)
+await measure()
+await measure(['rateLimits'])
+breakdown = summary(1000000, true)
+await measure()
+breakdown = summary(400000, true)
+now += 2000
+await handlers['turn.complete']($, {}, async () => ({}))
+breakdown = summary(400000, false)
+await measure()
+breakdown = undefined
+await measure()
+process.stdout.write(JSON.stringify(writes))
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'register.ts').write_bytes(observer.mod_files()['hooks/register.ts'])
+            (Path(folder) / 'run.mjs').write_text(harness)
+            result = subprocess.run(['node', 'run.mjs'], cwd=folder, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            docs = json.loads(result.stdout)
+        def context(doc):
+            sample = observer.status_from_claude_mod(doc, 42, doc['at'])
+            return observer.wire_status({}, sample)['context']
+        samples = [context(doc) for doc in docs]
+        self.assertEqual([s.get('size') for s in samples], [400000, 400000, 1000000, 400000, 1000000, None])
+        for sample in samples:
+            self.assertEqual(sample['used'], 80000)
+            self.assertNotIn('percent', sample)  # The HUD derives 20% or 8% from this sample's size.
+        self.assertEqual(samples[0]['compact_percent'], 91.75)
+        self.assertNotIn('compact_percent', samples[4])
+        self.assertEqual(samples[5], {'used': 80000})
+        # A previously installed mod also reports both windows after its turn-end summary.
+        legacy = docs[0]
+        legacy['status']['context'].update(size=1000000, percent=8)
+        self.assertEqual(context(legacy), samples[0])
+        legacy['status']['context'] = {'size': 1000000, 'percent': 8, 'used': 80000}
+        self.assertEqual(context(legacy), {'used': 80000})
 
 if __name__ == '__main__':
     unittest.main()
