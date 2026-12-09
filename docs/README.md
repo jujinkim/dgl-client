@@ -1,24 +1,28 @@
 # 문서 안내
 
-현재 동작과 절차는 아래 문서를 기준으로 합니다. 과거 작업 기록은 [HISTORY.md](HISTORY.md)에 요약하며 상세 변경은 Git 이력에서 확인합니다.
+[프로젝트 README](../README.md)에서 지원 플랫폼·배포본·빠른 시작을 확인할 수 있습니다.
 
-| 목적 | 문서 |
+## 앱 사용
+
+| 하려는 일 | 안내 |
 |---|---|
-| 제품 소개·슬로건·배포 상태 | [프로젝트 README](../README.md) |
-| Linux Local·Secret Service·AppImage | [Linux 안내](LINUX.md) |
-| 연결·재접속·tmux 조작 | [사용 안내](USAGE.md) |
-| 인증·개인키 가져오기 | [호스트 인증](HOST_AUTH.md) |
-| 세션·창 목록과 pane 표시 | [계층 표시](SESSION_HIERARCHY.md), [창 동기화](TMUX_WINDOW_SYNC.md) |
-| 탭·분할·포커스·배치 저장 | [작업 공간](UX_WORKSPACE.md) |
+| SSH 연결·재접속, tmux 조작 | [사용 안내](USAGE.md), [호스트와 인증](USAGE.md#호스트와-인증) |
+| 원격 폴더 탐색·파일 전송 | [SFTP 탐색기](USAGE.md#sftp-파일-전송-experiment) |
+| 세션 트리·창·pane 표시, 탭 분할·배치 저장 | [tmux 창 동기화](TMUX_WINDOW_SYNC.md), [작업 공간](UX_WORKSPACE.md) |
 | 키보드·마우스·모바일 텍스트 작성 | [터미널 입력](TERMINAL_INPUT.md) |
-| 설정 내보내기·가져오기·동기화 | [내보내기 및 파일 동기화](CLOUD_SYNC.md) |
-| 테마·강조 색상·제목 표시줄 | [앱 스타일](APPEARANCE.md) |
-| CLI 프로세스·훅·알림·상태 HUD | [에이전트 상태](AGENT_STATUS.md) |
-| 빌드·기본 검사·CI | [개발 안내](DEVELOPMENT.md), [Windows](WINDOWS.md), [스크립트](../scripts/README.md) |
-| 모듈과 계약 | [아키텍처](ARCHITECTURE.md), [코어 API](CORE_API.md), [화면 복원 ADR](decisions/002-terminal-restoration.md) |
-| 검증 범위·미검증 항목 | [검증](VALIDATION.md), [남은 작업](../TASKS.md) |
-| 선택적 성능 계측 | [성능 계약](PERFORMANCE.md) |
-| 보호 저장·의존성·라이선스 | [보안](SECURITY.md), [제3자 고지](../THIRD_PARTY_NOTICES.md) |
+| 설정 공유, 화면 색상·제목 표시줄 변경 | [내보내기 및 파일 동기화](CLOUD_SYNC.md), [앱 스타일](APPEARANCE.md) |
+| CLI 실행·에이전트 상태와 알림 | [에이전트 상태](AGENT_STATUS.md) |
 
-원문 요구사항 [KICKOFF_PROMPT.md](../KICKOFF_PROMPT.md)는 체크섬과 함께 보존합니다.
-현재 범위·운영 규칙은 [AGENTS.md](../AGENTS.md)와 후속 사용자 지시가 우선합니다.
+## 개발과 검증
+
+| 주제 | 안내 |
+|---|---|
+| 빌드·기본 검사·CI | [개발 안내](DEVELOPMENT.md), [스크립트 목록](../scripts/README.md) |
+| 플랫폼별 빌드·패키징 | [Windows MSVC·ZIP·MSIX](WINDOWS.md), [Linux Local·Secret Service·AppImage](LINUX.md) |
+| 프로젝트 구조·코어 인터페이스 | [아키텍처](ARCHITECTURE.md), [코어 API](CORE_API.md), [화면 복원 ADR](decisions/002-terminal-restoration.md) |
+| 검사 범위·선택적 성능 계측 | [검증 범위](VALIDATION.md), [성능 계약](PERFORMANCE.md) |
+| 보호 저장·의존성·라이선스 | [보안 모델](SECURITY.md), [제3자 고지](../THIRD_PARTY_NOTICES.md) |
+| 디자인 원본과 재생성 | [앱 아이콘](../assets/app-icon/README.md), [UI 아이콘](../assets/ui-icons/README.md), [CLI 실행 아이콘](../assets/launcher/README.md) |
+| 공통 테스트 데이터 | [코어·표시·성능 fixture](../fixtures/migration/README.md), [에이전트 훅 fixture](../fixtures/agent-hooks/README.md) |
+
+남은 인수·배포 작업은 [TASKS.md](../TASKS.md), 과거 결정과 검증 근거는 [HISTORY.md](HISTORY.md)에서 찾습니다. 현재 운영 기준은 [AGENTS.md](../AGENTS.md)와 후속 사용자 지시를 따르며 [원문 요구사항](../KICKOFF_PROMPT.md)은 체크섬과 함께 보존합니다.

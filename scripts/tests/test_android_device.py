@@ -55,6 +55,11 @@ class AndroidDeviceTest(unittest.TestCase):
 
 
 class WorkspaceScriptTest(unittest.TestCase):
+    def setUp(self):
+        with patch.dict(os.environ, {"ANDROID_HOME": "/sdk", "ANDROID_SERIAL": "emulator-5580"}):
+            sys.modules.pop("workspace_android", None)
+            self.workspace = importlib.import_module("workspace_android")
+
     def test_settings_and_display_are_restored_after_failure(self):
         calls = []
         replies = {("shell", "getprop", "ro.build.version.sdk"): "36", ("shell", "wm", "size"): "Physical size: 1080x2400",
@@ -68,9 +73,7 @@ class WorkspaceScriptTest(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, command)
             return subprocess.CompletedProcess(command, 0, replies.get(args, "null").encode(), b"")
 
-        with patch.dict(os.environ, {"ANDROID_HOME": "/sdk", "ANDROID_SERIAL": "emulator-5580"}):
-            sys.modules.pop("workspace_android", None)
-            workspace = importlib.import_module("workspace_android")
+        workspace = self.workspace
         with tempfile.TemporaryDirectory() as temporary, patch.object(workspace, "OUT", Path(temporary)), \
              patch.object(workspace.subprocess, "run", side_effect=fake), patch.object(sys, "argv", ["workspace_android.py"]):
             with self.assertRaises(subprocess.CalledProcessError):
@@ -84,6 +87,37 @@ class WorkspaceScriptTest(unittest.TestCase):
             ("shell", "settings", "put", "system", "font_scale", "1.15"),
             ("shell", "settings", "delete", "global", "window_animation_scale"),
             ("shell", "settings", "delete", "global", "transition_animation_scale")])
+
+    def test_mobile_capture_collects_current_failure_screenshot_and_clears_stale_images(self):
+        workspace = self.workspace
+        png = b"\x89PNG\r\n"
+        classes = "kim.jujin.dglc.AndroidMobileInputTest,kim.jujin.dglc.AndroidPlatformTest"
+
+        def fake_run(*args, **kwargs):
+            if args == ("shell", "getprop", "ro.build.version.sdk"):
+                return "36"
+            if args[:3] == ("shell", "am", "instrument"):
+                raise subprocess.CalledProcessError(1, args)
+            return "null"
+
+        def screenshot(base, name, timeout):
+            return png if name == "mobile-failure" else None
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(workspace, "OUT", Path(temporary)), \
+             patch.object(workspace, "run", side_effect=fake_run) as run, \
+             patch.object(workspace, "pull_cache_png", side_effect=screenshot), \
+             patch.object(sys, "argv", ["workspace_android.py", "--section", "mobile-capture"]):
+            stale = Path(temporary) / "mobile-light-portrait.png"
+            stale.write_bytes(png)
+            log = Path(temporary) / "mobile-capture.txt"
+            log.write_text("previous run")
+            with self.assertRaises(subprocess.CalledProcessError):
+                workspace.main()
+            self.assertFalse(stale.exists())
+            self.assertFalse(log.exists())
+            self.assertEqual((Path(temporary) / "mobile-failure.png").read_bytes(), png)
+            run.assert_any_call("shell", "run-as", device.PACKAGE, "rm", "-f", "cache/mobile-failure.png")
+            run.assert_any_call("shell", "am", "instrument", "-w", "-r", "-e", "class", classes, device.RUNNER, timeout=240)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@
 | Linux | Ubuntu 24.04 x86_64, X11/Wayland 개발 라이브러리·Vulkan 드라이버([목록](LINUX.md)) |
 | Windows | VS 2022 C++·Windows SDK·CMake, Rust MSVC x64, Python·Git |
 
+Gradle은 현재 활성화된 Rust 툴체인의 `cargo`를 사용합니다. Android Studio에서도 위 Rust 버전을 활성화하거나 같은 툴체인 환경에서 Studio를 시작합니다.
 Android 작업 전 `JAVA_HOME`을 JDK 17, `ANDROID_HOME`을 SDK 경로로 설정합니다.
 Gradle daemon은 `gradle/gradle-daemon-jvm.properties`에 따라 JDK 25로 실행하며 없으면 Gradle이 내려받습니다.
 앱·라이브러리 바이트코드 대상은 Java 17입니다.
@@ -42,8 +43,10 @@ JVM 테스트 이름을 바꾸거나 추가·삭제하면 이 검증기의 명�
 
 | 예상 결과 | 대상 | 이유 |
 |---|---|---|
+| Python skip | `test_agent_observer.py`의 Claude mod·Node 검사 | 설치된 Claude CLI 또는 TypeScript 실행을 지원하는 Node 필요 |
 | JVM skip (`linux` 모드) | `IntegrationTest`, `RecoveryTest`, `PerformanceTest` | JVM 참조 엔진의 외부 SSH 환경 필요 |
 | Rust ignore | `dgl-core` `--test ssh_integration` 전체 | `scripts/integration.py`의 격리 OpenSSH/tmux 필요 |
+| Rust ignore | `dgl-core` `--test local_integration` | 격리 tmux 실행 파일을 `DGL_LOCAL_TMUX`로 지정해야 함 |
 | Rust ignore | `dgl-desktop` `keychain_roundtrip_and_delete` | 잠금 해제된 대화형 macOS Keychain 필요 |
 
 skip·ignore 결과를 통과나 실기 검사로 보고하지 않습니다.
@@ -124,6 +127,7 @@ Rust 빌드에 전달합니다. Windows에서도 같은 작업을 사용하며 P
 Visual Studio C++ Build Tools가 필요합니다. 아래 Android Rust 타깃 네 개도 설치해야 합니다.
 
 ```sh
+export RUSTUP_TOOLCHAIN=1.98.1
 rustup target add --toolchain 1.98.1 aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
 npm ci --prefix web --ignore-scripts --no-audit
 npm run bundle --prefix web
@@ -142,7 +146,7 @@ JNA·UniFFI 바인딩과 검사기가 이름으로 확인하는 Rust 진입 클�
 컴파일 시점 문자열로 이름을 기록하므로 난독화의 영향을 받지 않습니다. `-adaptclassstrings`는 추가하지 않고, 바인딩을 리플렉션으로
 새로 노출하면 keep 규칙을 함께 갱신합니다. AAB에는 mapping 파일이 포함되어 Play Console이 스택을 복원하며, 다른 경로로 받은 스택은
 `androidApp/build/outputs/mapping/release/mapping.txt`와 SDK `retrace`로 복원합니다.
-앱 ID는 `kim.jujin.dglc`, versionName/code는 `0.2.15` / `215`입니다.
+앱 ID는 `kim.jujin.dglc`입니다. versionName과 versionCode는 [앱 버전 관리](#앱-버전-관리)의 규칙으로 정합니다.
 
 ### Google Play 내부 테스트 수동 배포
 
@@ -180,7 +184,7 @@ Google Play Console에 DGL 앱과 첫 AAB를 먼저 등록하고 Play App Signin
 
 ### 앱 버전 관리
 
-루트 `Cargo.toml`의 `[workspace.package].version`이 단일 기준입니다. 현재 `0.2.15`입니다.
+루트 [Cargo.toml](../Cargo.toml)의 `[workspace.package].version`이 앱 버전의 기준입니다.
 Rust 코어·데스크톱은 workspace 버전을 상속하고 표시에는 빌드 시 `CARGO_PKG_VERSION`을 사용합니다.
 Gradle은 같은 값을 Android `versionName`과 `app/build/generated/appVersion/`의 Kotlin `APP_VERSION`으로 생성합니다.
 생성 디렉터리는 Git에 추가하지 않습니다. macOS 번들 두 버전 필드·`build.json`과 Windows ZIP의
@@ -199,7 +203,7 @@ python3 scripts/verify_app_versions.py --android --mac
 플랫폼을 생략하면 생성 Kotlin·Cargo 메타데이터·원본 Debug APK 버전을 비교합니다. `--android`·`--mac`·
 `--windows`·`--linux`를 조합해 필요한 플랫폼만 검사할 수 있습니다. macOS는 실제 `.app`과 메타데이터,
 Windows는 ZIP 내부·외부 메타데이터와 MSIX가 있으면 그 매니페스트 버전을 비교하며 Android 도구가 필요하지 않습니다. 실제 네이티브 실행 검증은 별도입니다.
-README의 현재 버전과 Git 제외된 `.dashboard-props.json`의 프로젝트·파일별 버전/빌드 번호도 대조·갱신합니다.
+버전을 변경할 때는 README의 버전과 Git에서 제외한 `.dashboard-props.json`의 프로젝트·파일별 버전 및 빌드 번호를 별도로 대조합니다.
 
 ## 데스크톱 패키징
 
@@ -258,7 +262,7 @@ python3 scripts/verify_test_results.py --mode ssh --output artifacts/jvm-ssh-tes
 전용 에뮬레이터와 명시적인 `ANDROID_SERIAL`을 사용하며 API36 한 대로 짧게 확인합니다. 전체 API matrix로 확장하지 않습니다.
 앱·계측 APK를 먼저 빌드합니다. 계측 APK는 `androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk`입니다.
 선택 이름은 `am instrument -e class` 형식(쉼표로 구분한 `kim.jujin.dglc.Class` 또는 `kim.jujin.dglc.Class#method`)입니다.
-실행 스크립트(`rust_android_integration.py`·`workspace_android.py`·`mobile_input_android.py`)는 `scripts/verify_android_results.py`로
+실행 스크립트(`rust_android_integration.py`·`workspace_android.py`)는 `scripts/verify_android_results.py`로
 선택한 이름의 완료·실패·skip을 대조합니다. `am instrument`를 직접 실행한 결과는 이름 목록과 대조되지 않습니다.
 Android 테스트 이름을 바꾸면 이 검증기의 명시적 목록도 갱신합니다.
 
@@ -276,7 +280,8 @@ ANDROID_SERIAL=emulator-5554 python3 scripts/integration.py --command python3 sc
 
 작업 공간·모바일 입력·볼륨키·계층은 `workspace_android.py`로 검사합니다. `ANDROID_SERIAL`이 `emulator-`로 시작하는 API36이어야 하며,
 화면 크기·밀도·IME·글꼴·애니메이션 설정은 `finally`에서 복원합니다. 결과는 `artifacts/android-workspace/`에 남습니다.
-`--section workspace`, `--section mobile-input`, `--section compact`로 필요한 구간만 재검사할 수 있습니다.
+`--section workspace`, `--section mobile-input`, `--section compact`로 필요한 구간만 실행할 수 있습니다.
+별도 옵션 `--section mobile-capture`는 `AndroidMobileInputTest`와 `AndroidPlatformTest`를 실행하고, 테스트가 생성한 화면 캡처(실패 화면 포함)를 같은 결과 디렉터리에 수집합니다.
 
 ```sh
 ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest :androidApp:lintDebug

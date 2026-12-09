@@ -240,12 +240,11 @@ def compose_vector(geometry):
 def generate():
     geometry = json.loads((ROOT / ART / "monochrome.json").read_text())
     source = artwork(geometry, 1024)
-    master = source.copy()
     # Windows, MSIX and the dashboard use a full-bleed tile with the macOS corner ratio.
     icon = tile(geometry, 1024)
     macos = Image.new("RGBA", (1024, 1024))
     macos.alpha_composite(tile(geometry, 896), (64, 64))
-    outputs = {ART / "source.png": png(source), ART / "master.png": png(master),
+    outputs = {ART / "source.png": png(source),
                ART / "icon.png": png(icon), ART / "macos.png": png(macos),
                Path("desktop/resources/dgl.icns"): icns(macos),
                Path("app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/AppIcon.kt"): compose_vector(geometry)}
@@ -262,7 +261,7 @@ def generate():
 
     # Fit both the color and monochrome artwork inside the same ANDROID_ART_DP circle.
     # Measure substantial coverage, preserving antialiasing in the actual output.
-    alpha = master.getchannel("A")
+    alpha = source.getchannel("A")
     radius = max(((x-511.5)**2 + (y-511.5)**2)**0.5
                  for y in range(1024) for x in range(1024) if alpha.getpixel((x, y)) >= 16)
     factor = (ANDROID_ART_DP / 2 / 108) / (radius / 1024)
@@ -270,14 +269,14 @@ def generate():
     outputs[RES / "drawable/ic_launcher_background.xml"] = background_vector()
     # Notification glyph: white alpha only, fitted to 20dp inside a 24dp viewport.
     # Launcher padding belongs to the adaptive mask and must not shrink this glyph.
-    bounds = master.getbbox()
+    bounds = source.getbbox()
     extent = max(bounds[2] - bounds[0], bounds[3] - bounds[1])
-    notification_factor = (20 / 24) / (extent / master.width)
+    notification_factor = (20 / 24) / (extent / source.width)
     outputs[RES / "drawable/ic_notification.xml"] = vector(geometry, notification_factor, size=24)
 
     def foreground(size):
         layer = Image.new("RGBA", (size, size))
-        scaled = resize(master, round(size * factor))
+        scaled = resize(source, round(size * factor))
         offset = (size - scaled.width) // 2
         layer.alpha_composite(scaled, (offset, offset))
         return layer

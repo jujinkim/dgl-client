@@ -14,8 +14,7 @@ This project uses unmodified third-party libraries. Version and checksum records
 | Apache MINA SSHD | 2.20.0 (tests only) | Apache-2.0; https://github.com/apache/mina-sshd |
 | Simple Icons (Claude / OpenAI marks) | 14.15.0 | CC0-1.0; `licenses/simple-icons-LICENSE.md`; https://github.com/simple-icons/simple-icons/tree/14.15.0 |
 
-The current JediTerm upstream README offers Apache-2.0/LGPL-3.0 dual licensing, but the selected 3.59 artifact declares LGPL-3.0. Treat the selected artifact as LGPL-3.0 until its release licensing is independently confirmed. The previous JVM application and its installer tasks have been removed. JediTerm remains in
-reference rendering tests only; Android and the GPUI application do not distribute it.
+The current JediTerm upstream README offers Apache-2.0/LGPL-3.0 dual licensing, but the selected 3.59 artifact declares LGPL-3.0. Treat the selected artifact as LGPL-3.0 until its release licensing is independently confirmed. The JVM reference rendering tests use JediTerm.
 The original library was not shaded or modified. No restriction on reverse engineering
 for debugging modifications to those libraries is imposed by this project.
 
@@ -24,10 +23,7 @@ Corresponding library sources:
 - https://packages.jetbrains.team/maven/p/ij/intellij-dependencies/org/jetbrains/jediterm/jediterm-core/3.59/jediterm-core-3.59-sources.jar
 - https://packages.jetbrains.team/maven/p/ij/intellij-dependencies/org/jetbrains/jediterm/jediterm-ui/3.59/jediterm-ui-3.59-sources.jar
 
-Android assets include the reviewed notices and license evidence; xterm notices are bundled separately.
-Android and the GPUI application do not distribute JediTerm or a JVM. The removed JVM installer and
-notice-packaging tasks are summarized in `docs/HISTORY.md`; source checksums and the reference
-rendering test rebuild recipe remain available.
+Android assets include the reviewed runtime notices and license evidence. The terminal assets include the xterm.js license.
 
 The tested replacement build recipe is `licenses/jediterm-rebuild/README.md`. It builds both published 3.59 source JARs using JDK 17, Kotlin 2.4.21 and Gradle 9.7.0, preserving upstream Kotlin module names. It is not a byte-identical upstream build. The library JARs are replaceable; the original app does not shade or modify them.
 
@@ -35,14 +31,16 @@ The Android APK ships JNA 5.18.1 native dispatch (`libjnidispatch.so`); its lice
 
 DGL's own code is licensed under Apache-2.0 (see `LICENSE`). Third-party components keep the licenses listed here.
 
+## Rust application dependencies
 
-## Rust candidate dependencies (2026-10-24)
+The Android, macOS, Windows and Linux packages use the versions and checksums in `Cargo.lock`.
+`scripts/collect_rust_notices.py` collects registry-provided license texts, Cargo manifests and
+`DEPENDENCIES.json` for the packaged targets, including their build dependencies. Android assets,
+macOS app resources and the Windows packages (portable ZIP and optional MSIX) contain a
+`third-party-rust/` directory. In the Linux AppImage it is under `usr/share/doc/DaGaLi/`.
+An empty `licenseFiles` map identifies a crate with only a manifest license declaration.
+The full public release license review remains open.
 
-The Rust Android application and macOS/Windows GPUI candidates use the versions and checksums in `Cargo.lock`.
-`scripts/collect_rust_notices.py` bundles registry-provided license texts, Cargo manifests,
-and `DEPENDENCIES.json` with each candidate (Mac Resources / Android assets / Windows ZIP).
-The inventory is filtered to the packaged target(s) (Android ABIs, macOS host or Windows MSVC)
-and includes build dependencies of that graph; entries without an upstream
-license text explicitly have an empty `licenseFiles` map. This is not a completed public
-release license audit. The GPUI-derived text input additionally includes
-`desktop/NOTICE` and `desktop/LICENSE-APACHE-GPUI`.
+The desktop packages include `desktop/NOTICE` and `desktop/LICENSE-APACHE-GPUI` for the GPUI-derived text input.
+The Linux AppImage also includes the runtime license and source record, plus copyright files
+for bundled system libraries. [Linux packaging](docs/LINUX.md)

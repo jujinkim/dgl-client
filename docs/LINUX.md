@@ -20,7 +20,7 @@ Local의 최근 세션·pane은 기기 전용 `local-session.json`에 저장합�
 SSH 비밀번호·개인키·호스트키는 로그인 세션의 Secret Service(GNOME Keyring/KWallet)에 저장합니다.
 서비스 부재·잠금·기타 오류는 각각 표시하며 평문 저장으로 전환하지 않습니다. 잠금은 데스크톱의
 키링 관리 도구에서 해제하세요. Secret Service가 없어도 Local을 사용할 수 있습니다.
-Local에서는 SSH 전용 에이전트 관측 helper를 실행하지 않습니다.
+Local에서도 tmux pane의 CLI 상태를 관측할 수 있습니다. 읽기 전용 조회와 선택형 훅 설치 절차는 [에이전트 상태](AGENT_STATUS.md)에 있습니다.
 
 설정 경로는 `$XDG_DATA_HOME/dgl-rust-candidate-v1` 또는 `~/.local/share/dgl-rust-candidate-v1`이며
 `DGL_CANDIDATE_DIR`로 바꿀 수 있습니다. 앱 단축키는 Ctrl+Shift+N(호스트), S(세션), W(연결 종료),

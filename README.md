@@ -2,30 +2,22 @@
 
 **Reconnect less. Resume more.**
 
-Let DaGaLi handle SSH reconnection and tmux reattachment, so you can pick up where you left off.
+Let DGL handle SSH reconnection and tmux reattachment, so you can pick up where you left off.
 
 [Website · ddal.ggak.life](https://ddal.ggak.life)
 
-DaGaLi는 SSH 호스트 관리와 tmux 세션 조회·조작·재접속을 하나로 묶은 GUI 터미널 클라이언트입니다.
-네트워크 설정을 바꾸거나 연결이 끊길 때마다 SSH에 다시 접속하고 `tmux attach -t`를
-입력하던 번거로움을 줄입니다. 서버에 남아 있는 tmux 세션으로 돌아가 하던 작업을 이어갑니다.
-별도 원격 데몬 없이 표준 SSH와 tmux를 사용합니다.
+DaGaLi(DGL)는 Android·macOS·Windows·Linux에서 사용하는 GUI 터미널입니다.
+SSH 연결이 끊기면 다시 접속해 서버에 남아 있는 tmux 세션의 현재 창과 pane을 엽니다.
+원격 서버에는 표준 SSH와 tmux만 있으면 됩니다.
 
 ## 주요 기능
 
-- **호스트 관리:** 별칭·즐겨찾기·최근 접속, 비밀번호·개인키 인증, 여러 독립 연결.
-- **연결 복구:** 네트워크 단절 시 자동 재접속, 수동 재시도·정지, 기존 tmux 세션 재연결.
-- **tmux GUI:** 세션·창 목록, 생성·이름 변경·삭제, pane 분할·선택·크기 조절.
-  선택 창의 보이는 pane 전체를 서버의 실제 배치대로 표시하고 일반 SSH 클라이언트와 동기화합니다.
-- **데스크톱 작업 공간:** 연결 시작 순서·호스트 드래그 정렬 저장, 호스트·세션별 탭 재사용, 중첩 화면 분할·탭 이동·그룹 배치 저장.
-- **Android 대화면:** 840dp 이상에서 탐색기·세션 탭·중첩 화면 분할, 탭 이동과 배치 저장. 좁은 창에서는 활성 터미널 아래 가로 탭으로 모든 열린 연결을 전환·닫습니다.
-- **모바일 입력:** xterm.js 터미널, 사용자 단축키 바, 여러 줄 텍스트 작성, 길게 눌러 텍스트 선택·복사, 볼륨 키 매크로.
-- **선택 기능:** 호스트·설정 내보내기·가져오기와 파일 동기화(experiment), CLI 실행 메뉴, 에이전트 상태·알림(계정·사용량·컨텍스트·모델 요약 포함), 에이전트 CLI용 tmux 스크롤 보정.
-
-데스크톱 Hosts 맨 위의 **Local**은 SSH 인증 없이 현재 사용자의 tmux(macOS·Linux) 또는
-psmux(Windows) 세션을 엽니다. Windows OpenSSH 원격 호스트에서도 psmux를 감지합니다. 앱 시작 시 자동 연결·생성하지 않으며 세션이 없으면 생성 화면을 사용합니다.
-Local은 이름 변경·삭제·정렬·호스트 동기화 대상에 포함되지 않습니다. 설치되지 않은 도구는 명령 복사·
-공식 설치 안내·다시 확인 화면에서 준비합니다. 앱은 설치를 자동 실행하지 않습니다.
+- **호스트와 세션** — 비밀번호·개인키로 여러 호스트에 접속하고 세션·창을 만들거나 이름을 바꿉니다. pane을 분할하거나 크기를 바꾸면 다른 tmux 클라이언트에도 같은 배치가 보입니다.
+- **작업 공간** — 데스크톱과 840dp 이상 Android 창에서 여러 세션 탭을 그룹으로 나눠 배치합니다. 좁은 Android 창에서는 하단 탭으로 연결을 전환합니다.
+- **모바일 입력** — 단축키 바와 볼륨 키 매크로를 설정하고, 여러 줄을 작성해 전송하거나 터미널을 길게 눌러 텍스트를 선택·복사합니다.
+- **SFTP 파일 전송 (실험)** — 연결 탭에서 원격 폴더를 탐색하고 파일을 양방향으로 전송합니다. 터미널 화면으로 돌아와도 전송은 계속됩니다. [SFTP 사용 안내](docs/USAGE.md#sftp-파일-전송-experiment)
+- **에이전트 CLI** — 활성 pane에서 CLI를 실행하고 포그라운드 에이전트의 상태와 알림을 확인합니다. 호스트에서 연동할 CLI를 고르고 각 CLI의 상세 상태 수집을 켤 수 있습니다. [에이전트 상태](docs/AGENT_STATUS.md)
+- **설정 공유** — 호스트와 설정을 파일로 내보내고 가져올 수 있습니다. 파일 동기화는 실험 기능입니다. [내보내기와 동기화](docs/CLOUD_SYNC.md)
 
 ## 시작하기
 
@@ -34,24 +26,17 @@ Local은 이름 변경·삭제·정렬·호스트 동기화 대상에 포함되�
 3. 기존 tmux 세션을 선택하거나 새로 만들고 창·pane을 GUI로 조작합니다.
 4. 연결이 끊기면 자동 복구를 기다리거나 `새로고침 재시도`를 누릅니다.
 
-네트워크 오류는 **첫 시도 즉시, 이후 각각 1초 간격으로 최대 3회** 자동 재시도합니다.
-인증 실패·호스트키 변경은 자동 재시도하지 않으며, 복구 중 입력은 차단하고 실패한 입력을 재전송하지 않습니다.
-`연결 종료`는 SSH와 tmux 클라이언트만 닫고, `삭제`는 확인 후 원격 대상을 종료합니다.
-tmux가 없거나 지원 버전이 아니면 일반 SSH 셸로 연결됩니다.
-앱과 연결 탭이 유지되고 서버의 tmux 세션이 남아 있어야 작업을 이어갈 수 있습니다.
+앱과 연결 탭이 열려 있는 동안 네트워크 오류는 **최대 3회** 자동 재시도합니다. 첫 시도는 즉시, 나머지는 1초 간격입니다.
+인증 실패나 호스트키 변경은 직접 확인해야 합니다. 복구 중 입력은 차단하며 실패한 입력을 재전송하지 않습니다.
+`연결 종료`를 눌러도 서버의 tmux 작업은 계속됩니다. `삭제`를 확인하면 해당 원격 대상이 종료됩니다.
+지원하는 tmux가 없는 서버에서는 일반 SSH 셸을 엽니다.
 
-Android 백그라운드 연결 유지, 앱 재실행 시 복원 범위, 일반 셸의 제약 등 자세한 조작은 [사용 안내](docs/USAGE.md),
-pane 동기화 계약은 [tmux 창 동기화](docs/TMUX_WINDOW_SYNC.md)를 참고하세요.
-
-연결 탭을 터미널과 **SFTP** 사이에서 전환해 원격 폴더를 탐색하고 일반 파일을 양방향으로 복사하며, 새 폴더 만들기·이름 변경과 확인 후 삭제를 할 수 있습니다. [SFTP 사용 안내](docs/USAGE.md#sftp-파일-전송-experiment)
+데스크톱에서 내 컴퓨터의 세션을 열려면 호스트 목록 맨 위의 **Local**을 선택하세요. macOS·Linux는 tmux, Windows는 psmux를 사용합니다. Windows OpenSSH 원격 호스트에서도 psmux를 감지합니다. [사용 안내](docs/USAGE.md)
 
 ## 플랫폼과 배포 상태
 
-현재 버전은 **0.2.15 개발용 후보**입니다. 아래 빌드 경로와 실기 검증 범위를 구분합니다.
-데스크톱 사전 릴리스는 [GitHub v0.2.12](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.12)에서 받습니다
-(macOS ARM64 ZIP·Windows x64 ZIP·Linux x86_64 AppImage, `SHA256SUMS`). Android는 포함하지 않고 별도로 배포합니다.
-두 플랫폼의 **설정 → 앱 정보**에서 버전·앱 사이트·GitHub 저장소를 확인합니다.
-데스크톱 타이틀바에는 `DaGaLi v0.2.15 - <선택된 탭 제목>`을 표시합니다.
+소스 버전은 **0.2.15 개발용 후보**입니다. 앱에서 설치한 버전은 **설정 → 앱 정보**에서 확인합니다.
+데스크톱 사전 릴리스 v0.2.12에는 macOS ARM64 ZIP·Windows x64 ZIP·Linux x86_64 AppImage와 `SHA256SUMS`가 있습니다. Android는 별도로 배포합니다. [v0.2.12 다운로드](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.12)
 
 | 플랫폼 | 구현·산출물 | 확인 범위 |
 |---|---|---|
@@ -61,10 +46,7 @@ pane 동기화 계약은 [tmux 창 동기화](docs/TMUX_WINDOW_SYNC.md)를 참�
 | Linux x86_64 | Rust + GPUI, Ubuntu 24.04 이상·X11/Wayland·AppImage | Ubuntu 24.04 CI에서 네이티브 빌드·단위·격리 Local 검사와 AppImage 생성·추출 검사 통과. GUI 실행·실기 인수는 남음([Linux 안내](docs/LINUX.md)) |
 | iOS/iPadOS | 미구현 | 이 저장소에 앱 소스·Swift/Xcode 빌드 타깃 없음 |
 
-앱 ID는 Android applicationId / macOS 번들 ID / Windows AUMID / Linux desktop entry 모두 `kim.jujin.dglc`입니다.
-Kotlin 제품·테스트의 패키지와 소스 경로도 `kim.jujin.dglc`로 통일합니다.
-tmux Control Mode 지원 범위는 3.3–3.7이며 실제 서버 검사 기록은 3.3a·3.7c입니다.
-공개 배포용 서명·공증과 전체 플랫폼 인수는 완료되지 않았습니다. Windows는 미서명 포터블 ZIP을 먼저 배포하고, 후속 Store MSIX는 Microsoft Store가 서명합니다([Windows 안내](docs/WINDOWS.md)).
+플랫폼 공통 앱 ID는 `kim.jujin.dglc`입니다. tmux Control Mode는 3.3–3.7을 지원하며 실제 서버 검사 기록은 3.3a·3.7c입니다.
 
 ## 빌드
 
@@ -79,8 +61,10 @@ python3 scripts/collect_rust_android.py
 python3 scripts/package_rust_mac.py
 ```
 
-Windows는 `scripts/run_windows.cmd`를 더블클릭하거나 PowerShell에서 실행합니다.
-기본 빌드는 테스트를 실행하지 않으며 `-Test`로 선택합니다. [Windows 안내](docs/WINDOWS.md)를 따르세요.
+Windows는 `scripts/run_windows.cmd`에서 빌드 메뉴를 열거나 PowerShell에서 `.\scripts\build_windows.ps1`로 포터블 ZIP을 만듭니다.
+테스트는 `-Test`, Store MSIX 추가 생성은 `-Msix`로 선택합니다. [Windows 안내](docs/WINDOWS.md)
+
+Linux AppImage는 Ubuntu 24.04 x86_64에서 `python3 scripts/package_rust_linux.py`로 만듭니다. [Linux 빌드 환경](docs/LINUX.md)
 
 | 산출물 | 경로 |
 |---|---|

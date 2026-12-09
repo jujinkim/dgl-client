@@ -41,7 +41,7 @@ Claude Code의 기본 옵션 **Code Mode**는 처음에 꺼져 있습니다. Byp
 
 Git 저장소에서 **Worktree**를 체크한 뒤 서비스명을 누르면 새 Git 워크트리에서 세션을 시작합니다. Claude Code, Codex, Grok Build가 지원하며 각각 `claude --worktree`, `codex --worktree`, `grok --worktree`로 실행합니다. 기본값은 꺼짐입니다. [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) · [Codex CLI](https://developers.openai.com/codex/cli/reference/) · [Grok Build 워크트리](https://docs.grok.com/build/features/worktrees)
 
-실행 메뉴에는 AGY·Grok Build 배지를 표시하지 않습니다. 두 CLI의 에이전트 관측은 실험 지원입니다. AGY의 로컬 수신 범위와 Grok Build의 남은 검증 항목은 아래 검증 표에 있습니다.
+실행 메뉴에는 AGY·Grok Build 배지를 표시하지 않습니다. 두 CLI의 에이전트 관측은 실험 지원입니다. 실제 CLI별 확인 범위는 [검증 이력](HISTORY.md#에이전트-훅과-상태-관측)에 있습니다.
 
 ## 사용 방법
 
@@ -249,32 +249,11 @@ Rust `Inbox::tick` 하나가 데스크톱과 Android의 모든 연결을 같은 
 OS 권한 거부·집중 모드·프로세스 종료 때문에 표시가 보장되지는 않는다. 앱 내 이벤트는 유지된다.
 Android는 앱 프로세스와 SSH 연결이 유지되는 동안만 수신한다. 백그라운드·화면 잠금 중에는 `keepConnectionsInBackground`(기본 켬)의 연결 유지 서비스가 SSH 연결을 지키는 동안만 받는다.
 
-## 확인한 범위와 제한
+## 검증 범위
 
-| 검사 | 결과 |
-|---|---|
-| Python 도우미 상태 수집 16개 검사 | 민감 필드가 섞인 입력의 화이트리스트, 경계·병합 규칙, mod의 모델·한도 표본 시각 유지, 상태 전용 훅의 이벤트 미생성, 24시간 정리와 `status` 표 없는 이전 DB, AGY 래퍼의 바이트 투명성·종료 코드·원래 명령 없음/꺼짐/자기 참조·큰 입력·기록 실패·4.5초 기한과 프로세스 그룹 종료·백그라운드 작업이 있어도 원래 종료 코드 유지, 설정 쓰기 실패 시 저장 원본 폐기와 재설치, `CLAUDE_CODE_PLUGIN_DIRS` 기존 항목·없던 키 복원, 교체 감지, Codex 0.171.0 게이트, Grok 파일 해석, PID별 Claude mod 파일(오래됨·불완전·다른 PID·심볼릭 링크·재사용 PID) 통과. 모두 합성 입력이며 기존 13개와 합쳐 29개. 생성한 mod를 Node(형식 제거 실행, 23.6 이상)로 돌려 신원 거부·로그아웃 때 한도가 있으면 구독으로 추정하는지 확인하며, Node가 없으면 skip으로 남긴다 |
-| Claude mod 형식 | 생성한 mod를 `claude plugin validate`(Claude Code 2.1.330)로 검사해 통과. 단위 검사는 `claude`가 PATH에 있을 때만 이 검사를 실행하고 없으면 skip으로 남긴다. 작업 중 TypeScript 5.6.3 strict 형식 검사도 한 번 통과했으나 반복 실행 진입점은 없다 |
-| Rust·Kotlin 상태 모델 | `dgl-core` 상태 6개 검사(파싱, 잘못된 상태만 폐기, 창·pane 선택과 계정별 최신 한도, 토큰·시간 표시, `--status` 설치 인자, 설정 기본값)와 계약 fixture의 `agentStatus` 기본값. Kotlin `AgentStatusTest` 3개와 `PreferencesTest` 설정 기본값·부분 입력·재시작 유지 통과 |
-| 상태 HUD 화면 | 상태바·팝오버·사이드바 패널·설정 화면·Android 칩/바텀시트의 실제 GUI 표시는 확인하지 않았다(GUI 미실행) |
-| 실제 CLI 상태 수집 (2026-11-22, 로컬 macOS, 임시 HOME·전용 tmux) | **Claude Code 2.1.330 확인**: `install --status`로 등록한 mod가 대화형 TUI에 로드되어 `$.fs.write`로 PID 파일을 썼고, 모델·컨텍스트·카테고리 분해·캐시(TTL 1h)·비용·5시간/7일 한도·구독 추정이 `serve` poll에서 pane에 붙었다(Rust 역직렬화·validate 통과). **AGY 1.5.14 확인**: statusline 래퍼 호출과 `TMUX_PANE` 상속, 모델·effort·컨텍스트·캐시·`plan_tier`·quota 버킷 수신. **Codex 0.171.0 확인(데몬 귀속 수정 후)**: 두 pane의 TUI가 데몬 하나를 공유해도 각 스레드의 이벤트·모델·컨텍스트(창 475k)·캐시가 자기 pane에 붙었고, 데몬이 고아(부모 launchd)가 된 뒤에도 유지됐다. 같은 디렉터리의 TUI 3개를 순서를 섞어 프롬프트해도 각자 자기 pane에 붙었고, 그중 한 TUI의 `/new` 스레드는 버려졌다(소켓 대응은 macOS `lsof`로 확인, Linux `ss`는 합성 출력 단위 검사만). 수정 전에는 데몬이 첫 TUI 아래면 다른 pane 이벤트가 첫 pane으로 가고, 고아면 모두 버려졌다. Grok·원격 SSH 호스트·API 키 계정은 미검증 |
-| Python 도우미 기존 13개 검사 | 기존 5개 회귀, 연결당 도우미의 줄 단위 응답·오류 코드, 화면 문구 미포함과 공식 형식 24개 fixture, 중립 출력·실패 출력, AGY/Grok 설정·사용자 훅 보존, 반복 설치/해제, CLI별 오류 격리, 버전·호환 훅 오인·대화/자식 분리·중복·본문 미저장 통과 |
-| Rust·UniFFI | 관측 3개 검사: 기존 2개 및 네 서비스 wire ID·질문/승인/응답/오류의 공통 알림 경로. 전체 Rust 코어·UniFFI 회귀 통과 |
-| GPUI·Kotlin 실행/이동 | 실행 명령 8개 바이트·한 번 전송·대상/재연결 변경 차단·입력 pane의 CLI 실행 중 차단(코어·Kotlin 단위 검사)·닫힘·포커스 복귀·종료 알림 대상 이동 거부를 회귀 검사한다 |
-| 격리 SSH/tmux 3.3a·3.7c | 네 합성 CLI 각각 숨겨진 창, 출력 미구독 수집, 최초 DB 동기화, 새 이벤트, 패널 이동, 재연결 재알림 방지, 같은 패널의 프로세스 재시작·종료 확인. 생산자는 C로 만든 합성 CLI이며 실제 CLI 검사는 아래와 별개 |
-| 실제 Codex 0.163.0 | 임시 HOME·독립 tmux에서 정상 신뢰 UI로 훅을 검토하고 SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SubagentStart/Stop 수신 확인 |
-| 실제 Claude Code 2.1.310 | 같은 격리 방식으로 SessionStart, UserPromptSubmit, 도구 전후, AskUserQuestion, PermissionRequest, PostToolUseFailure, Stop, SubagentStart/Stop, SessionEnd 수신 확인 |
-| Android API 36 | 네 ABI Debug APK, JVM 회귀, lint, 알림 계측 2개 통과(`channelPermissionAndClickIntentRetainOnlyEventId`는 시작 시 알림 권한이 이미 허용돼 있으면 실패, [TASKS.md](../TASKS.md)): 네 서비스의 네이티브 Inbox·중복·읽음/관측 분리, 권한 거부/허용·채널, AGY/Grok OS 알림 제목 갱신, 실제 PendingIntent 클릭의 종료 대상 처리 |
-| macOS | GPUI 빌드·ad-hoc 패키징·단위 UI 검사 통과. OS 배너 표시·클릭 실기는 미검증 |
-| Windows | ZIP·MSIX 패키저 단위 검사(`scripts/tests/test_windows_package.py`) 통과. 토스트 어댑터는 Mac에서 dgl-core 대체 타입을 둔 임시 crate로 Windows GNU 대상 타입 검사를 했을 뿐 반복 실행 진입점이 없다. Windows MSVC 전체 빌드·실행·COM/토스트·DPAPI 실기는 사용자 담당이며 미검증. 상태 HUD의 Windows 빌드·표시도 미검증 |
+기본 회귀 검사는 합성 훅 입력·임시 HOME을 사용해 서비스별 이벤트 매핑, pane 귀속, 민감 필드 제외, 사용자 설정 보존·복원, 알림 중복 제거를 확인한다. 격리 SSH/tmux 검사는 합성 CLI를 실행해 연결·재연결과 대상 이동을 검사한다.
 
-AGY·Grok 검사는 `fixtures/agent-hooks/contracts.json`의 합성 입력과 격리 SSH/tmux 생산자를 사용한다. AGY·Grok의 인증된 실제 훅 수신은 미검증이다. 확인한 로컬 `--version`은 AGY 1.4.7·Codex 0.164.0이며 로그인·모델 호출은 하지 않았다.
-Codex 0.164.0은 설치 버전 처리·공식 형식 fixture 회귀 범위이며, 실제 훅 수신 기록은 0.163.0에만 있다.
-
-Codex PermissionRequest의 실제 수신은 미검증이다. 실행 정책의 자동 승인 검토가 테스트용 sandbox 승인 요청을 거부해 발생시키지 못했다. Codex 질문 도구와 일반 오류는 수집 지원으로 표시하지 않는다.
-Claude StopFailure와 Codex Interrupt/SessionEnd 등 모든 설정 훅의 실제 발생을 재현한 것은 아니다.
-설치 가능한 훅 목록과 실제 **수신 확인 이벤트**을 혼동하지 않는다. 지원하지 않는 이벤트는 터미널이나 대화 로그로 보충하지 않는다.
-실제 CLI 로그인 전 과정, 장시간 실행·네트워크 전환·macOS 네이티브 알림 클릭은 이 결과에 포함되지 않는다.
+실제 CLI에서 수신한 훅과 버전별 상태 표본은 [검증 이력](HISTORY.md#에이전트-훅과-상태-관측)에 있다. Codex `PermissionRequest`·`Interrupt`·`SessionEnd`, Claude `StopFailure`, Grok 실제 계정, 원격 호스트와 OS 알림 실기 등은 [남은 작업](../TASKS.md)을 따른다.
 
 ## 재현
 

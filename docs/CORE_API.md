@@ -8,17 +8,17 @@
 | 모듈 | 소유권 |
 |---|---|
 | `crates/dgl-core` | 순수 모델/설정/입력, SSH·Local, tmux/psmux 파싱·명령·레이아웃, 연결·복구·출력 제어 |
-| `crates/dgl-uniffi` | Android용 외부 객체(`NativeConnection`·`NativeAgentInbox`)·JSON/바이트 변환·`CoreError` 변환, async `shutdown`. 함수는 `configure_language`, `generate_key`·`public_key`, `encode_terminal_input`, `new_sync_document`·`exchange_sync`·`acknowledge_sync`, `export_settings`·`import_settings`다. 콜백 인터페이스는 없고 Kotlin이 polling한다 |
+| `crates/dgl-uniffi` | Android용 외부 객체(`NativeConnection`·`NativeAgentInbox`·`NativeFiles`·`NativeFileTransfer`)·JSON/바이트 변환·`CoreError` 변환, async `shutdown`. 함수는 `configure_language`, `generate_key`·`public_key`, `encode_terminal_input`, `new_sync_document`·`exchange_sync`·`acknowledge_sync`, `export_settings`·`import_settings`다. Kotlin은 연결 상태·출력·전송 경과를 polling한다. SFTP의 `Documents` 콜백은 Android 문서 제공자의 파일 접근을 담당한다 |
 | `desktop` | GPUI 후보(macOS·Windows·Linux), 터미널 엔진/그리기/IME/포커스, OS 보안 저장 |
 | `:coreBindings` | 빌드 산출물만 보유: `scripts/build_rust_android.py`가 만드는 생성 Kotlin 바인딩(`src/main/kotlin/uniffi`, JNA 로딩 포함)·`jniLibs`, `scripts/collect_rust_notices.py`가 만드는 Rust 고지 assets |
-| `:mobileUi` | Rust 연결 어댑터(`RustClientConnection`·`RustAgentInbox`·`RustKeyTools`·`RustFileSync`·`RustLocalization`). Compose·ViewModel은 없다 |
+| `:mobileUi` | Rust 연결 어댑터(`RustClientConnection`·`RustAgentInbox`·`RustKeyTools`·`RustFileSync`·`RustFileTabs`·`RustLocalization`). Compose·ViewModel은 없다 |
 | `:app` | 공통 모델·Compose 화면, Android WebView/xterm.js 렌더러(`androidMain`), Keystore 자격 증명 저장(`AndroidCredentialStore`)·설정 저장소; 이전 연결 엔진은 referenceTest 전용 |
 | `:androidApp` | Activity·Application·연결 서비스·알림, 엔진 조립(`EngineFactory.kt`) |
 
 `dgl-core` 모듈: `model`(호스트·설정·자격 증명), `connection`(actor·상태·Action), `command`(형식화된 tmux 조작), `protocol`(Control Mode 파서),
 `flow`(세대·출력 큐), 내부 `transport`(SSH 채널·Local 자식 프로세스 공통 전송), `ssh`(russh 연결·키·tmux 탐지), `local`(Local tmux·psmux 탐지·실행),
 내부 `title`(OSC 제목 조회 예약), `input`(키 인코더), `scroll`(`ScrollAssist`·`PageScroll`: 마우스 추적 없는 대체 화면의 휠·드래그를 PageUp/PageDown으로),
-`agent`(관측·Inbox), `sync`(내보내기·파일 동기화 허용 목록), `accent`(강조 선택), `i18n`(`locales/*.json`에서 생성한 카탈로그).
+`agent`(관측·Inbox), `launcher`(CLI 실행 옵션·명령 조합), `sftp`(원격 폴더 탐색·파일 전송), `sync`(내보내기·파일 동기화 허용 목록), `accent`(강조 선택), `i18n`(`locales/*.json`에서 생성한 카탈로그).
 
 코어에 Compose/GPUI/JNI 객체, OS 창을 넣지 않는다. 코어가 만드는 UI 문구(재시도 안내 등)는 `i18n` 카탈로그만 사용한다. 모듈 경로가 없는 이름은
 언어 중립 API 명세이고 실제 후보는 아래 매핑을 사용한다. 모듈 경로·`State` 필드로 적은 이름은 실제 Rust 타입이다.
@@ -56,7 +56,7 @@
 `RemoteWindow.index`(정수 창 번호), `RemotePane.title`(터미널 제목)을 상태 JSON에 포함한다.
 Rust·Android 어댑터는 같은 계약을 사용한다. 제목·프로세스 변경 구독은 상태만 갱신하며,
 선택 패널의 크기·모드가 그대로이면 출력 Reset과 세대 변경을 발생시키지 않는다.
-표시 문구·폴백은 데스크톱/Kotlin 표시 모델에서 결정한다. [계층 표시](SESSION_HIERARCHY.md)를 참고한다.
+표시 문구·폴백은 데스크톱/Kotlin 표시 모델에서 결정한다. [계층 표시](TMUX_WINDOW_SYNC.md#세션과-창-탐색)를 참고한다.
 
 ## 제목 갱신 표시 상태
 

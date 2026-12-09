@@ -27,7 +27,7 @@ wall seconds로 나눈 뒤 100을 곱하며 코어 수로 나누지 않는다. R
 sandbox 프로세스를 포함한다. 호스트의 에뮬레이터 프로세스 RSS는 Android 앱 RSS가 아니다.
 
 실제 측정의 OS·장비·GPU·RAM·전원·배율·refresh rate·빌드·소스 커밋·binary hash·표본 수와
-도구 오버헤드를 기록한다. 현재 Mac의 시스템 버전은 26.6.2이며 macOS 14 증거가 아니다.
+도구 오버헤드를 기록한다. 고정한 Mac 기준 환경은 macOS 26.6.2다.
 Android 상대 판정의 기준이던 이전 Kotlin 앱은 제거되어 같은 환경 기준선을 다시 만들 수 없다.
 `evaluate`는 Android trace의 지표를 계산하되 결과를 `incomplete`로 남긴다.
 

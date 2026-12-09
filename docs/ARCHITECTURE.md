@@ -7,17 +7,19 @@ iOS/iPadOS 앱·Swift/Xcode 타깃은 이 저장소에 없으며 연결 수명·
 
 | 경로 | 역할 |
 |---|---|
-| `crates/dgl-core` | 호스트·설정·입력 모델, russh·Local 연결, tmux/psmux 파서·관리·복구, 출력 예산, 스크롤 보조, 파일 동기화·에이전트 관측, UI 문구 |
-| `crates/dgl-uniffi` | 코어의 JSON 상태·명령과 바이트 출력에 대한 UniFFI 경계 |
-| `coreBindings` | 생성 Kotlin 바인딩, Android 네이티브 라이브러리·저장소 콜백 |
-| `mobileUi` | Rust 연결 어댑터·모바일 상태와 수명 관리 |
+| `crates/dgl-core` | 호스트·설정·입력 모델, russh·Local 연결, tmux/psmux 파서·관리·복구, 출력 예산, 스크롤 보조, SFTP 파일 전송, 설정 동기화·에이전트 관측, UI 문구 |
+| `crates/dgl-uniffi` | 연결 상태·명령·바이트 출력, SFTP 탐색·전송과 Android 문서 제공자 콜백의 UniFFI 경계 |
+| `coreBindings` | 생성 Kotlin 바인딩, Android 네이티브 라이브러리·Rust 의존성 고지 |
+| `mobileUi` | Rust 연결·알림·파일 동기화 어댑터, SFTP와 Android 문서 선택기 간 연결 |
 | `app` | 공통 Kotlin 모델·Compose 화면·Android 터미널 컴포넌트, JVM 참조 테스트 |
 | `androidApp` | Android 진입점·Manifest·계측 검사 |
 | `desktop` | GPUI 창·탭 그룹·입력·터미널·OS 보호 저장·알림(macOS·Windows·Linux) |
 | `web` | Android 터미널 assets용 xterm.js 복사 도구와 브리지 단위 검사. 랜딩 웹사이트 소스가 아님 |
 | `locales` | UI 문구 원본(`en`·`ko`·`ja`). `scripts/generate_locales.py`가 Rust `i18n_catalog.rs`·Kotlin `UiCatalog.kt`를 생성 |
 | `fixtures` | Rust/Kotlin 공통 계약·표시·에이전트 훅 fixture |
-| `scripts` | 빌드·수집·검증·선택적 계측 도구 |
+| `assets` | 앱·UI 아이콘 원본과 생성 안내 |
+| `scripts` · `.github/workflows` | 빌드·검사·배포 도구와 수동 CI |
+| `licenses` · `security` | 제3자 고지·해시 자료, 의존성 및 lint 검토 내역 |
 
 ## 연결과 세션
 
@@ -28,6 +30,7 @@ Windows psmux 어댑터는 -CC 시작 프레임, 명시적 세션, 세션별 win
 흐름 제어 차이를 처리하며 POSIX SSH helper는 실행하지 않습니다. tmux Control Mode로 목록·배치를 읽고
 형식화된 명령으로 조작합니다. 원격 상태의 기준은 tmux이며 앱 종료가 원격 세션 삭제를 뜻하지 않습니다.
 지원 tmux가 없으면 일반 SSH PTY로 전환하고 세션 보존의 차이를 안내합니다.
+SFTP 탐색기는 SSH 호스트의 탭마다 별도 SSH 연결을 사용합니다. 탭에서 터미널과 파일 화면을 전환해도 실행 중인 전송은 계속됩니다. 파일 작업은 `dgl_core::sftp`, 플랫폼의 파일 선택·드래그와 Android 문서 URI 처리는 UI 어댑터가 맡습니다.
 
 같은 세션의 외부 클라이언트와 창·활성 pane 선택을 공유합니다. 선택 창의 모든 보이는 pane을
 서버 좌표·열/행으로 표시하며, 입력 포커스 세대와 pane별 출력 세대를 분리합니다.
@@ -40,7 +43,7 @@ Windows psmux 어댑터는 -CC 시작 프레임, 명시적 세션, 세션별 win
 ## 저장과 플랫폼 경계
 
 Android Keystore, macOS Keychain, Windows CURRENT_USER DPAPI, Linux Secret Service를 플랫폼 어댑터로 제공합니다.
-보호 저장 실패 시 평문 저장으로 대체하지 않습니다. Linux AppImage 패키징은 [LINUX.md](LINUX.md)를 따르며 Linux는 CI 빌드·검사만 통과했고 GUI 실행 검증은 하지 않았습니다.
+보호 저장 실패를 오류로 표시합니다. Linux의 키링 환경과 AppImage 패키징은 [Linux 안내](LINUX.md)에 있습니다.
 앱 ID와 Kotlin 제품·테스트 패키지의 루트는 `kim.jujin.dglc`입니다.
 소스 경로·import·계측 실행명·검증기·생성 번역 목록도 같은 패키지를 사용합니다.
 모듈 리소스 namespace는 `.shared`·`.mobile`·`.bindings` 접미사를 둡니다. UniFFI 생성 패키지는 `uniffi.dgl_core`입니다.
@@ -62,6 +65,11 @@ SSHJ/Bouncy Castle 연결 엔진과 이 엔진의 tmux 명령 문자열(`TmuxWir
 Rust APK 수집기는 네 ABI와 필수 Rust 클래스를 확인하고 이전 엔진이 제품 DEX에 있으면 실패합니다.
 
 `coreBindings/src/main/kotlin/uniffi`, `coreBindings/src/main/jniLibs`와 빌드 출력은 생성물입니다.
+Android 터미널 브리지(`terminal.js`·`style.css`·`index.html`)는 `app/src/androidMain/assets/terminal`에서 편집합니다.
+`web/terminal.test.mjs`는 커밋된 브리지를 검사하고, `web/bundle.mjs`는 npm 패키지에서 xterm.js와 고지를 복사합니다.
+
+## 플랫폼별 연결 수명
+
 Android의 `DglApplication`이 `AppModel`/Rust 연결을 소유하고 Activity와 `ConnectionService`가 공유합니다.
 `specialUse` 포어그라운드 서비스는 사용자 시작 SSH 유지 용도를 명시하며 `START_NOT_STICKY`로 실행합니다.
 홈 이동·잠금 중 통신에 partial wake lock을 사용하고, 10분 제한을 유지 수명 안에서 5분마다 갱신합니다.
@@ -88,7 +96,7 @@ Android·데스크톱 재시도는 네트워크 오류에 최대 3회, 첫 시�
 데스크톱은 창 활성화 전환과 3초 이상의 UI tick 간격으로 전면·절전 복귀를 감지합니다.
 데스크톱 UI tick은 출력·상태 변화·크기 조정·드래그·시간 제한 스낵바가 있거나 그 뒤 1.5초 동안 16ms로 돌고,
 한가하면 활성 창 100ms·비활성 250ms로 늘립니다. 키·마우스 누름과 원격 입력 전송은 다음 tick을 즉시 깨웁니다(`desktop/src/cadence.rs`).
-기기 로컬 `desktopPowerSaving`(기본 `system`)이 사용자가 켠 macOS 저전력 모드·Windows 배터리 절약 모드(30초마다 확인, `desktop/src/power.rs`)를 따르거나
+기기 로컬 `desktopPowerSaving`(기본 `system`)이 macOS 저전력 모드·Windows 배터리 절약 모드·Linux ACPI `low-power` 프로필(30초마다 확인, `desktop/src/power.rs`)을 따르거나
 `always`·`off`로 덮어씁니다. 절전 중에는 활동 중 16ms를 유지하고
 활동 뒤 유지 시간을 0.75초, 한가할 때를 250ms·500ms로 바꿉니다. 전원 연결 여부만으로는 바꾸지 않습니다.
 Android 연결 어댑터의 상태·출력 폴링은 출력·상태 변화·요청 완료·크기 조정·복구·표시 대기가 있거나 그 뒤 1.5초 동안 16ms·8ms로 돌고,
@@ -98,11 +106,6 @@ Android 복귀 시 네트워크 소진은 새 주기를 시작하지만 사용�
 최근 앱 제거는 앱 모델·연결·관측/동기화 작업을 닫으며 원격 tmux에는 종료 명령을 보내지 않습니다.
 Android 서비스 등록 기준은 [specialUse 문서](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use),
 IME 콜백은 [키보드 동기화 문서](https://developer.android.com/develop/ui/views/layout/sw-keyboard)를 따릅니다.
-
-Android 터미널 브리지(`terminal.js`·`style.css`·`index.html`)는 `app/src/androidMain/assets/terminal`에서 직접 편집하고
-`web/terminal.test.mjs`가 그 `terminal.js`를 검사합니다. xterm.js 파일과 고지는 `web/bundle.mjs`가 npm 패키지에서 복사하며,
-CI는 복사 결과가 커밋된 assets와 같은지 검사합니다.
-기술 선택의 과거 경위는 [HISTORY.md](HISTORY.md)에 요약합니다.
 
 ## Android 작업 공간과 렌더러 소유권
 

@@ -10,7 +10,7 @@
 |---|---|
 | `build_rust_android.py` | Windows·macOS·Linux에서 Gradle이 선택한 SDK/NDK로 Rust 네 ABI 빌드·UniFFI 생성 |
 | `collect_rust_android.py` | 원본 Debug APK의 ID·SDK·네 ABI·Rust payload·서명 확인, `artifacts/rust-candidate/android/build.json` 기록 |
-| `verify_app_versions.py` | Cargo 버전과 선택 플랫폼의 패키지 비교. 기본/`--android`는 Kotlin·Debug APK, `--mac`은 `.app`, `--windows`는 ZIP 내부·외부 메타데이터와 MSIX가 있으면 매니페스트 버전, `--linux`는 AppImage 이름·메타데이터·체크섬 검사; 플래그 조합 가능 |
+| `verify_app_versions.py` | Cargo 버전과 플랫폼 패키지 대조. 기본은 Android이며 `--android`, `--mac`, `--windows`, `--linux`를 조합할 수 있음 |
 | `collect_artifacts.py` | 원본 Android Debug/Release APK 정책·assets·라이선스 검사, `artifacts/` manifest·해시 생성 |
 | `package_rust_linux.py` | Ubuntu 24.04 x86_64 Release·AppImage, 고정 도구/런타임 SHA-256·ELF/추출 검사·고지·해시 |
 | `package_rust_mac.py` | GPUI Debug/`--release` 빌드, `.app`·Rust 고지·ad-hoc 서명 |
@@ -19,13 +19,10 @@
 | `build_windows.ps1` | Windows MSVC 환경 구성·빌드·ZIP. `-CheckOnly`, `-Test`, `-Run`, `-Msix`(Store MSIX 추가) 지원 |
 | `package_rust_windows.py` | x64 PE 검사·고지·해시를 포함한 미서명 ZIP 생성. `--msix`일 때 Store 제출용 MSIX(`makeappx`)도 생성 |
 | `collect_rust_notices.py` | 배포 대상(Android 네 ABI·macOS host·Windows MSVC·Linux x86_64)으로 걸러낸 Cargo registry 고지·manifest·의존성 목록 수집, 패키저와 `:coreBindings`에서 사용 |
-| `generate_app_icons.py` | 공통 도형에서 투명 원본·Android 전경/배경/단색/알림 벡터·모바일 Compose 벡터·macOS ICNS·Windows ICO·MSIX 로고·미리보기 생성. `--check`로 저장 파일 비교; [아이콘 안내](../assets/app-icon/README.md) |
+| `generate_app_icons.py` | 공통 앱 아이콘과 플랫폼별 리소스·미리보기 생성. `--check`로 저장 파일 비교. [아이콘 안내](../assets/app-icon/README.md) |
 
-`collect_artifacts.py`와 `collect_rust_android.py`는 각각 전체 배포 정책 검사와 Debug 서명·Rust payload 검사를 담당합니다.
-`collect_artifacts.py`는 APK의 `assets/third-party/`가 참조·테스트 전용 라이브러리(JediTerm·SSHJ·Bouncy Castle·SLF4J) 원문과 JediTerm 재빌드 자료를 뺀 `licenses/` 선택과 정확히 같은지 확인합니다.
-둘 다 `androidApp/build/outputs/apk/debug/androidApp-debug.apk` 원본을 사용하고 APK 복사본을 만들지 않습니다.
-이전 JVM 엔진이 제품 APK에 들어가면 실패합니다.
-현재 Windows 배포 경로는 Rust ZIP입니다. 폐기된 JVM MSI/EXE 도구는 [이력](../docs/HISTORY.md)에서 찾을 수 있습니다.
+두 APK 검사 도구는 `androidApp/build/outputs/apk/debug/androidApp-debug.apk` 원본을 사용합니다.
+`collect_artifacts.py`는 제품 APK에 이전 JVM 엔진이 들어가는지도 검사하고, `assets/third-party/`의 내용과 배포 대상 라이선스 목록을 대조합니다.
 
 ## 기본 검사·유지보수
 
@@ -41,7 +38,7 @@
 | `audit_dependencies.py` | Gradle 선택 inventory·Cargo.lock(crates.io)·npm lock의 OSV 검사. 통신·입력 오류도 실패 보고서로 기록; 수동 **Dependency security audit** workflow와 `verify_packaging`에서 실행 |
 | `verify_licenses.py` | 선택 inventory의 라이선스·원문 해시·고지 확인 |
 | `refresh_licenses.py` | 명시적으로 요청할 때 라이선스 근거 갱신; 생성 결과 검토 필요 |
-| `verify_dependency_origins.py` | 의존성 출처와 다운로드 해시 대조 |
+| `verify_dependency_origins.py` | `--baseline <갱신 전 verification-metadata.xml>`과 비교해 추가·변경된 의존성을 원본 저장소에서 다시 받아 해시를 확인하고 `security/artifact-origins.json` 갱신 |
 | `evidence.py` | 검사 문맥·안전 경로·해시·보고서 공통 함수 |
 
 ```sh
@@ -59,31 +56,21 @@ JVM·Android 테스트를 추가/삭제하면 `verify_test_results.py` / `verify
 | `integration.py` | 임시 OpenSSH·키·독립 tmux socket 생성/정리. 기본은 Rust `ssh_integration` 전체(`--agent-home` 필요), `--command`로 개별 Rust·JVM 참조·Android 지정 |
 | `android_integration.py` | fixture 안에서 APK 빌드·설치·전체 기본 runner 실행·이름별 결과 검증 |
 | `rust_android_integration.py` | 빌드된 APK의 API36 후보 검사·화면 수집. 명시적 이름 목록과 대조하며 fixture 안에서 실행 |
-| `workspace_android.py` | 전용 API36 한 대에서 839/840dp·분할·WebView 동일성·IME·활성 입력/모달 차단·드래그·세션 폰트 핀치/초기화·가로 스크롤 경계와 기존 모바일 회귀 검사. 화면/키보드 설정 원복, `artifacts/android-workspace/` 출력 |
-| `mobile_input_android.py` | 전용 API36의 모바일 탭·알림·입력·About·WebView 검사·화면 수집 |
+| `workspace_android.py` | 전용 API36 작업 공간·모바일 입력·볼륨키·계층 검사. 기본 구간은 `workspace`, `mobile-input`, `compact`. `--section mobile-capture`는 모바일 입력·플랫폼 검사를 실행하고 생성된 화면을 `artifacts/android-workspace/`에 수집 |
 | `android_device.py` | 위 Android 계측 도구가 공유하는 adb 경로·APK 설치 목록·fixture 전달·설정 원복·화면 수집 함수 |
-| `verify_android_matrix.py` | API별 전용 AVD 실행·결과 수집. 명시적으로 전체 범위를 요청할 때만 실행 |
+| `verify_android_matrix.py` | API 35·36 전용 AVD에서 전체 계측 실행. `--apis 36`처럼 지정한 API만 실행 가능 |
 | `verify_agent_cli.py` | 격리된 환경에서 실제 Claude/Codex 훅 검사; 설치·인증·호출 범위 확인 필요 |
 
-`rust_android_integration.py`의 `DGL_ANDROID_TEST_CLASSES`는 `Class` 또는 `Class#method`를 쉼표로 받습니다.
-기대 결과는 공통 이름 목록에서 선택하며 알 수 없는 선택·누락·중복·실패·skip은 거절합니다.
-`DGL_ANDROID_EXPECTED_TESTS` 숫자 override는 사용하지 않습니다.
-`kim.jujin.dglc.AndroidConnectionLifetimeTest`를 선택하면 실제 Rust SSH 연결 하나로
-IME·Activity 재생성·짧은 백그라운드 복귀·알림 인텐트·task 제거와 원격 프로세스 유지만 검사합니다.
-`kim.jujin.dglc.AndroidOutputRecoveryTest`는 15초 ACK timeout·화면 구독 교체·모든 표시 pane의 ACK 대기,
-수동 복구와 SSH 세대·tmux client·원격 프로세스 유지를 검사합니다. 두 클래스는 API36 선택 검사로 실행합니다.
+`rust_android_integration.py`의 `DGL_ANDROID_TEST_CLASSES`는 패키지를 포함한 클래스 이름 또는 `Class#method`를 쉼표로 받습니다.
+실행 예와 SSH fixture가 필요한 테스트는 [Android 계측 안내](../docs/DEVELOPMENT.md#android-계측)를 따릅니다.
 
 ## 선택적 성능·자원 도구
-
-`migration_` 접두사는 기존 증거의 재현 경로, `fixtures/migration/`은 계약 테스트 참조 때문에 유지합니다.
-현재 앱 실행에 필요한 도구는 아니며, 자동으로 성능 인수를 시작하지 않습니다.
-아래 측정 도구는 `scripts/tests` 단위 검사 대상이 아닙니다.
 
 | 도구 | 역할 |
 |---|---|
 | `migration_performance.py` | Mac CPU/RSS·패키지 크기 수집, 성능 계약 판정. Android 상대 비교는 기준 앱 제거로 판정하지 않음 |
 | `migration_android_presentation.py` | API36 Perfetto 표시 trace 수집·상한/첫 표시 분석 |
-| `migration_first_presentation.py` | 첫 표시 증명·누락 근거 오프라인 판정 |
+| `migration_first_presentation.py` | 첫 표시 진단의 Chromium 이벤트·시계·프레임 연결 분석. `migration_android_presentation.py`에서 호출 |
 | `verify_resources.py` | Android API35–36 격리 자원 부하 실행·보고서 수집. SSHJ 참조 엔진으로 WebView 터미널을 구동 |
 | `resource_workload.py` / `resource_results.py` | 부하 시나리오·표본 판정 공통 코드 |
 

@@ -19,7 +19,6 @@ OS가 테두리를 처리하지 않는 Windows·MSIX·대시보드 타일과 mac
 |---|---|
 | [source.png](source.png) | 공통 도형에서 Pillow로 생성한 투명 1024×1024 RGBA 원본 |
 | [prompt.txt](prompt.txt) | 확정한 디자인 명세. 이미지 생성 서비스는 사용하지 않음 |
-| [master.png](master.png) | 플랫폼 변환용 투명 1024×1024 PNG, 현재 원본과 동일 |
 | [icon.png](icon.png) | 여백 없이 macOS와 같은 비율(196/896)로 모서리를 둥글린 그라데이션·테두리 타일의 1024×1024 PNG, Windows·Linux AppImage·로컬 대시보드용 |
 | [macos.png](macos.png) | 투명 여백 안에 같은 그라데이션·테두리 타일(896px)을 둔 macOS용 1024×1024 PNG |
 | [monochrome.json](monochrome.json) | 컬러·단색이 공유하는 M/L/C/Z 도형. `contours`는 끊긴 창 테두리·구분선과 왼쪽 pane 구멍, `details`는 재접속 원호·화살촉·`>`·`_`·블록 커서 |
