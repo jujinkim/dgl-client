@@ -37,8 +37,11 @@ SSH 연결이 끊기면 다시 접속해 서버에 남아 있는 tmux 세션의 
 
 소스 버전은 **0.3.0 개발용 후보**입니다. 앱에서 설치한 버전은 **설정 → 앱 정보**에서 확인합니다.
 
-- Linux x86_64는 DEB와 AppImage로, macOS ARM64와 Windows x64는 ZIP으로 배포합니다. [v0.3.0 데스크톱 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.3.0)
-- Android는 별도로 배포합니다.
+[v0.3.0 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.3.0)에서 플랫폼별 파일과 SHA-256 체크섬을 받습니다.
+
+- Android 14 이상은 개발용 서명 APK인 `androidApp-debug.apk`를 설치합니다. 별도 서명용 Release APK와 AAB도 제공합니다.
+- macOS Apple Silicon과 Windows x64는 ZIP을 풀어 실행합니다. Windows Store 제출용 미서명 MSIX도 제공합니다.
+- Linux x86_64는 Ubuntu용 DEB와 AppImage 중 하나를 선택합니다.
 
 | 플랫폼 | 구현·산출물 | 확인 범위 |
 |---|---|---|
