@@ -6,7 +6,7 @@
 
 | 하려는 일 | 안내 |
 |---|---|
-| SSH 연결·재접속, tmux 조작 | [사용 안내](USAGE.md), [호스트와 인증](USAGE.md#호스트와-인증) |
+| SSH 연결·재접속, tmux 조작, 세션 프리셋 | [사용 안내](USAGE.md), [호스트와 인증](USAGE.md#호스트와-인증) |
 | 원격 폴더 탐색·파일 전송 | [SFTP 탐색기](USAGE.md#sftp-파일-전송-experiment) |
 | 세션 트리·창·pane 표시, 탭 분할·배치 저장 | [tmux 창 동기화](TMUX_WINDOW_SYNC.md), [작업 공간](UX_WORKSPACE.md) |
 | 키보드·마우스·모바일 텍스트 작성 | [터미널 입력](TERMINAL_INPUT.md) |

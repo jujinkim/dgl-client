@@ -325,7 +325,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
         deletion?.let { host -> ConfirmDialog(t("host.delete"), tr("host.delete_confirm", host.alias), {
             try {
                 model.credentials.delete(host.credentialRef)
-                model.update(local.copy(hosts = local.hosts.filter { it.id != host.id }))
+                model.modify { it.copy(hosts = it.hosts.filter { h -> h.id != host.id }, sessionPresets = it.sessionPresets - host.id) }
                 deletion = null
             } catch (_: Exception) { error = t("host.delete_credentials_failed") }
         }, { deletion = null }) }
@@ -396,7 +396,9 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     val canBrowse = status.phase in setOf(Phase.Ready, Phase.Selecting, Phase.MissingSession)
     val statusDetail = if (status.phase in setOf(Phase.Failed, Phase.Reconnecting, Phase.MissingSession) || status.canStopRetrying) displayTreeText(status.message) else ""
     val agentNotices by model.agentNotifications.collectAsState()
-    val hierarchy = remote.hierarchyRows(preferences.showAllHierarchy)
+    val presets = model.local.collectAsState().value.sessionPresets[client.host.id].orEmpty()
+    val treeRemote = remote.forPresetList(presets, canBrowse)
+    val hierarchy = treeRemote.hierarchyRows(preferences.showAllHierarchy)
     val navigationContent: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -407,12 +409,13 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                 }
             }
             if (status.phase == Phase.Shell) Text(t("workspace.plain_ssh_no_tmux_list"), Modifier.padding(16.dp))
-            else if (remote.sessions.isEmpty()) Text(if (canBrowse) t("workspace.no_sessions_create_one") else t("workspace.waiting_list"), Modifier.padding(16.dp))
+            else if (remote.sessions.isEmpty() && presets.isEmpty()) Text(if (canBrowse) t("workspace.no_sessions_create_one") else t("workspace.waiting_list"), Modifier.padding(16.dp))
             hierarchy.forEach { row ->
                 key(row.key) { HierarchyEntry(row, 0, client, remote, session, pane, expanded, canBrowse, agentNotices, showAgents,
                     { namePrompt = it }, { title, action -> deletion = title to action },
                     { s, w, p -> if (model.workspaceEnabled) model.openSession(client, s, w, p) else client.selectTarget(s, w, p) }) }
             }
+            PresetRows(model, client.host, client, treeRemote, presets, enabled = status.phase != Phase.Shell)
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -515,8 +518,18 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     selectTarget: (String, String?, String?) -> Unit = client::selectTarget, selectable: Boolean = enabled,
     currentSession: String? = null) {
     val model = LocalAppModel.current
+    val sessionName = remote.sessions.firstOrNull { it.id == row.session }?.name
+    var registering by remember(client, row.key) { mutableStateOf(false) }
+    val presets = if (model != null && row.kind == TreeKind.Session) model.local.collectAsState().value.sessionPresets[client.host.id].orEmpty() else emptyMap()
+    if (registering && model != null && sessionName != null) {
+        PresetDialog(model, client.host.id, null, sessionName, "", client, row.session) { registering = false }
+    }
     val actions = buildList<Pair<String, () -> Unit>> {
         if (row.kind == TreeKind.Session) {
+            if (model != null && sessionName != null) {
+                if (sessionName in presets) add(t("presets.remove") to { model.removePreset(client.host.id, sessionName) })
+                else add(t("presets.register") to { registering = true })
+            }
             model?.takeIf { it.fileTabs != null }?.let { app ->
                 add(t("files.open") to { app.openFiles(client.host, row.session, pane.takeIf { session == row.session }, remote.sessions.find { it.id == row.session }?.name) })
             }
@@ -540,7 +553,11 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
         }
     }
     TreeRow(row.label, depth, row.selected(remote, session, pane), if (row.children.isEmpty()) null else expanded[row.key] == true,
-        { expanded[row.key] = expanded[row.key] != true }, { selectTarget(row.session, row.window, row.pane) }, enabled, actions,
+        { expanded[row.key] = expanded[row.key] != true }, {
+            if (row.kind == TreeKind.Session && model != null && sessionName != null && sessionName in presets) {
+                model.openPreset(client.host, sessionName, client)
+            } else selectTarget(row.session, row.window, row.pane)
+        }, enabled, actions,
         status = { row.window?.let { window ->
             val snapshot by client.agents.collectAsState()
             AgentBadge(snapshot.panelState(window, client.agentEndpoint, notices, System.currentTimeMillis())) { showAgents(window) }

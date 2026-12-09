@@ -101,6 +101,7 @@ class RustClientConnection(
     private val inputCompletions = mutableMapOf<ULong, CompletableDeferred<InputCompletion>>()
     private val resumeRequests = mutableSetOf<ULong>()
     private class CreatedSession(val name: String, val known: Set<String>, val created: (String) -> Unit)
+    private val presetRequests = mutableMapOf<ULong, CompletableDeferred<String?>>()
     private val createdSessions = mutableMapOf<ULong, CreatedSession>()
     @Volatile private var closed = false
     private val cleanup = mutableListOf<Job>()
@@ -168,6 +169,12 @@ class RustClientConnection(
                                     applyState(stateOf(connection))
                                     remote.value.createdSession(made.known, made.name)?.let { opened += { made.created(it) } }
                                 }
+                                val preset = presetRequests.remove(id)
+                                if (preset != null) {
+                                    applyState(stateOf(connection))
+                                    if (code == null) preset.complete(record["value"]?.jsonPrimitive?.content)
+                                    else preset.completeExceptionally(IllegalStateException(message(code)))
+                                }
                                 val completion = inputCompletions.remove(id)
                                 val input = id?.let { inputRequests.remove(it) } == true
                                 val resumed = id?.let { resumeRequests.remove(it) } == true
@@ -188,7 +195,7 @@ class RustClientConnection(
                                 if (completion != null) completion.complete(InputCompletion(code?.let(::nativeInputError)))
                                 // A silenced pointer report ends here: no rejection and no notice.
                                 else if (code != null && input) { if (!report) rejectInput(code) }
-                                else if (code != null && !resumed && !claim && code !in setOf("Cancelled", "StaleGeneration")) notice.value = message(code)
+                                else if (code != null && !resumed && !claim && preset == null && code !in setOf("Cancelled", "StaleGeneration")) notice.value = message(code)
                             }
                         }
                     }
@@ -642,6 +649,24 @@ class RustClientConnection(
         action(buildJsonObject { put("action", "selectSession"); put("id", id) })
     }
     override fun selectPane(id: String) = action(buildJsonObject { put("action", "selectPane"); put("id", id) })
+    @Synchronized private fun presetRequest(action: String, expectedGeneration: Long, arguments: Map<String, String>): CompletableDeferred<String?> {
+        val result = CompletableDeferred<String?>()
+        val connection = native
+        val generation = nativeGeneration
+        if (connection == null || generation == null || adapterGeneration != expectedGeneration) { result.complete(null); return result }
+        wake()
+        val payload = buildJsonObject {
+            put("action", action); put("generation", generation)
+            arguments.forEach { (key, value) -> put(key, value) }
+        }
+        try { presetRequests[connection.submitAction(payload.toString())] = result }
+        catch (e: Exception) { result.completeExceptionally(e) }
+        return result
+    }
+    override suspend fun presetDirectory(session: String, expectedGeneration: Long): String? =
+        presetRequest("presetDirectory", expectedGeneration, mapOf("session" to session)).await()
+    override suspend fun openPreset(name: String, directory: String, expectedGeneration: Long): String? =
+        presetRequest("openPreset", expectedGeneration, mapOf("name" to name, "directory" to directory)).await()
     override fun createSession(name: String) = manage(TmuxCommand.newSession(name))
     @Synchronized override fun createSession(name: String, created: (String) -> Unit) {
         wake()
@@ -784,6 +809,8 @@ class RustClientConnection(
         return completion
     }
     private fun failInputs() {
+        presetRequests.values.forEach { it.complete(null) }
+        presetRequests.clear()
         inputCompletions.values.forEach { it.complete(InputCompletion(t("connection.closed_before_send_confirmed"))) }
         inputCompletions.clear(); inputRequests.clear(); createdSessions.clear()
     }

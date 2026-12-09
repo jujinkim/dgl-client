@@ -40,9 +40,9 @@ class SettingsNavigationTest {
     }
 
     @Test fun categoryTextKeysExistInEveryLanguage() {
-        assertEquals(listOf("General", "Terminal", "Keyboard", "Shortcuts", "Connection", "Agents", "Launch", "Sync", "Security", "About"),
+        assertEquals(listOf("General", "Terminal", "Keyboard", "Shortcuts", "Connection", "Presets", "Agents", "Launch", "Sync", "Security", "About"),
             SettingsCategory.entries.map { it.name })
-        assertEquals(listOf(listOf("General", "Terminal", "Keyboard", "Shortcuts", "Connection"), listOf("Agents", "Launch"),
+        assertEquals(listOf(listOf("General", "Terminal", "Keyboard", "Shortcuts", "Connection", "Presets"), listOf("Agents", "Launch"),
             listOf("Sync", "Security", "About")), settingsClusters().map { cluster -> cluster.map { it.name } })
         assertEquals(SettingsCategory.entries.size, SettingsCategory.entries.map { it.titleKey }.toSet().size)
         for (code in UiCatalog.languages) {
@@ -55,7 +55,7 @@ class SettingsNavigationTest {
         }
         // Texts the instrumentation tests navigate by.
         val korean = assertNotNull(UiCatalog.messages("ko"))
-        assertEquals(listOf("일반", "터미널", "키보드·입력", "단축키", "연결", "에이전트", "CLI 바로 실행", "내보내기 및 동기화", "보안·저장", "앱 정보"),
+        assertEquals(listOf("일반", "터미널", "키보드·입력", "단축키", "연결", "세션 프리셋", "에이전트", "CLI 바로 실행", "내보내기 및 동기화", "보안·저장", "앱 정보"),
             SettingsCategory.entries.map { korean.getValue(it.titleKey) })
     }
 }

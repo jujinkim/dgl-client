@@ -224,6 +224,8 @@ pub struct Derived {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Completion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
     pub request_id: u64,
     pub outcome: CompletionOutcome,
     pub error: Option<Error>,
@@ -245,6 +247,15 @@ pub enum Action {
     StopRetrying,
     SelectSession {
         id: String,
+    },
+    PresetDirectory {
+        session: String,
+        generation: u64,
+    },
+    OpenPreset {
+        name: String,
+        directory: String,
+        generation: u64,
     },
     SelectTarget {
         session: String,
@@ -308,6 +319,7 @@ impl Drop for Request {
             shared.cancelled.lock().unwrap().remove(&self.id);
             shared.results.lock().unwrap().push_back((
                 Completion {
+                    value: None,
                     request_id: self.id,
                     outcome: CompletionOutcome::Cancelled,
                     error: Some(Error::Cancelled),
@@ -483,13 +495,17 @@ impl Shared {
             s.sequence = s.sequence.checked_add(1).expect("state sequence exhausted");
         }
     }
-    fn complete(&self, mut r: Request, error: Option<Error>) {
+    fn complete(&self, r: Request, error: Option<Error>) {
+        self.complete_with(r, error, None)
+    }
+    fn complete_with(&self, mut r: Request, error: Option<Error>, value: Option<String>) {
         let _ = self
             .retry_request
             .compare_exchange(r.id, 0, Ordering::SeqCst, Ordering::SeqCst);
         self.cancelled.lock().unwrap().remove(&r.id);
         self.results.lock().unwrap().push_back((
             Completion {
+                value,
                 request_id: r.id,
                 outcome: match error {
                     None if matches!(r.kind, RequestKind::Input { .. }) => CompletionOutcome::Sent,
@@ -652,6 +668,7 @@ impl Connection {
                 for id in requests.iter().filter(|id| !completed.contains(id)) {
                     results.push_back((
                         Completion {
+                            value: None,
                             request_id: *id,
                             outcome: CompletionOutcome::Cancelled,
                             error: Some(Error::Cancelled),
@@ -879,7 +896,10 @@ impl Connection {
             Action::StopRetrying if !self.state().can_stop_retrying() => {
                 return Err(Error::NotReady);
             }
-            Action::SelectSession { id } => {
+            Action::OpenPreset {
+                name, directory, ..
+            } => crate::command::validate_preset(name, directory)?,
+            Action::SelectSession { id } | Action::PresetDirectory { session: id, .. } => {
                 crate::command::target(id, '$')?;
             }
             Action::SelectTarget {
@@ -2772,14 +2792,17 @@ impl Actor<'_> {
             return self.after_request(unsent.error).await;
         }
         let result = match &r.kind {
-            RequestKind::Input { bytes, .. } => self.shell_input(&r, bytes).await,
+            RequestKind::Input { bytes, .. } => self.shell_input(&r, bytes).await.map(|()| None),
             RequestKind::Action(action) => self.action(action).await,
         };
-        let error = result.err();
+        let (value, error) = match result {
+            Ok(value) => (value, None),
+            Err(error) => (None, Some(error)),
+        };
         if error.is_some() {
             self.shared.update(|s| s.resizing = false);
         }
-        self.shared.complete(r, error);
+        self.shared.complete_with(r, error, value);
         self.after_request(error).await
     }
     /// tmux input goes through `send_input`; this is the shell's, or none at all.
@@ -2790,7 +2813,7 @@ impl Actor<'_> {
         };
         sh.write(bytes).await
     }
-    async fn action(&mut self, action: &Action) -> Result<()> {
+    async fn action(&mut self, action: &Action) -> Result<Option<String>> {
         match action {
             Action::RetryNow | Action::StopRetrying | Action::CheckConnection => {
                 Err(Error::NotReady)
@@ -2811,6 +2834,56 @@ impl Actor<'_> {
                 c.select_pane(id.clone()).await?;
                 *self.remembered = Some(id.clone());
                 Ok(())
+            }
+            Action::PresetDirectory {
+                session,
+                generation,
+            } => {
+                self.check_preset_generation(*generation)?;
+                let (code, bytes) = self
+                    .ssh
+                    .execute_tmux(&Command::session_directory(session)?)
+                    .await?;
+                let raw = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+                let raw = if self.ssh.psmux() {
+                    raw.strip_suffix(b"\r").unwrap_or(raw)
+                } else {
+                    raw
+                };
+                let path = std::str::from_utf8(raw).map_err(|_| Error::InvalidArgument)?;
+                if code != 0 || path.is_empty() {
+                    return Err(Error::InvalidArgument);
+                }
+                crate::command::validate_preset("cwd", path)?;
+                return Ok(Some(path.into()));
+            }
+            Action::OpenPreset {
+                name,
+                directory,
+                generation,
+            } => {
+                self.check_preset_generation(*generation)?;
+                let mut listing = list(self.ssh).await?;
+                let find = |listing: &Listing| {
+                    listing
+                        .remote
+                        .sessions
+                        .iter()
+                        .find(|s| s.name == *name)
+                        .map(|s| s.id.clone())
+                };
+                let id = if let Some(id) = find(&listing) {
+                    id
+                } else {
+                    self.ssh.check_directory(directory).await?;
+                    self.check_preset_generation(*generation)?;
+                    // A competing client's create may win. Only the exact name can satisfy this request.
+                    self.ssh.create_preset(name, directory).await?;
+                    listing = list(self.ssh).await?;
+                    find(&listing).ok_or(Error::InvalidArgument)?
+                };
+                self.shared.update(|s| listing.publish(s));
+                return Ok(Some(id));
             }
             Action::Manage { operation } => self.manage(operation).await,
             Action::AgentSetup {
@@ -2875,6 +2948,17 @@ impl Actor<'_> {
                 _ => Err(Error::NotReady),
             },
         }
+        .map(|()| None)
+    }
+    fn check_preset_generation(&self, generation: u64) -> Result<()> {
+        let state = self.shared.state.lock().unwrap();
+        if state.generation.connection != generation {
+            return Err(Error::StaleGeneration);
+        }
+        if !state.browses_sessions() || state.checking {
+            return Err(Error::NotReady);
+        }
+        Ok(())
     }
     /// Replaces any control client with one attached to `session`.
     async fn attach_session(&mut self, session: String, pane: Option<String>) -> Result<()> {

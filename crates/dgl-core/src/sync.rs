@@ -28,6 +28,8 @@ pub struct SharedHost {
     pub username: String,
     pub auth: AuthKind,
     pub favorite: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_presets: BTreeMap<String, String>,
 }
 impl SharedHost {
     fn from_local(h: &HostProfile) -> Self {
@@ -39,6 +41,7 @@ impl SharedHost {
             username: h.username.clone(),
             auth: h.auth.clone(),
             favorite: h.favorite,
+            session_presets: Default::default(),
         }
     }
     fn local(&self, previous: Option<&HostProfile>) -> HostProfile {
@@ -178,9 +181,13 @@ impl Value {
         match self {
             Self::Host(host) => key.strip_prefix("host/").is_some_and(|id| {
                 crate::model::valid_id(id)
-                    && host
-                        .as_ref()
-                        .is_none_or(|h| h.id == id && h.local(None).validate().is_ok())
+                    && host.as_ref().is_none_or(|h| {
+                        h.id == id
+                            && h.local(None).validate().is_ok()
+                            && h.session_presets
+                                .iter()
+                                .all(|(n, d)| crate::command::validate_preset(n, d).is_ok())
+                    })
             }),
             Self::Theme(v) => key == "theme" && ["system", "dark", "light"].contains(&v.as_str()),
             Self::Accent(v) => key == "accent" && v.valid(),
@@ -194,19 +201,25 @@ impl Value {
     }
     pub fn label(&self, key: &str) -> String {
         match self {
-            Self::Host(Some(h)) => format!(
-                "{} · {}@{}:{} · {:?}{}",
-                h.alias,
-                h.username,
-                h.hostname,
-                h.port,
-                h.auth,
-                if h.favorite {
-                    t("sync.field_favorite_suffix")
-                } else {
-                    ""
+            Self::Host(Some(h)) => {
+                let mut label = format!(
+                    "{} · {}@{}:{} · {:?}{}",
+                    h.alias,
+                    h.username,
+                    h.hostname,
+                    h.port,
+                    h.auth,
+                    if h.favorite {
+                        t("sync.field_favorite_suffix")
+                    } else {
+                        ""
+                    }
+                );
+                for (name, directory) in &h.session_presets {
+                    label.push_str(&format!("\n{name} · {directory}"));
                 }
-            ),
+                label
+            }
             Self::Host(None) => t("host.delete").into(),
             Self::Theme(v) => tr!("sync.field_theme", v),
             Self::Accent(v) => tr!(
@@ -261,10 +274,13 @@ fn snapshot(local: &LocalState) -> Snapshot {
         );
     }
     for h in &local.hosts {
-        result.insert(
-            format!("host/{}", h.id),
-            Value::Host(Some(SharedHost::from_local(h))),
-        );
+        let mut host = SharedHost::from_local(h);
+        host.session_presets = local
+            .session_presets
+            .get(&h.id)
+            .cloned()
+            .unwrap_or_default();
+        result.insert(format!("host/{}", h.id), Value::Host(Some(host)));
     }
     result
 }
@@ -307,7 +323,7 @@ impl Document {
     }
     fn validate(&self) -> Result<()> {
         if self.format != "dgl-sync"
-            || ![1, 2, 3].contains(&self.version)
+            || ![1, 2, 3, 4].contains(&self.version)
             || !crate::model::valid_id(&self.dataset)
             || self.changes.len() > MAX_CHANGES
         {
@@ -318,6 +334,8 @@ impl Document {
                 || c.clock == 0
                 || !c.value.valid(&c.key)
                 || (self.version == 1 && matches!(c.value, Value::Accent(_)))
+                || (self.version < 4
+                    && matches!(&c.value, Value::Host(Some(h)) if !h.session_presets.is_empty()))
                 || (self.version < 3 && matches!(c.value, Value::Launch(_)))
                 || c.parents.len() > MAX_CHANGES
             {
@@ -385,7 +403,9 @@ impl Document {
         let id = format!("{device}-{}", identity());
         if matches!(value, Value::Launch(_)) {
             // Only a document that carries launch options locks out older clients.
-            self.version = 3;
+            self.version = self.version.max(3);
+        } else if matches!(&value, Value::Host(Some(host)) if !host.session_presets.is_empty()) {
+            self.version = 4;
         }
         self.changes.insert(
             id.clone(),
@@ -512,6 +532,12 @@ pub fn import_settings(local: &LocalState, bytes: &[u8]) -> Result<LocalState> {
         }
         if !matches!(value, Value::Host(None)) {
             apply_value(&mut next, &key, value)?;
+            if document.version < 4
+                && let Value::Host(Some(h)) = value
+                && let Some(presets) = local.session_presets.get(&h.id)
+            {
+                next.session_presets.insert(h.id.clone(), presets.clone());
+            }
         }
     }
     next.validate()?;
@@ -524,6 +550,12 @@ fn apply_value(next: &mut LocalState, key: &str, value: &Value) -> Result<()> {
             let id = key.strip_prefix("host/").ok_or(Error::InvalidArgument)?;
             let index = next.hosts.iter().position(|h| h.id == id);
             if let Some(h) = host {
+                if h.session_presets.is_empty() {
+                    next.session_presets.remove(id);
+                } else {
+                    next.session_presets
+                        .insert(id.into(), h.session_presets.clone());
+                }
                 let value = h.local(index.map(|i| &next.hosts[i]));
                 if let Some(i) = index {
                     next.hosts[i] = value;
@@ -532,6 +564,7 @@ fn apply_value(next: &mut LocalState, key: &str, value: &Value) -> Result<()> {
                 }
             } else if let Some(i) = index {
                 next.hosts.remove(i);
+                next.session_presets.remove(id);
             }
         }
         Value::Theme(v) => next.preferences.theme = v.clone(),
@@ -713,6 +746,7 @@ mod tests {
     }
     fn host(id: &str) -> HostProfile {
         SharedHost {
+            session_presets: Default::default(),
             id: id.into(),
             alias: id.into(),
             hostname: "example.test".into(),
@@ -730,6 +764,54 @@ mod tests {
         let a = exchange(None, &local, empty.as_bytes(), &[]).unwrap();
         let doc = a.document.clone();
         (a, doc)
+    }
+    #[test]
+    fn presets_roundtrip_with_their_host_and_only_upgrade_when_shared() {
+        let (mut initial, legacy) = initial();
+        initial.cache.acknowledge(&initial.local);
+        let mut local = initial.local.clone();
+        local.session_presets.insert(
+            ":local".into(),
+            BTreeMap::from([("work".into(), "/device-only".into())]),
+        );
+        assert_eq!(
+            Document::decode(export_settings(&local).unwrap().as_bytes())
+                .unwrap()
+                .version,
+            2
+        );
+        local.session_presets.insert(
+            "one".into(),
+            BTreeMap::from([("work".into(), "/srv/work".into())]),
+        );
+        assert_eq!(
+            import_settings(&local, legacy.as_bytes())
+                .unwrap()
+                .session_presets,
+            local.session_presets
+        );
+        let mut shared = exchange(Some(initial.cache), &local, legacy.as_bytes(), &[]).unwrap();
+        assert_eq!(shared.cache.document.version, 4);
+        assert!(!shared.document.contains("/device-only"));
+        let exported = export_settings(&local).unwrap();
+        let restored = import_settings(&LocalState::default(), exported.as_bytes()).unwrap();
+        assert_eq!(restored.session_presets["one"]["work"], "/srv/work");
+        assert_eq!(restored.session_presets.len(), 1);
+        shared.cache.acknowledge(&shared.local);
+        local.session_presets.remove("one");
+        let cleared =
+            exchange(Some(shared.cache), &local, shared.document.as_bytes(), &[]).unwrap();
+        assert_eq!(cleared.cache.document.version, 4);
+        assert!(
+            import_settings(&restored, cleared.document.as_bytes())
+                .unwrap()
+                .session_presets
+                .is_empty()
+        );
+        assert!(cleared.local.session_presets.contains_key(":local"));
+        let mut downgraded: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        downgraded["version"] = 3.into();
+        assert!(Document::decode(downgraded.to_string().as_bytes()).is_err());
     }
     #[test]
     fn portable_export_roundtrip_uses_current_allowlist_without_history() {
@@ -1070,7 +1152,7 @@ mod tests {
             assert!(Document::decode(source.as_bytes()).is_err());
         }
         let mut value: serde_json::Value = serde_json::from_str(&doc).unwrap();
-        value["version"] = 4.into();
+        value["version"] = 5.into();
         assert!(Document::decode(value.to_string().as_bytes()).is_err());
         let other = Document::default().encode().unwrap();
         assert!(exchange(Some(a.cache), &a.local, other.as_bytes(), &[]).is_err());

@@ -192,6 +192,9 @@ mod keyboard_tests {
 #[serde(default)]
 pub struct LocalState {
     pub hosts: Vec<HostProfile>,
+    /// Host ID → exact tmux session name → start directory (empty uses the server default).
+    #[serde(rename = "sessionPresets", skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_presets: BTreeMap<String, BTreeMap<String, String>>,
     pub trust: BTreeMap<String, String>,
     pub preferences: Preferences,
 }
@@ -221,8 +224,16 @@ impl LocalState {
         let mut ids = std::collections::HashSet::new();
         for h in &self.hosts {
             h.validate()?;
-            if !ids.insert(&h.id) {
+            if !ids.insert(h.id.as_str()) {
                 return Err(Error::InvalidArgument);
+            }
+        }
+        for (host, entries) in &self.session_presets {
+            if host != ":local" && !ids.contains(host.as_str()) {
+                return Err(Error::InvalidArgument);
+            }
+            for (name, directory) in entries {
+                crate::command::validate_preset(name, directory)?;
             }
         }
         Ok(())

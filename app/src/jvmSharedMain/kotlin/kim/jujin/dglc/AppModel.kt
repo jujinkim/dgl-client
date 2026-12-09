@@ -20,6 +20,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
             claimFocusedSizes()
         } }
     @Volatile var hostEditing = false
+    @Volatile var presetEditing = false
     @Volatile var visibleConnection: ClientConnection? = null
     @Volatile var visibleConnections: Set<ClientConnection> = emptySet()
         set(value) { synchronized(this) { field = value; updateTitleVisibility(); claimFocusedSizes() } }
@@ -279,6 +280,72 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         } else createConnection(source.host.copy(lastSession = session, lastPane = null))
         if (client !== source && (window != null || pane != null)) selectWhenReady(client, session, window, pane)
         return client
+    }
+    @Synchronized fun savePreset(host: String, original: String?, name: String, directory: String) {
+        require(local.value.hosts.any { it.id == host } && validPreset(name, directory)) { t("presets.invalid") }
+        val entries = local.value.sessionPresets[host].orEmpty()
+        require(original == name || name !in entries) { t("presets.duplicate") }
+        val next = (if (original == null) entries else entries - original) + (name to directory)
+        modify { it.copy(sessionPresets = it.sessionPresets + (host to next)) }
+    }
+    @Synchronized fun removePreset(host: String, name: String) {
+        val entries = local.value.sessionPresets[host] ?: return
+        if (name !in entries) return
+        val next = entries - name
+        try {
+            modify { it.copy(sessionPresets = if (next.isEmpty()) it.sessionPresets - host else it.sessionPresets + (host to next)) }
+        } catch (e: Exception) {
+            backgroundConnectionError.value = tr("app.settings_save_failed", e.message.orEmpty())
+        }
+    }
+
+    private val presetReady = setOf(Phase.Ready, Phase.Selecting, Phase.MissingSession)
+    private val presetOpens = mutableMapOf<String, Job>()
+    @Synchronized fun openPreset(host: HostProfile, name: String, source: ClientConnection?) {
+        val savedHost = local.value.hosts.firstOrNull { it.id == host.id } ?: return
+        if (!sameHost(savedHost, host)) return
+        val directory = local.value.sessionPresets[host.id]?.get(name) ?: return
+        val probe = hostProbes.value[host.id]
+        val client = source?.takeIf {
+            sameHost(it.host, host) && (it in connections.value || (probe?.live == true && probe.client === it && it.status.value.phase in presetReady))
+        }
+            ?: connections.value.firstOrNull { sameHost(it.host, host) }
+            ?: createConnection(host.copy(lastSession = null, lastPane = null))
+        touchProbe(host.id)
+        if (client.status.value.phase in setOf(Phase.Failed, Phase.Disconnected)) client.connect()
+        if (client in connections.value && client.status.value.phase !in presetReady) selectConnection(client)
+        val initialGeneration = client.generation
+        presetOpens.remove(host.id)?.cancel()
+        val job = agentScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                var generation = initialGeneration
+                var awaitingTrust = false
+                val ready = client.status.first { status ->
+                    if (status.phase == Phase.TrustRequired) awaitingTrust = true
+                    if (awaitingTrust && client.generation != generation) {
+                        generation = client.generation
+                        awaitingTrust = false
+                    }
+                    client.generation != generation || status.phase in setOf(Phase.Shell, Phase.Failed, Phase.Disconnected) ||
+                        (!status.checking && status.phase in presetReady)
+                }
+                if (client.generation != generation || ready.phase !in presetReady) return@launch
+                val session = client.openPreset(name, directory, generation) ?: return@launch
+                ensureActive()
+                synchronized(this@AppModel) {
+                    if (client.generation != generation) return@synchronized
+                    if (workspaceEnabled) openSession(client, session, expectedGeneration = generation)
+                    else if (client in connections.value) client.selectTarget(session)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                val detail = listOf(directory, e.message.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+                backgroundConnectionError.value = tr("presets.open_failed", name, detail)
+            }
+        }
+        presetOpens[host.id] = job
+        job.invokeOnCompletion { synchronized(this) { if (presetOpens[host.id] === job) presetOpens.remove(host.id) } }
+        job.start()
     }
     /** A session created from [source] opens like a click on its row. */
     fun createSession(source: ClientConnection, name: String) {

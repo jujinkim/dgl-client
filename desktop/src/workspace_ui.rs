@@ -66,7 +66,7 @@ impl Render for DragPreview {
     }
 }
 impl Desktop {
-    fn toggle_menu(&mut self, id: String) {
+    pub(super) fn toggle_menu(&mut self, id: String) {
         self.menu = if self.menu.as_ref() == Some(&id) {
             None
         } else {
@@ -1577,6 +1577,7 @@ impl Desktop {
                 );
             }
             if state.phase == Phase::TrustRequired {
+                let tab_id = tab.id;
                 let host = tab.host.clone();
                 let fingerprint = state.fingerprint.clone().unwrap_or_default();
                 body = body
@@ -1608,7 +1609,20 @@ impl Desktop {
                             s.local.trust.insert(endpoint, fingerprint.clone());
                             if s.save() {
                                 s.workspace.active = id;
+                                let pending = s
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|t| t.id == tab_id)
+                                    .and_then(|t| t.preset.take())
+                                    .filter(|p| p.request.is_none());
                                 s.reconnect(cx);
+                                if let Some(mut pending) = pending
+                                    && let Some(tab) = s.tabs.iter_mut().find(|t| t.id == tab_id)
+                                {
+                                    pending.generation =
+                                        tab.connection.state().generation.connection;
+                                    tab.preset = Some(pending);
+                                }
                             }
                         },
                     ));
@@ -1992,6 +2006,26 @@ impl Desktop {
     ) -> Div {
         let p = self.palette;
         let id = host.id.clone();
+        let missing = self
+            .local
+            .session_presets
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| {
+                !source
+                    .as_ref()
+                    .filter(|s| s.connection.is_some() && s.state.browses_sessions())
+                    .is_some_and(|s| {
+                        s.state
+                            .remote
+                            .sessions
+                            .iter()
+                            .any(|live| &live.name == *name)
+                    })
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
         let body = match source {
             Some(source) => self.render_tree_state(host, &source, cx),
             None => div()
@@ -2005,11 +2039,18 @@ impl Desktop {
         };
         div()
             .debug_selector(move || format!("host-tree-{id}"))
+            .flex()
+            .flex_col()
             .pl(px(12.))
             .bg(rgb(p.bg))
             .border_b_1()
             .border_color(rgb(p.line))
             .child(body)
+            .children(
+                missing
+                    .into_iter()
+                    .map(|name| self.preset_row(host, name, cx)),
+            )
     }
     pub(super) fn render_tree_state(
         &mut self,
@@ -2045,7 +2086,18 @@ impl Desktop {
                     )),
             );
         }
+        let presets = self.local.session_presets.get(&host.id);
         for row in hierarchy::rows(&state.remote, self.local.preferences.show_all_hierarchy) {
+            if !browse
+                && state
+                    .remote
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == row.session)
+                    .is_some_and(|s| presets.is_some_and(|m| m.contains_key(&s.name)))
+            {
+                continue;
+            }
             tree = tree.child(self.render_hierarchy_row(&row, 0, host, connection, state, cx));
         }
         tree.into_any_element()
@@ -2072,6 +2124,18 @@ impl Desktop {
         let generation = state.generation.connection;
         let target = row.clone();
         let session_row = row.kind == hierarchy::Kind::Session;
+        let preset = state
+            .remote
+            .sessions
+            .iter()
+            .find(|s| session_row && s.id == row.session)
+            .filter(|s| {
+                self.local
+                    .session_presets
+                    .get(&host.id)
+                    .is_some_and(|m| m.contains_key(&s.name))
+            })
+            .map(|s| s.name.clone());
         let id = match row.kind {
             hierarchy::Kind::Session => format!("session-{}", row.session),
             hierarchy::Kind::Window => {
@@ -2135,6 +2199,10 @@ impl Desktop {
                 row.kind == hierarchy::Kind::Pane,
                 cx,
                 move |s, w, cx| {
+                    if let Some(name) = &preset {
+                        s.open_preset(&open_host, name, cx);
+                        return;
+                    }
                     let window = (!session_row).then(|| target.window.clone()).flatten();
                     let pane = (!session_row).then(|| target.pane.clone()).flatten();
                     let opened = match &c {
@@ -2257,6 +2325,46 @@ impl Desktop {
                     PromptOp::RenameSession(id.clone()),
                     cx,
                 ));
+            if let Some(session) = state.remote.sessions.iter().find(|s| &s.id == id) {
+                let host_id = host.id.clone();
+                let name = session.name.clone();
+                let exists = self
+                    .local
+                    .session_presets
+                    .get(&host_id)
+                    .is_some_and(|m| m.contains_key(&name));
+                let c = connection.clone();
+                let target = id.clone();
+                let generation = state.generation.connection;
+                controls = controls.child(self.sidebar_menu_button(
+                    format!("preset-{id}"),
+                    t(if exists {
+                        "presets.remove"
+                    } else {
+                        "presets.register"
+                    }),
+                    cx,
+                    move |s, _, cx| {
+                        s.menu = None;
+                        if exists {
+                            s.remove_preset(&host_id, &name);
+                        } else {
+                            let state = c.state();
+                            if state.generation.connection != generation {
+                                return;
+                            }
+                            let lookup = c
+                                .action(Action::PresetDirectory {
+                                    session: target.clone(),
+                                    generation,
+                                })
+                                .ok()
+                                .map(|id| (state.handle, generation, id));
+                            s.edit_preset(&host_id, None, &name, lookup, false, cx);
+                        }
+                    },
+                ));
+            }
             if host.id != local_host::ID {
                 let pane = state
                     .pane

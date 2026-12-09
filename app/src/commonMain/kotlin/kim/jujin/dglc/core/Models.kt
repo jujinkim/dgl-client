@@ -65,7 +65,10 @@ class Credential(val password: String = "", val privateKey: String = "", val pas
     /** Unknown stored values behave as `auto`, like Rust `ScrollAssist::from_preference`. */
     val effectiveTerminalScrollAssist: String get() = terminalScrollAssist.takeIf { it in listOf("auto", "on", "off") } ?: "auto"
 }
-@Serializable data class LocalState(val hosts: List<HostProfile> = emptyList(), val trust: Map<String, String> = emptyMap(), val preferences: Preferences = Preferences())
+@Serializable data class LocalState(val hosts: List<HostProfile> = emptyList(), val trust: Map<String, String> = emptyMap(), val preferences: Preferences = Preferences(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val sessionPresets: Map<String, Map<String, String>> = emptyMap())
 
 data class RemoteSession(val id: String, val name: String, val attached: Int)
 data class RemoteWindow(val id: String, val session: String, val name: String, val active: Boolean, val layout: String, val index: Int = 0, val width: Int = 80, val height: Int = 24, val zoomed: Boolean = false, val visibleLayout: String = "")
@@ -79,6 +82,10 @@ fun RemoteState.createdSession(known: Set<String>, name: String): String? {
     return (added.firstOrNull { it.name == name } ?: added.singleOrNull())?.id
 }
 data class RemoteState(val sessions: List<RemoteSession> = emptyList(), val windows: List<RemoteWindow> = emptyList(), val panes: List<RemotePane> = emptyList())
+/** A paused listing cannot establish that a saved name still belongs to its cached ID. */
+fun RemoteState.forPresetList(presets: Map<String, String>, live: Boolean): RemoteState =
+    if (live || presets.isEmpty()) this else copy(sessions = sessions.filterNot { it.name in presets })
+
 data class Size(val columns: Int = 80, val rows: Int = 24) {
     init { require(columns in 1..65535 && rows in 1..65535) }
 }

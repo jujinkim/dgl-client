@@ -76,6 +76,9 @@ impl server::Handler for Peer {
             // Decode argv independently of how the client quotes the PowerShell source.
             let output: &[u8] = if script.contains("Get-Command psmux.exe") {
                 b"DGL_WINDOWS=C:\\Program Files\\psmux.exe\r\n".as_slice()
+            } else if script.contains("Set-Location -LiteralPath") {
+                assert!(script.contains(&ps_string(r"C:\Users\me\work #'space")));
+                b""
             } else {
                 let arg = script
                     .split_once("$p.Arguments=")
@@ -87,6 +90,10 @@ impl server::Handler for Peer {
                 let argv = String::from_utf8(STANDARD.decode(arg).unwrap()).unwrap();
                 if argv == "\"-V\"" {
                     b"tmux 3.4.0\r\npsmux 3.4.0 (fixture)\r\n"
+                } else if argv == r#""new-session" "-d" "-swork #" "-c" "C:\Users\me\work #'space""# {
+                    b""
+                } else if argv == r##""display-message" "-p" "-t" "$2" "#{pane_current_path}""## {
+                    b"C:\\Users\\me\\work #'space\r\n"
                 } else if argv.starts_with("\"list-sessions\"") {
                     b"$1|first|0\r\n$2|second|0\r\n"
                 } else if argv == "\"-CC\" \"attach-session\" \"-t\" \"$2\"" {
@@ -264,6 +271,15 @@ async fn windows_openssh_discovers_psmux_and_reattaches_without_replaying_input(
         assert!(ssh.discover().await.unwrap());
         let transport = Transport::Ssh(Arc::new(ssh));
         assert!(transport.psmux());
+        let directory = r"C:\Users\me\work #'space";
+        transport.check_directory(directory).await.unwrap();
+        transport.create_preset("work #", directory).await.unwrap();
+        let (code, path) = transport
+            .execute_tmux(&crate::command::Command::session_directory("$2").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(String::from_utf8(path).unwrap().trim_end(), directory);
         let mut stream = transport.control("$2", false).await.unwrap();
         let mut framing = crate::local::psmux::Framing::default();
         loop {

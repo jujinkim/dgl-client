@@ -100,7 +100,9 @@ import kim.jujin.dglc.core.*
 @Composable internal fun HostSessionTree(host: HostProfile, source: HostTreeSource?, preferences: Preferences, model: AppModel,
     showAgents: (ClientConnection, String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(start = 12.dp).background(MaterialTheme.colorScheme.surfaceContainer)) {
+        val presets = model.local.collectAsState().value.sessionPresets[host.id].orEmpty()
         if (source == null) {
+            PresetRows(model, host, null, RemoteState(), presets)
             Text(t("workspace.connect_hint"), Modifier.padding(12.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             return@Column
@@ -131,13 +133,15 @@ import kim.jujin.dglc.core.*
             IconButton({ model.refreshHost(host, client.takeIf { source.probe == null }) }, enabled = !live || !refreshing,
                 modifier = Modifier.semantics { contentDescription = t("workspace.refresh_sessions") }) { UiGlyph(UiIcons.refresh) }
         }
-        if (remote.sessions.isEmpty() && enabled) Text(t("workspace.no_sessions_create_one"), Modifier.padding(12.dp))
-        remote.hierarchyRows(preferences.showAllHierarchy).forEach { row -> key(row.key) {
+        if (remote.sessions.isEmpty() && enabled && presets.isEmpty()) Text(t("workspace.no_sessions_create_one"), Modifier.padding(12.dp))
+        val treeRemote = remote.forPresetList(presets, enabled)
+        treeRemote.hierarchyRows(preferences.showAllHierarchy).forEach { row -> key(row.key) {
             HierarchyEntry(row, 0, client, remote, session, pane, expanded, enabled, notices,
                 { showAgents(client, it) }, { prompt = it }, { title, action -> deletion = title to action },
                 { s, w, p -> if (live) model.openSession(client, s, w, p, generation) else model.openHostSession(host, s, w, p) },
                 selectable = enabled || !live, currentSession = session.takeIf { live && selectedClient === client })
         } }
+        PresetRows(model, host, client.takeIf { live }, treeRemote, presets, enabled = status.phase != Phase.Shell)
         prompt?.let { p -> NameDialog(p.title, { if (client.generation == generation) p.accept(it); prompt = null }, { prompt = null }, p.initial) }
         deletion?.let { (title, action) -> ConfirmDialog(title, t("workspace.delete_remote_confirm"),
             { if (client.generation == generation) action(); deletion = null }, { deletion = null }) }

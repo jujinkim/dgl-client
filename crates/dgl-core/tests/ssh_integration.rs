@@ -497,6 +497,71 @@ async fn agent_hidden_pane_case(service: dgl_core::agent::Agent, executable: &st
 }
 #[tokio::test]
 #[ignore = "requires scripts/integration.py disposable OpenSSH/tmux"]
+async fn ssh_preset_starts_in_the_literal_remote_directory() {
+    let (host, credential, fingerprint) = fixture("DGL_TEST_KEY_FILE");
+    let mut inspector = ssh::connect(
+        &host,
+        &credential,
+        Some(fingerprint.clone()),
+        Arc::new(Mutex::new(None)),
+    )
+    .await
+    .unwrap();
+    assert!(inspector.discover().await.unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("work '$HOME #{pane_id};");
+    std::fs::create_dir(&directory).unwrap();
+    let name = "preset 'work#;";
+    let c = Connection::start(host, credential, Some(fingerprint));
+    phase(&c, Phase::Selecting).await;
+    let request = c
+        .action(Action::OpenPreset {
+            name: name.into(),
+            directory: directory.to_str().unwrap().into(),
+            generation: c.state().generation.connection,
+        })
+        .unwrap();
+    completion(&c, request).await;
+    let session = c
+        .state()
+        .remote
+        .sessions
+        .iter()
+        .find(|s| s.name == name)
+        .unwrap()
+        .id
+        .clone();
+    let (code, path) = inspector
+        .execute(&format!(
+            "{} display-message -p -t {} '#{{pane_current_path}}'",
+            dgl_core::command::quote(inspector.tmux.as_deref().unwrap()).unwrap(),
+            dgl_core::command::target(&session, '$').unwrap()
+        ))
+        .await
+        .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(path).unwrap().trim_end_matches('\n'),
+        directory.to_str().unwrap()
+    );
+    completion(
+        &c,
+        c.action(Action::Manage {
+            operation: Operation::KillSession { target: session },
+        })
+        .unwrap(),
+    )
+    .await;
+    inspector.close().await;
+    c.close();
+    c.join().await;
+}
+#[tokio::test]
+#[ignore = "requires scripts/integration.py disposable OpenSSH/tmux"]
 async fn isolated_auth_management_input_reconnect() {
     let (host, credential, fingerprint) = fixture("DGL_TEST_KEY_FILE");
     for trusted in [None, Some("SHA256:changed".into())] {

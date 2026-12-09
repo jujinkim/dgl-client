@@ -35,6 +35,7 @@ mod platform;
 mod power;
 mod resume;
 mod scrollbar;
+mod session_presets;
 mod session_tabs;
 mod settings;
 mod settings_ui;
@@ -91,6 +92,7 @@ struct Tab {
     session_title: Option<String>,
     pending_target: Option<session_tabs::PendingTarget>,
     created_session: Option<session_tabs::CreatedSession>,
+    preset: Option<session_presets::Pending>,
     /// The tab shows its SFTP browser in place of the terminal.
     files_shown: bool,
 }
@@ -171,6 +173,7 @@ enum Dialog {
     /// Settings on `SettingsState::category`.
     Settings,
     LaunchEditor(launch_settings::Editor),
+    Preset(session_presets::Editor),
     /// The terminal category's font list.
     TerminalFont,
     Agents(Arc<Connection>, String, Option<String>),
@@ -478,6 +481,14 @@ impl Desktop {
                 t.tick(cx)
             });
             let state = tab.connection.state();
+            if let Some(pending) = tab.preset.as_mut() {
+                if let Err(error) = pending.submit_if_ready(&tab.connection, &state) {
+                    if error != dgl_core::Error::StaleGeneration {
+                        self.snackbar.show_snackbar(pending.error(error));
+                    }
+                    tab.preset = None;
+                }
+            }
             tab.update_session(&state);
             if let Some(target) = tab.pending_target.take() {
                 if target.generation == state.generation.connection {
@@ -538,6 +549,23 @@ impl Desktop {
                 }
             }
             for result in tab.connection.completions() {
+                if session_presets::directory_result(&mut self.dialog, &state, &result, cx) {
+                    changed = true;
+                    continue;
+                }
+                if let Some(pending) = tab.preset.take_if(|p| p.request == Some(result.request_id))
+                {
+                    let generation = tab.connection.state().generation.connection;
+                    if generation == pending.generation {
+                        if let Some(session) = result.value {
+                            created.push((tab.connection.clone(), generation, session));
+                        } else if let Some(error) = result.error {
+                            self.snackbar.show_snackbar(pending.error(error));
+                        }
+                    }
+                    changed = true;
+                    continue;
+                }
                 if composer::complete(
                     &mut self.composers,
                     &mut self.dialog,
@@ -612,7 +640,7 @@ impl Desktop {
                 changed = true;
             }
         }
-        let (probes_changed, probe_created) = self.tick_probes(&mut listings);
+        let (probes_changed, probe_created) = self.tick_probes(&mut listings, cx);
         changed |= probes_changed;
         for (host, state, session) in probe_created {
             if self
@@ -839,6 +867,7 @@ impl Desktop {
             let result = match operation {
                 DeleteOp::Host(host) => storage::delete(&host.credential_ref).map(|_| {
                     self.local.hosts.retain(|h| h.id != host.id);
+                    self.local.session_presets.remove(&host.id);
                     self.save();
                 }),
                 DeleteOp::Trust(endpoint) => {
@@ -1177,6 +1206,10 @@ impl Render for Desktop {
                 Dialog::Delete { .. } => ("delete", vec![]),
                 Dialog::Settings => (self.settings.category.kind(), vec![]),
                 Dialog::LaunchEditor(edit) => ("launch-editor", edit.inputs()),
+                Dialog::Preset(edit) => (
+                    "preset-editor",
+                    vec![edit.name.clone(), edit.directory.clone()],
+                ),
                 Dialog::TerminalFont => ("terminal-font", vec![]),
                 Dialog::Agents(..) => ("agents", vec![]),
                 Dialog::AgentHooks(..) => ("agent-hooks", vec![]),
@@ -1252,6 +1285,28 @@ impl Render for Desktop {
                             t("common.ok"),
                             cx,
                             |s, _, cx| s.accept_name(cx),
+                        ));
+                    }
+                    Dialog::Preset(edit) => {
+                        body = body
+                            .child(div().text_xl().child(t(if edit.original.is_some() {
+                                "presets.edit"
+                            } else {
+                                "presets.register"
+                            })))
+                            .child(t("common.name"))
+                            .child(edit.name)
+                            .child(t("presets.folder"))
+                            .child(edit.directory);
+                        if let Some(error) = edit.error {
+                            body =
+                                body.child(div().text_color(rgb(self.palette.danger)).child(error));
+                        }
+                        footer = footer.child(self.button(
+                            "save-preset",
+                            t("common.save"),
+                            cx,
+                            |s, _, cx| s.save_preset(cx),
                         ));
                     }
                     Dialog::FileName { title, input, .. } => {

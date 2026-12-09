@@ -48,7 +48,7 @@ impl SessionCheck {
         }
     }
 }
-fn same_host(a: &HostProfile, b: &HostProfile) -> bool {
+pub(super) fn same_host(a: &HostProfile, b: &HostProfile) -> bool {
     a.id == b.id
         && a.username == b.username
         && a.port == b.port
@@ -324,6 +324,7 @@ impl Desktop {
             session_title: None,
             pending_target: None,
             created_session: None,
+            preset: None,
             files_shown: false,
             refresh: None,
             last_sequence: 0,
@@ -389,6 +390,7 @@ impl Desktop {
         tab.host = host;
         tab.refresh = None;
         tab.pending_target = None;
+        tab.preset = None;
         tab.last_sequence = 0;
         tab.session_check = session_check;
         self.release(old);

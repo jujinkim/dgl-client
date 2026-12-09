@@ -93,7 +93,7 @@ class RustFileSync(context: Context, private val directory: File, private val mo
     }
     @Synchronized override fun confirmImport() {
         val document = pendingImport ?: return
-        if (status.value.busy || model.hostEditing) return
+        if (status.value.busy || model.hostEditing || model.presetEditing) return
         status.update { it.copy(busy = true) }
         scope.launch { mutex.withLock {
             try {
@@ -184,7 +184,7 @@ class RustFileSync(context: Context, private val directory: File, private val mo
         } }
     }
     @Synchronized override fun sync(resolution: SyncResolution?) {
-        if (unavailable() || config == null || model.hostEditing) return
+        if (unavailable() || config == null || model.hostEditing || model.presetEditing) return
         status.update { it.copy(busy = true, message = "sync.checking_file") }
         scope.launch { mutex.withLock {
             try { synchronize(resolution) }
@@ -203,7 +203,7 @@ class RustFileSync(context: Context, private val directory: File, private val mo
             selected = null
             if (read(uri) != before) return@repeat
             if (out.document != before) write(uri, out.document)
-            if (model.hostEditing) {
+            if (model.hostEditing || model.presetEditing) {
                 status.update { it.copy(message = "sync.pending_until_edit_done") }
                 return
             }

@@ -13,6 +13,7 @@ pub(super) enum SettingsCategory {
     Terminal,
     Shortcuts,
     Power,
+    Presets,
     Agents,
     Launch,
     Sync,
@@ -20,11 +21,12 @@ pub(super) enum SettingsCategory {
     About,
 }
 impl SettingsCategory {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Terminal,
         Self::Shortcuts,
         Self::Power,
+        Self::Presets,
         Self::Agents,
         Self::Launch,
         Self::Sync,
@@ -37,6 +39,7 @@ impl SettingsCategory {
             Self::Terminal => "terminal",
             Self::Shortcuts => "shortcuts",
             Self::Power => "power",
+            Self::Presets => "presets",
             Self::Agents => "agents",
             Self::Launch => "launch",
             Self::Sync => "sync",
@@ -51,6 +54,7 @@ impl SettingsCategory {
             Self::Terminal => "settings-nav-terminal",
             Self::Shortcuts => "settings-nav-shortcuts",
             Self::Power => "settings-nav-power",
+            Self::Presets => "settings-nav-presets",
             Self::Agents => "settings-nav-agents",
             Self::Launch => "settings-nav-launch",
             Self::Sync => "settings-nav-sync",
@@ -65,6 +69,7 @@ impl SettingsCategory {
             Self::Terminal => "settings-terminal",
             Self::Shortcuts => "settings-shortcuts",
             Self::Power => "settings-power",
+            Self::Presets => "settings-presets",
             Self::Agents => "settings-agents",
             Self::Launch => "settings-launch",
             Self::Sync => "settings-sync",
@@ -78,6 +83,7 @@ impl SettingsCategory {
             Self::Terminal => "settings.category_terminal",
             Self::Shortcuts => "settings.category_shortcuts",
             Self::Power => "settings.category_power",
+            Self::Presets => "presets.title",
             Self::Agents => "settings.category_agents",
             Self::Launch => "settings.category_launch",
             Self::Sync => "sync.export_and_sync",
@@ -91,6 +97,7 @@ impl SettingsCategory {
             Self::Terminal => Some("settings.terminal_description"),
             Self::Shortcuts => Some("settings.shortcuts_description"),
             Self::Power => Some("settings.power_saving_description"),
+            Self::Presets => Some("presets.description"),
             Self::Agents => Some("settings.agents_description"),
             Self::Launch => Some("launcher.settings"),
             Self::Sync => Some("sync.description"),
@@ -107,6 +114,7 @@ impl SettingsCategory {
 #[derive(Default)]
 pub(super) struct SettingsState {
     pub category: SettingsCategory,
+    pub preset_host: Option<String>,
     /// Detail scroll offset to restore when a second-level page returns.
     main_offset: Point<Pixels>,
     pub restore: bool,
@@ -290,6 +298,7 @@ impl Desktop {
                 SettingsCategory::General => self.settings_general(cx),
                 SettingsCategory::Terminal => self.settings_terminal(cx),
                 SettingsCategory::Shortcuts => self.shortcut_settings(cx),
+                SettingsCategory::Presets => self.preset_settings(cx),
                 SettingsCategory::Power => self.settings_power(cx),
                 SettingsCategory::Agents => div()
                     .flex()

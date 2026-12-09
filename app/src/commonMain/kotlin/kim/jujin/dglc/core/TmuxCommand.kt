@@ -39,6 +39,14 @@ class TmuxCommand private constructor(val operation: JsonObject) {
     }
 }
 
+fun validPreset(name: String, directory: String): Boolean {
+    val absolute = directory.startsWith("/") || directory.startsWith("\\\\") ||
+        (directory.length >= 3 && (directory[0] in 'a'..'z' || directory[0] in 'A'..'Z') && directory[1] == ':' && directory[2] in "/\\")
+    return runCatching { TmuxCommand.newSession(name) }.isSuccess &&
+        (directory.isEmpty() || absolute) && directory.length + directory.count { it == '#' } <= 1024 &&
+        directory.none { it.code < 32 || it.code == 127 }
+}
+
 object RemoteStateDecoder {
     /** Native Rust JSON contract, also exercised by shared hierarchy fixtures. */
     fun json(value: JsonObject): RemoteState {

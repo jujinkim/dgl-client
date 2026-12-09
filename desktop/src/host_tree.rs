@@ -260,6 +260,7 @@ impl crate::Desktop {
     pub(crate) fn tick_probes(
         &mut self,
         listings: &mut Vec<(HostProfile, Arc<State>)>,
+        cx: &mut gpui::Context<Self>,
     ) -> (bool, Vec<(HostProfile, Arc<State>, String)>) {
         let now = Instant::now();
         let mut changed = false;
@@ -278,6 +279,15 @@ impl crate::Desktop {
             );
             if let Some(connection) = probe.connection.clone() {
                 for result in connection.completions() {
+                    if crate::session_presets::directory_result(
+                        &mut self.dialog,
+                        &connection.state(),
+                        &result,
+                        cx,
+                    ) {
+                        changed = true;
+                        continue;
+                    }
                     if probe.refresh == Some(result.request_id) {
                         probe.refresh = None;
                         changed = true;

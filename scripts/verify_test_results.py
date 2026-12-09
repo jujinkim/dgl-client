@@ -38,7 +38,7 @@ TESTS = {
                                   'checkResyncWaitsForChangedPanesAndAcceptsTheCurrentInFlightAck',
                                   'staleSubscriptionsAndCyclesCannotClearRecoveryOrReplayInput',
                                   'failuresStayDimmedAndResizeAloneDoesNotStartRecovery'],
-    'WorkspaceTest': ['imeProjectionKeepsEveryGroupAndLogicalTerminalSize', 'splitMoveMergeSelectionAndEmptyGroups', 'minimumSpaceGroupLimitAndResizePreserveLayout',
+    'WorkspaceTest': ['presetsSurviveClosedSessionsAndKeepEachHostsDirectory', 'imeProjectionKeepsEveryGroupAndLogicalTerminalSize', 'splitMoveMergeSelectionAndEmptyGroups', 'minimumSpaceGroupLimitAndResizePreserveLayout',
                       'validatedDropsAndCancelledDragsDoNotMutateState', 'geometryOnlyPersistenceAndMalformedFilesStartEmpty',
                       'sessionsReserveBeforeConnectAndReuseAcrossGroups', 'freshHostListingsCloseOnlyTabsForMissingSessions', 'createdSessionsOpenLikeTheirRowsOnlyForTheirGeneration',
                       'staleConnectionGenerationsRejectDelayedTargetsAndModalGates',

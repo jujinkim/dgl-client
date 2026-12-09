@@ -32,6 +32,7 @@ internal enum class SettingsCategory(val titleKey: String, val descriptionKey: S
     Keyboard("settings.category_keyboard", "settings.keyboard_description"),
     Shortcuts("settings.category_shortcuts", "settings.shortcuts_description"),
     Connection("settings.connection", "settings.connection_description"),
+    Presets("presets.title", "presets.description"),
     Agents("settings.category_agents", "settings.agents_description", clusterStart = true),
     Launch("settings.category_launch", "launcher.settings"),
     Sync("sync.export_and_sync", "sync.description", clusterStart = true),
@@ -190,6 +191,7 @@ internal fun settingsClusters(): List<List<SettingsCategory>> =
             SettingsCategory.Terminal -> TerminalSettings(model, local.preferences)
             SettingsCategory.Keyboard -> KeyboardSettings(model, local.preferences)
             SettingsCategory.Shortcuts -> Unit
+            SettingsCategory.Presets -> PresetSettings(model, local)
             SettingsCategory.Connection -> PlatformConnectionSettings(model)
             SettingsCategory.Agents -> { AgentNotificationSettingsUi(model); AgentStatusSettingsUi(model) }
             SettingsCategory.Launch -> LaunchSettings(local.preferences) { agent, edit ->

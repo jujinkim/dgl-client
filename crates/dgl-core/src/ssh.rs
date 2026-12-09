@@ -65,7 +65,7 @@ pub(crate) fn powershell(script: &str) -> String {
     )
 }
 
-fn ps_string(value: &str) -> String {
+pub(crate) fn ps_string(value: &str) -> String {
     // PowerShell recognizes curly quotes as delimiters too. Decode data in memory.
     format!(
         "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}'))",

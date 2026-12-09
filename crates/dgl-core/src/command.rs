@@ -20,6 +20,24 @@ fn name(s: &str) -> Result<String> {
     }
     quote(&s.replace('#', "##"))
 }
+/// A stored path is literal and absolute on the target host, independent of client OS.
+pub fn validate_preset(session: &str, directory: &str) -> Result<()> {
+    name(session)?;
+    if directory.is_empty() {
+        return Ok(());
+    }
+    let bytes = directory.as_bytes();
+    if !directory.starts_with('/')
+        && !directory.starts_with(r"\\")
+        && !(bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
+    {
+        return Err(Error::InvalidArgument);
+    }
+    quote(&directory.replace('#', "##")).map(drop)
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Operation {
@@ -258,6 +276,34 @@ impl Command {
             format!("tmux {wire}")
         };
         Ok(Self { wire, shell_wire })
+    }
+    pub(crate) fn preset_session(session: &str, directory: &str) -> Result<Self> {
+        validate_preset(session, directory)?;
+        let mut command = Self::new(&Operation::NewSession {
+            name: session.into(),
+        })?;
+        if !directory.is_empty() {
+            let path = directory.replace('#', "##");
+            command.wire.push_str(&format!(" -c {}", quote(&path)?));
+            let arg = path
+                .strip_suffix(';')
+                .map(|s| format!("{s}\\;"))
+                .unwrap_or(path);
+            command
+                .shell_wire
+                .push_str(&format!(" -c {}", quote(&arg)?));
+        }
+        Ok(command)
+    }
+    pub(crate) fn session_directory(session: &str) -> Result<Self> {
+        let wire = format!(
+            "display-message -p -t {} '#{{pane_current_path}}'",
+            target(session, '$')?
+        );
+        Ok(Self {
+            shell_wire: format!("tmux {wire}"),
+            wire,
+        })
     }
     /// The three listings in one `tmux` process outside control mode. Their output is
     /// concatenated, so each row is tagged `s|`, `w|` or `p|` (see `model::inventory`).

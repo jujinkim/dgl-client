@@ -201,6 +201,65 @@ impl Transport {
             Self::Local(_) => Err(Error::NotReady),
         }
     }
+    pub(crate) async fn create_preset(&self, name: &str, directory: &str) -> Result<()> {
+        if self.psmux() {
+            // psmux parses -s and -c as literal Windows arguments. tmux format escaping
+            // would change paths containing '#'. A combined -s also keeps ';' a name.
+            let mut args = vec!["new-session".into(), "-d".into(), format!("-s{name}")];
+            if !directory.is_empty() {
+                args.extend(["-c".into(), directory.into()]);
+            }
+            self.execute_args(&args).await?;
+        } else {
+            self.execute_tmux(&Command::preset_session(name, directory)?)
+                .await?;
+        }
+        // The caller always re-lists: a duplicate-name exit can be a successful concurrent open.
+        Ok(())
+    }
+    /// tmux silently falls back to another directory if chdir fails. Check on the target.
+    pub async fn check_directory(&self, directory: &str) -> Result<()> {
+        if directory.is_empty() {
+            return Ok(());
+        }
+        let accessible = match self {
+            Self::Ssh(s) if s.windows_host => {
+                let script = format!(
+                    "try {{ Set-Location -LiteralPath ({}) -ErrorAction Stop; exit 0 }} catch {{ exit 1 }}",
+                    ssh::ps_string(directory)
+                );
+                s.execute(&ssh::powershell(&script)).await?.0 == 0
+            }
+            Self::Ssh(_) if !directory.starts_with('/') => false,
+            Self::Ssh(s) => {
+                let path = crate::command::quote(directory)?;
+                s.execute(&format!("cd {path}")).await?.0 == 0
+            }
+            Self::Local(_) => {
+                if !std::path::Path::new(directory).is_absolute() {
+                    return Err(Error::InvalidArgument);
+                }
+                #[cfg(unix)]
+                {
+                    crate::local::host_command(std::path::Path::new("/bin/sh"))
+                        .args(["-c", ":"])
+                        .current_dir(directory)
+                        .status()
+                        .await
+                        .is_ok_and(|s| s.success())
+                }
+                #[cfg(not(unix))]
+                {
+                    tokio::fs::read_dir(directory).await.is_ok()
+                }
+            }
+        };
+        if accessible {
+            Ok(())
+        } else {
+            Err(Error::InvalidArgument)
+        }
+    }
     pub async fn check(&self) -> Result<(u32, Vec<u8>)> {
         match self {
             Self::Ssh(s) if s.windows_host => s.execute("cmd.exe /d /c exit 0").await,

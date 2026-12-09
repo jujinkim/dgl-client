@@ -270,6 +270,101 @@ async fn session_inventory_after_external_exit_and_restart() {
     reopened.close();
     reopened.join().await;
 }
+async fn preset_action(c: &Connection, action: Action) -> dgl_core::Result<String> {
+    let request = c.action(action)?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(done) = c
+                .completions()
+                .into_iter()
+                .find(|r| r.request_id == request)
+            {
+                return done
+                    .value
+                    .ok_or(done.error.unwrap_or(dgl_core::Error::Protocol));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires explicit DGL_LOCAL_TMUX and a private socket"]
+async fn preset_reopens_or_recreates_in_the_literal_start_directory() {
+    let fixture = Fixture::new();
+    // Keep the server running when the target is killed, so new IDs are distinguishable.
+    fixture.external(&["new-session", "-d", "-s", "keep"]);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("project '#{pane_id};");
+    std::fs::create_dir(&path).unwrap();
+    let directory = path.to_str().unwrap();
+    let name = "work #{id};";
+    let c = Connection::start_local(fixture.config.clone());
+    until(&c, || c.state().phase == Phase::Selecting).await;
+    let open = |generation, dir: &str| Action::OpenPreset {
+        name: name.into(),
+        directory: dir.into(),
+        generation,
+    };
+    let generation = c.state().generation.connection;
+    assert_eq!(
+        preset_action(&c, open(generation + 1, directory)).await,
+        Err(dgl_core::Error::StaleGeneration)
+    );
+    assert_eq!(
+        preset_action(&c, open(generation, "/no-such-dgl-preset-directory")).await,
+        Err(dgl_core::Error::InvalidArgument)
+    );
+    assert!(c.state().remote.sessions.iter().all(|s| s.name != name));
+    let first = preset_action(&c, open(generation, directory))
+        .await
+        .unwrap();
+    let cwd = |id: &str| Action::PresetDirectory {
+        session: id.into(),
+        generation,
+    };
+    assert_eq!(
+        preset_action(&c, cwd(&first)).await.as_deref(),
+        Ok(directory)
+    );
+
+    c.close();
+    c.join().await;
+    let c = Connection::start_local(fixture.config.clone());
+    until(&c, || c.state().phase == Phase::Selecting).await;
+    assert_eq!(
+        preset_action(&c, open(generation, "/no-such-dgl-preset-directory")).await,
+        Ok(first.clone())
+    );
+    fixture.external(&["kill-session", "-t", &first]);
+    let other = Connection::start_local(fixture.config.clone());
+    until(&other, || other.state().phase == Phase::Selecting).await;
+    let (a, b) = tokio::join!(
+        preset_action(&c, open(generation, directory)),
+        preset_action(&other, open(other.state().generation.connection, directory))
+    );
+    let second = a.unwrap();
+    assert_ne!(second, first);
+    assert_eq!(b.unwrap(), second);
+    assert_eq!(
+        preset_action(&c, cwd(&second)).await.as_deref(),
+        Ok(directory)
+    );
+    fixture.external(&["rename-session", "-t", &second, "renamed"]);
+    let restored = preset_action(&c, open(generation, "")).await.unwrap();
+    assert_ne!(restored, second);
+    assert_eq!(c.state().remote.sessions.len(), 3);
+    c.close();
+    other.close();
+    c.join().await;
+    other.join().await;
+}
 /// The next synced buffer text, or `None` once `wait` passes without one.
 async fn clipboard(c: &Connection, wait: Duration) -> Option<String> {
     let deadline = tokio::time::Instant::now() + wait;

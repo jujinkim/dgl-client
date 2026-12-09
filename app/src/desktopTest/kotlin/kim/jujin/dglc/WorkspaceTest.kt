@@ -93,6 +93,33 @@ class WorkspaceTest {
             }
         } finally { directory.deleteRecursively() }
     }
+    @Test fun presetsSurviveClosedSessionsAndKeepEachHostsDirectory() = runBlocking {
+        withModel { model, created ->
+            val a = HostProfile("a", "first", "server", username = "me")
+            val b = a.copy(id = "b", alias = "second")
+            model.modify { it.copy(hosts = listOf(a, b)) }
+            model.savePreset("a", null, "work", "/srv/project")
+            model.savePreset("b", null, "work", "")
+            assertFailsWith<IllegalArgumentException> { model.savePreset("a", null, "work", "") }
+            assertFailsWith<IllegalArgumentException> { model.savePreset("a", "work", "renamed", "relative") }
+            val presets = model.repository.read().sessionPresets
+            assertEquals("/srv/project", presets.getValue("a").getValue("work"))
+            val listed = RemoteState(sessions = listOf(RemoteSession("old", "work", 0)))
+            assertEquals(listed, listed.forPresetList(presets.getValue("a"), live = true))
+            assertTrue(listed.forPresetList(presets.getValue("a"), live = false).sessions.isEmpty())
+            model.openPreset(a, "work", null)
+            val client = created.single()
+            val opened = CompletableDeferred<Pair<String, String>>()
+            client.preset = { name, dir -> opened.complete(name to dir); "new-id" }
+            client.status.value = ConnectionStatus(Phase.Selecting)
+            assertEquals("work" to "/srv/project", withTimeout(2000) { opened.await() })
+            model.removeConnection(client)
+            model.savePreset("a", "work", "later", "/new")
+            assertEquals(mapOf("later" to "/new"), model.repository.read().sessionPresets["a"])
+            model.removePreset("a", "later")
+            assertEquals(mapOf("b" to mapOf("work" to "")), model.repository.read().sessionPresets)
+        }
+    }
     @Test fun sessionsReserveBeforeConnectAndReuseAcrossGroups() = runBlocking {
         withModel { model, created ->
             val host = HostProfile("host", "alias", "example.test", username = "test")
@@ -577,6 +604,8 @@ class WorkspaceTest {
         override fun trust() {}
         override fun selectSession(id: String) {}
         override fun selectPane(id: String) {}
+        var preset: (String, String) -> String? = { _, _ -> null }
+        override suspend fun openPreset(name: String, directory: String, expectedGeneration: Long) = preset(name, directory)
         override fun createSession(name: String) {}
         val creations = mutableListOf<Pair<String, (String) -> Unit>>()
         override fun createSession(name: String, created: (String) -> Unit) { creations += name to created }

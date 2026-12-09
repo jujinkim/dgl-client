@@ -234,6 +234,11 @@ impl Desktop {
     pub(super) fn dismiss_dialog(&mut self, cx: &mut Context<Self>) {
         // Second-level settings pages return to their category; settings close.
         match self.dialog {
+            Some(Dialog::Preset(ref edit)) if edit.settings => {
+                self.dialog = Some(Dialog::Settings);
+                cx.notify();
+                return;
+            }
             Some(Dialog::LaunchEditor(_)) => {
                 self.return_from_launch_editor();
                 cx.notify();
@@ -444,6 +449,7 @@ mod tests {
     }
     fn result(request_id: u64, error: Option<Error>) -> Completion {
         Completion {
+            value: None,
             request_id,
             outcome: if error.is_some() {
                 CompletionOutcome::Failed
@@ -650,6 +656,7 @@ mod tests {
                         result(18, Some(Error::Network))
                     } else {
                         Completion {
+                            value: None,
                             request_id: 18,
                             outcome: CompletionOutcome::Cancelled,
                             error: None,

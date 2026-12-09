@@ -1711,6 +1711,7 @@ fn add_terminal_at_port(
             session_title: None,
             pending_target: None,
             created_session: None,
+            preset: None,
             files_shown: false,
         });
         cx.notify();
@@ -2978,6 +2979,7 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
             &s.tabs[1],
             false,
             &Completion {
+                value: None,
                 request_id: 700,
                 outcome: CompletionOutcome::Sent,
                 error: None
@@ -2997,6 +2999,7 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
             &s.tabs[0],
             true,
             &Completion {
+                value: None,
                 request_id: 701,
                 outcome: CompletionOutcome::Failed,
                 error: Some(dgl_core::Error::Network)
@@ -3022,6 +3025,7 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
             &s.tabs[0],
             true,
             &Completion {
+                value: None,
                 request_id: 702,
                 outcome: CompletionOutcome::Sent,
                 error: None
@@ -3296,6 +3300,52 @@ fn current_tab_frame_marks_the_active_groups_tab_and_its_sidebar_row(cx: &mut Te
 }
 
 #[gpui::test]
+fn preset_settings_persist_and_paused_rows_keep_their_own_menu(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(gpui::size(px(1024.), px(800.)));
+    view.update(ui, |s, cx| {
+        s.local.hosts = vec![ordered_host("one", None)];
+        s.open_settings(SettingsCategory::Presets);
+        s.edit_preset("one", None, "work", None, true, cx);
+        let Some(Dialog::Preset(edit)) = &s.dialog else {
+            panic!()
+        };
+        edit.directory
+            .update(cx, |i, cx| i.set_content("/srv/project", cx));
+        s.save_preset(cx);
+        assert!(matches!(s.dialog, Some(Dialog::Settings)));
+        assert_eq!(
+            super::LocalState::read(&s.path).unwrap().session_presets["one"]["work"],
+            "/srv/project"
+        );
+        s.edit_preset("one", None, "work", None, true, cx);
+        s.save_preset(cx);
+        assert!(matches!(&s.dialog,Some(Dialog::Preset(e)) if e.error.is_some()));
+        s.dialog = None;
+        s.expanded.insert(super::host_tree::expand_key("one"));
+        cx.notify();
+    });
+    redraw(ui);
+    let with_preset = ui.debug_bounds("host-tree-one").unwrap().size.height;
+    assert!(ui.debug_bounds("preset-row-one-work").is_some());
+    let control = ui.debug_bounds("preset-row-one-work-menu").unwrap();
+    ui.simulate_click(control.center(), Modifiers::default());
+    redraw(ui);
+    let control = ui.debug_bounds("remove-preset-one-work").unwrap();
+    ui.simulate_click(control.center(), Modifiers::default());
+    redraw(ui);
+    // GPUI retains old debug selector bounds. The live tree loses the removed row's height.
+    assert!(ui.debug_bounds("host-tree-one").unwrap().size.height < with_preset);
+    view.read_with(ui, |s, _| {
+        assert!(
+            super::LocalState::read(&s.path)
+                .unwrap()
+                .session_presets
+                .is_empty()
+        )
+    });
+}
+#[gpui::test]
 fn sidebar_nests_each_hosts_sessions_under_its_row(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(gpui::size(px(1000.), px(700.)));
@@ -3387,9 +3437,9 @@ fn host_probes_list_without_tabs_and_close_with_their_host(cx: &mut TestAppConte
         assert!(source.connection.is_some());
     });
     // Idle: the connection closes and its last rows stay as a read-only cache.
-    view.update(ui, |s, _| {
+    view.update(ui, |s, cx| {
         s.probes.get_mut("a").unwrap().used -= super::host_tree::PROBE_IDLE;
-        s.tick_probes(&mut Vec::new());
+        s.tick_probes(&mut Vec::new(), cx);
         let probe = &s.probes["a"];
         assert!(probe.connection.is_none() && probe.cached.is_some());
         assert!(s.tree_source("a").unwrap().connection.is_none());
@@ -3399,7 +3449,7 @@ fn host_probes_list_without_tabs_and_close_with_their_host(cx: &mut TestAppConte
     // Collapsing drops the probe entirely; a deleted host's probe goes as well.
     let chevron = ui.debug_bounds("expand-host-a").unwrap();
     ui.simulate_click(chevron.center(), Modifiers::default());
-    view.update(ui, |s, _| {
+    view.update(ui, |s, cx| {
         assert!(s.probes.is_empty() && s.tree_source("a").is_none());
         let host = ordered_host("a", None);
         let _enter = s.runtime.enter();
@@ -3410,7 +3460,7 @@ fn host_probes_list_without_tabs_and_close_with_their_host(cx: &mut TestAppConte
         );
         s.expanded.insert(super::host_tree::expand_key("a"));
         s.local.hosts.clear();
-        s.tick_probes(&mut Vec::new());
+        s.tick_probes(&mut Vec::new(), cx);
         assert!(s.probes.is_empty());
     });
 }
