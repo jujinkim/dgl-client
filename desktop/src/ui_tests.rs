@@ -691,6 +691,11 @@ fn hierarchy_wraps_and_preserves_focus_expansion_and_menus(cx: &mut TestAppConte
     state.agents.observations[0].window = "@2".into();
     desktop.update(ui, |s, _| {
         s.local.preferences.show_all_hierarchy = true;
+        s.local
+            .session_presets
+            .entry("fixture".into())
+            .or_default()
+            .insert("d".into(), String::new());
         s.expanded.extend([
             "fixture/$1".into(),
             "fixture/$1/@1".into(),
@@ -726,18 +731,28 @@ fn hierarchy_wraps_and_preserves_focus_expansion_and_menus(cx: &mut TestAppConte
             assert_eq!(session_x, px(0.));
             assert_eq!(window_x - session_x, px(20.));
             assert!(ui.debug_bounds("pane-$1-@1-%1").is_none());
-            let pane = ui.debug_bounds("window-$1-@2").unwrap();
-            let pane_menu = ui.debug_bounds("fixture/$1/@2/menu").unwrap();
+            let session_title = ui.debug_bounds("session-$1-title").unwrap();
+            let star = ui.debug_bounds("session-$1-preset-star").unwrap();
+            assert_eq!(star.left(), session_title.left());
+            assert!(star.right() < session_title.right());
+            assert!(ui.debug_bounds("session-$2-preset-star").is_none());
+            assert!(ui.debug_bounds("window-$1-@2-preset-star").is_none());
+            let window = ui.debug_bounds("window-$1-@2").unwrap();
+            let menu = ui.debug_bounds("fixture/$1/@2/menu").unwrap();
             let badge_id = preview.read_with(ui, |p, _| format!("agent-{}-@2", p.state.handle));
             let badge = ui
                 .debug_bounds(Box::leak(badge_id.into_boxed_str()))
                 .unwrap();
-            assert!(pane.right() <= pane_menu.left());
-            assert!(pane_menu.right() <= badge.left());
-            assert!(badge.right() <= px(width));
-            let title = ui.debug_bounds("window-$1-@2").unwrap();
-            let menu = ui.debug_bounds("fixture/$1/@2/menu").unwrap();
-            assert!(title.right() <= menu.left(), "title overlaps menu");
+            assert!(window.right() <= badge.left());
+            assert_eq!(menu.right(), px(width));
+            assert_eq!(badge.right(), menu.right());
+            assert!(menu.top() <= window.top());
+            assert!(menu.bottom() <= badge.top());
+            assert!(badge.bottom() >= window.bottom());
+            let session = ui.debug_bounds("session-$2").unwrap();
+            let session_menu = ui.debug_bounds("fixture/$2/menu").unwrap();
+            assert_eq!(session_menu.top(), session.top());
+            assert_eq!(session_menu.right(), menu.right());
         }
     }
     let focus = ui.update(|_, cx| cx.focus_handle());
@@ -808,9 +823,11 @@ fn compact_hierarchy_keeps_the_target_menus_and_panel_details(cx: &mut TestAppCo
     let row = ui.debug_bounds("session-$1").unwrap();
     let menu = ui.debug_bounds("fixture/$1/menu").unwrap();
     let badge = ui.debug_bounds(badge_id).unwrap();
-    assert!(
-        row.right() <= menu.left() && menu.right() <= badge.left() && badge.right() <= px(240.)
-    );
+    assert!(row.right() <= badge.left());
+    assert_eq!(menu.right(), px(240.));
+    assert_eq!(badge.right(), menu.right());
+    assert!(menu.top() <= row.top() && menu.bottom() <= badge.top());
+    assert!(badge.bottom() >= row.bottom());
     ui.simulate_click(menu.center(), Modifiers::default());
     redraw(ui);
     for width in [240., 272., 360.] {
@@ -3327,7 +3344,9 @@ fn preset_settings_persist_and_paused_rows_keep_their_own_menu(cx: &mut TestAppC
     });
     redraw(ui);
     let with_preset = ui.debug_bounds("host-tree-one").unwrap().size.height;
-    assert!(ui.debug_bounds("preset-row-one-work").is_some());
+    let row = ui.debug_bounds("preset-row-one-work").unwrap();
+    let star = ui.debug_bounds("preset-row-one-work-preset-star").unwrap();
+    assert!(row.contains(&star.center()));
     let control = ui.debug_bounds("preset-row-one-work-menu").unwrap();
     ui.simulate_click(control.center(), Modifiers::default());
     redraw(ui);

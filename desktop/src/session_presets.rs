@@ -215,6 +215,18 @@ impl Desktop {
             directory,
         });
     }
+    pub(super) fn preset_star(&self, id: String) -> Div {
+        div()
+            .debug_selector(move || id)
+            .flex()
+            .flex_shrink_0()
+            .child(
+                UiIcon::Star
+                    .render(self.palette.muted)
+                    .size(px(14.))
+                    .opacity(0.8),
+            )
+    }
     pub(super) fn preset_row(
         &self,
         host: &HostProfile,
@@ -224,6 +236,7 @@ impl Desktop {
         let host = host.clone();
         let id = format!("preset-row-{}-{name}", host.id);
         let menu = format!("{id}-menu");
+        let star_id = format!("{id}-preset-star");
         let opened = self.menu.as_ref() == Some(&menu);
         let click = name.clone();
         let target = host.clone();
@@ -242,14 +255,21 @@ impl Desktop {
                         .flex_1()
                         .min_w_0()
                         .flex_shrink()
-                        .truncate()
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .native_tooltip(name.clone())
                         .text_color(rgb(self.palette.muted))
-                        .child(name),
+                        .child(self.preset_star(star_id))
+                        .child(div().min_w_0().truncate().child(name)),
                     )
-                    .child(self.button(menu.clone(), UiIcon::More, cx, move |s, _, _| {
-                        s.toggle_menu(menu.clone())
-                    })),
+                    .child(
+                        self.button(menu.clone(), UiIcon::More, cx, move |s, _, _| {
+                            s.toggle_menu(menu.clone())
+                        })
+                        .w(px(28.))
+                        .px_0(),
+                    ),
             )
             .when(opened, |d| {
                 d.child(self.sidebar_menu_button(

@@ -10,14 +10,21 @@ import androidx.compose.ui.unit.dp
 import kim.jujin.dglc.*
 import kim.jujin.dglc.core.*
 
+@Composable internal fun PresetStar() {
+    Icon(UiIcons.star, contentDescription = null, modifier = Modifier.size(14.dp),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
+}
+
 @Composable internal fun PresetRows(model: AppModel, host: HostProfile, source: ClientConnection?, remote: RemoteState,
     presets: Map<String, String>, enabled: Boolean = true) {
     val live = remote.sessions.mapTo(mutableSetOf()) { it.name }
     for (name in presets.keys.sorted().filterNot(live::contains)) key(host.id, name) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton({ model.openPreset(host, name, source) }, enabled = enabled, modifier = Modifier.weight(1f)) {
-                Text(name, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PresetStar()
+                    Text(name, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             TreeMenu(tr("common.menu_for", name), listOf(t("presets.remove") to { model.removePreset(host.id, name) }))
         }

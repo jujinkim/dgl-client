@@ -521,13 +521,14 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     val sessionName = remote.sessions.firstOrNull { it.id == row.session }?.name
     var registering by remember(client, row.key) { mutableStateOf(false) }
     val presets = if (model != null && row.kind == TreeKind.Session) model.local.collectAsState().value.sessionPresets[client.host.id].orEmpty() else emptyMap()
+    val preset = sessionName != null && sessionName in presets
     if (registering && model != null && sessionName != null) {
         PresetDialog(model, client.host.id, null, sessionName, "", client, row.session) { registering = false }
     }
     val actions = buildList<Pair<String, () -> Unit>> {
         if (row.kind == TreeKind.Session) {
             if (model != null && sessionName != null) {
-                if (sessionName in presets) add(t("presets.remove") to { model.removePreset(client.host.id, sessionName) })
+                if (preset) add(t("presets.remove") to { model.removePreset(client.host.id, sessionName) })
                 else add(t("presets.register") to { registering = true })
             }
             model?.takeIf { it.fileTabs != null }?.let { app ->
@@ -554,7 +555,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     }
     TreeRow(row.label, depth, row.selected(remote, session, pane), if (row.children.isEmpty()) null else expanded[row.key] == true,
         { expanded[row.key] = expanded[row.key] != true }, {
-            if (row.kind == TreeKind.Session && model != null && sessionName != null && sessionName in presets) {
+            if (preset && model != null) {
                 model.openPreset(client.host, sessionName, client)
             } else selectTarget(row.session, row.window, row.pane)
         }, enabled, actions,
@@ -562,7 +563,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             val snapshot by client.agents.collectAsState()
             AgentBadge(snapshot.panelState(window, client.agentEndpoint, notices, System.currentTimeMillis())) { showAgents(window) }
         } }, selectable = selectable,
-        current = row.kind == TreeKind.Session && row.session == currentSession)
+        current = row.kind == TreeKind.Session && row.session == currentSession, preset = preset)
     if (expanded[row.key] == true) row.children.forEach { child ->
         key(child.key) { HierarchyEntry(child, depth + 1, client, remote, session, pane, expanded, enabled, notices, showAgents, prompt, delete, selectTarget, selectable, currentSession) }
     }
@@ -583,7 +584,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun TreeRow(label: TreeLabel, depth: Int, active: Boolean, expanded: Boolean?, toggle: () -> Unit,
     select: () -> Unit, enabled: Boolean, actions: List<Pair<String, () -> Unit>>, status: @Composable () -> Unit = {},
-    selectable: Boolean = enabled, current: Boolean = false) {
+    selectable: Boolean = enabled, current: Boolean = false, preset: Boolean = false) {
     val guideColor = MaterialTheme.colorScheme.outlineVariant
     val background = when {
         active -> MaterialTheme.colorScheme.secondaryContainer
@@ -604,10 +605,13 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                 TextButton(select, enabled = selectable, shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .semantics { contentDescription = label.fullText }) {
                     Column(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
-                        Text(label.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            fontSize = if (depth < 2) 16.sp else 14.sp,
-                            lineHeight = if (depth < 2) 22.sp else 19.sp,
-                            fontWeight = if (depth < 2) FontWeight.Bold else FontWeight.Medium)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (preset) PresetStar()
+                            Text(label.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontSize = if (depth < 2) 16.sp else 14.sp,
+                                lineHeight = if (depth < 2) 22.sp else 19.sp,
+                                fontWeight = if (depth < 2) FontWeight.Bold else FontWeight.Medium)
+                        }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (label.subtitle.isNotEmpty()) Text(label.subtitle, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -618,8 +622,10 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             }
         }
         if (expanded != null) IconButton(toggle, modifier = Modifier.size(48.dp).semantics { contentDescription = tr("common.label_state", label.fullText, if (expanded) t("common.collapse") else t("common.expand")) }) { UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight) }
-        TreeMenu(tr("common.menu_for", label.fullText), actions, enabled)
-        status()
+        Column(Modifier.align(Alignment.Top), horizontalAlignment = Alignment.End) {
+            TreeMenu(tr("common.menu_for", label.fullText), actions, enabled)
+            status()
+        }
     }
 }
 

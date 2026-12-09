@@ -1899,6 +1899,7 @@ impl Desktop {
         id: impl Into<SharedString>,
         label: hierarchy::Label,
         pane: bool,
+        preset: bool,
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
@@ -1906,6 +1907,7 @@ impl Desktop {
         let id = id.into();
         let title_id = format!("{id}-title");
         let detail_id = format!("{id}-detail");
+        let star_id = format!("{id}-preset-star");
         self.button_base(id, cx, action)
             .flex_1()
             .flex_shrink()
@@ -1920,6 +1922,9 @@ impl Desktop {
                     .id(ElementId::Name(title_id.clone().into()))
                     .debug_selector(move || title_id)
                     .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .text_size(px(if pane { 14. } else { 16. }))
                     .line_height(px(if pane { 19. } else { 22. }))
                     .font_weight(if pane {
@@ -1927,9 +1932,14 @@ impl Desktop {
                     } else {
                         FontWeight::BOLD
                     })
-                    .line_clamp(1)
-                    .text_ellipsis()
-                    .child(label.title),
+                    .when(preset, |d| d.child(self.preset_star(star_id)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .child(label.title),
+                    ),
             )
             .child(
                 div()
@@ -2197,6 +2207,7 @@ impl Desktop {
                 id,
                 row.label.clone(),
                 row.kind == hierarchy::Kind::Pane,
+                preset.is_some(),
                 cx,
                 move |s, w, cx| {
                     if let Some(name) = &preset {
@@ -2225,26 +2236,30 @@ impl Desktop {
                 },
             ))
             .when_some(expand_button, |d, button| d.child(button))
-            .when(connection.is_some(), |d| {
-                d.child(
-                    self.button(menu_id.clone(), UiIcon::More, cx, move |s, _, _| {
-                        s.toggle_menu(menu.clone())
-                    })
-                    .w(px(28.))
-                    .px_0()
-                    .when(menu_open, |d| {
-                        d.rounded_sm()
-                            .bg(rgb(p.selection))
-                            .border_color(rgb(p.accent))
-                    }),
-                )
+            .when_some(connection, |d, connection| {
+                let mut controls = div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .items_end()
+                    .justify_between()
+                    .child(
+                        self.button(menu_id, UiIcon::More, cx, move |s, _, _| {
+                            s.toggle_menu(menu.clone())
+                        })
+                        .w(px(28.))
+                        .px_0()
+                        .when(menu_open, |d| {
+                            d.rounded_sm()
+                                .bg(rgb(p.selection))
+                                .border_color(rgb(p.accent))
+                        }),
+                    );
+                controls.style().align_self = Some(gpui::AlignSelf::Stretch);
+                d.child(controls.children(row.window.as_ref().and_then(|window| {
+                    self.agent_badge(connection.clone(), host, window, state, cx)
+                })))
             });
-        if let Some(pid) = &row.window
-            && let Some(connection) = connection
-            && let Some(badge) = self.agent_badge(connection.clone(), host, pid, state, cx)
-        {
-            line = line.child(badge);
-        }
         if current {
             line = line.child(self.current_outline(format!("session-current-{}", row.session)));
         }
