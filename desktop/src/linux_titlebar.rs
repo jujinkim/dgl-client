@@ -63,7 +63,7 @@ fn titlebar(
         .gap_2()
         .flex()
         .items_center()
-        .child(img("app-icon.png").size(px(20.)).flex_shrink_0())
+        .child(crate::app_info::app_icon().size(px(20.)).flex_shrink_0())
         .child(div().truncate().child(title.to_owned()))
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             if event.click_count == 2 && controls.maximize {

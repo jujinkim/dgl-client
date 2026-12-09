@@ -74,7 +74,7 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         Ok(match path {
-            "app-icon.png" => Some(Cow::Borrowed(include_bytes!(
+            app_info::ICON_ASSET => Some(Cow::Borrowed(include_bytes!(
                 "../../assets/app-icon/icon.png"
             ))),
             "launcher/claude.svg" => Some(Cow::Borrowed(include_bytes!(
@@ -97,7 +97,7 @@ impl AssetSource for Assets {
     }
     fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
         let mut paths = vec![
-            "app-icon.png".into(),
+            app_info::ICON_ASSET.into(),
             "launcher/claude.svg".into(),
             "launcher/openai.svg".into(),
             "launcher/agy.svg".into(),

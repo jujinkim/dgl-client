@@ -3,6 +3,11 @@ use super::*;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const WEBSITE: &str = "https://ddal.ggak.life";
 pub const REPOSITORY: &str = "https://github.com/jujinkim/dgl-client";
+pub(super) const ICON_ASSET: &str = "app-icon.png";
+
+pub(super) fn app_icon() -> Img {
+    img(ImageSource::Resource(Resource::Embedded(ICON_ASSET.into())))
+}
 
 pub fn base_title() -> String {
     format!("DaGaLi v{VERSION}")
@@ -24,7 +29,7 @@ impl Desktop {
             .items_center()
             .gap_2()
             .py_4()
-            .child(img("app-icon.png").size(px(80.)).rounded_xl())
+            .child(app_icon().size(px(80.)).rounded_xl())
             .child(
                 div()
                     .text_2xl()
