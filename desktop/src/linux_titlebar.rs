@@ -21,11 +21,12 @@ pub(super) fn frame(
     let maximized = window.is_maximized();
     let controls = window.window_controls();
     let bar = titlebar(title, palette, controls, maximized, window, cx);
-    let mut frame = div()
-        .relative()
+    let bordered_content = div()
         .size_full()
         .flex()
         .flex_col()
+        .border_1()
+        .border_color(rgb(palette.accent))
         .child(bar)
         .child(
             div()
@@ -35,6 +36,8 @@ pub(super) fn frame(
                 .overflow_hidden()
                 .child(content),
         );
+    // Anchor the resize handles to the window edges, including the border itself.
+    let mut frame = div().relative().size_full().child(bordered_content);
     if !maximized {
         frame = resize_edges(frame, tiling);
     }
@@ -226,8 +229,8 @@ fn resize_edges(mut frame: Div, tiling: Tiling) -> Div {
 mod tests {
     use super::{Palette, frame};
     use gpui::{
-        Context, Decorations, IntoElement, Modifiers, Render, TestAppContext, Tiling, Window, div,
-        prelude::*,
+        Bounds, Context, Decorations, IntoElement, Modifiers, Render, TestAppContext, Tiling,
+        Window, div, prelude::*, px,
     };
 
     struct Preview(Decorations);
@@ -251,7 +254,9 @@ mod tests {
     fn client_frame_reserves_space_and_closes_the_window(cx: &mut TestAppContext) {
         let (view, ui) = cx.add_window_view(|_, _| Preview(Decorations::Server));
         crate::ui_tests::redraw(ui);
+        let viewport = ui.update(|w, _| Bounds::new(Default::default(), w.viewport_size()));
         assert!(ui.debug_bounds("linux-titlebar").is_none());
+        assert_eq!(ui.debug_bounds("workspace").unwrap(), viewport);
         view.update(ui, |view, cx| {
             view.0 = Decorations::Client {
                 tiling: Tiling::default(),
@@ -260,13 +265,19 @@ mod tests {
         });
         crate::ui_tests::redraw(ui);
         let bar = ui.debug_bounds("linux-titlebar").unwrap();
-        assert_eq!(bar.bottom(), ui.debug_bounds("workspace").unwrap().top());
+        let workspace = ui.debug_bounds("workspace").unwrap();
+        let interior = viewport.inset(px(1.));
+        assert_eq!(bar.origin, interior.origin);
+        assert_eq!(bar.right(), interior.right());
+        assert_eq!(workspace.left(), interior.left());
+        assert_eq!(workspace.bottom_right(), interior.bottom_right());
+        assert_eq!(bar.bottom(), workspace.top());
         for id in ["window-minimize", "window-maximize", "window-close"] {
             assert!(bar.contains(&ui.debug_bounds(id).unwrap().center()));
         }
         ui.update(|w, _| w.toggle_fullscreen());
         crate::ui_tests::redraw(ui);
-        assert_eq!(ui.debug_bounds("workspace").unwrap().top(), gpui::px(0.));
+        assert_eq!(ui.debug_bounds("workspace").unwrap(), viewport);
         ui.update(|w, _| w.toggle_fullscreen());
         crate::ui_tests::redraw(ui);
         let close = ui.debug_bounds("window-close").unwrap().center();
