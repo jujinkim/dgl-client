@@ -2182,6 +2182,11 @@ impl Desktop {
         let generation = state.generation.connection;
         let target = row.clone();
         let session_row = row.kind == hierarchy::Kind::Session;
+        let open_tab = if session_row {
+            self.session_tab(&host.id, &row.session)
+        } else {
+            None
+        };
         let preset = state
             .remote
             .sessions
@@ -2258,17 +2263,19 @@ impl Desktop {
                 preset.is_some(),
                 cx,
                 move |s, w, cx| {
-                    if let Some(name) = &preset {
-                        s.open_preset(&open_host, name, cx);
-                        return;
-                    }
                     let window = (!session_row).then(|| target.window.clone()).flatten();
                     let pane = (!session_row).then(|| target.pane.clone()).flatten();
-                    let opened = match &c {
-                        Some(c) => {
+                    let opened = match (open_tab, &preset, &c) {
+                        // Focusing a rendered tab is local, even if the listing reconnects.
+                        (Some(id), _, _) => s.activate_tab(id).then_some(id),
+                        (_, Some(name), _) => {
+                            s.open_preset(&open_host, name, cx);
+                            None
+                        }
+                        (_, _, Some(c)) => {
                             s.select_session_tab(c, generation, &target.session, window, pane, cx)
                         }
-                        None => s.route_session(
+                        (_, _, None) => s.route_session(
                             open_host.clone(),
                             &target.session,
                             window,

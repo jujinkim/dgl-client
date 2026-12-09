@@ -712,6 +712,68 @@ impl gpui::Render for HierarchyPreview {
 }
 
 #[gpui::test]
+fn sidebar_selects_open_sessions_while_the_listing_connection_is_busy_or_replaced(
+    cx: &mut TestAppContext,
+) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (desktop, ui) = setup_with_runtime(cx, Arc::new(runtime));
+    let (starred, plain, mut state) = desktop.update(ui, |s, cx| {
+        let starred = s.create_tab(
+            ordered_host("a", Some("$1")),
+            Credential::default(),
+            None,
+            cx,
+        );
+        let plain = s.create_tab(
+            ordered_host("a", Some("$2")),
+            Credential::default(),
+            None,
+            cx,
+        );
+        s.local
+            .session_presets
+            .entry("a".into())
+            .or_default()
+            .insert("work".into(), String::new());
+        (
+            starred,
+            plain,
+            (*s.active_tab().unwrap().connection.state()).clone(),
+        )
+    });
+    state.phase = dgl_core::connection::Phase::Ready;
+    state.remote.sessions =
+        dgl_core::model::sessions(&[b"$1|work|0".to_vec(), b"$2|shell|0".to_vec()]).unwrap();
+    let owner = desktop.clone();
+    let (preview, ui) = cx.add_window_view(|_, _| HierarchyPreview {
+        desktop: owner,
+        state,
+        width: 272.,
+        scroll: None,
+    });
+    redraw(ui);
+    click_id(ui, "session-$1");
+    desktop.read_with(ui, |s, _| {
+        assert_eq!(s.workspace.selected(), Some(starred));
+        assert!(s.tabs.iter().all(|tab| tab.preset.is_none()));
+    });
+    // A row from an older listing can still focus an open tab locally.
+    preview.update(ui, |p, cx| {
+        p.state.generation.connection -= 1;
+        cx.notify();
+    });
+    redraw(ui);
+    click_id(ui, "session-$2");
+    desktop.read_with(ui, |s, _| {
+        assert_eq!(s.workspace.selected(), Some(plain));
+        assert_eq!(s.tabs.len(), 2);
+    });
+}
+
+#[gpui::test]
 fn hierarchy_wraps_and_preserves_focus_expansion_and_menus(cx: &mut TestAppContext) {
     let (desktop, ui) = setup(cx);
     let terminal = add_terminal(&desktop, ui);

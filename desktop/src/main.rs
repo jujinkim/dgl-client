@@ -540,17 +540,32 @@ impl Desktop {
                     }
                 }
             }
-            if state.sequence != tab.last_sequence {
+            let updated = state.sequence != tab.last_sequence;
+            if updated {
                 if state.session_list_revision > 0 && state.browses_sessions() {
                     listings.push((tab.host.clone(), state.clone()));
                 }
-                if tab.host.id == local_host::ID && state.phase == Phase::Ready {
-                    let recent = local_host::Recent {
-                        session: state.session.clone(),
-                        pane: state.pane.clone(),
-                    };
-                    if recent != self.recent_local {
-                        self.recent_local = recent;
+                tab.last_sequence = state.sequence;
+                changed = true;
+            }
+            // Agent polls also advance the sequence. Only the most recently selected
+            // tab of each host owns its resume target, including on a local tab switch.
+            if updated
+                && state.phase == Phase::Ready
+                && self
+                    .last_host_tab
+                    .get(&tab.host.id)
+                    .and_then(|ids| ids.last())
+                    == Some(&tab.id)
+            {
+                if tab.host.id == local_host::ID {
+                    if self.recent_local.session != state.session
+                        || self.recent_local.pane != state.pane
+                    {
+                        self.recent_local = local_host::Recent {
+                            session: state.session.clone(),
+                            pane: state.pane.clone(),
+                        };
                         if let Err(e) = self
                             .recent_local
                             .save(&self.path.with_file_name("local-session.json"))
@@ -559,17 +574,17 @@ impl Desktop {
                                 .show_snackbar(tr!("app.settings_save_failed", e));
                         }
                     }
-                }
-                tab.last_sequence = state.sequence;
-                changed = true;
-                if state.phase == Phase::Ready
-                    && let Some(host) = self.local.hosts.iter_mut().find(|h| h.id == tab.host.id)
+                } else if let Some(host) = self
+                    .local
+                    .hosts
+                    .iter_mut()
+                    .find(|h| session_tabs::same_host(h, &tab.host))
                 {
                     if host.last_session != state.session || host.last_pane != state.pane {
+                        host.last_session = state.session.clone();
+                        host.last_pane = state.pane.clone();
                         save_hosts = true;
                     }
-                    host.last_session = state.session.clone();
-                    host.last_pane = state.pane.clone();
                     host.last_connected = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap()

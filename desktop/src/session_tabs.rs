@@ -291,12 +291,16 @@ impl Desktop {
         let Some(group) = self.workspace.group_for(id) else {
             return false;
         };
-        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return false;
         };
         let history = self.last_host_tab.entry(tab.host.id.clone()).or_default();
-        history.retain(|t| *t != id);
-        history.push(id);
+        if history.last() != Some(&id) {
+            history.retain(|t| *t != id);
+            history.push(id);
+            // Apply this tab's current resume target on the next UI tick.
+            tab.last_sequence = 0;
+        }
         self.workspace.select(group, id);
         true
     }
