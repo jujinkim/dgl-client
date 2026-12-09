@@ -3,13 +3,103 @@ use super::*;
 const MARGIN: f32 = 8.;
 const WIDTH: f32 = 360.;
 
+fn next_update(at: u64, now: u64) -> Option<u64> {
+    let elapsed = now.saturating_sub(at);
+    let unit = match elapsed {
+        0..60_000 => 1_000,
+        60_000..3_600_000 => 60_000,
+        _ => return None,
+    };
+    Some(at.saturating_add(elapsed / unit * unit + unit))
+}
+
+pub(super) fn notice_time(at: u64, now: u64) -> String {
+    let seconds = now.saturating_sub(at) / 1000;
+    match seconds {
+        0..60 => tr!("notification.seconds_ago", seconds),
+        60..3600 => tr!("notification.minutes_ago", seconds / 60),
+        _ => i64::try_from(at)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            .unwrap_or_else(|| "—".into()),
+    }
+}
+
 impl Desktop {
+    pub(super) fn issue_color(&self, severity: Severity) -> u32 {
+        match severity {
+            Severity::Warning => self.palette.danger,
+            Severity::Caution => self.palette.caution,
+        }
+    }
+
+    fn recent_issues(&self, now: u64) -> Stateful<Div> {
+        let mut body = div().id("recent-issues").flex().flex_col().gap_2();
+        if self.snackbar.recent.is_empty() {
+            return body.child(t("agent.no_notifications_received"));
+        }
+        for n in &self.snackbar.recent {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(self.palette.line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .text_color(rgb(self.issue_color(n.severity)))
+                                    .child(n.severity.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(self.palette.muted))
+                                    .child(notice_time(n.at, now)),
+                            ),
+                    )
+                    .child(div().text_sm().child(n.message.clone())),
+            );
+        }
+        body
+    }
     pub(super) fn render_notification_panel(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let viewport = window.viewport_size();
+        let general = matches!(self.dialog, Some(Dialog::GeneralNotifications));
+        let now = dgl_core::agent::now_ms();
+        let (list, update, anchor) = if general {
+            (
+                self.recent_issues(now),
+                self.snackbar
+                    .recent
+                    .iter()
+                    .filter_map(|n| next_update(n.at, now))
+                    .min(),
+                self.agents.general_anchor.clone(),
+            )
+        } else {
+            (
+                self.recent_agents(now, cx),
+                self.agents
+                    .inbox
+                    .recent
+                    .iter()
+                    .filter_map(|n| next_update(n.event.at, now))
+                    .min(),
+                self.agents.anchor.clone(),
+            )
+        };
+        self.agents.next_age_update = update;
         let panel = div()
             .id("notification-panel")
             .debug_selector(|| "notification-panel".into())
@@ -43,7 +133,11 @@ impl Desktop {
                             .id("notification-title")
                             .text_lg()
                             .flex_1()
-                            .child(t("common.notifications"))
+                            .child(t(if general {
+                                "notification.general"
+                            } else {
+                                "notification.session"
+                            }))
                             .native_tooltip(t("notification.recent_limit_note")),
                     )
                     .child(self.button(
@@ -60,14 +154,9 @@ impl Desktop {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.modal.scroll)
-                    .child(self.recent_agents(cx)),
+                    .child(list),
             );
-        self.popover_overlay(
-            "notification-overlay",
-            panel.into_any_element(),
-            self.agents.anchor.clone(),
-            cx,
-        )
+        self.popover_overlay("notification-overlay", panel.into_any_element(), anchor, cx)
     }
     /// A click-away layer holding `panel` above the control whose bounds `anchor` tracks.
     pub(super) fn popover_overlay(
@@ -124,9 +213,9 @@ fn panel_origin(
 }
 
 /// Resolve after the status button's prepaint, including the first resize frame.
-struct AtNotificationButton {
-    child: AnyElement,
-    anchor: Rc<RefCell<Bounds<Pixels>>>,
+pub(super) struct AtNotificationButton {
+    pub(super) child: AnyElement,
+    pub(super) anchor: Rc<RefCell<Bounds<Pixels>>>,
 }
 impl IntoElement for AtNotificationButton {
     type Element = Self;
@@ -189,5 +278,33 @@ impl Element for AtNotificationButton {
         cx: &mut App,
     ) {
         self.child.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_update, notice_time};
+    use dgl_core::tr;
+    #[test]
+    fn relative_times_advance_at_the_event_boundaries_then_stop() {
+        let at = 3142;
+        for (elapsed, next) in [
+            (0, 1000),
+            (59_999, 60_000),
+            (60_000, 120_000),
+            (3_599_999, 3_600_000),
+        ] {
+            assert_eq!(next_update(at, at + elapsed), Some(at + next));
+        }
+        assert_eq!(next_update(at, at + 3_600_000), None);
+        assert_eq!(
+            notice_time(at, at + 59_999),
+            tr!("notification.seconds_ago", 59)
+        );
+        assert_eq!(
+            notice_time(at, at + 60_000),
+            tr!("notification.minutes_ago", 1)
+        );
+        assert_eq!(notice_time(at, at + 3_600_000).len(), 5);
     }
 }

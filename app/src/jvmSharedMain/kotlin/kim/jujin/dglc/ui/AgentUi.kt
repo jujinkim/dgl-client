@@ -161,7 +161,8 @@ import kotlinx.serialization.json.*
                     Text(tr("agent.notice_with_diagnostics", agentName(n.event.agent), n.endpoint, n.event.session, n.event.window, n.event.pane) + if (n.event.actor != "parent") t("agent.subagent_suffix") else "")
                 }
                 Row { UiGlyph(agentIcon(n.event.kind)); Text(agentMessage(n.event.kind)) }
-                Text("${n.event.event} · ${java.util.Date(n.event.at)}", style = MaterialTheme.typography.labelSmall)
+                Text(n.event.event, style = MaterialTheme.typography.labelSmall)
+                NotificationTime(n.event.at)
                 BorderedButton({ model.openAgentNotice(n.id); dismiss() }) { Text(t("agent.go_pane_mark_read")) }
             }
         }

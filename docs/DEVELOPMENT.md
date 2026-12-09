@@ -76,7 +76,7 @@ GPUI 검사는 실제 OS 표시와 Windows MSVC 빌드를 대신하지 않습니
 Rust 데스크톱은 `SnackbarState::show_snackbar(message)`가 기본 5초이고,
 `show_snackbar_with_duration(message, duration)`으로 `SnackbarDuration::{Short, Normal, Long, Indefinite}`
 (3초·5초·10초·영구) 또는 `SnackbarDuration::Millis(ms)`를 지정합니다.
-터미널 안내는 `SnackbarRequest`에 문구와 시간을 담아 UI로 전달합니다.
+터미널 안내는 `SnackbarRequest`에 문구·심각도·표시 시간을 담습니다. 연결 복구를 기다리는 동안은 게이지를 멈추고, 해소되면 반투명 상태에서 지정한 시간 동안 표시합니다.
 
 Kotlin의 연결별 `inputNotice: SnackbarState`는 `show(message)` 또는 `show(message, duration)`으로
 같은 네 프리셋을 받으며, `show(message, durationMs = 7500)`처럼 밀리초를 직접 지정할 수 있습니다.

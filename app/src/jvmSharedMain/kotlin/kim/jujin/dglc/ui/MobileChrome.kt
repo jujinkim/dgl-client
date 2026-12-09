@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -136,12 +137,57 @@ internal expect fun imePreservingPopupProperties(): PopupProperties
     }
 }
 
-@Composable internal fun MobileNotificationButton(unread: Int, open: () -> Unit, popup: @Composable (Rect) -> Unit) {
+internal enum class NotificationList(val title: String) {
+    General("notification.general"), Session("notification.session")
+}
+
+@Composable internal fun issueColor(severity: IssueSeverity): Color = when {
+    severity == IssueSeverity.Warning -> MaterialTheme.colorScheme.error
+    MaterialTheme.colorScheme.surface.luminance() < 0.5f -> Color(0xffe9ba64)
+    else -> Color(0xff805400)
+}
+
+@Composable internal fun NotificationTime(at: Long) {
+    val now by produceState(System.currentTimeMillis(), at) {
+        while (true) {
+            val time = System.currentTimeMillis()
+            value = time
+            val elapsed = (time - at).coerceAtLeast(0)
+            val unit = when {
+                elapsed < 60_000 -> 1_000L
+                elapsed < 3_600_000 -> 60_000L
+                else -> break
+            }
+            kotlinx.coroutines.delay(unit - elapsed % unit)
+        }
+    }
+    val seconds = (now - at).coerceAtLeast(0) / 1000
+    val label = when {
+        seconds < 60 -> tr("notification.seconds_ago", seconds)
+        seconds < 3600 -> tr("notification.minutes_ago", seconds / 60)
+        else -> java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(at))
+    }
+    Text(label, style = MaterialTheme.typography.labelSmall)
+}
+
+@Composable internal fun GeneralNoticeRow(notice: GeneralNotice) {
+    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(t(if (notice.severity == IssueSeverity.Caution) "notification.caution" else "notification.warning"),
+                color = issueColor(notice.severity), style = MaterialTheme.typography.labelMedium)
+            NotificationTime(notice.at)
+        }
+        Text(notice.message, style = MaterialTheme.typography.bodyMedium)
+        Text(displayTreeText(notice.host), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable internal fun MobileNotificationButton(list: NotificationList, unread: Int, open: () -> Unit, popup: @Composable (Rect) -> Unit) {
     var anchor by remember { mutableStateOf(Rect.Zero) }
     Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-        IconButton(open, modifier = Modifier.size(48.dp).semantics { contentDescription = tr("mobile.notifications_count", unread) }) {
+        IconButton(open, modifier = Modifier.size(48.dp).semantics { contentDescription = "${t(list.title)} $unread" }) {
             Box(Modifier.size(20.dp)) {
-                Icon(UiIcons.bell, null, Modifier.fillMaxSize())
+                Icon(if (list == NotificationList.General) UiIcons.bell else UiIcons.response, null, Modifier.fillMaxSize())
                 if (unread > 0) Box(Modifier.align(Alignment.TopEnd).size(6.dp)
                     .background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape))
             }
@@ -160,8 +206,10 @@ internal class NotificationPopupPosition(private val available: IntRect, private
     }
 }
 
-@Composable internal fun MobileAgentNotifications(model: AppModel, availableBounds: Rect, anchor: Rect, restoreFocus: () -> Unit, dismiss: () -> Unit) {
+@Composable internal fun MobileNotifications(list: NotificationList, model: AppModel, availableBounds: Rect, anchor: Rect, restoreFocus: () -> Unit, dismiss: () -> Unit) {
     val notices by model.agentNotifications.collectAsState()
+    val issues by model.generalNotifications.recent.collectAsState()
+    val general = list == NotificationList.General
     val density = LocalDensity.current
     if (anchor == Rect.Zero || availableBounds == Rect.Zero) return
     val margin = with(density) { 8.dp.roundToPx() }
@@ -171,35 +219,39 @@ internal class NotificationPopupPosition(private val available: IntRect, private
     DisposableEffect(Unit) { onDispose { restoreFocus() } }
     Popup(popupPositionProvider = remember(bounds, margin) { NotificationPopupPosition(bounds, margin) }, onDismissRequest = dismiss,
         properties = imePreservingPopupProperties()) {
-        Surface(Modifier.width(width).heightIn(max = height).semantics { paneTitle = t("common.notifications") }, shadowElevation = 8.dp,
+        Surface(Modifier.width(width).heightIn(max = height).semantics { paneTitle = t(list.title) }, shadowElevation = 8.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("agent.recent_notifications_unread", notices.count { !it.read }), Modifier.weight(1f),
+                    Text(if (general) t(list.title) else tr("agent.recent_notifications_unread", notices.count { !it.read }), Modifier.weight(1f),
                         style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     BorderedButton(dismiss) { Text(t("common.close")) }
                 }
                 HorizontalDivider()
                 androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f, fill = false)) {
-                    if (notices.isEmpty()) item { Text(t("agent.no_notifications_received"), Modifier.padding(12.dp)) }
-                    items(notices, key = { it.id }) { notice ->
-                        Column(Modifier.fillMaxWidth().clickable { model.openAgentNotice(notice.id); dismiss() }
-                            .semantics(mergeDescendants = true) { stateDescription = t(if (notice.read) "common.read" else "common.unread") }
-                            .padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(agentName(notice.event.agent), style = MaterialTheme.typography.titleSmall)
-                                Text(t(if (notice.read) "common.read" else "common.unread"), style = MaterialTheme.typography.labelSmall)
+                    if (general) {
+                        if (issues.isEmpty()) item { Text(t("agent.no_notifications_received"), Modifier.padding(12.dp)) }
+                        items(issues, key = { it.id }) { notice -> GeneralNoticeRow(notice); HorizontalDivider() }
+                    } else {
+                        if (notices.isEmpty()) item { Text(t("agent.no_notifications_received"), Modifier.padding(12.dp)) }
+                        items(notices, key = { it.id }) { notice ->
+                            Column(Modifier.fillMaxWidth().clickable { model.openAgentNotice(notice.id); dismiss() }
+                                .semantics(mergeDescendants = true) { stateDescription = t(if (notice.read) "common.read" else "common.unread") }
+                                .padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(agentName(notice.event.agent), style = MaterialTheme.typography.titleSmall)
+                                    Text(t(if (notice.read) "common.read" else "common.unread"), style = MaterialTheme.typography.labelSmall)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    UiGlyph(agentIcon(notice.event.kind))
+                                    Text(agentMessage(notice.event.kind), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                }
+                                Text(displayTreeText(model.connections.value.firstOrNull { it.agentEndpoint == notice.endpoint }?.host?.alias ?: notice.endpoint),
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                NotificationTime(notice.event.at)
                             }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                UiGlyph(agentIcon(notice.event.kind))
-                                Text(agentMessage(notice.event.kind), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            }
-                            Text(displayTreeText(model.connections.value.firstOrNull { it.agentEndpoint == notice.endpoint }?.host?.alias ?: notice.endpoint),
-                                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
-                                .format(java.util.Date(notice.event.at)), style = MaterialTheme.typography.labelSmall)
+                            HorizontalDivider()
                         }
-                        HorizontalDivider()
                     }
                 }
             }

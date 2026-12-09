@@ -328,6 +328,7 @@ impl Desktop {
             files_shown: false,
             refresh: None,
             last_sequence: 0,
+            network_issue: false,
             session_check,
         });
         self.activate_tab(id);
@@ -392,6 +393,7 @@ impl Desktop {
         tab.pending_target = None;
         tab.preset = None;
         tab.last_sequence = 0;
+        tab.network_issue = false;
         tab.session_check = session_check;
         self.release(old);
         self.activate_tab(id);

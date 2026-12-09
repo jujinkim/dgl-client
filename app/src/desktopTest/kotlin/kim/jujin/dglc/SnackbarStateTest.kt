@@ -3,6 +3,30 @@ package kim.jujin.dglc
 import kotlin.test.*
 
 class SnackbarStateTest {
+    @Test fun recoveryRestartsExpiryWithoutDuplicatingHistory() {
+        var nanos = 0L
+        val state = SnackbarState { nanos }
+        val inbox = GeneralNotifications()
+        state.onShow = { inbox.add("host", it) }
+        state.show("offline", SnackbarDuration.Short, IssueSeverity.Warning, pending = NoticeRecovery.Network)
+        val id = state.current.value!!.id
+        nanos = 90_000_000_000
+        assertNull(state.tick(id))
+        state.resolve(NoticeRecovery.Input)
+        assertNull(state.tick(id))
+        state.resolve(NoticeRecovery.Network)
+        assertTrue(state.current.value!!.resolved)
+        assertEquals(1f, state.tick(id))
+        nanos += 3_000_000_000
+        assertEquals(0f, state.tick(id))
+        assertNull(state.current.value)
+        assertEquals(IssueSeverity.Warning, inbox.recent.value.single().severity)
+        inbox.markRead(inbox.recent.value.single().id)
+        repeat(101) { state.show("cancelled") }
+        assertEquals(100, inbox.recent.value.size)
+        assertTrue(inbox.recent.value.all { it.id > inbox.readThrough.value && it.severity == IssueSeverity.Caution })
+    }
+
     @Test fun defaultPresetsAndCustomMillisecondsExpireAtTheirBoundary() {
         var nanos = 0L
         val state = SnackbarState { nanos }

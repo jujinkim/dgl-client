@@ -1075,7 +1075,7 @@ impl Desktop {
     pub(super) fn set_terminal_font(&mut self, family: &str, cx: &mut Context<Self>) {
         let face = TerminalFace::resolve(family, cx.text_system());
         if !family.is_empty() && face.selected.is_empty() {
-            self.snackbar.show_snackbar_with_duration(
+            self.snackbar.caution(
                 tr!("font.load_failed_using_default", family),
                 SnackbarDuration::Short,
             );

@@ -261,7 +261,7 @@ class AndroidMobileInputTest {
                 }
                 assertNull(node("서버 선택"))
                 val menuLabel = "현재 호스트 ${first.host.alias} 연결 메뉴"
-                val topRow = listOf("DaGaLi", "호스트", menuLabel, "알림 0").map { bounds(awaitNode(it)) }
+                val topRow = listOf("DaGaLi", "호스트", menuLabel, "세션 알림 0", "일반 알림 0").map { bounds(awaitNode(it)) }
                 topRow.zipWithNext().forEach { (a, b) -> assertTrue(a.right <= b.left) }
                 val currentHost = bounds(awaitNode("현재 호스트: ${first.host.alias}"))
                 val tmux = bounds(awaitNode("tmux 관리"))
@@ -306,10 +306,10 @@ class AndroidMobileInputTest {
                 stage = "empty popup, keyboard and focus"
                 click("키보드 열기"); waitIme(scenario, true)
                 scenario.onActivity { assertTrue(renderer.view.hasFocus()) }
-                val notificationButton = bounds(awaitNode("알림 0"))
-                click("알림 0"); awaitNode("수신한 알림이 없습니다.")
+                val notificationButton = bounds(awaitNode("일반 알림 0"))
+                click("일반 알림 0"); awaitNode("수신한 알림이 없습니다.")
                 waitIme(scenario, true)
-                val popup = find(instrumentation.uiAutomation.rootInActiveWindow) { it.paneTitle?.toString() == "알림" }!!
+                val popup = find(instrumentation.uiAutomation.rootInActiveWindow) { it.paneTitle?.toString() == "일반 알림" }!!
                 val panel = bounds(popup)
                 screenshot("mobile-chrome-popup")
                 assertTrue(panel.top >= notificationButton.bottom)
@@ -332,11 +332,11 @@ class AndroidMobileInputTest {
                 click("키보드 닫기"); waitIme(scenario, false)
                 stage = "outside tap is consumed"
                 val composer = bounds(awaitNode("텍스트 작성 열기"))
-                click("알림 0"); awaitNode("수신한 알림이 없습니다.")
+                click("일반 알림 0"); awaitNode("수신한 알림이 없습니다.")
                 tap(composer.centerX().toFloat(), composer.centerY().toFloat())
                 withTimeout(5000) { while (app.inputBlocked()) delay(20) }
                 assertFalse(app.composer(first).opened.value)
-                click("알림 0"); awaitNode("수신한 알림이 없습니다.")
+                click("일반 알림 0"); awaitNode("수신한 알림이 없습니다.")
                 instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                 withTimeout(5000) { while (app.inputBlocked()) delay(20) }
                 stage = "long list and notice navigation"
@@ -345,12 +345,12 @@ class AndroidMobileInputTest {
                 scenario.onActivity { first.agents.value = AgentSnapshot(server = "chrome-server", valid = true, observed_at = System.currentTimeMillis(), events = events,
                     observations = listOf(AgentObservation("\$1", "@1", "%1", "chrome-run", "parent", "Claude", events.last()))) }
                 withTimeout(5000) { while (app.agentNotifications.value.size < 30) delay(20) }
-                click("알림 30"); awaitNode("최근 알림 · 30 읽지 않음")
+                click("세션 알림 30"); awaitNode("세션 알림 · 30 읽지 않음")
                 val scroll = find(instrumentation.uiAutomation.rootInActiveWindow) { it.isScrollable }!!
                 assertTrue(bounds(scroll).height() < (480 * density).toInt())
-                val header = bounds(awaitNode("최근 알림 · 30 읽지 않음"))
+                val header = bounds(awaitNode("세션 알림 · 30 읽지 않음"))
                 assertTrue(scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)); delay(100)
-                assertEquals(header.top, bounds(awaitNode("최근 알림 · 30 읽지 않음")).top)
+                assertEquals(header.top, bounds(awaitNode("세션 알림 · 30 읽지 않음")).top)
                 assertNull(node("RawEventMustStayHidden"))
                 click("질문이 발생했습니다")
                 withTimeout(5000) { while (app.agentNavigation.value == 0L || app.agentNotifications.value.none { it.read }) delay(20) }

@@ -158,10 +158,10 @@ impl WindowTerminal {
             return;
         }
         self.rejection_shown = true;
-        self.notice = Some(SnackbarRequest::new(
-            tr!("terminal.send_failed", error),
-            SnackbarDuration::Short,
-        ));
+        self.notice = Some(
+            SnackbarRequest::new(tr!("terminal.send_failed", error), SnackbarDuration::Short)
+                .with_severity(Severity::for_input(error)),
+        );
     }
     pub fn send_to(&mut self, target: PaneTarget, bytes: Vec<u8>) {
         if !self.enabled {

@@ -121,7 +121,7 @@ impl Desktop {
             .scroll_to_item(index);
     }
     fn tab_drop_target(&self, tab: TabId, position: Point<Pixels>) -> Option<TabDropTarget> {
-        if self.dialog.is_some() || self.snackbar.is_some() {
+        if self.dialog.is_some() || self.snackbar.showing_action_feedback() {
             return None;
         }
         for group in self.workspace.layout.groups() {
@@ -893,61 +893,8 @@ impl Desktop {
                     .items_center()
                     // Preserve the prior focus until the modal records it.
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .child(
-                        self.button_base("agent-notifications", cx, |s, _, _| {
-                            s.dialog = if matches!(s.dialog, Some(Dialog::Notifications)) {
-                                None
-                            } else {
-                                Some(Dialog::Notifications)
-                            };
-                        })
-                        .child(
-                            canvas(
-                                {
-                                    let anchor = self.agents.anchor.clone();
-                                    move |bounds, _, _| {
-                                        // The canvas is inset by the button's 1px border.
-                                        *anchor.borrow_mut() = bounds.dilate(px(1.))
-                                    }
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
-                        .w(px(56.))
-                        .h(px(24.))
-                        .p_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .native_tooltip(t("common.notifications"))
-                        .child(
-                            div()
-                                .debug_selector(|| "notification-icon".into())
-                                .child(UiIcon::Bell.render(p.fg)),
-                        )
-                        .when(unread > 0, |d| {
-                            d.child(
-                                div()
-                                    .debug_selector(|| "unread-notifications".into())
-                                    .w(px(24.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(rgb(p.accent_fill))
-                                    .text_color(rgb(p.on_accent))
-                                    .text_size(px(10.))
-                                    .line_height(px(14.))
-                                    .text_center()
-                                    .child(if unread > 99 {
-                                        "99+".into()
-                                    } else {
-                                        unread.to_string()
-                                    }),
-                            )
-                        }),
-                    )
+                    .child(self.notification_button(false, unread, cx))
+                    .child(self.notification_button(true, self.snackbar.unread_count(), cx))
                     .child(
                         self.button("settings", UiIcon::Settings, cx, |s, _, _| {
                             s.open_settings(settings::SettingsCategory::General);
@@ -960,6 +907,109 @@ impl Desktop {
                         .justify_center(),
                     ),
             )
+    }
+    fn notification_button(
+        &self,
+        general: bool,
+        unread: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = if general {
+            "general-notifications"
+        } else {
+            "agent-notifications"
+        };
+        let p = self.palette;
+        self.button_base(id, cx, move |s, _, _| {
+            s.dialog = if matches!(
+                (&s.dialog, general),
+                (Some(Dialog::Notifications), false) | (Some(Dialog::GeneralNotifications), true)
+            ) {
+                None
+            } else {
+                Some(if general {
+                    Dialog::GeneralNotifications
+                } else {
+                    Dialog::Notifications
+                })
+            };
+        })
+        .child(
+            canvas(
+                {
+                    let anchor = if general {
+                        &self.agents.general_anchor
+                    } else {
+                        &self.agents.anchor
+                    }
+                    .clone();
+                    move |bounds, _, _| {
+                        // The canvas is inset by the button's 1px border.
+                        *anchor.borrow_mut() = bounds.dilate(px(1.))
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .w(px(56.))
+        .h(px(24.))
+        .p_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .native_tooltip(t(if general {
+            "notification.general"
+        } else {
+            "notification.session"
+        }))
+        .child(
+            div()
+                .debug_selector(move || {
+                    if general {
+                        "general-icon"
+                    } else {
+                        "notification-icon"
+                    }
+                    .into()
+                })
+                .child(
+                    (if general {
+                        UiIcon::Bell
+                    } else {
+                        UiIcon::Response
+                    })
+                    .render(p.fg),
+                ),
+        )
+        .when(unread > 0, |d| {
+            d.child(
+                div()
+                    .debug_selector(move || {
+                        if general {
+                            "unread-general"
+                        } else {
+                            "unread-notifications"
+                        }
+                        .into()
+                    })
+                    .w(px(24.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(rgb(p.accent_fill))
+                    .text_color(rgb(p.on_accent))
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .text_center()
+                    .child(if unread > 99 {
+                        "99+".into()
+                    } else {
+                        unread.to_string()
+                    }),
+            )
+        })
     }
     fn render_layout(
         &mut self,
@@ -1830,10 +1880,8 @@ impl Desktop {
                             None,
                         ));
                     } else {
-                        s.snackbar.show_snackbar_with_duration(
-                            t("workspace.connect_host_first"),
-                            SnackbarDuration::Short,
-                        );
+                        s.snackbar
+                            .caution(t("workspace.connect_host_first"), SnackbarDuration::Short);
                     }
                 },
             )

@@ -1,5 +1,5 @@
 use crate::size_claim::{Claims, expected_report_error};
-use crate::snackbar::{SnackbarDuration, SnackbarRequest};
+use crate::snackbar::{Severity, SnackbarDuration, SnackbarRequest};
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener},
@@ -306,10 +306,13 @@ impl Terminal {
         #[cfg(test)]
         self.sent.push(bytes.clone());
         if self.connection.target().is_none() {
-            self.notice = Some(SnackbarRequest::new(
-                dgl_core::i18n::t("input.rejected_recovering"),
-                SnackbarDuration::Short,
-            ));
+            self.notice = Some(
+                SnackbarRequest::new(
+                    dgl_core::i18n::t("input.rejected_recovering"),
+                    SnackbarDuration::Short,
+                )
+                .with_severity(Severity::Caution),
+            );
         }
         if let Some(t) = self
             .connection
@@ -323,10 +326,13 @@ impl Terminal {
                 Admission::Send(bytes) => self.dispatch(t, bytes, claim),
                 Admission::Held | Admission::Skipped => {}
                 Admission::Overflow => {
-                    self.notice = Some(SnackbarRequest::new(
-                        tr!("terminal.send_failed", dgl_core::Error::QueueFull),
-                        SnackbarDuration::Short,
-                    ))
+                    self.notice = Some(
+                        SnackbarRequest::new(
+                            tr!("terminal.send_failed", dgl_core::Error::QueueFull),
+                            SnackbarDuration::Short,
+                        )
+                        .with_severity(Severity::Caution),
+                    )
                 }
             }
         }
@@ -352,10 +358,13 @@ impl Terminal {
                 // Any other refusal (`QueueFull`, `Closed`, ...) is still reported.
                 Err(e) if report && expected_report_error(Some(&e)) => {}
                 Err(e) => {
-                    self.notice = Some(SnackbarRequest::new(
-                        tr!("terminal.send_failed", e),
-                        SnackbarDuration::Short,
-                    ))
+                    self.notice = Some(
+                        SnackbarRequest::new(
+                            tr!("terminal.send_failed", e),
+                            SnackbarDuration::Short,
+                        )
+                        .with_severity(Severity::for_input(e)),
+                    )
                 }
             }
         }
@@ -417,10 +426,13 @@ impl Terminal {
             self.modifiers = KeyModifiers::default();
             self.send(bytes);
         } else {
-            self.notice = Some(SnackbarRequest::new(
-                dgl_core::i18n::t("terminal.unencodable_shortcut"),
-                SnackbarDuration::Short,
-            ));
+            self.notice = Some(
+                SnackbarRequest::new(
+                    dgl_core::i18n::t("terminal.unencodable_shortcut"),
+                    SnackbarDuration::Short,
+                )
+                .with_severity(Severity::Caution),
+            );
         }
     }
     pub fn complete(&mut self, id: u64, error: Option<&dgl_core::Error>) -> InputCompletion {
@@ -445,10 +457,13 @@ impl Terminal {
             Ok(Some((bytes, claim))) => self.dispatch(target.unwrap(), bytes, claim),
             Ok(None) => {}
             Err(()) => {
-                self.notice = Some(SnackbarRequest::new(
-                    dgl_core::i18n::t("input.rejected_recovering"),
-                    SnackbarDuration::Short,
-                ))
+                self.notice = Some(
+                    SnackbarRequest::new(
+                        dgl_core::i18n::t("input.rejected_recovering"),
+                        SnackbarDuration::Short,
+                    )
+                    .with_severity(Severity::Caution),
+                )
             }
         }
         completion
@@ -822,10 +837,13 @@ impl EntityInputHandler for Terminal {
         self.selection = 0..0;
         if origin.is_some_and(|origin| origin != self.input_identity()) {
             self.sync_modifiers();
-            self.notice = Some(SnackbarRequest::new(
-                dgl_core::i18n::t("input.cancelled_target_changed"),
-                SnackbarDuration::Short,
-            ));
+            self.notice = Some(
+                SnackbarRequest::new(
+                    dgl_core::i18n::t("input.cancelled_target_changed"),
+                    SnackbarDuration::Short,
+                )
+                .with_severity(Severity::Caution),
+            );
             cx.notify();
             return;
         }

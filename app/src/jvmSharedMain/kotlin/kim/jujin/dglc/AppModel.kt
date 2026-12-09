@@ -56,6 +56,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     @Volatile var workspaceEnabled = false
     @Volatile var sendAgentNotification: (AgentNotice) -> Unit = {}
     val agentNotifications = MutableStateFlow<List<AgentNotice>>(emptyList())
+    val generalNotifications = GeneralNotifications()
     val agentNavigationError = MutableStateFlow<String?>(null)
     val agentNavigation = MutableStateFlow(0L)
     val backgroundConnectionError = MutableStateFlow<String?>(null)
@@ -241,6 +242,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
             synchronized(this) { if (id in tabClients) modify(change) }
         }
         host.lastSession?.let { reservations[host.id to it] = connection }
+        connection.inputNotice.onShow = { generalNotifications.add(host.alias, it) }
         tabClients[id] = connection
         connections.value += connection
         expandedHosts.value += host.id
@@ -443,6 +445,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         reservations.entries.removeAll { it.value === connection }
         val id = tabId(connection)
         if (id != null) { workspace.value = workspace.value.close(id); tabClients.remove(id) }
+        connection.inputNotice.onShow = null
         connections.value -= connection
         if (selected.value == connection) selected.value = tabClient(workspace.value.activeTab)
         claimFocusedSizes()
@@ -555,6 +558,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         val (drafts, clients) = synchronized(this) {
             agentScope.cancel()
             val owned = resources.values.mapNotNull { it.composer } to connections.value
+            connections.value.forEach { it.inputNotice.onShow = null }
             resources.clear(); connections.value = emptyList(); selected.value = null; visibleConnection = null; visibleConnections = emptySet()
             tabClients.clear(); reservations.clear(); inputBlocks.value = emptySet()
             probes = hostProbes.value.values.map { it.client }; hostProbes.value = emptyMap()

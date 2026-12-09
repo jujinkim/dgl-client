@@ -1,6 +1,9 @@
 use super::{
     AuthKind, Connection, Credential, Desktop, Dialog, HostProfile, PromptOp, Tab, Terminal,
-    TextInput, settings::SettingsCategory, text_input,
+    TextInput,
+    settings::SettingsCategory,
+    snackbar::{Severity, SnackbarDuration},
+    text_input,
 };
 use gpui::{
     AppContext, Entity, EntityInputHandler, Focusable, Modifiers, ScrollDelta, ScrollWheelEvent,
@@ -211,7 +214,6 @@ fn about_category_shows_links_keeps_nav_focus_and_blocks_terminal(cx: &mut TestA
 
 #[gpui::test]
 fn snackbar_gauge_tracks_remaining_time_and_close_preserves_focus(cx: &mut TestAppContext) {
-    use crate::snackbar::SnackbarDuration;
     use std::time::{Duration, Instant};
     let (view, ui) = setup(cx);
     redraw(ui);
@@ -225,8 +227,15 @@ fn snackbar_gauge_tracks_remaining_time_and_close_preserves_focus(cx: &mut TestA
     let gauge = ui.debug_bounds("snackbar-gauge").unwrap();
     let bar = ui.debug_bounds("snackbar").unwrap();
     assert_eq!(track.size.height, px(3.));
-    assert_eq!(track.bottom(), bar.bottom());
-    assert!(gauge.size.width > track.size.width * 0.95);
+    assert_eq!(track.bottom(), bar.bottom() - px(1.));
+    let bell = ui.debug_bounds("general-notifications").unwrap();
+    assert_eq!(bar.right(), bell.right());
+    assert_eq!(bar.bottom(), bell.top() - px(8.));
+    assert!(bar.size.width < px(240.) && bar.size.height < px(48.));
+    assert!(
+        gauge.size.width > track.size.width * 0.95,
+        "{gauge:?} {track:?} {bar:?}"
+    );
     view.update(ui, |s, cx| {
         s.snackbar.current.as_mut().unwrap().started_at =
             Instant::now() - Duration::from_millis(2_500);
@@ -248,6 +257,32 @@ fn snackbar_gauge_tracks_remaining_time_and_close_preserves_focus(cx: &mut TestA
     });
     redraw(ui);
     assert!(view.read_with(ui, |s, _| s.snackbar.is_none()));
+}
+
+#[gpui::test]
+fn general_bell_reads_only_issues_and_long_banner_fits_narrow_window(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(gpui::size(px(320.), px(400.)));
+    view.update(ui, |s, cx| {
+        s.snackbar
+            .caution("input cancelled ".repeat(100), SnackbarDuration::Short);
+        cx.notify();
+    });
+    redraw(ui);
+    let bar = ui.debug_bounds("snackbar").unwrap();
+    assert!(bar.left() >= px(8.) && bar.right() <= px(312.));
+    assert!(bar.size.height < px(80.));
+    click_id(ui, "agent-notifications");
+    assert!(ui.debug_bounds("notifications-empty").is_some());
+    assert_eq!(view.read_with(ui, |s, _| s.snackbar.unread_count()), 1);
+    click_id(ui, "close-notifications");
+    click_id(ui, "general-notifications");
+    view.read_with(ui, |s, _| {
+        assert!(matches!(s.dialog, Some(Dialog::GeneralNotifications)));
+        assert_eq!(s.snackbar.unread_count(), 0);
+        assert_eq!(s.snackbar.recent[0].severity, Severity::Caution);
+        assert!(s.agents.inbox.recent.is_empty());
+    });
 }
 
 #[gpui::test]
@@ -1204,7 +1239,7 @@ fn notification_panel_anchors_resizes_scrolls_and_dismisses_without_background_a
         let panel = ui.debug_bounds("notification-panel").unwrap();
         let button = ui.debug_bounds("agent-notifications").unwrap();
         assert_eq!(panel.size.width, px(360_f32.min(width - 16.)));
-        if width >= 400. {
+        if button.right() >= panel.size.width + px(8.) {
             assert_eq!(panel.right(), button.right());
         }
         assert_eq!(panel.bottom(), button.top() - px(8.));
@@ -1517,9 +1552,13 @@ fn retry_buttons_keep_the_tab_terminal_and_connection(cx: &mut TestAppContext) {
     redraw(cx);
     // GPUI keeps old debug bounds after removing an element. Its old location
     // must no longer invoke StopRetrying (which would now report NotReady).
+    let before = view.read_with(cx, |s, _| s.snackbar.recent.front().map(|n| n.id));
     cx.simulate_click(stop.center(), Modifiers::default());
     redraw(cx);
-    assert!(view.read_with(cx, |s, _| s.snackbar.is_none()));
+    assert_eq!(
+        view.read_with(cx, |s, _| s.snackbar.recent.front().map(|n| n.id)),
+        before
+    );
     assert!(!connection.state().can_stop_retrying());
     let retry = cx.debug_bounds("retry-now-1").unwrap();
     cx.simulate_click(retry.center(), Modifiers::default());
@@ -1690,7 +1729,10 @@ fn modal_focus_cycle_buttons_restore_and_occlusion(cx: &mut TestAppContext) {
 }
 
 fn add_terminal(view: &Entity<Desktop>, cx: &mut VisualTestContext) -> Entity<Terminal> {
-    add_terminal_at_port(view, cx, 1)
+    let terminal = add_terminal_at_port(view, cx, 1);
+    // Workspace layout fixtures use an offline host. Its known outage has already been shown.
+    view.update(cx, |s, _| s.tabs.last_mut().unwrap().network_issue = true);
+    terminal
 }
 fn add_terminal_at_port(
     view: &Entity<Desktop>,
@@ -1722,6 +1764,7 @@ fn add_terminal_at_port(
             connection,
             terminal: terminal.clone(),
             last_sequence: 0,
+            network_issue: false,
             session_check: Default::default(),
             session: None,
             session_name: None,

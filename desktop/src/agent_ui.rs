@@ -8,6 +8,8 @@ pub(crate) struct AgentState {
     pub tick: u64,
     pub status: String,
     pub anchor: Rc<RefCell<Bounds<Pixels>>>,
+    pub general_anchor: Rc<RefCell<Bounds<Pixels>>>,
+    pub next_age_update: Option<u64>,
     pub hud: crate::agent_status_ui::Hud,
     #[cfg(debug_assertions)]
     pub probe_at: Option<u64>,
@@ -45,7 +47,7 @@ impl Desktop {
         for (tab, (key, state)) in self.tabs.iter().zip(&sources) {
             if state.agents.current(now) && state.phase == Phase::Ready {
                 if self.dialog.is_none()
-                    && self.snackbar.is_none()
+                    && !self.snackbar.showing_action_feedback()
                     && self.workspace.title_updates_enabled(tab.id, active)
                 {
                     for pane in state.render_targets.keys() {
@@ -92,8 +94,13 @@ impl Desktop {
             .cloned();
         self.agents.inbox.mark_read(id);
         let Some(n) = notice else {
-            self.snackbar
-                .show_snackbar(t("agent.target_connection_closed"));
+            if matches!(self.dialog, Some(Dialog::Notifications)) {
+                self.dismiss_dialog(cx);
+            }
+            self.snackbar.caution(
+                t("agent.target_connection_closed"),
+                SnackbarDuration::Normal,
+            );
             return;
         };
         let tab = self
@@ -140,8 +147,13 @@ impl Desktop {
             self.dialog = None;
             self.focus_active_terminal(cx);
         } else {
-            self.snackbar
-                .show_snackbar(t("agent.target_closed_cannot_navigate"));
+            if matches!(self.dialog, Some(Dialog::Notifications)) {
+                self.dismiss_dialog(cx);
+            }
+            self.snackbar.caution(
+                t("agent.target_closed_cannot_navigate"),
+                SnackbarDuration::Normal,
+            );
         }
         cx.notify();
     }
@@ -367,7 +379,8 @@ impl Desktop {
                         s.group_focus(s.workspace.active, w, cx);
                         s.dialog = None;
                     } else {
-                        s.snackbar.show_snackbar(t("agent.target_closed"));
+                        s.snackbar
+                            .caution(t("agent.target_closed"), SnackbarDuration::Normal);
                     }
                 },
             ));
@@ -602,7 +615,7 @@ impl Desktop {
             move |s, _, _| s.agents.hud.choices = Some(next.clone()),
         )
     }
-    pub fn recent_agents(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn recent_agents(&self, now: u64, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut body = div().id("recent-agents").flex().flex_col().gap_2();
         if self.agents.inbox.recent.is_empty() {
             return body.child(
@@ -673,10 +686,10 @@ impl Desktop {
                         div()
                             .text_xs()
                             .text_color(rgb(self.palette.muted))
-                            .child(tr!(
-                                "agent.event_age_seconds",
+                            .child(format!(
+                                "{} · {}",
                                 n.endpoint,
-                                agent::now_ms().saturating_sub(n.event.at) / 1000
+                                notification_panel::notice_time(n.event.at, now)
                             )),
                     )
                     .child(self.button(

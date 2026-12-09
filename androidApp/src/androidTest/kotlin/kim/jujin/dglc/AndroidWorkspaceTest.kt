@@ -75,7 +75,7 @@ class AndroidWorkspaceTest {
                 checkShortcutRows(twoRows = true)
                 eventually { first.surface != null }
                 val firstRenderer = first.surface as AndroidTerminal
-                click("알림 0"); awaitNode("수신한 알림이 없습니다.")
+                click("일반 알림 0"); awaitNode("수신한 알림이 없습니다.")
                 assertTrue(model.inputBlocked())
                 stage = "840dp"
                 resize(scenario, 840, 1000); awaitNode("분할 작업 공간")

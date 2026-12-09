@@ -81,7 +81,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     var adding by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf<SettingsLaunch?>(null) }
     var agentDetails by remember { mutableStateOf<Pair<ClientConnection, String?>?>(null) }
-    var notifications by remember { mutableStateOf(false) }
+    var notifications by remember { mutableStateOf<NotificationList?>(null) }
     var agentStatus by remember { mutableStateOf<ClientConnection?>(null) }
     LaunchedEffect(selected, connections) {
         if (agentStatus?.let { it !== selected || it !in connections } == true) agentStatus = null
@@ -94,18 +94,25 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     val agentNav by model.agentNavigation.collectAsState()
     val agentError by model.agentNavigationError.collectAsState()
     val agentNotices by model.agentNotifications.collectAsState()
+    val issues by model.generalNotifications.recent.collectAsState()
+    val readThrough by model.generalNotifications.readThrough.collectAsState()
+    fun unread(list: NotificationList) = if (list == NotificationList.General) issues.count { it.id > readThrough } else agentNotices.count { !it.read }
+    LaunchedEffect(notifications, issues.firstOrNull()?.id) {
+        if (notifications == NotificationList.General) issues.firstOrNull()?.let { model.generalNotifications.markRead(it.id) }
+    }
+
     var explorer by remember { mutableStateOf(false) }
     var deletion by remember { mutableStateOf<HostProfile?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     SideEffect { model.hostEditing = adding || edit != null || deletion != null }
     LaunchedEffect(agentNav) {
         if (agentNav > 0) {
-            explorer = false; notifications = false; agentDetails = null; tmuxNavigationClient = null; agentStatus = null
+            explorer = false; notifications = null; agentDetails = null; tmuxNavigationClient = null; agentStatus = null
             settings = null; adding = false; edit = null; deletion = null; error = null
         }
     }
     DisposableEffect(model) { onDispose { model.visibleConnection = null; model.visibleConnections = emptySet(); model.hostEditing = false; model.blockInput(appInputOwner, false) } }
-    val appModal = notifications || agentStatus != null || agentError != null || agentDetails != null || settings != null || adding || edit != null || deletion != null || error != null
+    val appModal = notifications != null || agentStatus != null || agentError != null || agentDetails != null || settings != null || adding || edit != null || deletion != null || error != null
     SideEffect { model.blockInput(appInputOwner, appModal) }
     val colors = if (dark) darkColorScheme(
         primary = Color(0xff75aaff), secondary = Color(0xff75aaff),
@@ -154,7 +161,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
           BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(safeInsets)) {
             val workspaceMode = maxWidth >= 840.dp
             val mobileLayout = !workspaceMode
-            LaunchedEffect(workspaceMode) { if (workspaceMode) { explorer = false; notifications = false } }
+            LaunchedEffect(workspaceMode) { if (workspaceMode) { explorer = false; notifications = null } }
             if (!workspaceMode) {
                 val visible = if (!explorer && inputBlocks.isEmpty() && selectedFiles == null) setOfNotNull(selected) else emptySet()
                 SideEffect { model.visibleConnections = visible }
@@ -178,12 +185,14 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                                 MobileHeaderMenu(client?.let { tr("mobile.connection_menu", it.host.alias) } ?: t("common.more_options"), actions)
                             }
                         }, notification = {
-                            MobileNotificationButton(agentNotices.count { !it.read }, {
-                                restoreNotificationFocus = captureFocus()
-                                model.blockInput(appInputOwner, true)
-                                notifications = true
-                            }) { anchor ->
-                                if (notifications) MobileAgentNotifications(model, availableBounds, anchor, restoreNotificationFocus) { notifications = false }
+                            for (list in listOf(NotificationList.Session, NotificationList.General)) {
+                                MobileNotificationButton(list, unread(list), {
+                                    restoreNotificationFocus = captureFocus()
+                                    model.blockInput(appInputOwner, true)
+                                    notifications = list
+                                }) { anchor ->
+                                    if (notifications == list) MobileNotifications(list, model, availableBounds, anchor, restoreNotificationFocus) { notifications = null }
+                                }
                             }
                         }, hostActions = {
                             val client = selected
@@ -279,7 +288,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                                         openNavigation = tmuxNavigationClient === client, onNavigationOpened = { tmuxNavigationClient = null },
                                         openShortcutSettings = { settings = SettingsLaunch(SettingsCategory.Shortcuts) }) {
                                         model.selected.value === client && (wide || !explorer) &&
-                                            !notifications && agentStatus == null && agentError == null && agentDetails == null && settings == null && !adding && edit == null && deletion == null && error == null
+                                            notifications == null && agentStatus == null && agentError == null && agentDetails == null && settings == null && !adding && edit == null && deletion == null && error == null
                                     }
                                 }
                                 else Column(Modifier.align(Alignment.Center).padding(24.dp)) {
@@ -308,13 +317,23 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                         if (files != null) OpenFilesButton(model, client, selectedFiles != null)
                         HostConnectionMenu(client, model)
                     }
-                    BorderedButton({ notifications = true }) { Text(tr("mobile.notifications_count", agentNotices.count { !it.read })) }
+                    for (list in listOf(NotificationList.Session, NotificationList.General)) {
+                        MobileNotificationButton(list, unread(list), { notifications = list }) { }
+                    }
                     BorderedButton({ settings = SettingsLaunch(null) }) { Text(t("common.settings")) }
                 }
             }
-        if (selectedFiles != null || selected == null || explorer || settings != null || notifications || agentStatus != null || agentDetails != null) SideEffect { model.visibleConnection = null }
+        if (selectedFiles != null || selected == null || explorer || settings != null || notifications != null || agentStatus != null || agentDetails != null) SideEffect { model.visibleConnection = null }
         agentDetails?.let { (client, pane) -> AgentDetails(client, model, pane) { agentDetails = null } }
-        if (notifications && !mobileLayout) AgentNotifications(model) { notifications = false }
+        if (!mobileLayout) when (notifications) {
+            NotificationList.Session -> AgentNotifications(model) { notifications = null }
+            NotificationList.General -> AlertDialog(onDismissRequest = { notifications = null }, title = { Text(t("notification.general")) },
+                text = { androidx.compose.foundation.lazy.LazyColumn {
+                    if (issues.isEmpty()) item { Text(t("agent.no_notifications_received")) }
+                    items(issues.size, key = { issues[it].id }) { GeneralNoticeRow(issues[it]); HorizontalDivider() }
+                } }, confirmButton = { BorderedButton({ notifications = null }) { Text(t("common.close")) } })
+            null -> Unit
+        }
         agentStatus?.takeIf { it === selected && it in connections }?.let { target ->
             if (mobileLayout) AgentStatusSheet(target, local.preferences.agentStatus) { agentStatus = null }
             else AgentStatusDialog(target, local.preferences.agentStatus) { agentStatus = null }

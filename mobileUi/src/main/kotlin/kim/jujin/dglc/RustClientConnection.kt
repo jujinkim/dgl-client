@@ -49,7 +49,16 @@ class RustClientConnection(
     override val notice = MutableStateFlow<String?>(null)
     override val inputNotice = SnackbarState()
     private val rejections = InputRejections()
-    private fun rejectInput(code: String) { rejections.reject(code)?.let { inputNotice.show(it, if (code == "InvalidArgument") SnackbarDuration.Normal else SnackbarDuration.Short) } }
+    private var networkIssue = false
+    private fun rejectInput(code: String) {
+        val message = rejections.reject(code) ?: return
+        val severity = when (code) {
+            "Cancelled", "StaleGeneration", "NotReady", "InvalidArgument", "QueueFull" -> IssueSeverity.Caution
+            else -> IssueSeverity.Warning
+        }
+        inputNotice.show(message, if (code == "InvalidArgument") SnackbarDuration.Normal else SnackbarDuration.Short,
+            severity, pending = NoticeRecovery.Input.takeUnless { status.value.acceptsInput })
+    }
     private fun inputCode(error: Exception) = (error as? CoreException.Failure)?.code ?: "Unknown"
     override val tmuxProblem = MutableStateFlow<TmuxProblem?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -310,6 +319,15 @@ class RustClientConnection(
             } else null
         }
         // Publish readiness only after its matching target and trust details are visible.
+        if (error == "Network" && phase in setOf(Phase.Reconnecting, Phase.Failed)) {
+            if (!networkIssue) inputNotice.show(message(error), SnackbarDuration.Short, IssueSeverity.Warning, pending = NoticeRecovery.Network)
+            networkIssue = true
+        } else if (networkIssue && (phase in setOf(Phase.Ready, Phase.Shell, Phase.Selecting, Phase.MissingSession, Phase.TrustRequired, Phase.Disconnected)
+                    || phase == Phase.Failed && error != "Network")) {
+            networkIssue = false
+            inputNotice.resolve(NoticeRecovery.Network)
+        }
+        if (nextStatus.acceptsInput || phase == Phase.Disconnected) inputNotice.resolve(NoticeRecovery.Input)
         rejections.status(nextStatus)
         if (status.value.checking != checking) trace("checking=$checking")
         if (status.value.acceptsInput != nextStatus.acceptsInput) trace("input-enabled=${nextStatus.acceptsInput}")
@@ -834,7 +852,12 @@ class RustClientConnection(
         val id = subscription; subscription = null
         state?.cancel(); output?.cancel(); if (old != null) { id?.let(old::unsubscribe); old.stop(); cleanup += scope.launch(NonCancellable) { state?.join(); output?.join(); try { old.shutdown() } finally { old.close() } } }
     }
-    @Synchronized override fun disconnect() { backgroundResume.cancel(); agents.value = AgentSnapshot(); ++epoch; ++adapterGeneration; detach(); status.value = ConnectionStatus() }
+    @Synchronized override fun disconnect() { backgroundResume.cancel(); agents.value = AgentSnapshot(); ++epoch; ++adapterGeneration; detach()
+        networkIssue = false
+        inputNotice.resolve(NoticeRecovery.Network)
+        inputNotice.resolve(NoticeRecovery.Input)
+        status.value = ConnectionStatus()
+    }
     @Synchronized override fun close() { if (closed) return; closed = true; sizeClaims.close(); disconnect(); surface = null; val pending = cleanup.toList(); scope.launch { pending.forEach { it.join() }; scope.cancel() } }
 
     private fun message(code: String) = when (code) {

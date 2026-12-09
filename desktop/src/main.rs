@@ -63,7 +63,7 @@ use dgl_core::{
 use dgl_core::{i18n::t, tr};
 use gpui::{prelude::*, *};
 use native_tooltips::NativeTooltip;
-use snackbar::{SnackbarDuration, SnackbarState};
+use snackbar::{Recovery, Severity, SnackbarDuration, SnackbarRequest, SnackbarState};
 use std::collections::{HashMap, HashSet};
 use std::{cell::RefCell, rc::Rc};
 use std::{
@@ -84,6 +84,7 @@ struct Tab {
     connection: Arc<Connection>,
     terminal: Entity<Terminal>,
     last_sequence: u64,
+    network_issue: bool,
     session_check: session_tabs::SessionCheck,
     session: Option<String>,
     /// The tmux session name shown on the tab's first line.
@@ -179,6 +180,7 @@ enum Dialog {
     Agents(Arc<Connection>, String, Option<String>),
     AgentHooks(Arc<Connection>, String),
     Notifications,
+    GeneralNotifications,
     /// The agent status popover of the active connection.
     AgentStatus,
     Compose(TabId),
@@ -481,6 +483,27 @@ impl Desktop {
                 t.tick(cx)
             });
             let state = tab.connection.state();
+            if state.error == Some(dgl_core::Error::Network)
+                && matches!(state.phase, Phase::Failed | Phase::Reconnecting)
+            {
+                if !tab.network_issue {
+                    self.snackbar.show(
+                        SnackbarRequest::new(
+                            format!(
+                                "{} · {}",
+                                tab.host.alias,
+                                t("connection.network_connection_lost")
+                            ),
+                            SnackbarDuration::Short,
+                        ),
+                        Some((tab.id, Recovery::Network)),
+                    );
+                    tab.network_issue = true;
+                    changed = true;
+                }
+            } else if Recovery::Network.finished(&state) {
+                tab.network_issue = false;
+            }
             if let Some(pending) = tab.preset.as_mut() {
                 if let Err(error) = pending.submit_if_ready(&tab.connection, &state) {
                     if error != dgl_core::Error::StaleGeneration {
@@ -666,10 +689,26 @@ impl Desktop {
         }
         for tab in &self.tabs {
             if let Some(error) = tab.terminal.update(cx, |t, _| t.notice.take()) {
+                let blocked = !tab.connection.state().accepts_input();
                 self.snackbar
-                    .show_snackbar_with_duration(error.message, error.duration);
+                    .show(error, blocked.then_some((tab.id, Recovery::Input)));
                 changed = true;
             }
+        }
+        if let Some((tab_id, recovery)) = self.snackbar.current.as_ref().and_then(|n| n.pending)
+            && self
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .is_none_or(|tab| recovery.finished(&tab.connection.state()))
+        {
+            self.snackbar.resolve(std::time::Instant::now());
+        }
+        if let Some(at) = self.agents.next_age_update
+            && dgl_core::agent::now_ms() >= at
+        {
+            self.agents.next_age_update = None;
+            changed = true;
         }
         changed |= self.snackbar.tick(std::time::Instant::now());
         if changed {
@@ -723,7 +762,7 @@ impl Desktop {
         if matches!(storage::read_optional(&host.credential_ref), Ok(None)) {
             self.edit(Some(host.clone()), cx);
             self.snackbar
-                .show_snackbar_with_duration(t("host.credentials_hint"), SnackbarDuration::Long);
+                .caution(t("host.credentials_hint"), SnackbarDuration::Long);
             cx.notify();
             return None;
         }
@@ -1117,7 +1156,9 @@ impl Desktop {
                     }
                 }
             }
-            Err(e) => self.snackbar.show_snackbar(tr!("app.check_name", e)),
+            Err(e) => self
+                .snackbar
+                .caution(tr!("app.check_name", e), SnackbarDuration::Normal),
         }
     }
 
@@ -1194,6 +1235,10 @@ impl Render for Desktop {
                 }
             });
         }
+        if matches!(self.dialog, Some(Dialog::GeneralNotifications)) {
+            self.snackbar.mark_read();
+        }
+        self.agents.next_age_update = None;
         let mut root = self.render_workspace(window, cx);
         if let Some(dialog) = self.dialog.clone() {
             let (kind, inputs) = match &dialog {
@@ -1214,6 +1259,7 @@ impl Render for Desktop {
                 Dialog::Agents(..) => ("agents", vec![]),
                 Dialog::AgentHooks(..) => ("agent-hooks", vec![]),
                 Dialog::Notifications => ("notifications", vec![]),
+                Dialog::GeneralNotifications => ("general-notifications", vec![]),
                 Dialog::AgentStatus => ("agent-status", vec![]),
                 Dialog::Compose(id) => ("compose", vec![self.composers[id].input.clone()]),
             };
@@ -1226,7 +1272,7 @@ impl Render for Desktop {
                 window,
                 cx,
             );
-            if matches!(dialog, Dialog::Notifications) {
+            if matches!(dialog, Dialog::Notifications | Dialog::GeneralNotifications) {
                 root = root.child(self.render_notification_panel(window, cx));
             } else if matches!(dialog, Dialog::AgentStatus) {
                 root = root.child(self.render_agent_status_panel(window, cx));
@@ -1374,7 +1420,9 @@ impl Render for Desktop {
                     Dialog::AgentHooks(connection, alias) => {
                         body = body.child(self.agent_hook_settings(connection, alias, cx));
                     }
-                    Dialog::Notifications | Dialog::AgentStatus => unreachable!(),
+                    Dialog::Notifications | Dialog::GeneralNotifications | Dialog::AgentStatus => {
+                        unreachable!()
+                    }
                     Dialog::Compose(id) => {
                         body = body.child(self.render_composer(id, cx));
                         let composer = &self.composers[&id];
@@ -1444,54 +1492,88 @@ impl Render for Desktop {
                 );
             }
         }
-        if let Some(snackbar) = self.snackbar.current.clone() {
+        if let Some(snackbar) = self.snackbar.current.as_ref()
+            && !matches!(
+                self.dialog,
+                Some(Dialog::GeneralNotifications | Dialog::Notifications)
+            )
+        {
             let id = snackbar.id;
             let remaining = snackbar.gauge_fraction(std::time::Instant::now());
-            root = root.child(
-                div()
-                    .id("snackbar")
-                    .debug_selector(|| "snackbar".into())
-                    .absolute()
-                    .bottom_4()
-                    .left_4()
-                    .right_4()
-                    .bg(rgb(0x682f38))
-                    .text_color(rgb(0xffffff))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .p_4()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(div().flex_1().child(snackbar.request.message))
-                            .child(self.button(
+            let bar = div()
+                .id("snackbar")
+                .pb(px(3.))
+                .debug_selector(|| "snackbar".into())
+                .max_w(px(
+                    (f32::from(window.viewport_size().width) - 16.).clamp(0., 480.)
+                ))
+                .rounded_md()
+                .overflow_hidden()
+                .occlude()
+                .bg(rgb(self.palette.panel))
+                .text_color(rgb(self.palette.fg))
+                .border_1()
+                .border_color(rgb(self.issue_color(snackbar.request.severity)))
+                .opacity(
+                    if snackbar.resolved || remaining.is_some_and(|fraction| fraction <= 0.5) {
+                        0.65
+                    } else {
+                        1.
+                    },
+                )
+                .text_sm()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(UiIcon::Error.render(self.issue_color(snackbar.request.severity)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .line_clamp(2)
+                                .child(snackbar.request.message.clone()),
+                        )
+                        .child(
+                            self.icon_button(
                                 "dismiss-error",
+                                UiIcon::Close,
                                 t("common.close"),
                                 cx,
                                 move |s, _, _| s.snackbar.dismiss(id),
-                            )),
+                            )
+                            .p_0(),
+                        ),
+                )
+                .when_some(remaining, |bar, fraction| {
+                    bar.child(
+                        div()
+                            .id("snackbar-gauge-track")
+                            .debug_selector(|| "snackbar-gauge-track".into())
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(3.))
+                            .bg(rgba(0xffffff33))
+                            .child(
+                                div()
+                                    .id("snackbar-gauge")
+                                    .debug_selector(|| "snackbar-gauge".into())
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .bg(rgb(self.issue_color(snackbar.request.severity))),
+                            ),
                     )
-                    .when_some(remaining, |bar, fraction| {
-                        bar.child(
-                            div()
-                                .id("snackbar-gauge-track")
-                                .debug_selector(|| "snackbar-gauge-track".into())
-                                .w_full()
-                                .h(px(3.))
-                                .bg(rgba(0xffffff33))
-                                .child(
-                                    div()
-                                        .id("snackbar-gauge")
-                                        .debug_selector(|| "snackbar-gauge".into())
-                                        .h_full()
-                                        .w(relative(fraction))
-                                        .bg(rgb(0xffffff)),
-                                ),
-                        )
-                    }),
-            );
+                });
+            root = root.child(notification_panel::AtNotificationButton {
+                child: bar.into_any_element(),
+                anchor: self.agents.general_anchor.clone(),
+            });
         }
         if self.dialog.is_some() {
             if self.settings.restore && matches!(self.dialog, Some(Dialog::Settings)) {

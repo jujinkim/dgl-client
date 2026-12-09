@@ -119,7 +119,9 @@ impl Desktop {
     }
     pub fn sync_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.launcher.opened.as_ref().is_some_and(|opened| {
-            *opened != self.launch_context() || self.dialog.is_some() || self.snackbar.is_some()
+            *opened != self.launch_context()
+                || self.dialog.is_some()
+                || self.snackbar.showing_action_feedback()
         }) {
             self.dismiss_launcher(window, cx);
         }
@@ -175,7 +177,7 @@ impl Desktop {
             let target = state.input_target();
             let allowed = state.accepts_input()
                 && self.dialog.is_none()
-                && self.snackbar.is_none()
+                && !self.snackbar.showing_action_feedback()
                 && state.pane.as_deref().is_some_and(|p| {
                     state
                         .agents
