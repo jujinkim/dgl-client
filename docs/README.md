@@ -18,7 +18,7 @@
 | 주제 | 안내 |
 |---|---|
 | 빌드·기본 검사·CI | [개발 안내](DEVELOPMENT.md), [스크립트 목록](../scripts/README.md) |
-| 플랫폼별 빌드·패키징 | [Windows MSVC·ZIP·MSIX](WINDOWS.md), [Linux Local·Secret Service·AppImage](LINUX.md) |
+| 플랫폼별 빌드·패키징 | [Windows MSVC·ZIP·MSIX](WINDOWS.md), [Linux Local·Secret Service·DEB·AppImage](LINUX.md) |
 | 프로젝트 구조·코어 인터페이스 | [아키텍처](ARCHITECTURE.md), [코어 API](CORE_API.md), [화면 복원 ADR](decisions/002-terminal-restoration.md) |
 | 검사 범위·선택적 성능 계측 | [검증 범위](VALIDATION.md), [성능 계약](PERFORMANCE.md) |
 | 보호 저장·의존성·라이선스 | [보안 모델](SECURITY.md), [제3자 고지](../THIRD_PARTY_NOTICES.md) |

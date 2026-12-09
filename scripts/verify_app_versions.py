@@ -36,7 +36,7 @@ def main():
     parser.add_argument("--android", action="store_true", help="Check Kotlin and the Debug APK (default when no platform is selected)")
     parser.add_argument("--mac", action="store_true", help="Check the packaged macOS app")
     parser.add_argument("--windows", action="store_true", help="Check the native Windows package metadata")
-    parser.add_argument("--linux", action="store_true", help="Check AppImage filename, metadata and checksum")
+    parser.add_argument("--linux", action="store_true", help="Check DEB and AppImage versions and checksums")
     args = parser.parse_args()
     version = workspace_version()
     metadata = json.loads(subprocess.check_output(
@@ -75,10 +75,14 @@ def main():
         build = json.loads((output / "build.json").read_text())
         assert build["version"] == version and build["arch"] == "x86_64-unknown-linux-gnu", "Linux build metadata"
         image = output / f"DaGaLi-{version}-x86_64.AppImage"
+        deb = output / f"dagali_{version}_amd64.deb"
         checksums = dict(line.split("  ", 1)[::-1] for line in (output / "SHA256SUMS").read_text().splitlines())
-        for path in [image, output / "build.json"]:
+        for path in [deb, image, output / "build.json"]:
             assert hashlib.sha256(path.read_bytes()).hexdigest() == checksums[path.name], "Linux package checksum"
-        checked.append("Linux AppImage")
+        fields = subprocess.check_output(["dpkg-deb", "--field", deb, "Package", "Version", "Architecture"], text=True)
+        control = dict(line.split(": ", 1) for line in fields.splitlines())
+        assert control == {"Package": "dagali", "Version": version, "Architecture": "amd64"}, "Linux DEB control"
+        checked.append("Linux DEB/AppImage")
     print(f"App/package versions match Cargo.toml: {version} ({', '.join(checked)})")
 
 

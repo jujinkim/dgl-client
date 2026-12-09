@@ -43,7 +43,7 @@ SFTP 탐색기는 SSH 호스트의 탭마다 별도 SSH 연결을 사용합니�
 ## 저장과 플랫폼 경계
 
 Android Keystore, macOS Keychain, Windows CURRENT_USER DPAPI, Linux Secret Service를 플랫폼 어댑터로 제공합니다.
-보호 저장 실패를 오류로 표시합니다. Linux의 키링 환경과 AppImage 패키징은 [Linux 안내](LINUX.md)에 있습니다.
+보호 저장 실패를 오류로 표시합니다. Linux의 키링 환경과 DEB·AppImage 패키징은 [Linux 안내](LINUX.md)에 있습니다.
 앱 ID와 Kotlin 제품·테스트 패키지의 루트는 `kim.jujin.dglc`입니다.
 소스 경로·import·계측 실행명·검증기·생성 번역 목록도 같은 패키지를 사용합니다.
 모듈 리소스 namespace는 `.shared`·`.mobile`·`.bindings` 접미사를 둡니다. UniFFI 생성 패키지는 `uniffi.dgl_core`입니다.

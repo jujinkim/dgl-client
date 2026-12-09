@@ -33,7 +33,7 @@ WebView는 고정 HTTPS appassets origin의 번들만 사용합니다. 외부 �
 탐지 값은 출력하지 않습니다. 임시 SSH 키·설정·로그·빌드 출력은 Git에서 제외합니다.
 CI는 `contents: read`, Action SHA 고정, `persist-credentials: false`를 사용합니다.
 `pull_request_target`이나 자동 release 게시는 사용하지 않습니다. 산출물은 지정 APK·검사 보고서,
-수동 Windows workflow의 ZIP(선택 시 MSIX)·`build.json`·해시, 수동 Linux workflow의 AppImage·`build.json`·해시로 제한합니다.
+수동 Windows workflow의 ZIP(선택 시 MSIX)·`build.json`·해시, 수동 Linux workflow의 DEB·AppImage·`build.json`·해시로 제한합니다.
 수동 [Play 내부 테스트 게시](../.github/workflows/publish-google-play-internal.yml)는 `main`에서만 `google-play` environment의
 서명·서비스 계정 secret으로 AAB를 서명·검증한 뒤 internal track에 올립니다.
 

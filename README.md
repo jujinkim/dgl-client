@@ -43,7 +43,7 @@ SSH 연결이 끊기면 다시 접속해 서버에 남아 있는 tmux 세션의 
 | Android 14–16 | Rust + Compose/xterm.js, 네 ABI APK | 에뮬레이터 검사 기록 있음. 실제 기기·키보드·네트워크 전환 인수는 남음 |
 | macOS ARM64 | Rust + GPUI/alacritty_terminal, 로컬 ad-hoc `.app` | 빌드·단위·SSH/tmux 검사. 실제 GUI·Keychain 인수는 남음 |
 | Windows x64 | Rust + GPUI/alacritty_terminal, MSVC 빌드·미서명 포터블 ZIP(우선)·선택적 Store MSIX·수동 CI | 네이티브 빌드·DPAPI·GUI 확인은 사용자 담당. Store 제출은 후속 |
-| Linux x86_64 | Rust + GPUI, Ubuntu 24.04 이상·X11/Wayland·AppImage | Ubuntu 24.04 CI에서 네이티브 빌드·단위·격리 Local 검사와 AppImage 생성·추출 검사 통과. GUI 실행·실기 인수는 남음([Linux 안내](docs/LINUX.md)) |
+| Linux x86_64 | Rust + GPUI, Ubuntu 24.04 이상·X11/Wayland | DEB로 설치하거나 AppImage로 실행. 두 형식 모두 호스트의 그래픽 라이브러리를 사용합니다. [설치·검증 범위](docs/LINUX.md) |
 | iOS/iPadOS | 미구현 | 이 저장소에 앱 소스·Swift/Xcode 빌드 타깃 없음 |
 
 플랫폼 공통 앱 ID는 `kim.jujin.dglc`입니다. tmux Control Mode는 3.3–3.7을 지원하며 실제 서버 검사 기록은 3.3a·3.7c입니다.
@@ -64,13 +64,14 @@ python3 scripts/package_rust_mac.py
 Windows는 `scripts/run_windows.cmd`에서 빌드 메뉴를 열거나 PowerShell에서 `.\scripts\build_windows.ps1`로 포터블 ZIP을 만듭니다.
 테스트는 `-Test`, Store MSIX 추가 생성은 `-Msix`로 선택합니다. [Windows 안내](docs/WINDOWS.md)
 
-Linux AppImage는 Ubuntu 24.04 x86_64에서 `python3 scripts/package_rust_linux.py`로 만듭니다. [Linux 빌드 환경](docs/LINUX.md)
+Linux DEB와 AppImage는 Ubuntu 24.04 x86_64에서 `python3 scripts/package_rust_linux.py`로 만듭니다. [Linux 빌드 환경](docs/LINUX.md)
 
 | 산출물 | 경로 |
 |---|---|
 | Android Debug | `androidApp/build/outputs/apk/debug/androidApp-debug.apk` |
 | Android Release AAB | `androidApp/build/outputs/bundle/release/androidApp-release.aab` |
 | macOS | `artifacts/rust-candidate/mac/DaGaLi.app` |
+| Linux DEB | `artifacts/rust-candidate/linux/dagali_<version>_amd64.deb` |
 | Linux AppImage | `artifacts/rust-candidate/linux/DaGaLi-<version>-x86_64.AppImage` |
 | Windows ZIP | `artifacts/rust-candidate/windows/dgl-rust-windows-x64.zip` |
 
@@ -78,7 +79,7 @@ Android Debug APK는 위 원본 하나만 사용하며 검사·배포 스크립�
 Google Play 내부 테스트 배포는 **Publish DGL internal test** workflow를 `main`에서 수동 실행합니다.
 서명 키·서비스 계정 secrets와 최초 등록 절차는 [개발 안내](docs/DEVELOPMENT.md#google-play-내부-테스트-수동-배포)를 따릅니다.
 
-앱 아이콘은 Android adaptive·단색, macOS ICNS, Windows 실행 파일 리소스, Linux AppImage PNG로 포함됩니다.
+앱 아이콘은 Android adaptive·단색, macOS ICNS, Windows 실행 파일 리소스, Linux DEB·AppImage PNG로 포함됩니다.
 원본과 재생성 절차는 [앱 아이콘 안내](assets/app-icon/README.md)에 있습니다. 일반 빌드는 변환 도구를 요구하지 않습니다.
 
 ## 문서

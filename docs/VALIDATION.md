@@ -38,7 +38,7 @@ CI 성공은 서명·공개 릴리스·실기 인수 완료를 뜻하지 않습�
 
 ## 결과 해석
 
-- psmux fixture는 세션 범위·캡처·출력 순서를 검사합니다. Windows 네이티브 빌드·ConPTY·DPAPI·알림·GUI는 사용자가 별도로 확인합니다. Linux CI는 Ubuntu 24.04에서 네이티브 빌드·격리 Local 및 AppImage 생성·추출을 검사합니다. [Windows 실기](WINDOWS.md#5-사용자가-windows에서-실행할-검사) · [Linux 실기](LINUX.md)
+- psmux fixture는 세션 범위·캡처·출력 순서를 검사합니다. Windows 네이티브 빌드·ConPTY·DPAPI·알림·GUI는 사용자가 별도로 확인합니다. Linux CI는 Ubuntu 24.04에서 네이티브 빌드·격리 Local 및 DEB·AppImage 생성·추출을 검사하고, Ubuntu 26.04 컨테이너에서 설치·라이브러리 연결을 확인합니다. [Windows 실기](WINDOWS.md#5-사용자가-windows에서-실행할-검사) · [Linux 실기](LINUX.md)
 - Android 성능 하네스(`ResourceScenario`·`ResourceInstrumentation`·`MigrationPresentationProbe`)는 제품 WebView를 SSHJ 참조 엔진으로 구동합니다. CPU·메모리 측정과 표시 프레임의 판정 범위는 [성능 계약](PERFORMANCE.md)에 있습니다.
 - tmux 캡처로 복원하는 화면 상태와 로컬에서 유지하는 스크롤·선택은 [창 동기화](TMUX_WINDOW_SYNC.md)와 [복원 ADR](decisions/002-terminal-restoration.md)을 따릅니다.
 - 실제 CLI 수신 기록은 [이력](HISTORY.md#에이전트-훅과-상태-관측)에 있습니다. 플랫폼별 물리 기기·IME·OS 알림, 에이전트 실계정, 시작 시 권한 상태에 의존하는 Android 알림 검사, 배포 서명·의존성 감사는 [남은 작업](../TASKS.md)에서 추적합니다.

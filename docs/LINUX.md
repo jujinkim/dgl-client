@@ -1,11 +1,32 @@
-# Linux 앱·AppImage
+# Linux 앱 설치와 실행
 
 배포 기준은 **Ubuntu 24.04 이상 x86_64, X11·Wayland**입니다. 배포 바이너리는 Ubuntu 24.04에서
 빌드합니다. Vulkan을 지원하는 그래픽 드라이버, 시스템 폰트, 파일 선택용 XDG Desktop Portal이 필요합니다.
-2026-12-03 [수동 CI](https://github.com/jujinkim/dgl-client/actions/runs/47042580278)(Ubuntu 24.04, 커밋 `1d16639`)에서
-네이티브 빌드, 단위·격리 Local tmux·스크립트 검사와 AppImage 생성·추출 검사를 통과했습니다.
-AppImage GUI 실행, Secret Service 실제 저장과 X11/Wayland 실기 인수는 아직 수행하지 않았습니다.
-이 AppImage는 [GitHub v0.2.12 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.12)에 있습니다.
+
+### Ubuntu에 설치하기
+
+다운로드한 파일이 있는 폴더에서 실행합니다. APT가 필요한 시스템 라이브러리를 함께 설치합니다.
+
+```sh
+sudo apt install ./dagali_*_amd64.deb
+dgl-desktop
+```
+
+앱 메뉴의 **DaGaLi**로도 실행할 수 있습니다.
+
+### AppImage 실행하기
+
+```sh
+chmod +x DaGaLi-*-x86_64.AppImage
+./DaGaLi-*-x86_64.AppImage
+```
+
+AppImage도 시스템의 Vulkan·Wayland·XCB·xkbcommon을 사용합니다. 최소 설치에서 라이브러리가 빠졌다면
+`sudo apt install libvulkan1 libwayland-client0 libwayland-cursor0 libxcb1 libxkbcommon0 libxkbcommon-x11-0`로 설치합니다.
+GPU에 맞는 Vulkan 드라이버도 필요합니다. FUSE를 사용할 수 없는 환경에서는 실행 시 `--appimage-extract-and-run`을 붙입니다.
+
+[v0.2.12 AppImage](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.12)는 Wayland 라이브러리를 내장해
+Ubuntu 26.04의 Mesa와 충돌할 수 있습니다. 새 패키지는 두 형식 모두 호스트 라이브러리를 직접 로드합니다.
 
 ## Local과 SSH
 
@@ -39,29 +60,20 @@ python3 scripts/verify_app_versions.py --linux
 ```
 
 수동 [Build Linux Rust candidate](../.github/workflows/linux-build.yml)도 같은 경로를 사용합니다.
-산출물은 `artifacts/rust-candidate/linux/DaGaLi-<version>-x86_64.AppImage`, `build.json`, `SHA256SUMS`입니다.
-Release 실행 파일, 아이콘, desktop entry, Rust·시스템 라이브러리 라이선스, 빌드 메타데이터를 포함합니다.
+`artifacts/rust-candidate/linux/`에 `dagali_<version>_amd64.deb`, `DaGaLi-<version>-x86_64.AppImage`,
+`build.json`, `SHA256SUMS`를 생성합니다. 두 패키지에는 같은 Release 실행 파일, 아이콘, desktop entry,
+Rust 라이선스와 빌드 메타데이터가 들어갑니다. DEB는 Ubuntu의 `dpkg-deb`로 생성합니다.
 `Cargo.lock`의 libc는 0.2.189로 고정합니다. GPUI가 쓰는 `xattr 0.2.3`이 참조하는 `ENOATTR`를 libc 0.2.190부터
 Linux에서 제거해 그 이상에서는 컴파일되지 않습니다.
 appimagetool 1.9.1과 type2-runtime 20251108은 URL·SHA-256을 고정하고 캐시도 매번 검증합니다.
-패키징 검사는 AppImage 추출과 실행 파일 해시를 확인하며 GUI 실행 통과를 뜻하지 않습니다.
-호스트의 glibc·C++ 런타임·그래픽 드라이버를 사용하고 tmux는 번들하지 않습니다.
-AppImage의 라이브러리 환경은 Local tmux 자식 프로세스에서 제거합니다.
+패키징 검사는 두 산출물을 추출하여 실행 파일 해시와 공유 라이브러리 혼입 여부를 확인합니다.
+CI는 별도 Ubuntu 26.04 컨테이너에 DEB를 설치하고 두 실행 파일과 Mesa Vulkan 드라이버의 동적 링크를 검사합니다.
 
-## 실행·짧은 실기 확인
+## 무결성과 짧은 실기 확인
 
 ```sh
 cd artifacts/rust-candidate/linux
 sha256sum -c SHA256SUMS
-chmod +x DaGaLi-*-x86_64.AppImage
-./DaGaLi-<version>-x86_64.AppImage
-```
-
-FUSE가 없는 환경은 AppImage의 `--appimage-extract-and-run` 또는 아래 추출 실행을 사용합니다.
-
-```sh
-./DaGaLi-<version>-x86_64.AppImage --appimage-extract
-./squashfs-root/AppRun
 ```
 
 X11와 Wayland 로그인 세션에서 각각 시작→Local 선택→격리된 테스트 세션 생성→짧은 입력→연결 종료를

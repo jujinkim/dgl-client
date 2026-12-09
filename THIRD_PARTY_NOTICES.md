@@ -37,10 +37,9 @@ The Android, macOS, Windows and Linux packages use the versions and checksums in
 `scripts/collect_rust_notices.py` collects registry-provided license texts, Cargo manifests and
 `DEPENDENCIES.json` for the packaged targets, including their build dependencies. Android assets,
 macOS app resources and the Windows packages (portable ZIP and optional MSIX) contain a
-`third-party-rust/` directory. In the Linux AppImage it is under `usr/share/doc/DaGaLi/`.
+`third-party-rust/` directory. The Linux DEB and AppImage place it under `usr/share/doc/dagali/`.
 An empty `licenseFiles` map identifies a crate with only a manifest license declaration.
 The full public release license review remains open.
 
 The desktop packages include `desktop/NOTICE` and `desktop/LICENSE-APACHE-GPUI` for the GPUI-derived text input.
-The Linux AppImage also includes the runtime license and source record, plus copyright files
-for bundled system libraries. [Linux packaging](docs/LINUX.md)
+The Linux AppImage also includes the runtime license and source record. [Linux packaging](docs/LINUX.md)

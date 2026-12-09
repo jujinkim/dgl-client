@@ -197,7 +197,7 @@ major는 0–9, minor·patch는 각각 0–99이며 `0.0.0`은 허용하지 않�
 
 ```sh
 python3 scripts/verify_app_versions.py --android --mac
-# Windows 네이티브 패키지는 --windows, Linux AppImage는 --linux
+# Windows 네이티브 패키지는 --windows, Linux DEB·AppImage는 --linux
 ```
 
 플랫폼을 생략하면 생성 Kotlin·Cargo 메타데이터·원본 Debug APK 버전을 비교합니다. `--android`·`--mac`·
@@ -216,7 +216,7 @@ python3 scripts/package_rust_mac.py --release
 출력은 `artifacts/rust-candidate/mac/DaGaLi.app`과 `build.json`입니다.
 스크립트는 Xcode 경로를 설정하고 로컬 ad-hoc 서명·검증을 수행합니다. Developer ID·공증은 하지 않습니다.
 저장된 `desktop/resources/dgl.icns`를 번들 Resources에 넣고 `CFBundleIconFile`로 연결한 뒤 서명합니다.
-Linux는 `python3 scripts/package_rust_linux.py`로 Ubuntu 24.04 x86_64에서 Release AppImage를 만듭니다.
+Linux는 `python3 scripts/package_rust_linux.py`로 Ubuntu 24.04 x86_64에서 Release DEB와 AppImage를 만듭니다.
 수동 Linux CI·도구 고정·FUSE 없는 실행은 [LINUX.md](LINUX.md)를 따릅니다.
 Windows는 `scripts/run_windows.cmd` 또는 `scripts/build_windows.ps1`로 빌드·포터블 ZIP을 생성합니다.
 기본은 빌드·ZIP만, `-CheckOnly`는 필수 도구 점검만, `-Test`는 단위 검사, `-Run`은 빌드 후 앱 실행,
@@ -348,7 +348,7 @@ Debug APK는 `android-debug` artifact로 수집합니다.
 
 입력은 기본 꺼짐입니다. **Build Windows Rust candidate**는 별도 수동 workflow이며
 Windows MSVC 빌드·ZIP만 수행합니다(`msix` 입력을 켜면 미서명 MSIX 추가).
-**Build Linux Rust candidate**는 Ubuntu 24.04에서 단위·격리 Local 검사와 AppImage 생성·추출 검사를 수행합니다(GUI 실행 없음).
+**Build Linux Rust candidate**는 Ubuntu 24.04에서 단위·격리 Local 검사와 DEB·AppImage 생성·추출 검사를 수행합니다. Ubuntu 26.04 컨테이너에서 DEB 설치와 두 실행 파일·Mesa 드라이버의 동적 링크도 확인합니다.
 CI 성공은 서명·공개 릴리스·Windows/Linux 실기 인수 완료를 뜻하지 않습니다.
 
 **Dependency security audit**는 별도 수동 workflow입니다.

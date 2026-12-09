@@ -12,7 +12,7 @@
 | `collect_rust_android.py` | 원본 Debug APK의 ID·SDK·네 ABI·Rust payload·서명 확인, `artifacts/rust-candidate/android/build.json` 기록 |
 | `verify_app_versions.py` | Cargo 버전과 플랫폼 패키지 대조. 기본은 Android이며 `--android`, `--mac`, `--windows`, `--linux`를 조합할 수 있음 |
 | `collect_artifacts.py` | 원본 Android Debug/Release APK 정책·assets·라이선스 검사, `artifacts/` manifest·해시 생성 |
-| `package_rust_linux.py` | Ubuntu 24.04 x86_64 Release·AppImage, 고정 도구/런타임 SHA-256·ELF/추출 검사·고지·해시 |
+| `package_rust_linux.py` | Ubuntu 24.04 x86_64 DEB·AppImage 생성, 공통 Release 실행 파일·시스템 라이브러리 미포함 검사·고지·SHA-256 |
 | `package_rust_mac.py` | GPUI Debug/`--release` 빌드, `.app`·Rust 고지·ad-hoc 서명 |
 | `run_windows.cmd` / `windows_menu.ps1` | Windows 빌드·실행·검사 메뉴 |
 | `windows_tools.ps1` | Windows 필수 도구 전체 점검·선택적 설치/업데이트 |

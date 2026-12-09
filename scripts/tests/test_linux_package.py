@@ -1,8 +1,9 @@
-import importlib.util
+import os
 from pathlib import Path
 import struct
 import json
 import hashlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 import package_rust_linux as package
 
 class LinuxPackageTests(unittest.TestCase):
-    def test_stage_includes_entry_icon_notices_and_metadata_without_tmux(self):
+    def test_both_packages_use_the_same_payload_and_host_libraries(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             binary = root / "dgl-desktop"
@@ -21,16 +22,35 @@ class LinuxPackageTests(unittest.TestCase):
             header[:6] = b"\x7fELF\x02\x01"
             struct.pack_into("<H", header, 18, 62)
             binary.write_bytes(header)
-            appdir = root / "DaGaLi.AppDir"
-            build = package.stage(binary, appdir, "0.1.2", with_libraries=False)
-            self.assertEqual(build["arch"], package.TARGET)
-            self.assertEqual(build["runtimeValidation"], "not-performed")
-            self.assertTrue((appdir / "AppRun").stat().st_mode & 0o111)
-            self.assertTrue((appdir / ".DirIcon").is_file())
-            self.assertTrue((appdir / "usr/share/doc/DaGaLi/NOTICE").is_file())
-            self.assertTrue((appdir / "usr/share/doc/DaGaLi/AppImage-runtime-LICENSE").is_file())
-            self.assertTrue((appdir / "usr/share/applications/kim.jujin.dglc.desktop").is_file())
-            self.assertFalse((appdir / "usr/bin/tmux").exists())
+            for kind in ("deb", "AppImage"):
+                with self.subTest(kind=kind):
+                    dest = root / kind
+                    build = package.stage(binary, dest, "0.1.2")
+                    if kind == "deb":
+                        package.prepare_deb(dest, "0.1.2")
+                        control = (dest / "DEBIAN/control").read_text()
+                        depends = next(line for line in control.splitlines() if line.startswith("Depends:"))
+                        for dep in ["libwayland-client0", "libxcb1", "libvulkan1", "libxkbcommon-x11-0"]:
+                            self.assertIn(dep, depends)
+                        self.assertFalse((dest / "AppRun").exists())
+                        self.assertFalse((dest / package.DOC_DIR / "AppImage-runtime-LICENSE").exists())
+                    else:
+                        package.prepare_appimage(dest)
+                        self.assertTrue((dest / "AppRun").stat().st_mode & 0o111)
+                        self.assertTrue((dest / ".DirIcon").is_file())
+                        self.assertTrue((dest / package.DOC_DIR / "AppImage-runtime-LICENSE").is_file())
+                    package.verify_payload(dest, build)
+                    self.assertEqual(build["runtimeValidation"], "not-performed")
+                    self.assertTrue((dest / package.DOC_DIR / "NOTICE").is_file())
+                    self.assertTrue((dest / package.DOC_DIR / "copyright").is_file())
+                    self.assertTrue((dest / package.ENTRY).is_file())
+                    self.assertTrue((dest / package.ICON).is_file())
+                    self.assertFalse((dest / "usr/bin/tmux").exists())
+                    libs = dest / "usr/lib"
+                    libs.mkdir()
+                    (libs / "libwayland-client.so.0").touch()
+                    with self.assertRaisesRegex(ValueError, "libwayland-client"):
+                        package.verify_payload(dest, build)
             binary.write_bytes(b"MZ" + bytes(62))
             with self.assertRaises(ValueError):
                 package.verify_executable(binary)
@@ -44,11 +64,18 @@ class LinuxPackageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     package.tool("appimagetool", cache)
 
-    def test_system_driver_and_glibc_libraries_are_not_bundled(self):
-        for name in ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2", "libGLX.so.0", "libvulkan.so.1", "libstdc++.so.6", "libgcc_s.so.1"]:
-            self.assertIsNotNone(package.SYSTEM.match(name))
-        for name in ["libfontconfig.so.1", "libxcb.so.1", "libfreetype.so.6", "libcrypto.so.3"]:
-            self.assertIsNone(package.SYSTEM.match(name))
+    @unittest.skipIf(os.name == "nt", "AppRun uses POSIX sh")
+    def test_apprun_preserves_the_host_loader_path_and_arguments(self):
+        with tempfile.TemporaryDirectory(prefix="AppDir with spaces ") as temp:
+            root = Path(temp)
+            binary = root / package.BINARY
+            binary.parent.mkdir(parents=True)
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$LD_LIBRARY_PATH" "$APPDIR" "$@"\n')
+            binary.chmod(0o755)
+            (root / "AppRun").write_text(package.APP_RUN)
+            lines = subprocess.check_output(["sh", root / "AppRun", "two words"], text=True,
+                                            env={**os.environ, "LD_LIBRARY_PATH": "/host/libs"}).splitlines()
+            self.assertEqual(lines, ["/host/libs", str(root), "two words"])
 
     def test_linux_version_verifier_rejects_changed_package_bytes(self):
         import verify_app_versions as versions
@@ -61,10 +88,19 @@ class LinuxPackageTests(unittest.TestCase):
             metadata.write_text(json.dumps({"version": "0.1.2", "arch": package.TARGET}))
             image = output / "DaGaLi-0.1.2-x86_64.AppImage"
             image.write_bytes(b"synthetic package checksum fixture")
+            deb = output / "dagali_0.1.2_amd64.deb"
+            deb.write_bytes(b"synthetic deb checksum fixture")
             (output / "SHA256SUMS").write_text("".join(
-                f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in [image, metadata]))
-            with patch.object(versions, "ROOT", root), patch.object(sys, "argv", ["verify_app_versions.py", "--linux"]), patch.object(versions.subprocess, "check_output", return_value=b'{"packages":[{"name":"dgl-desktop","version":"0.1.2"}]}'):
+                f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in [deb, image, metadata]))
+            def output_for(command, **kwargs):
+                if command[0] == "dpkg-deb":
+                    return "Package: dagali\nVersion: 0.1.2\nArchitecture: amd64\n"
+                return b'{"packages":[{"name":"dgl-desktop","version":"0.1.2"}]}'
+            with patch.object(versions, "ROOT", root), patch.object(sys, "argv", ["verify_app_versions.py", "--linux"]), patch.object(versions.subprocess, "check_output", side_effect=output_for):
                 versions.main()
-                image.write_bytes(b"changed package")
-                with self.assertRaisesRegex(AssertionError, "Linux package checksum"):
-                    versions.main()
+                for path in (deb, image):
+                    original = path.read_bytes()
+                    path.write_bytes(b"changed package")
+                    with self.assertRaisesRegex(AssertionError, "Linux package checksum"):
+                        versions.main()
+                    path.write_bytes(original)
