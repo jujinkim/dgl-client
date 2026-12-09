@@ -184,6 +184,14 @@ Google Play Console에 DGL 앱과 첫 AAB를 먼저 등록하고 Play App Signin
 
 ### 앱 버전 관리
 
+버전은 `메이저.마이너.패치` 순서로 표기합니다. 한 릴리스에 여러 종류의 변경이 있으면 가장 큰 변경을 기준으로 올리고, 그 아래 자리는 0으로 되돌립니다.
+
+| 올릴 자리 | 변경 기준 |
+| --- | --- |
+| 메이저 | 도구 전반이 발전하면서 기본 기반이나 제품 콘셉트가 바뀔 때 |
+| 마이너 | 기능을 추가할 때 |
+| 패치 | 버그를 고치거나 스타일을 미세하게 조정할 때 |
+
 루트 [Cargo.toml](../Cargo.toml)의 `[workspace.package].version`이 앱 버전의 기준입니다.
 Rust 코어·데스크톱은 workspace 버전을 상속하고 표시에는 빌드 시 `CARGO_PKG_VERSION`을 사용합니다.
 Gradle은 같은 값을 Android `versionName`과 `app/build/generated/appVersion/`의 Kotlin `APP_VERSION`으로 생성합니다.
