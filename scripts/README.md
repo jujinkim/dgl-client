@@ -14,7 +14,7 @@
 | `collect_artifacts.py` | 원본 Android Debug/Release APK 정책·assets·라이선스 검사, `artifacts/` manifest·해시 생성 |
 | `package_rust_linux.py` | Ubuntu 24.04 x86_64 DEB·AppImage 생성, 공통 Release 실행 파일·시스템 라이브러리 미포함 검사·고지·SHA-256 |
 | `package_rust_mac.py` | GPUI Debug/`--release` 빌드, `.app`·Rust 고지·ad-hoc 서명 |
-| `run_windows.cmd` / `windows_menu.ps1` | Windows 빌드·실행·검사 메뉴 |
+| `run_windows.cmd` / `windows_menu.ps1` | Windows 빌드·실행·검사 메뉴. 1·3은 빌드와 선택한 테스트 성공 후 기존 DGL을 교체·재실행 |
 | `windows_tools.ps1` | Windows 필수 도구 전체 점검·선택적 설치/업데이트 |
 | `build_windows.ps1` | Windows MSVC 환경 구성·빌드·ZIP. `-CheckOnly`, `-Test`, `-Run`, `-Msix`(Store MSIX 추가) 지원 |
 | `package_rust_windows.py` | x64 PE 검사·고지·해시를 포함한 미서명 ZIP 생성. `--msix`일 때 Store 제출용 MSIX(`makeappx`)도 생성 |

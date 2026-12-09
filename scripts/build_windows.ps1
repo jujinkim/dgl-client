@@ -76,23 +76,38 @@ if ($CheckOnly) {
 }
 
 $previousToolchain = $env:RUSTUP_TOOLCHAIN
+$previousTargetDir = $env:CARGO_TARGET_DIR
+$runLock = $null
 Push-Location $projectRoot
 try {
     Invoke-Checked -Executable rustup -Arguments @('toolchain', 'install', $toolchain, '--profile', 'minimal', '--target', 'x86_64-pc-windows-msvc')
     $env:RUSTUP_TOOLCHAIN = $toolchain
+    if ($Run) {
+        $metadataJson = & cargo metadata --locked --no-deps --format-version 1
+        if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed.' }
+        $targetDir = ($metadataJson | ConvertFrom-Json).target_directory
+        $releaseExe = 'x86_64-pc-windows-msvc\release\dgl-desktop.exe'
+        $executable = Join-Path $targetDir $releaseExe
+        # Cargo must finish linking even when Windows has the current release EXE locked.
+        $buildDir = Join-Path $targetDir 'dgl-run-build'
+        [IO.Directory]::CreateDirectory($buildDir) | Out-Null
+        # Keep concurrent run requests from deploying over one another.
+        $runLock = [IO.File]::Open((Join-Path $buildDir 'run.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        $env:CARGO_TARGET_DIR = $buildDir
+    }
     Invoke-Checked -Executable $python.Source -Arguments (@('scripts/package_rust_windows.py') + @(if ($Msix) { '--msix' }))
     if ($Test) {
         # dgl-uniffi is the Android binding: not shipped on Windows and tested by the Linux "Build and verify" CI.
         Invoke-Checked -Executable cargo -Arguments @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'dgl-core', '-p', 'dgl-desktop')
     }
     if ($Run) {
-        $metadataJson = & cargo metadata --locked --no-deps --format-version 1
-        if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed.' }
-        $metadata = $metadataJson | ConvertFrom-Json
-        $executable = Join-Path $metadata.target_directory 'x86_64-pc-windows-msvc\release\dgl-desktop.exe'
-        Start-Process -FilePath $executable -WorkingDirectory $projectRoot
+        # Local shells opened in DGL should inherit the caller's Cargo target directory.
+        $env:CARGO_TARGET_DIR = $previousTargetDir
+        & "$PSScriptRoot/restart_windows_app.ps1" -BuiltExecutable (Join-Path $buildDir $releaseExe) -Executable $executable -WorkingDirectory $projectRoot
     }
 } finally {
+    if ($null -ne $runLock) { $runLock.Dispose() }
+    $env:CARGO_TARGET_DIR = $previousTargetDir
     $env:RUSTUP_TOOLCHAIN = $previousToolchain
     Pop-Location
 }

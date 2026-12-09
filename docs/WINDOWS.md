@@ -79,6 +79,11 @@ Windows 작업 메뉴를 열려면 저장소 루트에서 다음 짧은 명령�
 인수를 붙이면 메뉴 없이 `build_windows.ps1 -Run`에 그 인수를 더해 실행한다. `-Run`을 직접 붙여도 한 번만 전달한다.
 예: 빌드·테스트·실행은 `.\scripts\run_windows.cmd -Test`.
 
+메뉴 1·3과 `-Run`은 Cargo의 대상 디렉터리 아래 `dgl-run-build`에 빌드하므로 빌드 중에도 기존 DGL을 사용할 수 있다.
+패키징과 선택한 테스트가 성공하면 같은 Release EXE 경로에서 실행 중인 DGL에 종료를 요청한다.
+창이 없거나 5초 안에 종료되지 않으면 해당 프로세스를 강제 종료한다.
+파일 잠금이 남아 있으면 최대 15초 동안 교체를 재시도하고, 교체에 성공하면 새 DGL을 실행한다.
+
 도구 확인은 Git·Python·Rustup·VS 2022 Build Tools의 WinGet 업데이트 목록,
 Rust 업데이트 정보, 로컬 MSVC·CMake·SDK(rc/fxc)·Python 버전·고정 Rust 도구와 target을
 모두 확인한다. 하나가 실패해도 독립된 나머지 항목을 확인하고 마지막에 문제를 모아 표시한다.

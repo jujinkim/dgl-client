@@ -67,6 +67,7 @@ python3 scripts/package_rust_mac.py
 ```
 
 Windows는 `scripts/run_windows.cmd`에서 빌드 메뉴를 열거나 PowerShell에서 `.\scripts\build_windows.ps1`로 포터블 ZIP을 만듭니다.
+메뉴 1·3은 빌드와 선택한 테스트가 성공하면 실행 중인 로컬 Release EXE를 종료하고 새 버전으로 교체해 실행합니다.
 테스트는 `-Test`, Store MSIX 추가 생성은 `-Msix`로 선택합니다. [Windows 안내](docs/WINDOWS.md)
 
 Linux DEB와 AppImage는 Ubuntu 24.04 x86_64에서 `python3 scripts/package_rust_linux.py`로 만듭니다. [Linux 빌드 환경](docs/LINUX.md)
