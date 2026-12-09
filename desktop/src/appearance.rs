@@ -1,10 +1,13 @@
 //! Native appearance is refreshed from a short UI timer on notification,
 //! activation or theme changes. Rendering only reads the cached RGB value.
 use gpui::Window;
-use raw_window_handle::HasWindowHandle;
 #[cfg(not(target_os = "linux"))]
-use raw_window_handle::RawWindowHandle;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use self::linux as native;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -14,18 +17,6 @@ mod windows;
 #[cfg(target_os = "windows")]
 use self::windows as native;
 
-#[cfg(target_os = "linux")]
-mod native {
-    pub struct Appearance;
-    impl Appearance {
-        pub fn new() -> Self {
-            Self
-        }
-        pub fn dirty(&self) -> bool {
-            false
-        }
-    }
-}
 pub struct Appearance {
     native: native::Appearance,
     gate: RefreshGate,
@@ -33,8 +24,11 @@ pub struct Appearance {
     pub accent: Option<u32>,
 }
 impl Appearance {
-    pub fn new() -> Self {
+    pub fn new(_runtime: &tokio::runtime::Runtime) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            native: native::Appearance::new(_runtime),
+            #[cfg(not(target_os = "linux"))]
             native: native::Appearance::new(),
             gate: RefreshGate::default(),
             dark: true,
@@ -65,6 +59,11 @@ impl Appearance {
         #[cfg(not(target_os = "linux"))]
         let background = crate::theme::Palette::new(dark).bg;
         let previous = self.accent;
+        #[cfg(target_os = "linux")]
+        {
+            self.accent = self.native.accent();
+        }
+        #[cfg(not(target_os = "linux"))]
         if let Ok(handle) = HasWindowHandle::window_handle(window) {
             match handle.as_raw() {
                 #[cfg(target_os = "macos")]

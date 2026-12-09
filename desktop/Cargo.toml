@@ -34,7 +34,7 @@ guth-wayland-dnd = "=0.3.1"
 x11rb = "=0.13.2"
 url = "=2.5.8"
 tempfile = "=3.27.0"
-# Same portal client GPUI uses; called directly so the key picker can set a start folder.
+# GPUI's portal client also provides the key picker start folder and desktop accent.
 ashpd = { version = "=0.11.1", default-features = false, features = ["async-std", "raw_handle"] }
 secret-service = { version = "=5.2.0", features = ["rt-async-io-crypto-rust"] }
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }

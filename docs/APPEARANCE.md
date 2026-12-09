@@ -28,7 +28,7 @@
 | Windows 11 | DWM 제목 표시줄·외곽선·제목 글자색을 앱 테마에 맞춥니다. 기본 창 버튼·시스템 메뉴·Snap·드래그·크기 변경을 유지합니다. 고대비 모드에서는 강제 창 색상을 해제합니다. |
 | Windows 10 | 지원되지 않는 DWM 속성은 무시하고 기본 프레임을 유지합니다. UISettings 강조 색상은 사용합니다. |
 | macOS | AppKit의 투명 제목 표시줄과 앱 배경색을 사용합니다. 기본 제목·신호등 버튼·위치·동작을 유지하며, AppKit이 실제 제목 표시줄 높이를 콘텐츠 영역에서 확보합니다. 그림자·윤곽선은 OS가 그립니다. |
-| Linux | 앱이 제목 표시줄을 그릴 때는 제목 영역을 끌어 창을 이동하고 두 번 클릭해 최대화·복원합니다. 시스템 강조색 설정에는 DaGaLi 기본색을 사용합니다. |
+| Linux | **강조 색상 → 시스템**은 GNOME·KDE Plasma 등에서 XDG 설정 포털이 제공하는 강조색을 따릅니다. 데스크톱에서 색을 바꾸면 열린 창에도 반영되고, 포털이 색을 제공하지 않으면 현재 테마의 DaGaLi 기본색을 사용합니다. 앱이 그린 제목 표시줄을 끌어 이동하거나 두 번 클릭해 최대화·복원할 수 있습니다. |
 | Android 14–16 | 상태·탐색 영역 뒤에 앱 배경을 그리고 아이콘 밝기를 맞춥니다. API 35 이상은 창 모드 제목 표시줄을 투명하게 해 앱 배경을 보이며, 기본 버튼과 안전 영역을 유지합니다. Material 동적 팔레트에서는 강조 역할만 가져옵니다. |
 
 macOS는 `NSColor.controlAccentColor`를 현재 테마에서 해석해 sRGB로 변환합니다.
@@ -65,4 +65,5 @@ iOS/iPadOS 신규 앱은 이 기능의 범위에 포함하지 않습니다.
 [UISettings](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings),
 [AppKit 제목 표시줄](https://developer.apple.com/documentation/appkit/nswindow/titlebarappearstransparent),
 [AppKit 강조 색상](https://developer.apple.com/documentation/appkit/nscolor/controlaccentcolor),
+[XDG Settings 포털](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html),
 [Android 창 모드](https://developer.android.com/develop/adaptive-apps/guides/support-desktop-windowing).

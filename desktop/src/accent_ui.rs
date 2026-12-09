@@ -3,7 +3,7 @@ use dgl_core::accent::{PRESETS, normalize_hex, parse_hex};
 
 impl Desktop {
     pub(super) fn init_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.appearance = Some(appearance::Appearance::new());
+        self.appearance = Some(appearance::Appearance::new(&self.runtime));
         self.refresh_appearance(window, cx);
         cx.spawn_in(window, async move |view, cx| {
             loop {
