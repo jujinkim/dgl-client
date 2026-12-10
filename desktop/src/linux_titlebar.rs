@@ -110,7 +110,7 @@ pub(super) fn frame(
         .size_full()
         .flex()
         .flex_col()
-        .border_1()
+        .border_2()
         .border_color(rgb(palette.accent))
         .child(bar)
         .child(
@@ -442,7 +442,7 @@ mod tests {
         redraw(ui);
         let bar = ui.debug_bounds("linux-titlebar").unwrap();
         let workspace = ui.debug_bounds("workspace").unwrap();
-        let interior = viewport.inset(px(1.));
+        let interior = viewport.inset(px(2.));
         assert_eq!(bar.origin, interior.origin);
         assert_eq!(bar.right(), interior.right());
         assert_eq!(workspace.left(), interior.left());
