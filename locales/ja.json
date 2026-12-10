@@ -744,6 +744,7 @@
   "window.minimize": "最小化",
   "window.restore": "元のサイズに戻す",
   "workspace.active_pane": "アクティブペイン",
+  "workspace.add_session": "新しいセッションを追加",
   "workspace.app_split_menu": "アプリ画面の分割メニュー",
   "workspace.close_tab": "タブを閉じる",
   "workspace.connect_hint": "ホストに接続して、既存の tmux セッションを選択してください。",

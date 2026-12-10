@@ -744,6 +744,7 @@
   "window.minimize": "최소화",
   "window.restore": "이전 크기로 복원",
   "workspace.active_pane": "활성 패널",
+  "workspace.add_session": "새 세션 추가",
   "workspace.app_split_menu": "앱 화면 분할 메뉴",
   "workspace.close_tab": "탭 닫기",
   "workspace.connect_hint": "호스트에 연결하고 기존 tmux 세션을 선택하세요.",

@@ -744,6 +744,7 @@
   "window.minimize": "Minimize",
   "window.restore": "Restore",
   "workspace.active_pane": "Active pane",
+  "workspace.add_session": "Add new session",
   "workspace.app_split_menu": "App split menu",
   "workspace.close_tab": "Close tab",
   "workspace.connect_hint": "Connect to a host and select an existing tmux session.",

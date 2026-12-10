@@ -2143,6 +2143,29 @@ impl Desktop {
                         hierarchy::phase_label(&state.phase)
                     )),
             );
+        } else if state.remote.sessions.is_empty()
+            && let Some(connection) = connection.cloned()
+        {
+            tree = tree.child(
+                self.button_base(
+                    format!("add-session-row-{}", host.id),
+                    cx,
+                    move |s, _, cx| {
+                        s.prompt_on(
+                            connection.clone(),
+                            t("workspace.create_session"),
+                            PromptOp::Session,
+                            cx,
+                        );
+                    },
+                )
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(UiIcon::Plus.render(self.palette.fg))
+                .child(t("workspace.add_session")),
+            );
         }
         let presets = self.local.session_presets.get(&host.id);
         for row in hierarchy::rows(&state.remote, self.local.preferences.show_all_hierarchy) {

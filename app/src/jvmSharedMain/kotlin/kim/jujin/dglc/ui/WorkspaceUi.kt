@@ -124,16 +124,26 @@ import kim.jujin.dglc.core.*
         WorkspaceInputBlock(model, owner, prompt != null || deletion != null)
         val enabled = live && status.phase in setOf(Phase.Ready, Phase.Selecting, Phase.MissingSession)
         val generation = client.generation
+        fun addSession() {
+            prompt = NamePrompt(t("workspace.create_session")) { model.createSession(client, it) }
+        }
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (live) t("common.sessions") else t("workspace.list_paused"), Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-            IconButton({ prompt = NamePrompt(t("workspace.create_session")) { model.createSession(client, it) } }, enabled = enabled,
+            IconButton(::addSession, enabled = enabled,
                 modifier = Modifier.semantics { contentDescription = t("workspace.create_session") }) { UiGlyph(UiIcons.plus) }
             IconButton({ model.refreshHost(host, client.takeIf { source.probe == null }) }, enabled = !live || !refreshing,
                 modifier = Modifier.semantics { contentDescription = t("workspace.refresh_sessions") }) { UiGlyph(UiIcons.refresh) }
         }
-        if (remote.sessions.isEmpty() && enabled && presets.isEmpty()) Text(t("workspace.no_sessions_create_one"), Modifier.padding(12.dp))
+        if (enabled && remote.sessions.isEmpty()) {
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = ::addSession)
+                .heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                UiGlyph(UiIcons.plus)
+                Text(t("workspace.add_session"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         val treeRemote = remote.forPresetList(presets, enabled)
         treeRemote.hierarchyRows(preferences.showAllHierarchy).forEach { row -> key(row.key) {
             HierarchyEntry(row, 0, client, remote, session, pane, expanded, enabled, notices,

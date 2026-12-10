@@ -1087,6 +1087,7 @@ fn hierarchy_recovery_preserves_row_positions_expansion_and_scroll(cx: &mut Test
             });
             redraw(ui);
             assert!(ui.debug_bounds("session-list-waiting").is_none());
+            assert!(ui.debug_bounds("add-session-row-fixture").is_none());
             assert_eq!(ui.debug_bounds("session-tree").unwrap(), tree_bounds);
             assert_eq!(
                 positions,
@@ -1103,7 +1104,6 @@ fn hierarchy_recovery_preserves_row_positions_expansion_and_scroll(cx: &mut Test
         cx.notify();
     });
     redraw(ui);
-    let empty_height = ui.debug_bounds("session-tree").unwrap().size.height;
     for (phase, waiting) in [
         (Phase::Connecting, true),
         (Phase::Restoring, true),
@@ -1116,14 +1116,33 @@ fn hierarchy_recovery_preserves_row_positions_expansion_and_scroll(cx: &mut Test
             cx.notify();
         });
         redraw(ui);
-        // GPUI retains old debug bounds for removed elements. Compare the current
-        // container height to prove the hint was actually inserted or removed.
-        let height = ui.debug_bounds("session-tree").unwrap().size.height;
-        if waiting {
-            assert!(height > empty_height);
+        let tree = ui.debug_bounds("session-tree").unwrap();
+        let item = if waiting {
+            "session-list-waiting"
         } else {
-            assert_eq!(height, empty_height);
-        }
+            "add-session-row-fixture"
+        };
+        assert_eq!(ui.debug_bounds(item), Some(tree));
+        // The trailing space on the empty row opens the prompt only for a live listing.
+        ui.simulate_click(
+            point(tree.right() - px(2.), tree.center().y),
+            Modifiers::default(),
+        );
+        desktop.update(ui, |s, _| {
+            if waiting {
+                assert!(s.dialog.is_none());
+            } else {
+                let Some(Dialog::Prompt {
+                    connection,
+                    operation: super::PromptOp::Session,
+                    ..
+                }) = s.dialog.take()
+                else {
+                    panic!("expected a session name prompt");
+                };
+                assert!(Arc::ptr_eq(&connection, &s.tabs[0].connection));
+            }
+        });
     }
     assert!(terminal.read_with(ui, |t, cx| t.captured_inputs(cx).is_empty()));
 }
