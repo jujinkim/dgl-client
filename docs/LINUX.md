@@ -3,14 +3,14 @@
 배포 기준은 **Ubuntu 24.04 이상 x86_64, X11·Wayland**입니다. 배포 바이너리는 Ubuntu 24.04에서
 빌드합니다. Vulkan을 지원하는 그래픽 드라이버, 시스템 폰트, 파일 선택용 XDG Desktop Portal이 필요합니다.
 
-DEB와 AppImage는 같은 릴리스에서 받을 수 있습니다. [v0.3.3 Linux 다운로드](https://github.com/jujinkim/dgl-client/releases/tag/v0.3.3)
+DEB와 AppImage는 같은 릴리스에서 받을 수 있습니다. [v0.3.4 Linux 다운로드](https://github.com/jujinkim/dgl-client/releases/tag/v0.3.4)
 
 ### Ubuntu에 설치하기
 
 다운로드한 파일이 있는 폴더에서 실행합니다. APT가 필요한 시스템 라이브러리를 함께 설치합니다.
 
 ```sh
-sudo apt install ./dagali_0.3.3_amd64.deb
+sudo apt install ./dagali_0.3.4_amd64.deb
 dgl-desktop
 ```
 
@@ -19,8 +19,8 @@ dgl-desktop
 ### AppImage 실행하기
 
 ```sh
-chmod +x DaGaLi-0.3.3-x86_64.AppImage
-./DaGaLi-0.3.3-x86_64.AppImage
+chmod +x DaGaLi-0.3.4-x86_64.AppImage
+./DaGaLi-0.3.4-x86_64.AppImage
 ```
 
 AppImage도 시스템의 Vulkan·Wayland·XCB·xkbcommon을 사용합니다. 최소 설치에서 라이브러리가 빠졌다면
