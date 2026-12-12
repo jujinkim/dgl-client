@@ -73,15 +73,9 @@ impl Outgoing {
             upload: false,
             name: None,
         };
-        // The file manager waits while the user holds the pointer, so drags skip the queue.
-        let transfer = browser.start_now(Arc::new(LocalPaths), request.clone());
-        jobs.push(Job {
-            request,
-            transfer: transfer.clone(),
-            progress: Default::default(),
-            staged: true,
-            open: None,
-        });
+        let job = Job::start(&browser, request, Some(dir.clone()));
+        let transfer = job.transfer.clone();
+        jobs.push(job);
         self.stage = Some(Stage {
             sources,
             dir,

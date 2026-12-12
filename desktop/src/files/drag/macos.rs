@@ -131,16 +131,9 @@ unsafe extern "C" fn dgl_file_write(
             return;
         };
         let _runtime = runtime.enter();
-        let transfer =
-            browser.start_file_promise(Arc::new(LocalPaths), request.clone(), ctx.batch.clone());
-        let _ = sender.send(Job {
-            request,
-            transfer: transfer.clone(),
-            progress: Default::default(),
-            staged: false,
-            open: None,
-            promise: Some(ctx.batch.clone()),
-        });
+        let job = Job::start_promise(&browser, request, ctx.batch.clone());
+        let transfer = job.transfer.clone();
+        let _ = sender.send(job);
         transfer
     };
     crate::cadence::wake();

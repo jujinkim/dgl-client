@@ -130,7 +130,7 @@ fn transfer_actions_only_use_published_local_names_and_handle_removed_files(
     cx: &mut TestAppContext,
 ) {
     let (view, ui) = setup(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Arc::new(tempfile::tempdir().unwrap());
     let path = dir.path().join("local name.txt");
     fs::write(&path, b"hello").unwrap();
     view.update(ui, |s, cx| {
@@ -156,26 +156,36 @@ fn transfer_actions_only_use_published_local_names_and_handle_removed_files(
                 error: Some("Cancelled".into()),
                 ..Default::default()
             },
-            staged: false,
+            temporary: None,
             open: None,
             #[cfg(target_os = "macos")]
             promise: None,
         };
-        assert_eq!(job.download_path(0).unwrap(), path);
-        assert!(job.download_path(1).is_none());
+        let file = job.download(0).unwrap();
+        assert_eq!(file.path, path);
+        assert!(file.temporary.is_none());
+        assert!(job.download(1).is_none());
         job.request.upload = true;
-        assert!(job.download_path(0).is_none());
+        assert!(job.download(0).is_none());
         job.request.upload = false;
-        job.staged = true;
-        assert!(job.download_path(0).is_none());
-        job.staged = false;
+        job.temporary = Some(Arc::new(tempfile::tempdir().unwrap()));
+        assert!(job.download(0).is_none());
+        job.temporary = Some(dir.clone());
+        let staged = job.download(0).unwrap();
+        assert_eq!(staged.path, path);
+        assert!(Arc::ptr_eq(staged.temporary.as_ref().unwrap(), &dir));
+        job.temporary = None;
+        job.request.destination = "relative".into();
+        assert!(job.download(0).is_none());
+        job.request.destination = dir.path().to_str().unwrap().into();
         job.progress.copied[0] = "../outside".into();
-        assert!(job.download_path(0).is_none());
-        s.open_download(dir.path(), true, cx);
-        s.open_download(&path, false, cx);
+        assert!(job.download(0).is_none());
+        s.open_download(&file, true, cx);
+        s.open_download(&file, false, cx);
         fs::remove_file(&path).unwrap();
-        s.open_download(&path, false, cx);
+        s.open_download(&file, false, cx);
         assert_eq!(s.downloads.opened, [dir.path(), &path]);
+        assert!(s.downloads.temporary.is_empty());
     });
 }
 
@@ -205,6 +215,19 @@ fn external_drop_requires_a_settled_destination_and_keeps_it_when_browsing(
     });
 }
 
+fn wait_for_transfer(job: &Job, ready: impl Fn(&Progress) -> bool) {
+    let start = std::time::Instant::now();
+    loop {
+        let progress = job.transfer.progress();
+        assert_eq!(progress.error, None);
+        if ready(&progress) {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "{progress:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[gpui::test]
 #[ignore = "requires the isolated OpenSSH server from scripts/integration.py"]
 fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
@@ -214,6 +237,7 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir_in(env("DGL_TEST_ROOT")).unwrap();
     let remote = dir.path().to_str().unwrap();
     fs::write(dir.path().join("open.txt"), b"document").unwrap();
+    fs::write(dir.path().join("second file.txt"), b"another").unwrap();
     let id = view.update(ui, |s, cx| {
         let (_, id) = files_tab(s, cx);
         let tab = s.files.get_mut(&id).unwrap();
@@ -246,16 +270,10 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
     redraw(ui);
     click(ui, "accept-file-open");
     let path = view.update(ui, |s, cx| {
-        let job = &s.files[&id].jobs[0];
-        let start = std::time::Instant::now();
-        while !job.transfer.progress().done {
-            assert!(start.elapsed() < Duration::from_secs(15));
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(job.transfer.progress().error, None);
+        wait_for_transfer(&s.files[&id].jobs[0], |p| p.done);
         s.tick_files(cx);
         s.tick_files(cx);
-        let path = s.files[&id].jobs[0].download_path(0).unwrap();
+        let path = s.files[&id].jobs[0].download(0).unwrap().path;
         assert_eq!(s.downloads.opened.as_slice(), std::slice::from_ref(&path));
         assert!(path.starts_with(std::env::temp_dir()));
         assert_eq!(fs::read(&path).unwrap(), b"document");
@@ -263,14 +281,139 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
     });
     redraw(ui);
     click(ui, "open-download-1-0-0");
-    click(ui, "open-download-folder-1-0");
+    click(ui, "open-download-folder-1-0-0");
+    click(ui, "files-clear-finished-1");
+    view.update(ui, |s, _| {
+        assert!(s.files[&id].jobs.is_empty());
+        assert_eq!(s.downloads.opened, [&path, &path, path.parent().unwrap()]);
+        assert_eq!(s.downloads.temporary.len(), 1);
+        s.downloads.opened.clear();
+        assert!(path.exists());
+        s.downloads.temporary.clear();
+        assert!(!path.exists());
+    });
+
+    // Only the first file has been published while the second awaits approval.
+    let saved = tempfile::tempdir().unwrap();
+    let first = saved.path().join("open.txt");
+    let second = saved.path().join("second file.txt");
+    fs::write(&second, b"existing").unwrap();
+    let request = CopyRequest {
+        upload: false,
+        sources: vec![
+            format!("{remote}/open.txt"),
+            format!("{remote}/second file.txt"),
+        ],
+        destination: saved.path().to_str().unwrap().into(),
+        name: None,
+    };
+    view.update(ui, |s, cx| {
+        let tab = s.files.get_mut(&id).unwrap();
+        tab.start(request.clone(), &s.runtime);
+        wait_for_transfer(&tab.jobs[0], |p| p.conflict.is_some());
+        s.tick_files(cx);
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("open-download-folder-1-0").is_none());
+    assert!(ui.debug_bounds("open-download-folder-1-0-1").is_none());
+    assert!(ui.debug_bounds("open-download-1-0-1").is_none());
+    click(ui, "open-download-folder-1-0-0");
+    click(ui, "open-download-1-0-0");
+    assert_eq!(fs::read(&second).unwrap(), b"existing");
+    click(ui, "overwrite-1-0");
+    view.update(ui, |s, cx| {
+        wait_for_transfer(&s.files[&id].jobs[0], |p| p.done);
+        s.tick_files(cx);
+    });
+    ui.simulate_resize(size(px(620.), px(900.)));
+    redraw(ui);
+    for (row, folder, file) in [
+        (
+            "file-job-0-item-0",
+            "open-download-folder-1-0-0",
+            "open-download-1-0-0",
+        ),
+        (
+            "file-job-0-item-1",
+            "open-download-folder-1-0-1",
+            "open-download-1-0-1",
+        ),
+    ] {
+        let bounds = ui.debug_bounds(row).unwrap();
+        for action in [folder, file] {
+            let button = ui.debug_bounds(action).unwrap();
+            assert!(bounds.contains(&button.center()), "{row} / {action}");
+            assert!(button.right() <= bounds.right(), "{action} clipped");
+        }
+    }
+    click(ui, "open-download-folder-1-0-1");
+    click(ui, "open-download-1-0-1");
+    view.update(ui, |s, _| {
+        assert_eq!(
+            s.downloads.opened,
+            [saved.path(), &first, saved.path(), &second]
+        );
+        assert_eq!(fs::read(&second).unwrap(), b"another");
+        assert!(s.downloads.temporary.is_empty());
+        s.downloads.opened.clear();
+    });
+
+    // File-URL drags can only report the local copy handed to the file manager.
+    let stage = Arc::new(tempfile::tempdir().unwrap());
+    let staged = stage.path().join("second file.txt");
+    view.update(ui, |s, cx| {
+        let tab = s.files.get_mut(&id).unwrap();
+        let mut request = request.clone();
+        request.destination = stage.path().to_str().unwrap().into();
+        tab.start_job(request, &s.runtime, Some(stage));
+        wait_for_transfer(&tab.jobs[1], |p| p.done);
+        s.tick_files(cx);
+        assert!(s.downloads.opened.is_empty());
+    });
+    redraw(ui);
+    click(ui, "open-download-1-1-1");
+    click(ui, "open-download-folder-1-1-1");
+    view.update(ui, |s, _| {
+        assert_eq!(s.downloads.opened, [&staged, staged.parent().unwrap()]);
+        assert_eq!(s.downloads.temporary.len(), 1);
+        s.downloads.opened.clear();
+    });
+
+    // Finder supplies the final folder and may have renamed the promised file.
+    #[cfg(target_os = "macos")]
+    {
+        let finder = tempfile::tempdir().unwrap();
+        let renamed = finder.path().join("open 2.txt");
+        view.update(ui, |s, cx| {
+            let tab = s.files.get_mut(&id).unwrap();
+            let request = CopyRequest {
+                upload: false,
+                sources: vec![format!("{remote}/open.txt")],
+                destination: finder.path().to_str().unwrap().into(),
+                name: Some("open 2.txt".into()),
+            };
+            let batch = Arc::new(sftp::DownloadBatch::new(request.sources.clone()));
+            let _guard = s.runtime.enter();
+            tab.jobs
+                .push(Job::start_promise(&tab.browser, request, batch));
+            wait_for_transfer(&tab.jobs[2], |p| p.done);
+            s.tick_files(cx);
+        });
+        redraw(ui);
+        click(ui, "open-download-folder-1-2-0");
+        click(ui, "open-download-1-2-0");
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.downloads.opened, [finder.path(), &renamed]);
+            assert_eq!(fs::read(&renamed).unwrap(), b"document");
+        });
+    }
     click(ui, "files-clear-finished-1");
     view.update(ui, |s, _| {
         assert!(s.files[&id].jobs.is_empty());
         s.files.remove(&id);
-        assert_eq!(s.downloads.opened, [&path, &path, path.parent().unwrap()]);
-        assert!(path.exists());
+        assert_eq!(s.downloads.temporary.len(), 1);
+        assert_eq!(fs::read(&staged).unwrap(), b"another");
         s.downloads.temporary.clear();
-        assert!(!path.exists());
+        assert!(!staged.exists() && first.exists() && second.exists());
     });
 }

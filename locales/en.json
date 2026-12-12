@@ -300,6 +300,7 @@
   "files.size": "Size",
   "files.source_changed": "The file size changed. Refresh the folder and try again.",
   "files.tab_transfers": "Transfers {0}",
+  "files.temporary_copy": "Temporary copy",
   "files.terminal": "Terminal",
   "files.transfers": "Transfers ({0})",
   "files.up": "Parent folder",

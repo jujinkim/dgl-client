@@ -45,9 +45,9 @@ struct Job {
     request: CopyRequest,
     transfer: Arc<Transfer>,
     progress: Progress,
-    /// Drag staging downloads into a temporary folder the user never sees, and the
-    /// file manager decides the final location, so no location is shown.
-    staged: bool,
+    /// Keep quick-open and drag copies available while their rows are listed.
+    /// A file manager may copy a drag elsewhere without reporting the final path.
+    temporary: Option<Arc<tempfile::TempDir>>,
     /// Only a confirmed temporary download launches the system app on completion.
     open: Option<OpenRequest>,
     #[cfg(target_os = "macos")]
@@ -63,13 +63,52 @@ fn published_path(folder: &std::path::Path, progress: &Progress, index: usize) -
         .then(|| folder.join(name))
 }
 impl Job {
+    /// Native file-URL drags need a local copy immediately. Keep that directory
+    /// with the job even after the next drag replaces the file manager's source.
+    fn start(
+        browser: &Arc<Browser>,
+        request: CopyRequest,
+        stage: Option<Arc<tempfile::TempDir>>,
+    ) -> Self {
+        let transfer = if stage.is_some() {
+            browser.start_now(Arc::new(LocalPaths), request.clone())
+        } else {
+            browser.start(Arc::new(LocalPaths), request.clone())
+        };
+        Self {
+            request,
+            transfer,
+            progress: Progress::default(),
+            temporary: stage,
+            open: None,
+            #[cfg(target_os = "macos")]
+            promise: None,
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn start_promise(
+        browser: &Arc<Browser>,
+        request: CopyRequest,
+        batch: Arc<sftp::DownloadBatch>,
+    ) -> Self {
+        let transfer =
+            browser.start_file_promise(Arc::new(LocalPaths), request.clone(), batch.clone());
+        Self {
+            request,
+            transfer,
+            progress: Progress::default(),
+            temporary: None,
+            open: None,
+            promise: Some(batch),
+        }
+    }
     /// Completed without an error; failed and cancelled jobs stay for a retry.
     fn finished(&self) -> bool {
         self.progress.done && self.progress.error.is_none()
     }
-    /// Where the files go, unless drag staging hides a temporary folder.
+    /// Temporary folders are not permanent save locations.
     fn location(&self) -> Option<String> {
-        (!self.staged).then(|| {
+        self.temporary.is_none().then(|| {
             if self.request.upload {
                 tr!("files.uploaded_to", self.request.destination)
             } else {
@@ -126,31 +165,16 @@ impl FileBrowser {
         self.jobs.retain(|job| !job.finished());
     }
     fn start(&mut self, request: CopyRequest, runtime: &tokio::runtime::Runtime) -> usize {
-        self.start_job(request, runtime, false)
+        self.start_job(request, runtime, None)
     }
-    /// Queues a request, except drag staging, which the file manager is waiting for.
     fn start_job(
         &mut self,
         request: CopyRequest,
         runtime: &tokio::runtime::Runtime,
-        staged: bool,
+        stage: Option<Arc<tempfile::TempDir>>,
     ) -> usize {
         let _guard = runtime.enter();
-        let transfer = if staged {
-            self.browser
-                .start_now(Arc::new(LocalPaths), request.clone())
-        } else {
-            self.browser.start(Arc::new(LocalPaths), request.clone())
-        };
-        self.jobs.push(Job {
-            request,
-            transfer,
-            progress: Progress::default(),
-            staged,
-            open: None,
-            #[cfg(target_os = "macos")]
-            promise: None,
-        });
+        self.jobs.push(Job::start(&self.browser, request, stage));
         self.jobs_open = true;
         self.jobs.len() - 1
     }
@@ -528,19 +552,15 @@ impl Desktop {
                     let finished = progress.done && !job.progress.done;
                     job.progress = progress;
                     #[cfg(not(target_os = "macos"))]
-                    if finished
-                        && job.staged
-                        && job.finished()
-                        && tab.outgoing.released(&job.transfer)
-                    {
+                    if finished && job.finished() && tab.outgoing.released(&job.transfer) {
                         tab.error = Some(t("files.drag_ready").into());
                     }
                     if finished
                         && job.open.is_some()
                         && job.finished()
-                        && let Some(path) = job.download_path(0)
+                        && let Some(file) = job.download(0)
                     {
-                        open.push(path);
+                        open.push(file);
                     }
                     changed = true;
                 }
@@ -549,8 +569,8 @@ impl Desktop {
         for (id, path) in refresh {
             self.browse_files(id, Some(path), cx);
         }
-        for path in open {
-            self.open_download(&path, false, cx);
+        for file in open {
+            self.open_download(&file, false, cx);
         }
         changed
     }
@@ -1121,16 +1141,6 @@ impl Desktop {
                 format!("{} · {}", p.item, percent_label(p.percent(), p.bytes))
             };
             let mut line = div().flex().flex_wrap().items_center().gap_1().child(label);
-            if let Some(path) = job.download_path(0)
-                && let Some(folder) = path.parent().map(std::path::Path::to_path_buf)
-            {
-                line = line.child(self.button(
-                    format!("open-download-folder-{id}-{index}"),
-                    t("files.open_folder"),
-                    cx,
-                    move |s, _, cx| s.open_download(&folder, true, cx),
-                ));
-            }
             let pal = self.palette;
             let mut details = div()
                 .debug_selector(move || format!("file-job-items-{index}"))
@@ -1141,41 +1151,49 @@ impl Desktop {
             for (item_index, item) in p.files.iter().enumerate() {
                 let finished = p.finished(item_index);
                 let percent = item.percent(finished);
+                let progress = div()
+                    .flex()
+                    .flex_1()
+                    .flex_basis(px(220.))
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().truncate().child(item.name.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(72.))
+                            .h(px(4.))
+                            .rounded_sm()
+                            .bg(rgb(pal.line))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_sm()
+                                    .bg(rgb(pal.accent))
+                                    .w(relative(f32::from(percent.unwrap_or(0)) / 100.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(44.))
+                            .text_right()
+                            .child(percent_label(percent, item.bytes)),
+                    );
                 details = details.child(
                     div()
                         .debug_selector(move || format!("file-job-{index}-item-{item_index}"))
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().truncate().child(item.name.clone()))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(72.))
-                                .h(px(4.))
-                                .rounded_sm()
-                                .bg(rgb(pal.line))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .rounded_sm()
-                                        .bg(rgb(pal.accent))
-                                        .w(relative(f32::from(percent.unwrap_or(0)) / 100.)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(44.))
-                                .text_right()
-                                .child(percent_label(percent, item.bytes)),
-                        )
-                        .when_some(job.download_path(item_index), |row, path| {
-                            row.child(self.button(
-                                format!("open-download-{id}-{index}-{item_index}"),
-                                t("files.open_now"),
+                        .gap_x_2()
+                        .child(progress)
+                        .when_some(job.download(item_index), |row, file| {
+                            row.child(self.download_actions(
+                                format!("{id}-{index}-{item_index}"),
+                                file,
                                 cx,
-                                move |s, _, cx| s.open_download(&path, false, cx),
                             ))
                         }),
                 );
@@ -1225,24 +1243,13 @@ impl Desktop {
                         if let Some(previous) = &job.promise {
                             let batch = Arc::new(previous.retry());
                             let _guard = s.runtime.enter();
-                            let transfer = tab.browser.start_file_promise(
-                                Arc::new(LocalPaths),
-                                request.clone(),
-                                batch.clone(),
-                            );
-                            tab.jobs.push(Job {
-                                request,
-                                transfer,
-                                progress: Progress::default(),
-                                staged: false,
-                                open: None,
-                                promise: Some(batch),
-                            });
+                            tab.jobs
+                                .push(Job::start_promise(&tab.browser, request, batch));
                             tab.jobs_open = true;
                             return;
                         }
-                        let staged = job.staged;
-                        let _next = tab.start_job(request, &s.runtime, staged);
+                        let stage = job.temporary.clone();
+                        let _next = tab.start_job(request, &s.runtime, stage);
                         #[cfg(not(target_os = "macos"))]
                         tab.outgoing
                             .retry(&transfer, tab.jobs[_next].transfer.clone());
@@ -1496,7 +1503,7 @@ mod tests {
                 done,
                 ..Default::default()
             },
-            staged: false,
+            temporary: None,
             open: None,
             #[cfg(target_os = "macos")]
             promise: None,
@@ -1913,7 +1920,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn transfer_rows_show_percents_and_hide_staging_folders() {
-        let job = |upload, staged| super::Job {
+        let job = |upload, staged: bool| super::Job {
             request: super::CopyRequest {
                 upload,
                 sources: vec![],
@@ -1922,7 +1929,7 @@ mod tests {
             },
             transfer: Default::default(),
             progress: Default::default(),
-            staged,
+            temporary: staged.then(|| std::sync::Arc::new(tempfile::tempdir().unwrap())),
             open: None,
             #[cfg(target_os = "macos")]
             promise: None,
@@ -1981,7 +1988,7 @@ mod tests {
                         error: error.map(Into::into),
                         ..Default::default()
                     },
-                    staged: false,
+                    temporary: None,
                     open: None,
                     #[cfg(target_os = "macos")]
                     promise: None,

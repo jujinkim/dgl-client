@@ -27,7 +27,7 @@ Rust의 로컬 SFTP fixture는 일반 파일 왕복, 승인한 크기 변경 시
 | 항목 | 실행 조건 |
 |---|---|
 | 격리 SSH/tmux 통합 | `scripts/integration.py`로 Rust `ssh_integration` ignore 검사 실행. 에이전트 관측은 `--agent-home` 필수. CI 수동 `verify_ssh`(tmux 3.3a·3.7c) |
-| 데스크톱 SFTP 통합 | [격리 OpenSSH 검사](DEVELOPMENT.md#선택-검사)에서 임시 다운로드와 전송 목록의 파일·폴더 열기 요청 경로를 확인 |
+| 데스크톱 SFTP 통합 | [격리 OpenSSH 검사](DEVELOPMENT.md#선택-검사)에서 여러 파일의 개별 저장 완료와 덮어쓰기 대기, 파일별 열기·폴더 열기 경로, 임시 사본의 보관과 정리를 확인 |
 | JVM 참조 엔진 SSH 회귀 | `integration.py --command ./gradlew :app:desktopTest --rerun-tasks` 후 `verify_test_results.py --mode ssh` |
 | Android 계측 | 전용 에뮬레이터·명시적 `ANDROID_SERIAL`에서 필요한 `Class#method`만 선택. `verify_android_results.py`는 skip을 허용하지 않음. 전체 API 35·36은 CI 수동 `verify_android` |
 | 배포 검사 | Release·계측 APK, Gradle·Cargo·npm 의존성 감사, 라이선스·산출물 검사. CI 수동 `verify_packaging` |

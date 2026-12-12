@@ -1,5 +1,5 @@
 //! Double-clicking a remote file is a one-time, confirmed local download.
-//! Completed copies belong to the desktop so closing a tab or clearing the
+//! Opened copies belong to the desktop so closing a tab or clearing the
 //! transfer list cannot remove a document while another application reads it.
 use super::*;
 use std::path::Path;
@@ -8,7 +8,7 @@ mod tests;
 
 #[derive(Default)]
 pub(crate) struct Downloads {
-    temporary: Vec<tempfile::TempDir>,
+    temporary: Vec<Arc<tempfile::TempDir>>,
     #[cfg(test)]
     opened: Vec<PathBuf>,
 }
@@ -31,12 +31,27 @@ impl OpenRequest {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct Download {
+    path: PathBuf,
+    temporary: Option<Arc<tempfile::TempDir>>,
+}
+
 impl Job {
-    pub(super) fn download_path(&self, index: usize) -> Option<PathBuf> {
-        if self.request.upload || self.staged {
+    pub(super) fn download(&self, index: usize) -> Option<Download> {
+        let folder = Path::new(&self.request.destination);
+        if self.request.upload
+            || self
+                .temporary
+                .as_ref()
+                .is_some_and(|dir| dir.path() != folder)
+        {
             return None;
         }
-        published_path(Path::new(&self.request.destination), &self.progress, index)
+        Some(Download {
+            path: published_path(folder, &self.progress, index)?,
+            temporary: self.temporary.clone(),
+        })
     }
 }
 
@@ -145,12 +160,11 @@ impl Desktop {
         };
         let _guard = self.runtime.enter();
         let transfer = tab.browser.start_open(request.clone(), open.size);
-        self.downloads.temporary.push(dir);
         tab.jobs.push(Job {
             request,
             transfer,
             progress: Progress::default(),
-            staged: false,
+            temporary: Some(Arc::new(dir)),
             open: Some(open),
             #[cfg(target_os = "macos")]
             promise: None,
@@ -159,7 +173,37 @@ impl Desktop {
         tab.error = None;
     }
 
-    pub(super) fn open_download(&mut self, path: &Path, folder: bool, cx: &mut Context<Self>) {
+    pub(super) fn download_actions(
+        &self,
+        id: String,
+        file: Download,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut actions = div().flex().flex_wrap().max_w_full().items_center().gap_1();
+        if file.temporary.is_some() {
+            actions = actions.child(t("files.temporary_copy"));
+        }
+        for (folder, prefix, label) in [
+            (true, "open-download-folder", "files.open_folder"),
+            (false, "open-download", "files.open_now"),
+        ] {
+            let file = file.clone();
+            let tooltip = file.target(folder).display().to_string();
+            actions = actions.child(
+                self.button_base(format!("{prefix}-{id}"), cx, move |s, _, cx| {
+                    s.open_download(&file, folder, cx)
+                })
+                .rounded_sm()
+                .text_color(rgb(self.palette.accent))
+                .child(t(label))
+                .native_tooltip(tooltip),
+            );
+        }
+        actions
+    }
+
+    pub(super) fn open_download(&mut self, file: &Download, folder: bool, cx: &mut Context<Self>) {
+        let path = file.target(folder);
         if !path.is_absolute()
             || !path.symlink_metadata().is_ok_and(|meta| {
                 if folder {
@@ -173,9 +217,24 @@ impl Desktop {
             cx.notify();
             return;
         }
+        if let Some(dir) = &file.temporary
+            && !self.downloads.temporary.iter().any(|d| Arc::ptr_eq(d, dir))
+        {
+            self.downloads.temporary.push(dir.clone());
+        }
         #[cfg(test)]
         self.downloads.opened.push(path.to_owned());
         #[cfg(not(test))]
         cx.open_with_system(path);
+    }
+}
+
+impl Download {
+    fn target(&self, folder: bool) -> &Path {
+        if folder {
+            self.path.parent().expect("published files have a parent")
+        } else {
+            &self.path
+        }
     }
 }

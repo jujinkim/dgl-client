@@ -300,6 +300,7 @@
   "files.size": "크기",
   "files.source_changed": "파일 크기가 바뀌었습니다. 폴더를 새로 고친 후 다시 시도해 주세요.",
   "files.tab_transfers": "전송 {0}",
+  "files.temporary_copy": "임시 사본",
   "files.terminal": "터미널",
   "files.transfers": "전송 ({0})",
   "files.up": "상위 폴더",

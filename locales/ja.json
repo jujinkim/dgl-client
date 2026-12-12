@@ -300,6 +300,7 @@
   "files.size": "サイズ",
   "files.source_changed": "ファイルサイズが変わりました。フォルダを更新してもう一度お試しください。",
   "files.tab_transfers": "転送 {0}",
+  "files.temporary_copy": "一時コピー",
   "files.terminal": "ターミナル",
   "files.transfers": "転送（{0}）",
   "files.up": "親フォルダー",
