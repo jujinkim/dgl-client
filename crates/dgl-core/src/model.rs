@@ -113,6 +113,8 @@ pub struct Preferences {
     /// Desktop opt-in: copy remote tmux paste buffers to the local clipboard when they
     /// change (tmux 3.4+). Off by default. Stays on this device.
     pub desktop_tmux_buffer_clipboard: bool,
+    /// This desktop's SFTP double-click limit in MiB. Zero disables the prompt.
+    pub desktop_sftp_open_limit_mb: u32,
     pub scrollback: i32,
     /// Wheel/drag over an alternate screen without mouse tracking: `auto` sends
     /// PageUp/PageDown in panes running a supported agent CLI, `on` in every pane,
@@ -147,6 +149,7 @@ impl Default for Preferences {
             desktop_power_saving: "system".into(),
             linux_window_decorations: LinuxWindowDecorations::Auto,
             desktop_tmux_buffer_clipboard: false,
+            desktop_sftp_open_limit_mb: 5,
             scrollback: 5000,
             terminal_scroll_assist: "auto".into(),
             terminal_shortcuts: crate::input::TerminalShortcut::defaults(),
@@ -197,6 +200,7 @@ mod preference_tests {
         assert_eq!(state.preferences.terminal_font_family, "");
         assert_eq!(state.preferences.desktop_power_saving, "system");
         assert!(!state.preferences.desktop_tmux_buffer_clipboard);
+        assert_eq!(state.preferences.desktop_sftp_open_limit_mb, 5);
         assert_eq!(state.preferences.terminal_scroll_assist, "auto");
         assert!(!state.preferences.android_keyboard_always_visible);
         assert!(state.preferences.android_keyboard_on_touch);
@@ -212,6 +216,7 @@ mod preference_tests {
         state.preferences.terminal_font_family = "JetBrains Mono".into();
         state.preferences.desktop_power_saving = "always".into();
         state.preferences.desktop_tmux_buffer_clipboard = true;
+        state.preferences.desktop_sftp_open_limit_mb = 12;
         state.preferences.terminal_scroll_assist = "off".into();
         let encoded = serde_json::to_vec(&state).unwrap();
         assert!(
@@ -219,6 +224,7 @@ mod preference_tests {
         );
         assert!(String::from_utf8_lossy(&encoded).contains(r#""desktopPowerSaving":"always""#));
         assert!(String::from_utf8_lossy(&encoded).contains(r#""desktopTmuxBufferClipboard":true"#));
+        assert!(String::from_utf8_lossy(&encoded).contains(r#""desktopSftpOpenLimitMb":12"#));
         assert!(String::from_utf8_lossy(&encoded).contains(r#""terminalScrollAssist":"off""#));
         assert_eq!(LocalState::decode(&encoded).unwrap(), state);
     }

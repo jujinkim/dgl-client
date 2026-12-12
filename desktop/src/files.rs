@@ -4,9 +4,13 @@ use dgl_core::sftp::{self, Browser, CopyRequest, Listing, LocalPaths, Progress, 
 
 mod columns;
 mod drag;
+mod open;
 use columns::{BrowseAttempt, Folders, ParentColumn};
 #[cfg(target_os = "linux")]
 pub(crate) use drag::LinuxDrag;
+#[cfg(windows)]
+pub(crate) use drag::WindowsDrag;
+pub(super) use open::{Downloads, OpenRequest};
 
 /// A remote change that asks for a name first.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +38,7 @@ pub(super) struct FileBrowser {
     outgoing: drag::Outgoing,
     pressed: Option<(String, String, Point<Pixels>)>,
     dragged: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
 struct Job {
@@ -44,8 +48,19 @@ struct Job {
     /// Drag staging downloads into a temporary folder the user never sees, and the
     /// file manager decides the final location, so no location is shown.
     staged: bool,
+    /// Only a confirmed temporary download launches the system app on completion.
+    open: Option<OpenRequest>,
     #[cfg(target_os = "macos")]
     promise: Option<Arc<sftp::DownloadBatch>>,
+}
+/// Use only the final name reported by a successful local publication. A file
+/// manager may have assigned a different name from the remote source.
+fn published_path(folder: &std::path::Path, progress: &Progress, index: usize) -> Option<PathBuf> {
+    let name = progress.copied.get(index)?;
+    (folder.is_absolute()
+        && progress.finished(index)
+        && std::path::Path::new(name).file_name()?.to_str()? == name)
+        .then(|| folder.join(name))
 }
 impl Job {
     /// Completed without an error; failed and cancelled jobs stay for a retry.
@@ -77,8 +92,12 @@ impl Drop for Job {
     }
 }
 impl FileBrowser {
+    fn drop_destination(&self) -> Option<&str> {
+        let path = self.folders.listing.path.as_str();
+        (!path.is_empty() && self.folders.attempt.is_none() && self.busy.is_none()).then_some(path)
+    }
     fn upload_paths(&mut self, paths: &[PathBuf], runtime: &tokio::runtime::Runtime) -> bool {
-        if self.folders.listing.path.is_empty() || paths.is_empty() {
+        if self.drop_destination().is_none() || paths.is_empty() {
             return false;
         }
         let sources: Option<Vec<_>> = paths
@@ -128,6 +147,7 @@ impl FileBrowser {
             transfer,
             progress: Progress::default(),
             staged,
+            open: None,
             #[cfg(target_os = "macos")]
             promise: None,
         });
@@ -366,7 +386,7 @@ impl Desktop {
                 outgoing: Default::default(),
                 pressed: None,
                 dragged: false,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 bounds: Default::default(),
             },
         );
@@ -481,7 +501,12 @@ impl Desktop {
         {
             changed |= self.linux_file_drag.pending();
         }
+        #[cfg(windows)]
+        {
+            changed |= self.windows_file_drag.pending();
+        }
         let mut refresh = Vec::new();
+        let mut open = Vec::new();
         for (&id, tab) in &mut self.files {
             if tab.outgoing.poll(&mut tab.jobs) {
                 tab.jobs_open = true;
@@ -500,13 +525,32 @@ impl Desktop {
                     }
                     tab.jobs_open |=
                         progress.conflict.is_some() && progress.conflict != job.progress.conflict;
+                    let finished = progress.done && !job.progress.done;
                     job.progress = progress;
+                    #[cfg(not(target_os = "macos"))]
+                    if finished
+                        && job.staged
+                        && job.finished()
+                        && tab.outgoing.released(&job.transfer)
+                    {
+                        tab.error = Some(t("files.drag_ready").into());
+                    }
+                    if finished
+                        && job.open.is_some()
+                        && job.finished()
+                        && let Some(path) = job.download_path(0)
+                    {
+                        open.push(path);
+                    }
                     changed = true;
                 }
             }
         }
         for (id, path) in refresh {
             self.browse_files(id, Some(path), cx);
+        }
+        for path in open {
+            self.open_download(&path, false, cx);
         }
         changed
     }
@@ -647,8 +691,9 @@ impl Desktop {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, w, cx| {
-                    if s.dialog.is_none() {
-                        let tab = s.files.get_mut(&id).unwrap();
+                    if s.dialog.is_none()
+                        && let Some(tab) = s.files.get_mut(&id)
+                    {
                         tab.dragged = false;
                         w.focus(&tab.focus);
                         cx.notify();
@@ -679,7 +724,7 @@ impl Desktop {
             .child(tools)
             .when_some(tab.busy, |d, key| d.child(div().text_xs().child(t(key))))
             .when_some(tab.error.clone(), |d, e| d.child(div().text_xs().child(e)));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let bounds = tab.bounds.clone();
             panel = panel.child(
@@ -760,15 +805,19 @@ impl Desktop {
                 }
             }))
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, w, cx| {
-                let tab = s.files.get_mut(&id).unwrap();
-                if !e.dragging() {
+                let Some(tab) = s.files.get_mut(&id) else {
+                    return;
+                };
+                if s.dialog.is_some() || e.pressed_button != Some(MouseButton::Left) {
                     tab.pressed = None;
+                    #[cfg(not(target_os = "macos"))]
+                    tab.outgoing.release();
                 } else if tab
                     .pressed
                     .as_ref()
                     .is_some_and(|(_, _, p)| (e.position - *p).magnitude() > 3.0)
+                    && let Some((path, name, _)) = tab.pressed.take()
                 {
-                    let (path, name, _) = tab.pressed.take().unwrap();
                     tab.dragged = true;
                     s.drag_files(id, &path, &name, w, cx);
                 }
@@ -1072,6 +1121,16 @@ impl Desktop {
                 format!("{} · {}", p.item, percent_label(p.percent(), p.bytes))
             };
             let mut line = div().flex().flex_wrap().items_center().gap_1().child(label);
+            if let Some(path) = job.download_path(0)
+                && let Some(folder) = path.parent().map(std::path::Path::to_path_buf)
+            {
+                line = line.child(self.button(
+                    format!("open-download-folder-{id}-{index}"),
+                    t("files.open_folder"),
+                    cx,
+                    move |s, _, cx| s.open_download(&folder, true, cx),
+                ));
+            }
             let pal = self.palette;
             let mut details = div()
                 .debug_selector(move || format!("file-job-items-{index}"))
@@ -1110,36 +1169,60 @@ impl Desktop {
                                 .w(px(44.))
                                 .text_right()
                                 .child(percent_label(percent, item.bytes)),
-                        ),
+                        )
+                        .when_some(job.download_path(item_index), |row, path| {
+                            row.child(self.button(
+                                format!("open-download-{id}-{index}-{item_index}"),
+                                t("files.open_now"),
+                                cx,
+                                move |s, _, cx| s.open_download(&path, false, cx),
+                            ))
+                        }),
                 );
             }
             let details = details.when_some(job.location(), |d, location| d.child(location));
             if let Some(conflict) = p.conflict.clone() {
+                let transfer = job.transfer.clone();
                 line = line.child(self.button(
                     format!("overwrite-{id}-{index}"),
                     tr!("files.overwrite", conflict),
                     cx,
-                    move |s, _, _| s.files[&id].jobs[index].transfer.overwrite(&conflict),
+                    move |_, _, _| transfer.overwrite(&conflict),
                 ));
             }
             if !p.done {
+                let transfer = job.transfer.clone();
                 line = line.child(self.button(
                     format!("cancel-{id}-{index}"),
                     t("common.cancel"),
                     cx,
-                    move |s, _, _| s.files[&id].jobs[index].transfer.cancel(),
+                    move |_, _, _| transfer.cancel(),
                 ));
             }
             if p.error.is_some() {
+                let transfer = job.transfer.clone();
                 line = line.child(self.button(
                     format!("retry-{id}-{index}"),
                     t("files.retry"),
                     cx,
                     move |s, _, _| {
-                        let tab = s.files.get_mut(&id).unwrap();
-                        let request = tab.jobs[index].request.clone();
+                        let Some(tab) = s.files.get_mut(&id) else {
+                            return;
+                        };
+                        let Some(job) = tab
+                            .jobs
+                            .iter()
+                            .find(|job| Arc::ptr_eq(&job.transfer, &transfer))
+                        else {
+                            return;
+                        };
+                        if let Some(open) = job.open.clone() {
+                            s.retry_file_open(open);
+                            return;
+                        }
+                        let request = job.request.clone();
                         #[cfg(target_os = "macos")]
-                        if let Some(previous) = &tab.jobs[index].promise {
+                        if let Some(previous) = &job.promise {
                             let batch = Arc::new(previous.retry());
                             let _guard = s.runtime.enter();
                             let transfer = tab.browser.start_file_promise(
@@ -1152,16 +1235,17 @@ impl Desktop {
                                 transfer,
                                 progress: Progress::default(),
                                 staged: false,
+                                open: None,
                                 promise: Some(batch),
                             });
                             tab.jobs_open = true;
                             return;
                         }
-                        let staged = tab.jobs[index].staged;
+                        let staged = job.staged;
                         let _next = tab.start_job(request, &s.runtime, staged);
                         #[cfg(not(target_os = "macos"))]
                         tab.outgoing
-                            .retry(&tab.jobs[index].transfer, tab.jobs[_next].transfer.clone());
+                            .retry(&transfer, tab.jobs[_next].transfer.clone());
                     },
                 ));
             }
@@ -1204,7 +1288,7 @@ mod tests {
         }
     }
 
-    fn listing(path: &str, entries: &[(&str, bool, bool)]) -> Listing {
+    pub(super) fn listing(path: &str, entries: &[(&str, bool, bool)]) -> Listing {
         Listing {
             path: path.into(),
             entries: entries
@@ -1221,14 +1305,20 @@ mod tests {
         }
     }
 
-    fn click(ui: &mut VisualTestContext, selector: &'static str) {
-        let point = ui.debug_bounds(selector).unwrap().center();
+    pub(super) fn click(ui: &mut VisualTestContext, selector: &'static str) {
+        let point = ui
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"))
+            .center();
         ui.simulate_click(point, Modifiers::default());
         redraw(ui);
     }
 
     /// A tab of the fixture host that shows a new browser in place of its terminal.
-    fn files_tab(s: &mut Desktop, cx: &mut Context<Desktop>) -> (workspace::TabId, FileId) {
+    pub(super) fn files_tab(
+        s: &mut Desktop,
+        cx: &mut Context<Desktop>,
+    ) -> (workspace::TabId, FileId) {
         let host = fixture_host();
         if !s.local.hosts.iter().any(|h| h.id == host.id) {
             s.local.hosts.push(host.clone());
@@ -1407,6 +1497,7 @@ mod tests {
                 ..Default::default()
             },
             staged: false,
+            open: None,
             #[cfg(target_os = "macos")]
             promise: None,
         };
@@ -1832,6 +1923,7 @@ mod tests {
             transfer: Default::default(),
             progress: Default::default(),
             staged,
+            open: None,
             #[cfg(target_os = "macos")]
             promise: None,
         };
@@ -1890,6 +1982,7 @@ mod tests {
                         ..Default::default()
                     },
                     staged: false,
+                    open: None,
                     #[cfg(target_os = "macos")]
                     promise: None,
                 });

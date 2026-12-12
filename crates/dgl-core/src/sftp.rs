@@ -28,6 +28,8 @@ pub enum FilesError {
     Type(String),
     #[error("Only regular files can be transferred. Unsupported source: {0}")]
     SourceType(String),
+    #[error("{}", crate::i18n::t("files.source_changed"))]
+    SizeChanged,
     #[error("{0}")]
     PromiseBatch(String),
     #[error("Cancelled")]
@@ -294,6 +296,13 @@ impl DownloadBatch {
     }
 }
 
+enum Start {
+    Queued,
+    Open(u64),
+    Immediate,
+    Promise(Arc<DownloadBatch>),
+}
+
 impl Browser {
     pub fn new(
         host: HostProfile,
@@ -418,7 +427,12 @@ impl Browser {
         local: Arc<dyn LocalTree>,
         request: CopyRequest,
     ) -> Arc<Transfer> {
-        self.start_job(local, request, None, true)
+        self.start_job(local, request, Start::Queued)
+    }
+    /// Queue a single local download for opening. The listing may be stale by
+    /// the time the user confirms it or the transfer reaches the front of the queue.
+    pub fn start_open(self: &Arc<Self>, request: CopyRequest, approved_size: u64) -> Arc<Transfer> {
+        self.start_job(Arc::new(LocalPaths), request, Start::Open(approved_size))
     }
     /// Starts a request at once, outside the queue. Drags use this because the
     /// file manager waits for the files while the user holds the pointer.
@@ -427,7 +441,7 @@ impl Browser {
         local: Arc<dyn LocalTree>,
         request: CopyRequest,
     ) -> Arc<Transfer> {
-        self.start_job(local, request, None, false)
+        self.start_job(local, request, Start::Immediate)
     }
     /// A Finder file promise; it starts at once like [`Browser::start_now`].
     pub fn start_file_promise(
@@ -436,18 +450,20 @@ impl Browser {
         request: CopyRequest,
         batch: Arc<DownloadBatch>,
     ) -> Arc<Transfer> {
-        self.start_job(local, request, Some(batch), false)
+        self.start_job(local, request, Start::Promise(batch))
     }
     fn start_job(
         self: &Arc<Self>,
         local: Arc<dyn LocalTree>,
         request: CopyRequest,
-        batch: Option<Arc<DownloadBatch>>,
-        queued: bool,
+        start: Start,
     ) -> Arc<Transfer> {
-        let job = Arc::new(Transfer::default());
+        let job = Arc::new(match start {
+            Start::Open(size) => Transfer::for_open(size),
+            _ => Transfer::default(),
+        });
         // The line is joined here, in call order, and the first poll already shows the wait.
-        let turn = queued.then(|| self.queue.join());
+        let turn = matches!(start, Start::Queued | Start::Open(_)).then(|| self.queue.join());
         job.set_queued(matches!(turn, Some(Turn::Wait(_))));
         let worker = job.clone();
         let browser = self.clone();
@@ -460,7 +476,7 @@ impl Browser {
                     None => None,
                 };
                 let files = browser.connection().await?;
-                if let Some(batch) = batch {
+                if let Start::Promise(batch) = start {
                     let validated = batch
                         .preflight
                         .get_or_init(|| async {

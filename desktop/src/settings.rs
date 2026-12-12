@@ -410,6 +410,36 @@ impl Desktop {
             ],
         );
         let accent = self.accent_settings(cx);
+        let mut limit = div().flex().items_center().gap_2();
+        for (delta, label) in [(-1, "−"), (1, "+")] {
+            limit = limit.child(self.settings_action(
+                format!("sftp-open-limit-{delta}"),
+                label,
+                ActionKind::Normal,
+                cx,
+                move |s, _, _| {
+                    let value = &mut s.local.preferences.desktop_sftp_open_limit_mb;
+                    *value = value.saturating_add_signed(delta);
+                    s.save();
+                },
+            ));
+        }
+        let sftp = self.settings_group(
+            "sftp",
+            Some("SFTP".into()),
+            None,
+            vec![
+                self.settings_row(
+                    tr!(
+                        "settings.sftp_open_limit",
+                        self.local.preferences.desktop_sftp_open_limit_mb
+                    ),
+                    Some(t("settings.sftp_open_note").into()),
+                    limit,
+                )
+                .into_any_element(),
+            ],
+        );
         let workspace = self.settings_group(
             "workspace",
             Some(t("settings.workspace").into()),
@@ -438,6 +468,7 @@ impl Desktop {
             .child(appearance)
             .child(accent)
             .child(workspace)
+            .child(sftp)
     }
     fn settings_terminal(&self, cx: &mut Context<Self>) -> Div {
         let mut stepper = div().flex().items_center().gap_2();

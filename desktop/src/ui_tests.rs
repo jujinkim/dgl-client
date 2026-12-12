@@ -4418,6 +4418,8 @@ fn settings_categories_render_only_their_controls(cx: &mut TestAppContext) {
                 "accent-custom",
                 "apply-accent",
                 "show-all-hierarchy",
+                "sftp-open-limit-1",
+                "sftp-open-limit--1",
             ],
         ),
         (

@@ -687,6 +687,7 @@
           "desktopPowerSaving": "system",
           "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
+          "desktopSftpOpenLimitMb": 5,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
         }
@@ -771,6 +772,7 @@
           "desktopPowerSaving": "system",
           "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
+          "desktopSftpOpenLimitMb": 5,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
         }
@@ -854,6 +856,7 @@
           "desktopPowerSaving": "system",
           "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
+          "desktopSftpOpenLimitMb": 5,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
         }
@@ -1004,6 +1007,7 @@
           "desktopPowerSaving": "system",
           "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
+          "desktopSftpOpenLimitMb": 5,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
         }
@@ -1112,6 +1116,7 @@
           "desktopPowerSaving": "system",
           "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
+          "desktopSftpOpenLimitMb": 5,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
         }
@@ -1243,6 +1248,7 @@
           "desktopPowerSaving": "system",
           "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
+          "desktopSftpOpenLimitMb": 5,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
         }
@@ -1307,6 +1313,7 @@
           "desktopPowerSaving": "system",
           "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
+          "desktopSftpOpenLimitMb": 5,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
         }
@@ -1390,6 +1397,7 @@
           "desktopPowerSaving": "system",
           "linuxWindowDecorations": "auto",
           "desktopTmuxBufferClipboard": false,
+          "desktopSftpOpenLimitMb": 5,
           "terminalScrollAssist": "auto",
           "agentLaunch": {}
         }

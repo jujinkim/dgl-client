@@ -248,7 +248,7 @@ impl Folders {
         paths
     }
 
-    fn listing_at(&self, path: &str) -> Option<&Listing> {
+    pub(super) fn listing_at(&self, path: &str) -> Option<&Listing> {
         if path == self.listing.path {
             Some(&self.listing)
         } else if let Some(ParentColumn::Ready(listing)) = self.parents.get(path) {
@@ -700,14 +700,19 @@ impl Desktop {
             row = row.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, _| {
-                    s.files.get_mut(&id).unwrap().pressed =
-                        Some((path.clone(), name.clone(), e.position));
+                    if s.dialog.is_none()
+                        && let Some(tab) = s.files.get_mut(&id)
+                    {
+                        tab.pressed = Some((path.clone(), name.clone(), e.position));
+                    }
                 }),
             );
         }
         row.on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-            let tab = s.files.get_mut(&id).unwrap();
-            if tab.dragged {
+            let Some(tab) = s.files.get_mut(&id) else {
+                return;
+            };
+            if s.dialog.is_some() || tab.dragged {
                 return;
             }
             let folders = &mut tab.folders;
@@ -722,6 +727,9 @@ impl Desktop {
                 );
             } else if directory || regular {
                 folders.select(&path, &name, m);
+                if regular && e.click_count() == 2 && m == Modifiers::default() {
+                    s.request_file_open(id, &path, &name);
+                }
             }
             cx.notify();
         }))
@@ -866,7 +874,7 @@ fn size_label(entry: &Entry) -> SharedString {
     }
 }
 
-fn byte_size(bytes: u64) -> String {
+pub(super) fn byte_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;

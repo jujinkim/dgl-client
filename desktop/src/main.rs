@@ -165,6 +165,7 @@ enum Dialog {
         title: String,
         operation: DeleteOp,
     },
+    OpenFile(files::OpenRequest),
     /// A name for a new remote folder in `target`, or for the entry at `target`.
     FileName {
         title: String,
@@ -193,9 +194,12 @@ struct Desktop {
     local: LocalState,
     tabs: Vec<Tab>,
     files: HashMap<workspace::FileId, files::FileBrowser>,
+    downloads: files::Downloads,
     next_file_id: workspace::FileId,
     #[cfg(target_os = "linux")]
     linux_file_drag: files::LinuxDrag,
+    #[cfg(windows)]
+    windows_file_drag: files::WindowsDrag,
     workspace: Workspace,
     host_order: host_order::HostOrder,
     recent_local: local_host::Recent,
@@ -313,9 +317,12 @@ impl Desktop {
             local,
             tabs: vec![],
             files: HashMap::new(),
+            downloads: Default::default(),
             next_file_id: 1,
             #[cfg(target_os = "linux")]
             linux_file_drag: Default::default(),
+            #[cfg(windows)]
+            windows_file_drag: Default::default(),
             workspace,
             host_order,
             recent_local,
@@ -1261,7 +1268,7 @@ impl Drop for Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(not(target_os = "macos"))]
-        self.drive_file_drag(window);
+        self.drive_file_drag(window, cx);
         let title = self.app_window_title();
         if self.window_title != title {
             window.set_window_title(&title);
@@ -1320,6 +1327,7 @@ impl Render for Desktop {
                     ("prompt", vec![input.clone()])
                 }
                 Dialog::Delete { .. } => ("delete", vec![]),
+                Dialog::OpenFile(_) => ("open-file", vec![]),
                 Dialog::Settings => (self.settings.category.kind(), vec![]),
                 Dialog::LaunchEditor(edit) => ("launch-editor", edit.inputs()),
                 Dialog::Preset(edit) => (
@@ -1424,6 +1432,18 @@ impl Render for Desktop {
                             t("common.save"),
                             cx,
                             |s, _, cx| s.save_preset(cx),
+                        ));
+                    }
+                    Dialog::OpenFile(request) => {
+                        body = body
+                            .child(div().text_xl().child(request.title()))
+                            .child(request.source)
+                            .child(div().text_sm().child(t("files.open_note")));
+                        footer = footer.child(self.button(
+                            "accept-file-open",
+                            t("files.open_now"),
+                            cx,
+                            |s, _, cx| s.accept_file_open(cx),
                         ));
                     }
                     Dialog::FileName { title, input, .. } => {

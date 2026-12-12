@@ -18,22 +18,21 @@ tokio.workspace = true
 unicode-segmentation = "=1.13.3"
 raw-window-handle = "=0.6.2"
 zeroize = "=1.9.1"
+tempfile = "=3.27.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "=3.5.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-core = "=0.61.2"
-windows = { version = "=0.61.3", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "UI_ViewManagement", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_UI_Shell_Common", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Notifications", "Win32_System_Registry", "Win32_Storage_Packaging_Appx"] }
+windows = { version = "=0.61.3", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "UI_ViewManagement", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell_Common", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Notifications", "Win32_System_Registry", "Win32_Storage_Packaging_Appx"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_System_Power", "Win32_UI_Controls", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 sha2 = "=0.10.9"
-tempfile = "=3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 guth-wayland-dnd = "=0.3.1"
 x11rb = "=0.13.2"
 url = "=2.5.8"
-tempfile = "=3.27.0"
 # GPUI's portal client also provides the key picker start folder and desktop accent.
 ashpd = { version = "=0.11.1", default-features = false, features = ["async-std", "raw_handle"] }
 secret-service = { version = "=5.2.0", features = ["rt-async-io-crypto-rust"] }
@@ -47,6 +46,5 @@ embed-resource = "=3.0.12"
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 gpui = { version = "=0.2.2", features = ["test-support"] }
-tempfile = "=3.27.0"
 russh.workspace = true
 rand = "=0.10.3"

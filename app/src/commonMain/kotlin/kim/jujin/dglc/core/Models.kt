@@ -36,6 +36,8 @@ class Credential(val password: String = "", val privateKey: String = "", val pas
     val linuxWindowDecorations: String = "auto",
     /** Desktop opt-in tmux paste buffer to clipboard copy; unused on Android, kept for the shared settings format. */
     val desktopTmuxBufferClipboard: Boolean = false,
+    /** Desktop-only SFTP double-click limit in MiB, retained by the shared settings format. */
+    val desktopSftpOpenLimitMb: UInt = 5u,
     /** Wheel/drag over a mouse-less alternate screen: auto (agent CLI panes), on, off. Mirrors Rust `ScrollAssist`. */
     val terminalScrollAssist: String = "auto",
     val mobilePaneToolbarVisible: Boolean = true,

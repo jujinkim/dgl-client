@@ -996,6 +996,7 @@ mod tests {
         local.preferences.desktop_power_saving = "always".into();
         local.preferences.linux_window_decorations = LinuxWindowDecorations::Always;
         local.preferences.desktop_tmux_buffer_clipboard = true;
+        local.preferences.desktop_sftp_open_limit_mb = 20;
         local.preferences.terminal_scroll_assist = "off".into();
         let out = exchange(Some(a.cache), &local, doc.as_bytes(), &[]).unwrap();
         for value in [
@@ -1020,6 +1021,7 @@ mod tests {
             "desktopPowerSaving",
             "linuxWindowDecorations",
             "desktopTmuxBufferClipboard",
+            "desktopSftpOpenLimitMb",
             "terminalScrollAssist",
             "privateKey",
             "password",
@@ -1047,6 +1049,7 @@ mod tests {
         assert_eq!(other.local.preferences.terminal_font_family, "");
         assert_eq!(other.local.preferences.desktop_power_saving, "system");
         assert!(!other.local.preferences.desktop_tmux_buffer_clipboard);
+        assert_eq!(other.local.preferences.desktop_sftp_open_limit_mb, 5);
         assert_eq!(other.local.preferences.terminal_scroll_assist, "auto");
         let launch = &other.local.preferences.agent_launch[&crate::agent::Agent::Claude];
         assert_eq!(launch.bypass, "PRIVATE-LAUNCH-ARG");

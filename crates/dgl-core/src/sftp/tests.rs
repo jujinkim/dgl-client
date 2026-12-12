@@ -71,7 +71,9 @@ impl russh_sftp::server::Handler for Directories {
         }
         Ok(russh_sftp::protocol::Data {
             id,
-            data: vec![0; len as usize],
+            // Keep the first chunk smaller than the advertised size, even when
+            // the client probes with a large packet. Disconnect on the next read.
+            data: vec![0; len.min(32 * 1024) as usize],
         })
     }
     async fn opendir(
@@ -493,6 +495,42 @@ async fn wait_for(job: &Transfer, ready: impl Fn(&Progress) -> bool) -> Progress
     })
     .await
     .expect("expected transfer progress")
+}
+
+#[tokio::test]
+async fn opening_checks_the_confirmed_size_again_and_never_publishes_a_changed_file() {
+    let remote = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (browser, _socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;
+    let request = CopyRequest {
+        upload: false,
+        sources: vec!["/note.txt".into()],
+        destination: output.path().to_str().unwrap().into(),
+        name: None,
+    };
+    let source = remote.path().join("note.txt");
+    fs::write(&source, b"hello").unwrap();
+    for size in [0, 4, 6] {
+        let job = browser.start_open(request.clone(), size);
+        let done = wait_for(&job, |p| p.done).await;
+        assert!(done.error.is_some());
+        assert!(done.copied.is_empty());
+        assert_eq!(done.bytes, 0);
+        assert_eq!(fs::read_dir(output.path()).unwrap().count(), 0);
+    }
+    let job = browser.start_open(request.clone(), 5);
+    let done = wait_for(&job, |p| p.done).await;
+    assert_eq!(done.error, None);
+    assert_eq!(done.copied, ["note.txt"]);
+    let job = browser.start_open(request, 5);
+    let pending = wait_for(&job, |p| p.conflict.is_some()).await;
+    fs::write(source, b"changed while waiting").unwrap();
+    job.overwrite(pending.conflict.as_deref().unwrap());
+    let done = wait_for(&job, |p| p.done).await;
+    assert!(done.error.is_some());
+    assert_eq!(done.bytes, 0);
+    assert_eq!(fs::read(output.path().join("note.txt")).unwrap(), b"hello");
+    server.abort();
 }
 
 #[tokio::test]

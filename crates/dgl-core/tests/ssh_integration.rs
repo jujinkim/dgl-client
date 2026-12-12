@@ -2154,7 +2154,11 @@ async fn sftp_session_folder_and_streaming_round_trip() {
             .contains("Unsupported source")
     );
     assert_eq!(std::fs::read_dir(&download).unwrap().count(), 0);
-    let get = files.start(Arc::new(LocalPaths), fetch.clone());
+    let stale = files.start_open(fetch.clone(), data.len() as u64 - 1);
+    wait(&stale, false).await;
+    assert!(stale.progress().error.is_some());
+    assert_eq!(std::fs::read_dir(&download).unwrap().count(), 0);
+    let get = files.start_open(fetch.clone(), data.len() as u64);
     wait(&get, false).await;
     assert_eq!(get.progress().error, None);
     assert_eq!(std::fs::read(download.join("data.bin")).unwrap(), data);

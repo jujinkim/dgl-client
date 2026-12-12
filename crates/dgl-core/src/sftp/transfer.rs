@@ -251,16 +251,24 @@ struct State {
 pub struct Transfer {
     state: Mutex<State>,
     cancel: watch::Sender<bool>,
+    approved_size: Option<u64>,
 }
 impl Default for Transfer {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
             cancel: watch::channel(false).0,
+            approved_size: None,
         }
     }
 }
 impl Transfer {
+    pub(super) fn for_open(size: u64) -> Self {
+        Self {
+            approved_size: Some(size),
+            ..Self::default()
+        }
+    }
     pub fn progress(&self) -> Progress {
         self.state.lock().unwrap().progress.clone()
     }
@@ -346,6 +354,9 @@ impl Transfer {
                 loop {
                     let n = reader.read(&mut buf).await?;
                     if n == 0 { break }
+                    if size.is_some_and(|limit| copied + n as u64 > limit) {
+                        return Err(FilesError::SizeChanged);
+                    }
                     writer.write_all(&buf[..n]).await?;
                     copied += n as u64;
                     let progress = &mut self.state.lock().unwrap().progress;
@@ -358,7 +369,7 @@ impl Transfer {
                     }
                 }
                 if size.is_some_and(|size| size != copied) {
-                    return Err(io::Error::other("Source size changed during transfer").into());
+                    return Err(FilesError::SizeChanged);
                 }
                 writer.flush().await?;
                 Ok(())
@@ -372,6 +383,11 @@ impl Transfer {
         local: &dyn LocalTree,
         req: &CopyRequest,
     ) -> Result<Vec<SourceItem>> {
+        if self.approved_size.is_some()
+            && (req.upload || req.sources.len() != 1 || req.name.is_some())
+        {
+            return Err(FilesError::SizeChanged);
+        }
         let mut items = Vec::with_capacity(req.sources.len());
         let mut total = Some(0_u64);
         for id in &req.sources {
@@ -381,6 +397,9 @@ impl Transfer {
             } else {
                 remote_source(remote, id).await?
             };
+            if self.approved_size.is_some() && entry.size != self.approved_size {
+                return Err(FilesError::SizeChanged);
+            }
             let name = req.name.clone().unwrap_or(entry.name);
             child_path("", &name)?;
             total = total.zip(entry.size).and_then(|(a, b)| a.checked_add(b));
@@ -483,7 +502,10 @@ impl Transfer {
             self.confirm(&item.id, files).await?;
         }
         self.check()?;
-        remote_source(&files.remote, &item.id).await?;
+        let entry = remote_source(&files.remote, &item.id).await?;
+        if self.approved_size.is_some() && entry.size != self.approved_size {
+            return Err(FilesError::SizeChanged);
+        }
         let mut file = files.remote.open(&item.id).await?;
         let temp = local.create_file(parent, &temp_name())?;
         let result: Result<()> = async {
@@ -506,6 +528,18 @@ struct SourceItem {
     id: String,
     name: String,
     size: Option<u64>,
+}
+
+#[tokio::test]
+async fn stream_stops_before_writing_past_the_source_size() {
+    let transfer = Transfer::for_open(3);
+    let mut output = Vec::new();
+    for data in [b"too long".as_slice(), b"xx"] {
+        let result = transfer.stream(data, &mut output, Some(3)).await;
+        assert!(matches!(result, Err(FilesError::SizeChanged)));
+        assert!(output.len() <= 3);
+        output.clear();
+    }
 }
 
 fn regular_source(id: &str, entry: Entry) -> Result<Entry> {

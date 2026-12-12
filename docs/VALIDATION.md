@@ -9,7 +9,7 @@
 | 영역 | 내용 | 예상 제외 |
 |---|---|---|
 | 원문·도구 | `check_prompt.py`·`verify_wrapper.py`, 번역·UI 아이콘 생성물 `--check`, `scripts/tests` 단위 검사 | Claude CLI·TypeScript를 실행할 수 있는 Node가 필요한 mod 검사만 도구가 없을 때 skip |
-| Rust | `cargo test --locked -p dgl-core -p dgl-uniffi`. 공통 계약 fixture 포함. 데스크톱 변경은 macOS에서 `dgl-desktop`까지 | `ssh_integration`·`local_integration`과 대화형 macOS Keychain 왕복은 기본 ignore |
+| Rust | `cargo test --locked -p dgl-core -p dgl-uniffi`. 공통 계약 fixture 포함. 데스크톱 변경은 macOS에서 `dgl-desktop`까지 | `ssh_integration`·`local_integration`·`desktop_sftp_open_round_trip`과 대화형 macOS Keychain 왕복은 기본 ignore |
 | JVM | `:app:desktopTest` 후 `verify_test_results.py --mode linux`로 명시적 이름 목록 대조 | 외부 SSH가 필요한 `IntegrationTest`·`RecoveryTest`·`PerformanceTest`만 예상 skip |
 | 웹 | `npm test --prefix web`(Android 터미널 assets) | 없음 |
 | Android 빌드 | CI 기본 job의 Debug APK·`lintDebug`와 `verify_lint.py` 검토 목록 대조 | 계측 실행은 선택 |
@@ -18,8 +18,8 @@ Android Debug APK는 `androidApp/build/outputs/apk/debug/androidApp-debug.apk` �
 수동 실행(`workflow_dispatch`)하는 **Build and verify** 기본 job이 위 검사를 실행합니다. GPUI 데스크톱 검사는 macOS 로컬,
 Windows는 `build_windows.ps1 -Test`로 별도 실행합니다.
 
-데스크톱 SFTP 회귀 검사는 GPUI에서 해당 탭의 터미널과 파일 화면 전환, 다른 분할 그룹의 상태 유지, 행 선택·폴더 이동과 전송 중 닫기 확인을 다룹니다.
-Rust의 로컬 SFTP fixture는 일반 파일 왕복, 폴더·링크가 섞인 요청의 쓰기 전 거절, Finder 파일 약속의 일괄 검사와 덮어쓰기·취소·재시도를 확인합니다.
+데스크톱 SFTP 회귀 검사는 GPUI에서 탭의 터미널과 파일 화면 전환, 분할 그룹의 상태 유지, 행 선택·폴더 이동, 전송 중 닫기, 파일 더블 클릭과 용량 한도 설정을 다룹니다.
+Rust의 로컬 SFTP fixture는 일반 파일 왕복, 승인한 크기 변경 시 중단, 폴더·링크가 섞인 요청의 쓰기 전 거절, Finder 파일 약속의 일괄 검사와 덮어쓰기·취소·재시도를 확인합니다.
 네이티브 파일 관리자 드래그와 Android 시스템 선택기는 [기능 인수](../TASKS.md#기능-인수)에 남아 있습니다.
 
 ## 기본 범위 밖
@@ -27,6 +27,7 @@ Rust의 로컬 SFTP fixture는 일반 파일 왕복, 폴더·링크가 섞인 �
 | 항목 | 실행 조건 |
 |---|---|
 | 격리 SSH/tmux 통합 | `scripts/integration.py`로 Rust `ssh_integration` ignore 검사 실행. 에이전트 관측은 `--agent-home` 필수. CI 수동 `verify_ssh`(tmux 3.3a·3.7c) |
+| 데스크톱 SFTP 통합 | [격리 OpenSSH 검사](DEVELOPMENT.md#선택-검사)에서 임시 다운로드와 전송 목록의 파일·폴더 열기 요청 경로를 확인 |
 | JVM 참조 엔진 SSH 회귀 | `integration.py --command ./gradlew :app:desktopTest --rerun-tasks` 후 `verify_test_results.py --mode ssh` |
 | Android 계측 | 전용 에뮬레이터·명시적 `ANDROID_SERIAL`에서 필요한 `Class#method`만 선택. `verify_android_results.py`는 skip을 허용하지 않음. 전체 API 35·36은 CI 수동 `verify_android` |
 | 배포 검사 | Release·계측 APK, Gradle·Cargo·npm 의존성 감사, 라이선스·산출물 검사. CI 수동 `verify_packaging` |

@@ -47,6 +47,7 @@ JVM 테스트 이름을 바꾸거나 추가·삭제하면 이 검증기의 명�
 | JVM skip (`linux` 모드) | `IntegrationTest`, `RecoveryTest`, `PerformanceTest` | JVM 참조 엔진의 외부 SSH 환경 필요 |
 | Rust ignore | `dgl-core` `--test ssh_integration` 전체 | `scripts/integration.py`의 격리 OpenSSH/tmux 필요 |
 | Rust ignore | `dgl-core` `--test local_integration` | 격리 tmux 실행 파일을 `DGL_LOCAL_TMUX`로 지정해야 함 |
+| Rust ignore | `dgl-desktop` `desktop_sftp_open_round_trip` | `scripts/integration.py`의 격리 OpenSSH 필요 |
 | Rust ignore | `dgl-desktop` `keychain_roundtrip_and_delete` | 잠금 해제된 대화형 macOS Keychain 필요 |
 
 skip·ignore 결과를 통과나 실기 검사로 보고하지 않습니다.
@@ -253,7 +254,10 @@ Cargo의 `--` 구분자는 자식 명령에 그대로 전달합니다.
 python3 scripts/build_test_tmux.py 3.7c
 python3 scripts/integration.py --agent-home --tmux .tools/tmux-3.7c/tmux-3.7c/tmux
 python3 scripts/integration.py --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-core --test ssh_integration isolated_auth_management_input_reconnect -- --ignored --exact
+python3 scripts/integration.py --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop files::open::tests::desktop_sftp_open_round_trip -- --ignored --exact
 ```
+
+데스크톱 SFTP 검사는 실제 격리 서버에서 파일을 받아 열기 요청이 한 번 발생하는지, 하단 전송 목록에서 파일과 폴더를 다시 열 수 있는지 확인합니다. 외부 앱을 실행하는 대신 테스트에서 열기 요청의 경로를 기록합니다.
 
 개별 선택 이름은 `isolated_auth_management_input_reconnect`, `workspace_focus_tree_and_independent_connections`,
 `hierarchy_titles_all_sessions_without_screen_reset`, `last_focused_client_takes_the_window_size`,

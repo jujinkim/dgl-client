@@ -4,7 +4,7 @@ use super::*;
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 mod staged;
 #[cfg(target_os = "macos")]
 pub(super) use macos::Outgoing;
@@ -13,6 +13,8 @@ pub(super) use staged::Outgoing;
 
 #[cfg(target_os = "linux")]
 pub(crate) use staged::LinuxDrag;
+#[cfg(windows)]
+pub(crate) use staged::WindowsDrag;
 
 impl Desktop {
     pub(super) fn drag_files(
@@ -23,8 +25,10 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = self.files.get_mut(&id).unwrap();
-        if !tab.folders.select_for_drag(path, name) {
+        let Some(tab) = self.files.get_mut(&id) else {
+            return;
+        };
+        if tab.drop_destination().is_none() || !tab.folders.select_for_drag(path, name) {
             return;
         }
         tab.error = None;
