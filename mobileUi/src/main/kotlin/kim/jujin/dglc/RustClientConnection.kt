@@ -170,9 +170,9 @@ class RustClientConnection(
                         synchronized(this@RustClientConnection) {
                             if (current == epoch) {
                                 val id = record["request_id"]?.jsonPrimitive?.content?.toULongOrNull()
-                                if (id != null) resizes.complete(id, record["error"] == null || record["error"] is JsonNull, System.nanoTime() / 1_000_000)
                                 if (id == refreshRequest) { refreshRequest = null; refreshing.value = false }
                                 val code = record["error"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+                                val resize = id != null && resizes.complete(id, code == null, System.nanoTime() / 1_000_000)
                                 // The listing that includes the new session may not be applied yet.
                                 id?.let { createdSessions.remove(it) }?.takeIf { code == null }?.let { made ->
                                     applyState(stateOf(connection))
@@ -204,7 +204,10 @@ class RustClientConnection(
                                 if (completion != null) completion.complete(InputCompletion(code?.let(::nativeInputError)))
                                 // A silenced pointer report ends here: no rejection and no notice.
                                 else if (code != null && input) { if (!report) rejectInput(code) }
-                                else if (code != null && !resumed && !claim && preset == null && code !in setOf("Cancelled", "StaleGeneration")) notice.value = message(code)
+                                // A lost transport already has a recovery notice. Only the viewport is retried.
+                                else if (code != null && !resumed && !claim && preset == null &&
+                                    !(resize && code == "Network") && code !in setOf("Cancelled", "StaleGeneration")
+                                ) notice.value = message(code)
                             }
                         }
                     }
@@ -319,11 +322,11 @@ class RustClientConnection(
             } else null
         }
         // Publish readiness only after its matching target and trust details are visible.
-        if (error == "Network" && phase in setOf(Phase.Reconnecting, Phase.Failed)) {
+        if (error == "Network" && derivedFlag("network_notice")) {
             if (!networkIssue) inputNotice.show(message(error), SnackbarDuration.Short, IssueSeverity.Warning, pending = NoticeRecovery.Network)
             networkIssue = true
         } else if (networkIssue && (phase in setOf(Phase.Ready, Phase.Shell, Phase.Selecting, Phase.MissingSession, Phase.TrustRequired, Phase.Disconnected)
-                    || phase == Phase.Failed && error != "Network")) {
+                    || phase == Phase.Failed)) {
             networkIssue = false
             inputNotice.resolve(NoticeRecovery.Network)
         }
@@ -537,7 +540,7 @@ class RustClientConnection(
         val remote = remote.value
         val window = remote.windows.firstOrNull { it.id == status.value.window }
         val visible = if (phase == Phase.Shell) setOf("shell") else remote.panes
-            .filter { it.window == window?.id && (window?.zoomed != true || it.active) }.map { it.id }.toSet()
+            .filter { it.window == window?.id && (!window.zoomed || it.active) }.map { it.id }.toSet()
         return presentation.ready(id.toLong(), cycle, phase, visible, targets,
             snapshotRequest != null || outputFailed || status.value.checking)
     }

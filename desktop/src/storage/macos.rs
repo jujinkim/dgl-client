@@ -1,9 +1,6 @@
 use dgl_core::{Error, Result, model::Credential};
 // Persistent Keychain service identity; keep existing saved credentials readable.
 const SERVICE: &str = "kim.jujin.rovessh.rust-candidate.v1";
-pub fn read(reference: &str) -> Result<Credential> {
-    read_optional(reference)?.ok_or(Error::Storage)
-}
 pub fn read_optional(reference: &str) -> Result<Option<Credential>> {
     let bytes = match security_framework::passwords::get_generic_password(SERVICE, reference) {
         Ok(bytes) => bytes,
@@ -42,8 +39,11 @@ mod tests {
         let bytes = serde_json::to_vec(&credential).unwrap();
         security_framework::passwords::set_generic_password(SERVICE, &reference, &bytes)
             .unwrap_or_else(|error| panic!("Keychain OSStatus {}", error.code()));
-        assert_eq!(read(&reference).unwrap().password, credential.password);
+        assert_eq!(
+            read_optional(&reference).unwrap().unwrap().password,
+            credential.password
+        );
         delete(&reference).unwrap();
-        assert!(read(&reference).is_err());
+        assert!(read_optional(&reference).unwrap().is_none());
     }
 }

@@ -116,6 +116,8 @@ DGL_LOCAL_TMUX=/absolute/path/to/tmux cargo test --locked -p dgl-core --test loc
 ```
 
 독립 `-L` socket과 `/dev/null` 설정을 사용하며 사용자 기본 tmux 서버를 건드리지 않습니다.
+첫 화면 크기·캡처 횟수, 세션 전환과 이전 대상 입력 거부, 외부 크기 변경과 캡처 중 pane 종료를 확인합니다.
+붙여넣기 버퍼 변경 알림은 tmux 3.4 이상에서 확인하고 3.3a에서는 알림이 없어도 같은 세션의 입력이 유지되는지 확인합니다.
 일반 검사에서 이 테스트의 ignore는 통과로 계산하지 않습니다. psmux 프레임·세션별 ID·캡처 fixture는
 공통 코어 단위 검사에서 실행합니다. 실제 Windows psmux·DPAPI·GUI는 사용자 담당입니다.
 

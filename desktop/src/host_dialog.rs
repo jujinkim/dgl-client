@@ -266,6 +266,20 @@ impl Desktop {
                     hint.unwrap_or(t("host.credentials_save_failed")),
                 )
             })?;
+            // Edits replace the secret under the same credential reference.
+            // Never promote a browser authenticated with the previous secret.
+            if self.probes.contains_key(&host.id)
+                && (!private_key.as_str().is_empty()
+                    || !values[PASSWORD].is_empty()
+                    || !values[PASSPHRASE].is_empty()
+                    || original.as_ref().is_some_and(|old| {
+                        old.auth != host.auth || !super::session_tabs::same_host(old, &host)
+                    }))
+            {
+                self.close_probe(&host.id);
+                self.expanded
+                    .remove(&super::host_tree::expand_key(&host.id));
+            }
             let mut next = self.local.clone();
             if let Some(existing) = next.hosts.iter_mut().find(|h| h.id == host.id) {
                 *existing = host;

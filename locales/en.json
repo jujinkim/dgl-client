@@ -234,6 +234,7 @@
   "connection.host_key_save_failed": "Could not save the host key to secure storage. The connection was stopped.",
   "connection.host_key_trust_verification_required": "Host key trust verification required",
   "connection.input_unavailable_draft_kept": "The connection cannot accept input. Your draft is preserved.",
+  "connection.local_control_lost": "The connection to the local terminal was lost.",
   "connection.login_shell_path": "Login shell PATH",
   "connection.network_connection_lost": "The network connection was lost.",
   "connection.open_app": "Open app",

@@ -46,6 +46,58 @@ fn start_fixture() -> (tempfile::TempDir, std::path::PathBuf, Arc<Connection>) {
 }
 
 #[tokio::test]
+async fn refused_send_does_not_write_later_chunks_or_replay_after_recovery() {
+    let (_dir, state, c) = start_fixture();
+    until(&c, || c.state().phase == Phase::Selecting).await;
+    c.action(Action::SelectSession { id: "$1".into() }).unwrap();
+    until(&c, || c.state().phase == Phase::Ready).await;
+    let refuse = state.with_extension("refuse");
+    std::fs::write(&refuse, "").unwrap();
+    let target = c.target().unwrap();
+    let send = c.input(target.clone(), vec![b'a'; 700]).unwrap();
+    until(&c, || {
+        c.completions().into_iter().any(|r| {
+            if r.request_id != send {
+                return false;
+            }
+            assert_eq!(r.error, Some(dgl_core::Error::InvalidArgument));
+            true
+        })
+    })
+    .await;
+    std::fs::remove_file(refuse).unwrap();
+    assert_eq!(c.target().unwrap(), target);
+    let next = c.input(target, b"z".to_vec()).unwrap();
+    until(&c, || {
+        c.completions()
+            .iter()
+            .any(|r| r.request_id == next && r.error.is_none())
+    })
+    .await;
+    let sends: Vec<_> = std::fs::read_to_string(state.with_extension("log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|entry| entry["args"][0] == "send-keys")
+        .collect();
+    assert_eq!(sends.len(), 2, "only the refused write and the new key");
+    assert!(sends[0]["args"].as_array().unwrap().len() >= 256);
+    assert_eq!(
+        sends[1]["args"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_lowercase(),
+        "7a"
+    );
+    c.close();
+    c.join().await;
+}
+
+#[tokio::test]
 async fn periodic_inventory_keeps_live_output_and_input_flowing() {
     let (_dir, state, c) = start_fixture();
     let output = c.output();

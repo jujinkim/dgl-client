@@ -67,6 +67,19 @@ pub struct SnackbarRequest {
 }
 
 impl SnackbarRequest {
+    pub fn input_error(error: dgl_core::Error) -> Self {
+        use dgl_core::Error::*;
+        use dgl_core::i18n::t;
+        let message = match error {
+            NotReady => t("input.rejected_recovering").into(),
+            StaleGeneration => t("input.cancelled_target_changed").into(),
+            Cancelled | Closed => t("input.rejected_cancelled_or_closed").into(),
+            QueueFull => t("input.rejected_queue_full").into(),
+            Network => t("connection.closed_before_send_confirmed").into(),
+            _ => dgl_core::tr!("terminal.send_failed", error),
+        };
+        Self::new(message, SnackbarDuration::Short).with_severity(Severity::for_input(error))
+    }
     pub fn new(message: impl Into<String>, duration: SnackbarDuration) -> Self {
         Self {
             severity: Severity::Warning,
@@ -100,7 +113,7 @@ impl Recovery {
                         | Phase::MissingSession
                         | Phase::TrustRequired
                         | Phase::Closed
-                ) || (state.phase == Phase::Failed && state.error != Some(dgl_core::Error::Network))
+                ) || (state.phase == Phase::Failed && !state.network_notice())
             }
         }
     }

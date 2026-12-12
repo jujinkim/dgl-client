@@ -92,6 +92,8 @@ struct Tab {
     /// The active window name and pane title shown beside the host badge.
     session_title: Option<String>,
     pending_target: Option<session_tabs::PendingTarget>,
+    selecting: Option<(u64, session_tabs::PendingTarget)>,
+    check_request: Option<u64>,
     created_session: Option<session_tabs::CreatedSession>,
     preset: Option<session_presets::Pending>,
     /// The tab shows its SFTP browser in place of the terminal.
@@ -197,6 +199,7 @@ struct Desktop {
     workspace: Workspace,
     host_order: host_order::HostOrder,
     recent_local: local_host::Recent,
+    recent_save: session_tabs::RecentSave,
     last_host_tab: HashMap<String, Vec<TabId>>,
     palette: theme::Palette,
     appearance: Option<appearance::Appearance>,
@@ -295,6 +298,11 @@ impl Desktop {
             cx.text_system(),
         ));
         let window_size = window_size::Tracker::new(path.with_file_name("window.json"));
+        cx.on_app_quit(|s, _| {
+            s.flush_recent();
+            async {}
+        })
+        .detach();
         let mut snackbar = SnackbarState::default();
         if let Some(error) = error {
             snackbar.show_snackbar_with_duration(error, SnackbarDuration::Long);
@@ -311,6 +319,7 @@ impl Desktop {
             workspace,
             host_order,
             recent_local,
+            recent_save: Default::default(),
             last_host_tab: HashMap::new(),
             palette: theme::Palette::new(true),
             appearance: None,
@@ -377,8 +386,8 @@ impl Desktop {
         }
     }
     /// The screen focused last owns the tmux window size: each of `tabs` (visible
-    /// ones) claims its window, the focused one last. A claim refused because the
-    /// connection is not attached yet is deferred until it is `Ready` again.
+    /// ones) claims its window, the focused one last. A reconnect with ignore-size
+    /// still needs a claim once it is attached.
     fn send_focus_claims(&mut self, tabs: &[TabId], cx: &mut Context<Self>) {
         let order = size_claim::claim_order(tabs, self.workspace.selected(), |id| {
             let tab = self.tabs.iter().find(|t| t.id == id)?;
@@ -390,8 +399,20 @@ impl Desktop {
             )
         });
         for id in order {
-            if let Some(tab) = self.tabs.iter().find(|t| t.id == id)
-                && let Err(e) = tab.terminal.update(cx, |t, _| t.claim_size())
+            let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+                continue;
+            };
+            let state = tab.connection.state();
+            // The first attach already takes the window. A second forced claim
+            // would insert a full listing ahead of the first resize or key.
+            if state.generation.connection == 1
+                && (state.pane.is_none()
+                    || (state.phase == Phase::Restoring
+                        && (state.retry.connecting || tab.selecting.is_some())))
+            {
+                continue;
+            }
+            if let Err(e) = tab.terminal.update(cx, |t, _| t.claim_size())
                 && size_claim::defers_focus_claim(&e)
             {
                 let ready = tab.connection.state().phase == Phase::Ready;
@@ -418,9 +439,29 @@ impl Desktop {
         }
         if resumed {
             let mut checked = HashSet::new();
-            for tab in &self.tabs {
-                if checked.insert(tab.connection.state().handle) {
-                    let _ = tab.connection.action(Action::CheckConnection);
+            for tab in &mut self.tabs {
+                let state = tab.connection.state();
+                if !checked.insert(state.handle) {
+                    continue;
+                }
+                let local = tab.host.id == local_host::ID;
+                if state.retry_exhausted() || (!local && self.resume.check_transport) {
+                    if let Ok(id) = tab.connection.action(Action::CheckConnection) {
+                        tab.check_request = Some(id);
+                        tab.terminal.update(cx, |t, cx| t.discard_held_input(cx));
+                    }
+                } else if local
+                    && matches!(state.phase, Phase::Selecting | Phase::MissingSession)
+                    && tab.refresh.is_none()
+                {
+                    // Attached local clients already receive mux events and focus
+                    // claims. Only a session browser needs a fresh listing.
+                    tab.refresh = tab.connection.action(Action::Refresh).ok();
+                }
+            }
+            if self.resume.check_transport {
+                for probe in self.probes.values_mut() {
+                    probe.resume();
                 }
             }
         }
@@ -474,7 +515,6 @@ impl Desktop {
         }
         self.tick_cloud_sync(cx);
         let mut changed = self.tick_files(cx);
-        let mut save_hosts = false;
         let mut created = Vec::new();
         let mut listings = Vec::new();
         // Drags autoscroll and snackbar gauges animate from this loop.
@@ -488,16 +528,18 @@ impl Desktop {
                 t.tick(cx)
             });
             let state = tab.connection.state();
-            if state.error == Some(dgl_core::Error::Network)
-                && matches!(state.phase, Phase::Failed | Phase::Reconnecting)
-            {
+            if state.network_notice() {
                 if !tab.network_issue {
                     self.snackbar.show(
                         SnackbarRequest::new(
                             format!(
                                 "{} · {}",
                                 tab.host.alias,
-                                t("connection.network_connection_lost")
+                                if tab.host.id == local_host::ID {
+                                    t("connection.local_control_lost")
+                                } else {
+                                    t("connection.network_connection_lost")
+                                }
                             ),
                             SnackbarDuration::Short,
                         ),
@@ -517,31 +559,13 @@ impl Desktop {
                     tab.preset = None;
                 }
             }
-            tab.update_session(&state);
-            if let Some(target) = tab.pending_target.take() {
-                if target.generation == state.generation.connection {
-                    if state.browses_sessions() {
-                        match tab.connection.action(target.action()) {
-                            Ok(_) => {
-                                if let Some(operation) = target.operation
-                                    && let Err(e) =
-                                        tab.connection.action(Action::Manage { operation })
-                                {
-                                    self.snackbar
-                                        .show_snackbar(tr!("connection.request_failed", e));
-                                }
-                            }
-                            Err(e) => self
-                                .snackbar
-                                .show_snackbar(tr!("app.target_select_failed", e)),
-                        }
-                    } else if session_tabs::PendingTarget::waits_for(&state.phase) {
-                        tab.pending_target = Some(target);
-                    }
-                }
+            if let Err(e) = tab.submit_target(&state) {
+                self.snackbar
+                    .show_snackbar(tr!("app.target_select_failed", e));
             }
             let updated = state.sequence != tab.last_sequence;
             if updated {
+                tab.update_session(&state);
                 if state.session_list_revision > 0 && state.browses_sessions() {
                     listings.push((tab.host.clone(), state.clone()));
                 }
@@ -566,13 +590,8 @@ impl Desktop {
                             session: state.session.clone(),
                             pane: state.pane.clone(),
                         };
-                        if let Err(e) = self
-                            .recent_local
-                            .save(&self.path.with_file_name("local-session.json"))
-                        {
-                            self.snackbar
-                                .show_snackbar(tr!("app.settings_save_failed", e));
-                        }
+                        self.recent_save.local = true;
+                        self.recent_save.defer();
                     }
                 } else if let Some(host) = self
                     .local
@@ -583,7 +602,8 @@ impl Desktop {
                     if host.last_session != state.session || host.last_pane != state.pane {
                         host.last_session = state.session.clone();
                         host.last_pane = state.pane.clone();
-                        save_hosts = true;
+                        self.recent_save.hosts = true;
+                        self.recent_save.defer();
                     }
                     host.last_connected = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -592,6 +612,28 @@ impl Desktop {
                 }
             }
             for result in tab.connection.completions() {
+                if tab.check_request == Some(result.request_id) {
+                    tab.check_request = None;
+                    // The connection state already reports a lost transport.
+                    if result.error == Some(dgl_core::Error::Network) {
+                        continue;
+                    }
+                }
+                if let Some((_, target)) = tab.selecting.take_if(|(id, _)| *id == result.request_id)
+                {
+                    let current = tab.connection.state();
+                    if result.error.is_some() {
+                        tab.release_selection(&current);
+                    } else if let Err(e) = tab.finish_target(target, &current) {
+                        self.snackbar
+                            .show_snackbar(tr!("connection.request_failed", e));
+                    }
+                    if let Err(e) = tab.submit_target(&current) {
+                        self.snackbar
+                            .show_snackbar(tr!("app.target_select_failed", e));
+                    }
+                    changed = true;
+                }
                 if session_presets::directory_result(&mut self.dialog, &state, &result, cx) {
                     changed = true;
                     continue;
@@ -730,14 +772,12 @@ impl Desktop {
             self.agents.next_age_update = None;
             changed = true;
         }
-        changed |= self.snackbar.tick(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        if self.recent_save.due.is_some_and(|at| now >= at) {
+            changed |= !self.flush_recent();
+        }
+        changed |= self.snackbar.tick(now);
         if changed {
-            if save_hosts && let Err(e) = self.local.save(&self.path) {
-                self.snackbar.show_snackbar_with_duration(
-                    tr!("app.settings_save_failed", e),
-                    SnackbarDuration::Long,
-                );
-            }
             cx.notify();
         }
         (active || changed, foreground)
@@ -745,7 +785,10 @@ impl Desktop {
     fn save(&mut self) -> bool {
         self.reconcile_hosts();
         match self.local.save(&self.path) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.recent_save.hosts = false;
+                true
+            }
             Err(e) => {
                 self.snackbar.show_snackbar_with_duration(
                     tr!("app.settings_save_failed", e),
@@ -763,6 +806,12 @@ impl Desktop {
         self.start_tab(host, cx);
     }
     fn start_tab(&mut self, host: HostProfile, cx: &mut Context<Self>) -> Option<TabId> {
+        if host.last_session.is_none()
+            && let Some(id) = self.take_probe_tab(&host, None, cx)
+        {
+            cx.notify();
+            return Some(id);
+        }
         let id = self
             .credentials(&host, cx)
             .map(|(credential, trusted)| self.create_tab(host, credential, trusted, cx));
@@ -779,7 +828,8 @@ impl Desktop {
         if local_host::Target::of(host) == local_host::Target::Local {
             return Some((Credential::default(), None));
         }
-        if matches!(storage::read_optional(&host.credential_ref), Ok(None)) {
+        let saved = storage::read_optional(&host.credential_ref);
+        if matches!(saved, Ok(None)) {
             self.edit(Some(host.clone()), cx);
             self.snackbar
                 .caution(t("host.credentials_hint"), SnackbarDuration::Long);
@@ -788,7 +838,7 @@ impl Desktop {
         }
         let endpoint = host.endpoint();
         let result = (|| -> Result<_, storage::TrustError> {
-            let credential = storage::read(&host.credential_ref)?;
+            let credential = saved?.ok_or(dgl_core::Error::Storage)?;
             let trusted = match self.local.trust.get(&endpoint) {
                 Some(expected) => Some(storage::verified_trust(
                     expected,
@@ -1196,6 +1246,7 @@ impl Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.flush_recent();
         self.files.clear();
         for tab in &self.tabs {
             tab.connection.close();

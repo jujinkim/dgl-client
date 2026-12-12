@@ -1,15 +1,15 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{delete, read, read_optional, write};
+pub use linux::{delete, read_optional, write};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "macos")]
-pub use macos::{delete, read, read_optional, write};
+pub use macos::{delete, read_optional, write};
 #[cfg(target_os = "windows")]
-pub use windows::{delete, read, read_optional, write};
+pub use windows::{delete, read_optional, write};
 
 /// What to do about a Linux Secret Service state; other errors keep their code.
 pub fn hint(error: &dgl_core::Error) -> Option<&'static str> {

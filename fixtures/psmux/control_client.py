@@ -76,7 +76,7 @@ elif args[0] == '-CC':
             print('fixture\\literal\x1b[0m')
         if command[0] == 'send-keys':
             # psmux 3.4.0 (#799) writes the keys but answers a control send-keys this way.
-            print('command timed out')
+            print('no such pane' if state_path.with_suffix('.refuse').exists() else 'command timed out')
             print(f'%error 1 {number} 1')
         else:
             print(f'%end 1 {number} 1')

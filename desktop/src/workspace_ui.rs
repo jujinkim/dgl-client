@@ -1585,6 +1585,14 @@ impl Desktop {
                 body = body.child(panel);
             }
 
+            let mut area = div()
+                .debug_selector(move || format!("terminal-area-{id}"))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(terminal);
             if state.offers_retry() && !state.retry_exhausted() {
                 let retry_connection = tab.connection.clone();
                 let stop_connection = tab.connection.clone();
@@ -1612,8 +1620,16 @@ impl Desktop {
                         },
                     ));
                 }
-                body = body.child(
+                // Retry controls disappear at Ready. Keep them out of the layout
+                // so the first attach already uses the final terminal dimensions.
+                area = area.child(
                     div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .occlude()
+                        .bg(rgb(p.panel))
                         .p_2()
                         .text_xs()
                         .child(state.retry_message().unwrap_or_else(|| {
@@ -1677,14 +1693,6 @@ impl Desktop {
                         },
                     ));
             }
-            let mut area = div()
-                .debug_selector(move || format!("terminal-area-{id}"))
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_hidden()
-                .child(terminal);
             if waits_for_session(&state.phase) {
                 area = area.child(
                     div()
@@ -2570,11 +2578,27 @@ impl Desktop {
                                     horizontal,
                                 };
                                 let tab = s.tabs.iter_mut().find(|t| t.id == id).unwrap();
-                                if let Some(pending) = &mut tab.pending_target {
+                                let state = tab.connection.state();
+                                if let Some(pending) = tab
+                                    .pending_target
+                                    .as_mut()
+                                    .or_else(|| tab.selecting.as_mut().map(|(_, t)| t))
+                                    .filter(|t| {
+                                        t.session == session && t.pane.as_ref() == Some(&pane)
+                                    })
+                                {
                                     pending.operation = Some(operation);
-                                } else if tab.connection.state().browses_sessions() {
-                                    let connection = tab.connection.clone();
-                                    s.submit(&connection, Action::Manage { operation });
+                                } else if state.phase == Phase::Ready
+                                    && !state.checking
+                                    && state.session.as_ref() == Some(&session)
+                                    && state.window.as_ref() == Some(&window)
+                                    && state.pane.as_ref() == Some(&pane)
+                                    && let Err(e) = tab
+                                        .connection
+                                        .session_action(&state, Action::Manage { operation })
+                                {
+                                    s.snackbar
+                                        .show_snackbar(tr!("connection.request_failed", e));
                                 }
                                 s.group_focus(s.workspace.active, w, cx);
                             }

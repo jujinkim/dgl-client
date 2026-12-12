@@ -234,6 +234,7 @@
   "connection.host_key_save_failed": "ホスト鍵を保護ストレージに保存できませんでした。接続を中止しました。",
   "connection.host_key_trust_verification_required": "ホスト鍵の信頼確認が必要です",
   "connection.input_unavailable_draft_kept": "接続が入力を受け付けられる状態ではありません。下書きは保持されています。",
+  "connection.local_control_lost": "ローカル端末との接続が切れました。",
   "connection.login_shell_path": "ログインシェルの PATH",
   "connection.network_connection_lost": "ネットワーク接続が切断されました。",
   "connection.open_app": "アプリを開く",

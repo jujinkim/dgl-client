@@ -260,12 +260,17 @@ impl Transport {
             Err(Error::InvalidArgument)
         }
     }
-    pub async fn check(&self) -> Result<(u32, Vec<u8>)> {
-        match self {
-            Self::Ssh(s) if s.windows_host => s.execute("cmd.exe /d /c exit 0").await,
-            Self::Ssh(s) => s.execute(":").await,
-            Self::Local(l) => l.execute_args(&["-V".into()]).await,
+    pub async fn check(&self) -> Result<()> {
+        // A keepalive reply tests the existing transport even if sshd will not open
+        // another session. Local has no network hop: the actor checks the mux itself.
+        if let Self::Ssh(s) = self {
+            s.handle.send_ping().await.map_err(|_| Error::Network)?;
+            // russh can also return when the reply sender is dropped at disconnect.
+            if s.handle.is_closed() {
+                return Err(Error::Network);
+            }
         }
+        Ok(())
     }
     pub fn abort(&self) {
         if let Self::Ssh(s) = self {

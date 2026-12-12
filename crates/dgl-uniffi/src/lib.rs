@@ -323,6 +323,7 @@ mod tests {
             "reconnecting",
             "retry_available",
             "retry_exhausted",
+            "network_notice",
         ] {
             assert!(derived[key].is_boolean(), "{key}");
         }

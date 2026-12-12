@@ -116,7 +116,7 @@ impl Adapter {
                 self.lists[index].push(line[2..].to_vec());
             }
         }
-        Ok(Some(self.lists[index].clone()))
+        Ok(Some(std::mem::take(&mut self.lists[index])))
     }
 }
 pub(crate) async fn inventory(local: &Transport) -> Result<Vec<u8>> {
@@ -136,14 +136,24 @@ pub(crate) async fn inventory(local: &Transport) -> Result<Vec<u8>> {
         let id = text.split('|').nth(1).ok_or(Error::Protocol)?;
         crate::command::target(id, '$')?;
         let session: u64 = id[1..].parse().map_err(|_| Error::Protocol)?;
-        for (kind, op) in [(b'w', Operation::Windows), (b'p', Operation::Panes)] {
-            let mut args = Command::new(&op)?.argv()?;
-            // -a means all panes on THIS server; list-windows already covers the session.
-            if kind == b'w' {
-                args.retain(|s| s != "-a");
+        let mut windows = Command::new(&Operation::Windows)?.argv()?;
+        let mut panes = Command::new(&Operation::Panes)?.argv()?;
+        // -a means all panes on THIS server; list-windows already covers the session.
+        windows.retain(|s| s != "-a");
+        windows.extend(["-t".into(), id.into()]);
+        panes.extend(["-t".into(), id.into()]);
+        // Overlap the two independent process starts, without spawning a process for
+        // every session at once. Keep SSH sequential to respect session channel limits.
+        let (windows, panes) = match local {
+            Transport::Local(_) => {
+                tokio::try_join!(local.execute_args(&windows), local.execute_args(&panes),)?
             }
-            args.extend(["-t".into(), id.into()]);
-            let (code, bytes) = local.execute_args(&args).await?;
+            Transport::Ssh(_) => (
+                local.execute_args(&windows).await?,
+                local.execute_args(&panes).await?,
+            ),
+        };
+        for (kind, (code, bytes)) in [(b'w', windows), (b'p', panes)] {
             if code != 0 {
                 continue;
             } // A session can disappear during the inventory.
@@ -160,6 +170,9 @@ pub(crate) async fn inventory(local: &Transport) -> Result<Vec<u8>> {
                 out.extend_from_slice(&[kind, b'|']);
                 out.extend_from_slice(fields.join("|").as_bytes());
                 out.push(b'\n');
+                if out.len() > 4 * 1024 * 1024 {
+                    return Err(Error::Protocol);
+                }
             }
         }
     }

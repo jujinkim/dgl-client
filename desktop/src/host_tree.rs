@@ -1,8 +1,8 @@
 //! The sidebar lists every host with its own collapsible session tree. A host's
 //! sessions come from one of its tabs' connections; an expanded host without a
-//! listing tab opens a short-lived probe connection that only lists sessions.
+//! listing tab opens a short-lived probe that may become the first session tab.
 use crate::workspace::TabId;
-use dgl_core::connection::{Connection, State};
+use dgl_core::connection::{Action, Connection, Phase, State};
 use dgl_core::model::HostProfile;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ pub(crate) fn expand_key(host: &str) -> String {
     format!("host:{host}")
 }
 
-/// A tab-less connection that lists one host's sessions and never attaches.
+/// A tab-less connection. It must be moved to a tab before attaching.
 pub(crate) struct Probe {
     pub host: HostProfile,
     pub connection: Option<Arc<Connection>>,
@@ -44,6 +44,26 @@ impl Probe {
             .as_ref()
             .map(|c| c.state())
             .or_else(|| self.cached.clone())
+    }
+    /// A live browser can become the next terminal. Check it after sleep
+    /// without waking a cached host or extending the browser's lifetime.
+    pub fn resume(&mut self) {
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        if self.refresh.is_some() || self.used.elapsed() >= PROBE_IDLE {
+            return;
+        }
+        let state = connection.state();
+        if state.checking || !(state.phase == Phase::Selecting || state.retry_exhausted()) {
+            return;
+        }
+        let action = if self.host.id == crate::local_host::ID && !state.retry_exhausted() {
+            Action::Refresh
+        } else {
+            Action::CheckConnection
+        };
+        self.refresh = connection.action(action).ok();
     }
     fn has_fresh_agents(&self, now: u64) -> bool {
         self.connection.as_ref().is_some_and(|c| {
@@ -175,11 +195,7 @@ impl crate::Desktop {
     pub(crate) fn toggle_host(&mut self, host: &HostProfile, cx: &mut gpui::Context<Self>) {
         let key = expand_key(&host.id);
         if self.expanded.remove(&key) {
-            if let Some(probe) = self.probes.remove(&host.id)
-                && let Some(connection) = probe.connection
-            {
-                self.release(connection);
-            }
+            self.close_probe(&host.id);
             return;
         }
         self.expanded.insert(key);
@@ -188,27 +204,22 @@ impl crate::Desktop {
             self.start_probe(host, cx);
         }
     }
-    fn start_probe(&mut self, host: &HostProfile, cx: &mut gpui::Context<Self>) {
-        if let Some(probe) = self.probes.remove(&host.id)
+    pub(super) fn close_probe(&mut self, host: &str) {
+        if let Some(probe) = self.probes.remove(host)
             && let Some(connection) = probe.connection
         {
             self.release(connection);
         }
+    }
+    fn start_probe(&mut self, host: &HostProfile, cx: &mut gpui::Context<Self>) {
+        self.close_probe(&host.id);
         let Some((credential, trusted)) = self.credentials(host, cx) else {
             // The host editor opened for the missing credential; nothing to list.
             self.expanded.remove(&expand_key(&host.id));
             return;
         };
         let host = probe_host(host);
-        let _enter = self.runtime.enter();
-        let connection = match crate::local_host::Target::of(&host) {
-            crate::local_host::Target::Local => {
-                Connection::start_local(dgl_core::local::LocalConfig::default())
-            }
-            crate::local_host::Target::Ssh(_) => {
-                Connection::start(host.clone(), credential, trusted)
-            }
-        };
+        let connection = self.connect(&host, credential, trusted);
         self.probes.insert(
             host.id.clone(),
             Probe::new(host, connection, Instant::now()),
@@ -230,7 +241,7 @@ impl crate::Desktop {
         if let Some(index) = tab {
             let tab = &mut self.tabs[index];
             if tab.refresh.is_none() {
-                match tab.connection.action(dgl_core::connection::Action::Refresh) {
+                match tab.connection.action(Action::Refresh) {
                     Ok(request) => tab.refresh = Some(request),
                     Err(e) => self
                         .snackbar
@@ -244,7 +255,7 @@ impl crate::Desktop {
                 probe.used = Instant::now();
                 let connection = probe.connection.clone().unwrap();
                 if probe.refresh.is_none() {
-                    match connection.action(dgl_core::connection::Action::Refresh) {
+                    match connection.action(Action::Refresh) {
                         Ok(request) => probe.refresh = Some(request),
                         Err(e) => self
                             .snackbar
@@ -311,10 +322,7 @@ impl crate::Desktop {
                 }
             }
             if !exists || !expanded || tab_lists {
-                let probe = self.probes.remove(&host).unwrap();
-                if let Some(connection) = probe.connection {
-                    self.release(connection);
-                }
+                self.close_probe(&host);
                 changed = true;
             } else if probe.connection.is_some()
                 && probe_expires(expanded, tab_lists, probe.used, now)

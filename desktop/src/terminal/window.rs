@@ -20,6 +20,7 @@ pub struct WindowTerminal {
     resize_due: Instant,
     last_display: Option<Arc<dgl_core::connection::State>>,
     rejection_shown: bool,
+    direct_inputs: HashSet<u64>,
     drag: Option<(RemotePane, Point<Pixels>, bool, PaneTarget)>,
     claims: Claims,
     pub enabled: bool,
@@ -60,11 +61,14 @@ impl WindowTerminal {
             font: TerminalFontSize::new(font_size),
             scrollback,
             requested: Size::default(),
-            applied_size: None,
+            // The core starts at this size. Don't send a placeholder resize
+            // that would debounce the first measured viewport for 50 ms.
+            applied_size: Some(Size::default()),
             resize_request: None,
             resize_due: Instant::now(),
             last_display: None,
             rejection_shown: false,
+            direct_inputs: HashSet::new(),
             drag: None,
             claims,
             enabled: true,
@@ -104,11 +108,7 @@ impl WindowTerminal {
             cx.notify();
         });
     }
-    /// True while output arrived or a resize is in flight, to keep the frame rate.
-    pub fn tick(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.connection.state().accepts_input() {
-            self.rejection_shown = false;
-        }
+    fn submit_resize(&mut self) {
         if self.resize_request.is_none()
             && self.applied_size != Some(self.requested)
             && Instant::now() >= self.resize_due
@@ -124,6 +124,13 @@ impl WindowTerminal {
                 Err(_) => self.resize_due = Instant::now() + Duration::from_millis(150),
             }
         }
+    }
+    /// True while output arrived or a resize is in flight, to keep the frame rate.
+    pub fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.connection.state().accepts_input() {
+            self.rejection_shown = false;
+        }
+        self.submit_resize();
         let mut active = self.resize_request.is_some() || self.applied_size != Some(self.requested);
         let queue = self.connection.output();
         for _ in 0..128 {
@@ -143,11 +150,11 @@ impl WindowTerminal {
                 t.pointer_enabled =
                     self.resize_request.is_none() && self.applied_size == Some(self.requested);
                 t.sync_modifiers();
-                if let Some(n) = t.notice.take() {
-                    if !self.rejection_shown {
-                        self.notice = Some(n);
-                        self.rejection_shown = true;
-                    }
+                if let Some(n) = t.notice.take()
+                    && !self.rejection_shown
+                {
+                    self.notice = Some(n);
+                    self.rejection_shown = true;
                 }
             });
         }
@@ -158,10 +165,16 @@ impl WindowTerminal {
             return;
         }
         self.rejection_shown = true;
-        self.notice = Some(
-            SnackbarRequest::new(tr!("terminal.send_failed", error), SnackbarDuration::Short)
-                .with_severity(Severity::for_input(error)),
-        );
+        self.notice = Some(SnackbarRequest::input_error(error));
+    }
+    pub fn discard_held_input(&mut self, cx: &mut App) {
+        let mut discarded = false;
+        for pane in self.panes.values() {
+            discarded |= pane.update(cx, |t, _| t.backlog.discard());
+        }
+        if discarded {
+            self.reject_input(dgl_core::Error::NotReady);
+        }
     }
     pub fn send_to(&mut self, target: PaneTarget, bytes: Vec<u8>) {
         if !self.enabled {
@@ -171,8 +184,11 @@ impl WindowTerminal {
         self.sent.push(bytes.clone());
         crate::cadence::wake();
         self.claims.before_input(&self.connection);
-        if let Err(e) = self.connection.input(target, bytes) {
-            self.reject_input(e);
+        match self.connection.input(target, bytes) {
+            Ok(id) => {
+                self.direct_inputs.insert(id);
+            }
+            Err(e) => self.reject_input(e),
         }
     }
     /// Focus claim: this screen takes its tmux window's size. Silent; `NotReady`
@@ -241,6 +257,9 @@ impl WindowTerminal {
         error: Option<&dgl_core::Error>,
         cx: &mut App,
     ) -> InputCompletion {
+        if self.direct_inputs.remove(&id) {
+            return InputCompletion::Input;
+        }
         if let Some(focus) = self.claims.complete(id) {
             return match error {
                 Some(e) if focus && crate::size_claim::defers_focus_claim(e) => {
@@ -257,6 +276,12 @@ impl WindowTerminal {
             self.resize_request = None;
             if !succeeded {
                 self.resize_due = Instant::now() + Duration::from_millis(150);
+            }
+            if matches!(
+                error,
+                Some(dgl_core::Error::Network | dgl_core::Error::Cancelled)
+            ) {
+                return InputCompletion::Quiet;
             }
         }
         let mut input = InputCompletion::Other;
@@ -443,10 +468,11 @@ impl Render for WindowTerminal {
         }
         // Follow shared tmux focus only while a terminal already owns keyboard focus.
         // A background SSH update must not take focus from a dialog or host editor.
-        if self
-            .panes
-            .values()
-            .any(|t| t.read(cx).focus.is_focused(window))
+        if self.focus.is_focused(window)
+            || self
+                .panes
+                .values()
+                .any(|t| t.read(cx).focus.is_focused(window))
         {
             let focus = self.focus_handle(cx);
             if !focus.is_focused(window) {
@@ -524,6 +550,8 @@ impl Render for WindowTerminal {
                             };
                             if this.requested != requested {
                                 this.requested = requested;
+                                this.submit_resize();
+                                crate::cadence::wake();
                             }
                         });
                     },
@@ -575,7 +603,7 @@ impl Render for WindowTerminal {
 
 #[cfg(test)]
 mod tests {
-    use super::{Connection, Size, WindowTerminal};
+    use super::{Connection, InputCompletion, Size, WindowTerminal};
     use dgl_core::model::{Credential, HostProfile};
     use gpui::{AppContext, TestAppContext};
     use gpui::{
@@ -723,6 +751,8 @@ mod tests {
         let connection = Connection::start(host, Credential::default(), None);
         let terminal = cx.new(|cx| WindowTerminal::new(connection.clone(), 14, 5000, cx));
         terminal.update(cx, |t, cx| {
+            t.tick(cx);
+            assert!(t.resize_request.is_none(), "wait for the measured viewport");
             t.requested = Size::new(90, 30).unwrap();
             t.tick(cx);
             let request = t.resize_request.unwrap();
@@ -732,7 +762,11 @@ mod tests {
                 assert_eq!(t.resize_request, Some(request));
             }
             assert_eq!(request.1.columns, 90);
-            assert_eq!(t.applied_size, None, "submission is not success");
+            assert_eq!(
+                t.applied_size,
+                Some(Size::default()),
+                "submission is not success"
+            );
             t.complete(request.0 + 100, None, cx);
             assert_eq!(t.resize_request, Some(request));
             t.complete(request.0, None, cx);
@@ -743,7 +777,10 @@ mod tests {
             assert_ne!(t.resize_request, Some(request));
             let latest = t.resize_request.unwrap();
             assert_eq!(latest.1, Size::new(149, 31).unwrap());
-            t.complete(latest.0, Some(&dgl_core::Error::Network), cx);
+            assert_eq!(
+                t.complete(latest.0, Some(&dgl_core::Error::Network), cx),
+                InputCompletion::Quiet
+            );
             t.tick(cx);
             assert_eq!(t.resize_request, None, "failure retries are debounced");
             t.resize_due = std::time::Instant::now();

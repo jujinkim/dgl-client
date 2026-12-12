@@ -7,6 +7,7 @@ fun nativeInputError(code: String): String = when (code) {
     "NotReady" -> t("input.rejected_recovering")
     "QueueFull" -> t("input.rejected_queue_full")
     "Cancelled", "Closed" -> t("input.rejected_cancelled_or_closed")
+    "Network" -> t("connection.closed_before_send_confirmed")
     "InvalidArgument" -> t("input.rejected_size")
     else -> t("input.rejected_not_sent")
 }

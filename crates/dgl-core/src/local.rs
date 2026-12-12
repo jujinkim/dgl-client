@@ -68,7 +68,13 @@ impl LocalConfig {
             config: self,
             version: String::new(),
         };
-        let (code, bytes) = local.execute_args(&["-V".into()]).await?;
+        // Both probes are read-only. In particular neither starts a session or a shell.
+        let version_args = ["-V".into()];
+        let commands_args = ["list-commands".into()];
+        let ((code, bytes), (commands_code, commands)) = tokio::try_join!(
+            local.execute_args(&version_args),
+            local.execute_args(&commands_args),
+        )?;
         let version = String::from_utf8_lossy(&bytes).trim().to_owned();
         let supported = match local.config.multiplexer {
             Multiplexer::Tmux => crate::command::supports_tmux(&version),
@@ -77,9 +83,8 @@ impl LocalConfig {
         if code != 0 || !supported {
             return Err(Error::LocalToolUnsupported);
         }
-        // A read-only query: do not start a server, create a session, or use a shell fallback.
-        let (code, commands) = local.execute_args(&["list-commands".into()]).await?;
-        if code != 0
+        let commands = String::from_utf8_lossy(&commands);
+        if commands_code != 0
             || ![
                 "capture-pane",
                 "refresh-client",
@@ -87,7 +92,7 @@ impl LocalConfig {
                 "list-sessions",
             ]
             .iter()
-            .all(|c| String::from_utf8_lossy(&commands).contains(c))
+            .all(|c| commands.contains(c))
         {
             return Err(Error::LocalToolUnsupported);
         }
@@ -229,7 +234,12 @@ impl Local {
     }
     pub(crate) async fn control(&self, session: &str, ignore_size: bool) -> Result<Process> {
         crate::command::target(session, '$')?;
-        let mut args = vec!["-u".into(), "-C".into(), "attach-session".into()];
+        let mut args = vec![
+            "-N".into(),
+            "-u".into(),
+            "-C".into(),
+            "attach-session".into(),
+        ];
         if ignore_size {
             args.extend(["-f".into(), "ignore-size".into()]);
         }
@@ -245,7 +255,7 @@ impl Local {
     }
 }
 pub(crate) struct Process {
-    input: tokio::sync::Mutex<ChildStdin>,
+    input: tokio::sync::Mutex<Option<ChildStdin>>,
     output: ChildStdout,
     child: tokio::sync::Mutex<Child>,
 }
@@ -258,7 +268,7 @@ impl Process {
             .spawn()
             .map_err(io_error)?;
         Ok(Process {
-            input: tokio::sync::Mutex::new(child.stdin.take().ok_or(Error::Network)?),
+            input: tokio::sync::Mutex::new(Some(child.stdin.take().ok_or(Error::Network)?)),
             output: child.stdout.take().ok_or(Error::Network)?,
             child: tokio::sync::Mutex::new(child),
         })
@@ -266,6 +276,7 @@ impl Process {
     pub(crate) async fn write(&self, bytes: &[u8]) -> Result<()> {
         tokio::time::timeout(TIMEOUT, async {
             let mut input = self.input.lock().await;
+            let input = input.as_mut().ok_or(Error::Network)?;
             input.write_all(bytes).await.map_err(|_| Error::Network)?;
             input.flush().await.map_err(|_| Error::Network)
         })
@@ -283,7 +294,9 @@ impl Process {
         }
     }
     pub(crate) async fn close(&self) -> Result<()> {
-        let _ = self.input.lock().await.shutdown().await;
+        // ChildStdin::shutdown doesn't close a Unix pipe. Deliver EOF before waiting
+        // for the control client, or every switch waits for the two-second kill timer.
+        self.input.lock().await.take();
         let mut child = self.child.lock().await;
         if tokio::time::timeout(Duration::from_secs(2), child.wait())
             .await
@@ -406,7 +419,10 @@ mod process_tests {
         let mut process = local.spawn(&[], None).await.unwrap();
         process.write(b"literal $HOME `id`\n").await.unwrap();
         assert_eq!(process.read().await.unwrap(), b"literal $HOME `id`\n");
-        process.close().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), process.close())
+            .await
+            .expect("cat must see EOF without waiting for the kill timer")
+            .unwrap();
         assert!(process.child.lock().await.try_wait().unwrap().is_some());
         assert_eq!(
             process.write(b"never retry").await.unwrap_err(),

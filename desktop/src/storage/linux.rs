@@ -18,9 +18,6 @@ fn service() -> Result<SecretService<'static>> {
 fn attributes(reference: &str) -> HashMap<&str, &str> {
     HashMap::from([("service", SERVICE), ("account", reference)])
 }
-pub fn read(reference: &str) -> Result<Credential> {
-    read_optional(reference)?.ok_or(Error::Storage)
-}
 pub fn read_optional(reference: &str) -> Result<Option<Credential>> {
     let service = service()?;
     let found = service.search_items(attributes(reference)).map_err(error)?;

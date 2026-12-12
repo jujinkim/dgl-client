@@ -129,6 +129,26 @@ impl State {
             generation: self.generation.clone(),
         })
     }
+    // tmux sends %layout-change for the initial client size even when the
+    // setup listing already contains that exact layout. Check both layouts
+    // and flags so a real resize, zoom or window switch still triggers a list.
+    fn lists_layout(&self, arguments: &str) -> bool {
+        let mut fields = arguments.split_ascii_whitespace();
+        let (Some(id), Some(layout), Some(visible)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
+        let flags = fields.next().unwrap_or_default();
+        fields.next().is_none()
+            && self.remote.windows.iter().any(|w| {
+                Some(&w.session) == self.session.as_ref()
+                    && w.id == id
+                    && w.layout == layout
+                    && w.visible_layout == visible
+                    && w.zoomed == flags.contains('Z')
+                    && w.active == flags.contains('*')
+            })
+    }
     /// Output belongs to a pane renderer, independently of input focus; a plain shell
     /// has a single target that is also its input target.
     pub fn accepts_output(&self, target: &PaneTarget) -> bool {
@@ -141,6 +161,15 @@ impl State {
     }
     pub fn retry_exhausted(&self) -> bool {
         self.resume_exhausted() && self.retry.attempt >= MAX_RETRIES
+    }
+    /// Progress is visible from the first error. Raise a separate outage banner
+    /// only if the immediate retry failed. Input results are always independent.
+    pub fn network_notice(&self) -> bool {
+        self.error == Some(Error::Network)
+            && !self.retry.stopped
+            && (self.phase == Phase::Failed
+                || (self.phase == Phase::Reconnecting
+                    && (self.retry.attempt > 1 || self.retry.wait_seconds.is_some_and(|s| s > 0))))
     }
     fn can_check(&self) -> bool {
         matches!(
@@ -191,6 +220,7 @@ impl State {
             reconnecting: self.reconnecting(),
             retry_available: self.retry_available(),
             retry_exhausted: self.retry_exhausted(),
+            network_notice: self.network_notice(),
             retry_message: self.retry_message(),
         }
     }
@@ -220,6 +250,7 @@ pub struct Derived {
     pub reconnecting: bool,
     pub retry_available: bool,
     pub retry_exhausted: bool,
+    pub network_notice: bool,
     pub retry_message: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -295,11 +326,19 @@ pub enum Action {
     },
 }
 enum RequestKind {
+    /// The renderer subscribed before attachment began. Its first capture is
+    /// already part of startup. Keep the completion ordered behind that work.
+    InitialSnapshot,
     Input {
         target: PaneTarget,
         bytes: Vec<u8>,
         revision: u64,
         coordinates: bool,
+    },
+    /// tmux IDs can be reused when a server has restarted.
+    Session {
+        generation: u64,
+        action: Action,
     },
     Action(Action),
 }
@@ -872,7 +911,7 @@ impl Connection {
         if !s.accepts_input() || (coordinates && !s.accepts_pointer()) {
             return Err(Error::NotReady);
         }
-        if self.target().is_none_or(|current| {
+        if s.input_target().is_none_or(|current| {
             !current.same_input_destination(&target) || (coordinates && current != target)
         }) {
             return Err(Error::StaleGeneration);
@@ -884,22 +923,16 @@ impl Connection {
             coordinates,
         })
     }
-    pub fn action(&self, action: Action) -> Result<u64> {
-        if self.shared.cancel.load(Ordering::SeqCst) || self.shared.done.load(Ordering::SeqCst) {
-            return Err(Error::Closed);
-        }
-        if matches!(action, Action::CheckConnection) && self.state().checking {
-            return Ok(self.shared.check_request.load(Ordering::SeqCst));
+    /// Scope a click or its follow-up operation to the connection that supplied
+    /// the target. The actor checks the generation again after dequeuing it.
+    pub fn session_action(&self, state: &State, action: Action) -> Result<u64> {
+        let current = self.state();
+        let generation = state.generation.connection;
+        if state.handle != current.handle || generation != current.generation.connection {
+            return Err(Error::StaleGeneration);
         }
         match &action {
-            Action::RetryNow if !self.state().can_retry_now() => return Err(Error::NotReady),
-            Action::StopRetrying if !self.state().can_stop_retrying() => {
-                return Err(Error::NotReady);
-            }
-            Action::OpenPreset {
-                name, directory, ..
-            } => crate::command::validate_preset(name, directory)?,
-            Action::SelectSession { id } | Action::PresetDirectory { session: id, .. } => {
+            Action::SelectSession { id } => {
                 crate::command::target(id, '$')?;
             }
             Action::SelectTarget {
@@ -921,6 +954,44 @@ impl Connection {
             Action::Manage { operation } => {
                 Command::new(operation)?;
             }
+            _ => return Err(Error::InvalidArgument),
+        }
+        self.submit(RequestKind::Session { generation, action })
+    }
+    pub fn action(&self, action: Action) -> Result<u64> {
+        if self.shared.cancel.load(Ordering::SeqCst) || self.shared.done.load(Ordering::SeqCst) {
+            return Err(Error::Closed);
+        }
+        if matches!(action, Action::CheckConnection) && self.state().checking {
+            return Ok(self.shared.check_request.load(Ordering::SeqCst));
+        }
+        match &action {
+            Action::Snapshot
+                if matches!(
+                    self.state().phase,
+                    Phase::Connecting
+                        | Phase::Authenticating
+                        | Phase::Reconnecting
+                        | Phase::Selecting
+                        | Phase::MissingSession
+                ) =>
+            {
+                return self.submit(RequestKind::InitialSnapshot);
+            }
+            Action::RetryNow if !self.state().can_retry_now() => return Err(Error::NotReady),
+            Action::StopRetrying if !self.state().can_stop_retrying() => {
+                return Err(Error::NotReady);
+            }
+            Action::OpenPreset {
+                name, directory, ..
+            } => crate::command::validate_preset(name, directory)?,
+            Action::PresetDirectory { session: id, .. } => {
+                crate::command::target(id, '$')?;
+            }
+            Action::SelectSession { .. }
+            | Action::SelectTarget { .. }
+            | Action::SelectPane { .. }
+            | Action::Manage { .. } => return self.session_action(&self.state(), action),
             Action::AgentSetup {
                 operation,
                 token,
@@ -1167,6 +1238,28 @@ impl Control {
                 if name == "%exit" {
                     return Err(Error::MissingSession);
                 }
+                if self.psmux.is_none() && self.screens.is_empty() {
+                    // The attach notification precedes the first inventory.
+                    // Its layout notification can arrive during the first
+                    // capture, after the inventory. Don't delay the first key
+                    // by another round trip for these two acknowledgements.
+                    let state = self.shared.state.lock().unwrap();
+                    if state.phase == Phase::Restoring
+                        && match name.as_str() {
+                            "%session-changed" => {
+                                state.pane.is_none()
+                                    && state.session.as_deref()
+                                        == arguments.split_whitespace().next()
+                            }
+                            "%layout-change" => {
+                                self.capturing.is_some() && state.lists_layout(&arguments)
+                            }
+                            _ => false,
+                        }
+                    {
+                        return Ok(());
+                    }
+                }
                 if name == "%pause"
                     && let Some(pane) = arguments.split_whitespace().next()
                 {
@@ -1219,20 +1312,25 @@ impl Control {
     }
     /// The next reply block as (failed, lines).
     async fn block(&mut self, sent: bool) -> Result<(bool, Vec<Vec<u8>>)> {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            loop {
-                let e = self.next().await?;
-                match e {
-                    // A command that DGL did not send on this stream, such as a hook's, is
-                    // framed with flags 0; only flag 1 blocks answer DGL's commands, in order.
-                    Event::Response { flags, .. } if sent && flags & 1 == 0 => {}
-                    Event::Response { failed, lines, .. } => return Ok((failed, lines)),
-                    _ => self.unsolicited(e).await?,
-                }
+        // Count time waiting for the peer, not time waiting for a local renderer
+        // to ACK output. Unsolicited messages don't reset the response budget.
+        let mut remaining = Duration::from_secs(15);
+        loop {
+            let start = tokio::time::Instant::now();
+            let event = tokio::time::timeout(remaining, self.next())
+                .await
+                .map_err(|_| Error::Network)??;
+            remaining = remaining
+                .checked_sub(start.elapsed())
+                .ok_or(Error::Network)?;
+            match event {
+                // A command that DGL did not send on this stream, such as a hook's, is
+                // framed with flags 0; only flag 1 blocks answer DGL's commands, in order.
+                Event::Response { flags, .. } if sent && flags & 1 == 0 => {}
+                Event::Response { failed, lines, .. } => return Ok((failed, lines)),
+                _ => self.unsolicited(event).await?,
             }
-        })
-        .await
-        .map_err(|_| Error::Network)?
+        }
     }
     async fn command(&mut self, op: Operation) -> Result<Vec<Vec<u8>>> {
         self.commands(&[op]).await?.pop().unwrap()
@@ -1300,26 +1398,26 @@ impl Control {
                 self.stream
                     .write(format!("{}\n", command.wire).as_bytes())
                     .await?;
-                let mut rows = match self.block(true).await {
-                    Ok((true, lines)) if matches!(op, Operation::Send { .. }) => {
+                // Only a framed command refusal is local to the operation. Losing
+                // the stream must stop the batch, including any remaining sends.
+                let mut rows = match self.block(true).await? {
+                    (true, lines) if matches!(op, Operation::Send { .. }) => {
                         crate::local::psmux::send_reply(&lines)
                     }
-                    Ok((true, _)) => Err(Error::InvalidArgument),
-                    Ok((false, lines)) => Ok(lines),
-                    Err(e) => Err(e),
+                    (true, _) => Err(Error::InvalidArgument),
+                    (false, lines) => Ok(lines),
                 };
                 if matches!(op, Operation::Capture { .. }) {
                     self.capture_live = Some(Vec::new());
                     rows = rows.map(crate::local::psmux::capture);
                 }
-                if matches!(op, Operation::Modes { .. }) {
-                    if let Ok(rows) = &mut rows {
-                        if let Some(row) = rows.first_mut() {
-                            let mut fields = model::split_record(row, 17)?;
-                            fields[2] = "0".into(); // ConPTY captures only the primary buffer.
-                            *row = fields.join("|").into_bytes();
-                        }
-                    }
+                if matches!(op, Operation::Modes { .. })
+                    && let Ok(rows) = &mut rows
+                    && let Some(row) = rows.first_mut()
+                {
+                    let mut fields = model::split_record(row, 17)?;
+                    fields[2] = "0".into(); // ConPTY captures only the primary buffer.
+                    *row = fields.join("|").into_bytes();
                 }
                 replies.push(rows);
             }
@@ -1467,21 +1565,18 @@ impl Control {
     async fn finish_inventory(&mut self, result: Result<Listing>) -> Result<()> {
         let listing = result?;
         if self.shared.state.lock().unwrap().remote != listing.remote {
+            let before = self.shared.target();
             self.apply_listing(listing);
-            self.sync_screens(false, false).await?;
+            self.sync_screens(before, false).await?;
         }
         Ok(())
     }
-    async fn refresh_screen_if_needed(&mut self, resizing: bool) -> Result<()> {
-        self.refresh_screen_after(&[], resizing).await.map(drop)
+    async fn refresh_screen_if_needed(&mut self) -> Result<()> {
+        self.refresh_screen_after(&[]).await.map(drop)
     }
     /// `refresh_after`, then captures the panes it changed. A failed operation still
     /// leaves the screens in step with the listing before its error is returned.
-    async fn refresh_screen_after(
-        &mut self,
-        ops: &[Operation],
-        resizing: bool,
-    ) -> Result<Vec<Vec<Vec<u8>>>> {
+    async fn refresh_screen_after(&mut self, ops: &[Operation]) -> Result<Vec<Vec<Vec<u8>>>> {
         let before = self.shared.target();
         let result = self.refresh_after(ops).await;
         if result
@@ -1490,11 +1585,7 @@ impl Control {
         {
             return result;
         }
-        let same = before
-            .as_ref()
-            .zip(self.shared.target().as_ref())
-            .is_some_and(|(a, b)| a.same_input_destination(b));
-        self.sync_screens(resizing && same, false).await?;
+        self.sync_screens(before, false).await?;
         result
     }
     async fn select_pane(&mut self, id: String) -> Result<()> {
@@ -1527,11 +1618,42 @@ impl Control {
                 rows: self.client.rows,
             });
         }
-        self.refresh_screen_after(&ops, false).await.map(drop)
+        self.refresh_screen_after(&ops).await.map(drop)
     }
-    async fn sync_screens(&mut self, resizing: bool, force: bool) -> Result<()> {
+    async fn sync_screens(&mut self, before: Option<PaneTarget>, force: bool) -> Result<()> {
+        let result = self.sync_visible(before, force).await;
+        // A pane can close between the listing and its turn in a multi-pane
+        // capture. tmux stops the command group at %error. Re-list once and
+        // capture the surviving layout without reissuing the user's operation.
+        if result != Err(Error::InvalidArgument) {
+            return result;
+        }
+        let Some(failed) = self.capturing.take() else {
+            return result;
+        };
+        self.capture_live = None;
+        // Do not leave an incomplete capture in Restoring if the recovery
+        // listing or the next capture also fails.
+        let recovery_error = |error| match error {
+            Error::InvalidArgument => Error::Protocol,
+            error => error,
+        };
+        self.refresh().await.map_err(recovery_error)?;
+        {
+            let state = self.shared.state.lock().unwrap();
+            if state.phase == Phase::MissingSession {
+                return Err(Error::MissingSession);
+            }
+            if state.remote.panes.iter().any(|p| p.id == failed) {
+                // A refusal for a pane that still exists is a real capture failure.
+                return Err(Error::Protocol);
+            }
+        }
+        self.sync_visible(None, force).await.map_err(recovery_error)
+    }
+    async fn sync_visible(&mut self, before: Option<PaneTarget>, force: bool) -> Result<()> {
         let state = self.shared.state.lock().unwrap().clone();
-        let visible = state
+        let mut visible = state
             .remote
             .windows
             .iter()
@@ -1544,88 +1666,126 @@ impl Control {
                     .panes
                     .iter()
                     .filter(|p| p.window == w.id && (!w.zoomed || p.active))
-                    .cloned()
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // Geometry may be changed by another client as well as our own
+        // resize. Only a pure size change can keep keyboard input enabled.
+        let resizing = !force
+            && state.phase == Phase::Ready
+            && before
+                .as_ref()
+                .zip(state.input_target().as_ref())
+                .is_some_and(|(a, b)| a.same_input_destination(b))
+            && visible.len() == self.screens.len()
+            && visible.iter().all(|p| {
+                !self.paused.contains(&p.id)
+                    && self
+                        .screens
+                        .get(&p.id)
+                        .is_some_and(|(_, _, mode)| *mode == p.mode)
+            });
+        let previous_count = self.screens.len();
         self.screens
             .retain(|id, _| visible.iter().any(|p| &p.id == id));
-        self.shared.update(|s| {
-            s.render_targets
-                .retain(|id, _| visible.iter().any(|p| &p.id == id))
-        });
-        for p in visible {
+        if self.screens.len() != previous_count {
+            self.shared.update(|s| {
+                s.render_targets
+                    .retain(|id, _| self.screens.contains_key(id))
+            });
+        }
+        visible.retain(|p| {
             let size = Size {
                 columns: p.width,
                 rows: p.height,
             };
-            if force
+            force
                 || self.paused.contains(&p.id)
                 || self
                     .screens
                     .get(&p.id)
                     .is_none_or(|(_, old, mode)| *old != size || *mode != p.mode)
-            {
-                self.snapshot_pane(p.id.clone(), resizing).await?;
-                if let Some(screen) = self.screens.get_mut(&p.id) {
-                    screen.2 = p.mode;
+        });
+        if !visible.is_empty() {
+            // Never deliver the rest of this capture to a replacement surface.
+            let subscription = self.shared.output.subscription();
+            self.cancel_inventory();
+            self.shared.update(|s| {
+                s.phase = Phase::Restoring;
+                s.resizing = resizing;
+            });
+            // One bounded command group per round trip. Decode and ACK output
+            // pane by pane, with the same backpressure as a single capture.
+            for group in visible.chunks(4) {
+                if self.psmux.is_none() {
+                    self.request_captures(group.iter().map(|p| p.id.as_str()))
+                        .await?;
+                }
+                for p in group {
+                    self.snapshot_pane(p, subscription).await?;
                 }
             }
         }
         self.paused.retain(|id| self.screens.contains_key(id));
-        if self.shared.state.lock().unwrap().pane.is_some() {
+        let ready = {
+            let current = self.shared.state.lock().unwrap();
+            current.pane.is_some() && current.phase != Phase::Ready
+        };
+        if ready {
             self.shared.phase(Phase::Ready);
         }
         Ok(())
     }
-    async fn snapshot_pane(&mut self, id: String, resizing: bool) -> Result<()> {
-        // The capture can observe a newer pane size than an in-flight listing.
-        self.cancel_inventory();
-        // Every part of this capture belongs to the consumer present at its start.
-        let subscription = self.shared.output.subscription();
+    fn capture_commands(id: &str) -> [Operation; 6] {
+        [
+            Operation::Pause { target: id.into() },
+            Operation::Modes { target: id.into() },
+            Operation::CaptureMain { target: id.into() },
+            Operation::Capture { target: id.into() },
+            Operation::Pending { target: id.into() },
+            Operation::Resume { target: id.into() },
+        ]
+    }
+    async fn request_captures<'a>(&mut self, ids: impl Iterator<Item = &'a str>) -> Result<()> {
+        // A single tmux command list stops at the first refusal. This leaves
+        // no trailing replies ahead of a recovery listing when a pane closes.
+        let mut wire = String::new();
+        for op in ids.flat_map(Self::capture_commands) {
+            if !wire.is_empty() {
+                wire.push_str(" ; ");
+            }
+            wire.push_str(&Command::new(&op)?.wire);
+        }
+        wire.push('\n');
+        self.stream.write(wire.as_bytes()).await
+    }
+    async fn snapshot_pane(&mut self, pane: &model::RemotePane, subscription: u64) -> Result<()> {
+        let id = pane.id.clone();
         self.capturing = Some(id.clone());
         self.capture_live = None;
-        self.shared.update(|s| {
-            s.phase = Phase::Restoring;
-            s.resizing = resizing;
-        });
-        let commands = [
-            Operation::Pause { target: id.clone() },
-            Operation::Modes { target: id.clone() },
-            Operation::CaptureMain { target: id.clone() },
-            Operation::Capture { target: id.clone() },
-            Operation::Pending { target: id.clone() },
-            Operation::Resume { target: id.clone() },
-        ];
-        let psmux_replies = if self.psmux.is_some() {
-            Some(self.commands(&commands).await?)
-        } else {
-            None
-        };
-        let wire = commands
-            .iter()
-            .map(Command::new)
-            .collect::<Result<Vec<_>>>()?
-            .iter()
-            .map(|c| c.wire.clone())
-            .collect::<Vec<_>>()
-            .join(" ; ")
-            + "\n";
-        if let Some(replies) = psmux_replies {
-            for (number, reply) in replies.into_iter().enumerate().rev() {
+        if self.psmux.is_some() {
+            // ConPTY captures run individually. Consume the real replies
+            // first so a refusal cannot leave synthetic blocks in the queue.
+            let replies = self
+                .commands(&Self::capture_commands(&id))
+                .await?
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?;
+            for (number, lines) in replies.into_iter().enumerate().rev() {
                 self.events.push_front(Event::Response {
                     timestamp: 0,
                     number: number as u64,
                     flags: 1,
-                    failed: reply.is_err(),
-                    lines: reply.unwrap_or_default(),
+                    failed: false,
+                    lines,
                 });
             }
-        } else {
-            self.stream.write(wire.as_bytes()).await?;
         }
         self.response().await?;
         let mode = self.response().await?;
+        // For a vanished target, display-message returns empty fields and
+        // capture-pane reports the actual refusal. Consume that frame first.
+        let main = self.response().await?;
         let fields = mode
             .first()
             .ok_or(Error::Protocol)?
@@ -1664,7 +1824,7 @@ impl Control {
             }
         };
         self.screens
-            .insert(id.clone(), (target.clone(), self.size, String::new()));
+            .insert(id.clone(), (target.clone(), self.size, pane.mode.clone()));
         self.shared.update(|s| {
             s.render_targets.insert(id.clone(), target.clone());
             s.generation.size = s.generation.size.checked_add(1).expect("size exhausted");
@@ -1687,7 +1847,6 @@ impl Control {
                 b"\x1bc",
             )
             .await?;
-        let main = self.response().await?;
         let mut writer = SnapshotWriter::new(
             self.shared.output.clone(),
             subscription,
@@ -1809,11 +1968,11 @@ async fn attach(
     ssh: &Transport,
     shared: Arc<Shared>,
     id: String,
-    size: Size,
+    size: &mut Size,
     remembered: Option<String>,
     ignore_size: bool,
+    requests: &mut Requests<'_>,
 ) -> Result<Control> {
-    let stream = ssh.control(&id, ignore_size).await?;
     shared.update(|s| {
         s.phase = Phase::Restoring;
         s.resizing = false;
@@ -1824,6 +1983,7 @@ async fn attach(
         s.displaced = false;
         s.render_targets.clear();
     });
+    let stream = ssh.control(&id, ignore_size).await?;
     let mut c = Control {
         stream,
         psmux: if ssh.psmux() {
@@ -1834,8 +1994,8 @@ async fn attach(
         parser: Parser::default(),
         events: VecDeque::new(),
         shared,
-        size,
-        client: size,
+        size: *size,
+        client: *size,
         // An attach makes this client the window's latest, so the first listing that
         // finds another size is not a takeover (see `refresh_after`). An attach that
         // ignores its size leaves the window to the others: that is one.
@@ -1855,7 +2015,23 @@ async fn attach(
     c.titles
         .set_last_start(c.shared.title_visibility.lock().unwrap().last_start);
     // The attach command itself, given on the command line, is framed with flags 0.
-    c.reply(false).await?;
+    match c.reply(false).await {
+        // -N exits without a frame if the socket disappeared. Re-list before
+        // deciding that the requested session has gone away.
+        Err(Error::InvalidArgument | Error::MissingSession) => return Err(Error::MissingSession),
+        Err(Error::Network) if matches!(ssh, Transport::Local(_)) => {
+            if !list(ssh).await?.remote.sessions.iter().any(|s| s.id == id) {
+                return Err(Error::MissingSession);
+            }
+            return Err(Error::Network);
+        }
+        result => {
+            result?;
+        }
+    }
+    // A session click may have created the viewport while attach was in flight.
+    requests.initial_size(&c.shared, size);
+    c.client = *size;
     let subscribe = !ssh.psmux() && crate::command::safe_subscriptions(ssh.version());
     let setup = [
         Operation::FlowControl,
@@ -1905,7 +2081,13 @@ async fn attach(
                 .find(|p| windows.iter().any(|w| w.id == p.window))
         })
         .map(|p| p.id.clone());
-    if let Some(p) = pane {
+    if state.phase == Phase::MissingSession {
+        return Err(Error::MissingSession);
+    } else if pane.is_some() && pane == state.pane {
+        // The setup listing is authoritative. Selecting the already active pane
+        // would rerun hooks, race other clients and read every session again.
+        c.sync_screens(None, false).await?;
+    } else if let Some(p) = pane {
         c.select_pane(p).await?;
     } else {
         c.shared.phase(Phase::Selecting)
@@ -2135,7 +2317,7 @@ async fn run(
     }
 }
 // This future is polled alongside the terminal actor: neither a tmux response nor
-// a full output queue can delay the independent exec probe or its deadline.
+// a full output queue can delay the independent transport probe or its deadline.
 async fn check_connections(
     ssh: &Transport,
     shared: Arc<Shared>,
@@ -2153,7 +2335,7 @@ async fn check_connections(
         }
         if !matches!(
             tokio::time::timeout(CHECK_TIMEOUT, ssh.check()).await,
-            Ok(Ok((0, _)))
+            Ok(Ok(()))
         ) {
             shared.complete(request, Some(Error::Network));
             return Err(Error::Network);
@@ -2384,6 +2566,9 @@ struct Unsent {
 /// Each request completes as soon as its last reply is read, so a later write that is
 /// dropped or fails cannot report delivered input as lost.
 async fn send_input(c: &mut Control, shared: &Shared, batch: Vec<Request>) -> Unsent {
+    // psmux sends one command at a time. Re-check cancellation and the target
+    // before *each* write and stop on the first refused chunk.
+    let pipeline = if c.psmux.is_some() { 1 } else { INPUT_PIPELINE };
     let mut items: Vec<_> = batch.into_iter().map(|r| Some((r, 0, None))).collect();
     let finish = |items: &mut Vec<Option<(Request, usize, Option<Error>)>>| {
         for item in items.iter_mut() {
@@ -2406,7 +2591,7 @@ async fn send_input(c: &mut Control, shared: &Shared, batch: Vec<Request>) -> Un
             let Some((r, sent, error)) = item else {
                 continue;
             };
-            if ops.len() == INPUT_PIPELINE {
+            if ops.len() == pipeline {
                 break;
             }
             let RequestKind::Input { target, bytes, .. } = &r.kind else {
@@ -2421,7 +2606,7 @@ async fn send_input(c: &mut Control, shared: &Shared, batch: Vec<Request>) -> Un
                 *error = Some(e);
                 continue;
             }
-            for chunk in bytes[*sent..].chunks(256).take(INPUT_PIPELINE - ops.len()) {
+            for chunk in bytes[*sent..].chunks(256).take(pipeline - ops.len()) {
                 ops.push(Operation::Send {
                     target: target.pane_id.clone(),
                     bytes: chunk.to_vec(),
@@ -2480,6 +2665,31 @@ enum Incoming {
     Visibility,
     Paste(PasteScope, Result<(u32, Vec<u8>)>),
 }
+/// Requests prefetched during attachment or input batching stay in FIFO order
+/// and keep their original permits until the consumer sees a completion.
+struct Requests<'a> {
+    rx: &'a mut mpsc::Receiver<Request>,
+    backlog: VecDeque<Request>,
+}
+impl Requests<'_> {
+    fn initial_size(&mut self, shared: &Shared, size: &mut Size) {
+        if !self.backlog.is_empty() {
+            return;
+        }
+        while let Ok(request) = self.rx.try_recv() {
+            let snapshot = matches!(request.kind, RequestKind::InitialSnapshot);
+            if let RequestKind::Action(Action::Resize { columns, rows }) = request.kind
+                && !shared.cancelled.lock().unwrap().contains(&request.id)
+            {
+                *size = Size { columns, rows };
+            }
+            self.backlog.push_back(request);
+            if !snapshot {
+                break;
+            }
+        }
+    }
+}
 /// One SSH connection serving requests in order until it fails or the client goes away.
 struct Actor<'a> {
     ssh: &'a Transport,
@@ -2487,8 +2697,7 @@ struct Actor<'a> {
     remote: Remote,
     size: &'a mut Size,
     remembered: &'a mut Option<String>,
-    /// Requests taken from `rx` while merging input, served before newer ones.
-    backlog: VecDeque<Request>,
+    requests: Requests<'a>,
     /// An automatic reconnect: its attach must not take the window from the client in use.
     reattach: bool,
     /// Paste buffers are read beside the actor (`fetch_paste_buffers`), so a slow or large
@@ -2506,9 +2715,14 @@ async fn connected(
     reattach: bool,
     paste: PasteLane<'_>,
 ) -> Result<()> {
+    let mut requests = Requests {
+        rx,
+        backlog: VecDeque::new(),
+    };
     let remote = if tmux {
         Remote::Tmux(None)
     } else {
+        requests.initial_size(&shared, size);
         Remote::Shell(ssh.shell(*size).await?)
     };
     let mut actor = Actor {
@@ -2517,7 +2731,7 @@ async fn connected(
         remote,
         size,
         remembered,
-        backlog: VecDeque::new(),
+        requests,
         reattach,
         paste,
     };
@@ -2526,9 +2740,9 @@ async fn connected(
     actor.shared.update(|s| s.retry = RetryState::default());
     loop {
         actor.serve_changes().await?;
-        match actor.next(rx, checks).await {
+        match actor.next(checks).await {
             Incoming::Request(None) => return Ok(()),
-            Incoming::Request(Some(r)) => actor.request(r, rx).await?,
+            Incoming::Request(Some(r)) => actor.request(r).await?,
             Incoming::Checked(check) => actor.checked(check).await?,
             Incoming::Shell(message) => actor.shell_output(message).await?,
             Incoming::Refresh | Incoming::Visibility => {}
@@ -2562,36 +2776,43 @@ impl Actor<'_> {
     async fn start(&mut self) -> Result<()> {
         match &mut self.remote {
             Remote::Tmux(control) => {
-                let listing = list(self.ssh).await?;
                 let session = self.shared.state.lock().unwrap().session.clone();
-                let exists = listing
-                    .remote
-                    .sessions
-                    .iter()
-                    .any(|s| Some(&s.id) == session.as_ref());
-                self.shared.update(|s| listing.publish(s));
-                match session {
-                    Some(id) if exists => {
-                        *control = Some(
-                            attach(
-                                self.ssh,
-                                self.shared.clone(),
-                                id,
-                                *self.size,
-                                // Over SSH tmux's own active pane: a remembered pane must not
-                                // undo a selection another client made meanwhile.
-                                match self.ssh {
-                                    Transport::Local(_) => self.remembered.clone(),
-                                    Transport::Ssh(_) => None,
-                                },
-                                self.reattach,
-                            )
-                            .await?,
-                        );
+                // Attach by stable ID. Setup lists the whole server after attachment,
+                // so only a missing target or the session browser needs an exec listing.
+                if let Some(id) = session
+                    .as_ref()
+                    .filter(|id| crate::command::target(id, '$').is_ok())
+                {
+                    let remembered = match self.ssh {
+                        Transport::Local(_) => self.remembered.clone(),
+                        Transport::Ssh(_) => None,
+                    };
+                    match attach(
+                        self.ssh,
+                        self.shared.clone(),
+                        id.clone(),
+                        self.size,
+                        remembered,
+                        self.reattach,
+                        &mut self.requests,
+                    )
+                    .await
+                    {
+                        Ok(c) => {
+                            *control = Some(c);
+                            return Ok(());
+                        }
+                        Err(Error::MissingSession) => {}
+                        Err(e) => return Err(e),
                     }
-                    Some(_) => self.shared.phase(Phase::MissingSession),
-                    None => self.shared.phase(Phase::Selecting),
                 }
+                let listing = list(self.ssh).await?;
+                self.shared.update(|s| listing.publish(s));
+                self.shared.phase(if session.is_some() {
+                    Phase::MissingSession
+                } else {
+                    Phase::Selecting
+                });
             }
             Remote::Shell(_) => {
                 self.shared.update(|s| {
@@ -2620,23 +2841,25 @@ impl Actor<'_> {
             return Ok(());
         }
         let result = async {
+            // Adjacent notifications already parsed from one packet can be
+            // covered by one list. Keep output and reply ordering intact.
+            while matches!(c.events.front(), Some(Event::Notification { .. })) {
+                let event = c.next().await?;
+                c.unsolicited(event).await?;
+            }
             if c.dirty {
-                c.refresh_screen_if_needed(false).await?;
+                c.refresh_screen_if_needed().await?;
             }
             if !c.paused.is_empty() {
-                c.sync_screens(false, false).await?;
+                c.sync_screens(None, false).await?;
             }
             Ok(())
         }
         .await;
         self.recover(result).await
     }
-    async fn next(
-        &mut self,
-        rx: &mut mpsc::Receiver<Request>,
-        checks: &mut mpsc::Receiver<Request>,
-    ) -> Incoming {
-        if let Some(r) = self.backlog.pop_front() {
+    async fn next(&mut self, checks: &mut mpsc::Receiver<Request>) -> Incoming {
+        if let Some(r) = self.requests.backlog.pop_front() {
             return Incoming::Request(Some(r));
         }
         match &mut self.remote {
@@ -2667,7 +2890,7 @@ impl Actor<'_> {
                 // Keep pending user requests eligible instead of starving input.
                 let incoming = tokio::select! {
                     Some(check) = checks.recv() => Incoming::Checked(check),
-                    r = rx.recv() => Incoming::Request(r),
+                    r = self.requests.rx.recv() => Incoming::Request(r),
                     e = c.next() => Incoming::Event(e),
                     _ = self.shared.title_changed.notified() => Incoming::Visibility,
                     _ = async {
@@ -2690,12 +2913,12 @@ impl Actor<'_> {
             }
             Remote::Shell(sh) => tokio::select! {
                 Some(check) = checks.recv() => Incoming::Checked(check),
-                r = rx.recv() => Incoming::Request(r),
+                r = self.requests.rx.recv() => Incoming::Request(r),
                 m = sh.wait() => Incoming::Shell(m),
             },
             Remote::Tmux(None) => tokio::select! {
                 Some(check) = checks.recv() => Incoming::Checked(check),
-                r = rx.recv() => Incoming::Request(r),
+                r = self.requests.rx.recv() => Incoming::Request(r),
             },
         }
     }
@@ -2744,7 +2967,7 @@ impl Actor<'_> {
             match &mut self.remote {
                 // A healthy resume keeps the existing renderer and stream.
                 // Only changed/paused panes need a fresh capture.
-                Remote::Tmux(Some(c)) => c.refresh_screen_if_needed(false).await,
+                Remote::Tmux(Some(c)) => c.refresh_screen_if_needed().await,
                 Remote::Tmux(None) => list(self.ssh)
                     .await
                     .map(|listing| self.shared.update(|s| listing.publish(s))),
@@ -2768,18 +2991,18 @@ impl Actor<'_> {
             Some(_) => Ok(()),
         }
     }
-    async fn request(&mut self, r: Request, rx: &mut mpsc::Receiver<Request>) -> Result<()> {
+    async fn request(&mut self, r: Request) -> Result<()> {
         if self.shared.cancelled.lock().unwrap().contains(&r.id) {
             self.shared.complete(r, Some(Error::Cancelled));
             return Ok(());
         }
         if let (RequestKind::Input { .. }, Remote::Tmux(Some(c))) = (&r.kind, &mut self.remote) {
             let mut batch = vec![r];
-            while batch.len() < INPUT_PIPELINE {
-                match rx.try_recv() {
+            while self.requests.backlog.is_empty() && batch.len() < INPUT_PIPELINE {
+                match self.requests.rx.try_recv() {
                     Ok(next) if same_input(&batch[0], &next) => batch.push(next),
                     Ok(next) => {
-                        self.backlog.push_back(next);
+                        self.requests.backlog.push_back(next);
                         break;
                     }
                     Err(_) => break,
@@ -2787,13 +3010,21 @@ impl Actor<'_> {
             }
             let unsent = send_input(c, &self.shared, batch).await;
             for r in unsent.requests.into_iter().rev() {
-                self.backlog.push_front(r);
+                self.requests.backlog.push_front(r);
             }
             return self.after_request(unsent.error).await;
         }
         let result = match &r.kind {
+            RequestKind::InitialSnapshot => Ok(None),
             RequestKind::Input { bytes, .. } => self.shell_input(&r, bytes).await.map(|()| None),
-            RequestKind::Action(action) => self.action(action).await,
+            RequestKind::Session { generation, .. }
+                if *generation != self.shared.state.lock().unwrap().generation.connection =>
+            {
+                Err(Error::StaleGeneration)
+            }
+            RequestKind::Session { action, .. } | RequestKind::Action(action) => {
+                self.action(action).await
+            }
         };
         let (value, error) = match result {
             Ok(value) => (value, None),
@@ -2907,7 +3138,7 @@ impl Actor<'_> {
                 Ok(())
             }
             Action::Refresh => match &mut self.remote {
-                Remote::Tmux(Some(c)) => c.refresh_screen_if_needed(false).await,
+                Remote::Tmux(Some(c)) => c.refresh_screen_if_needed().await,
                 Remote::Tmux(None) => {
                     let listing = list(self.ssh).await?;
                     self.shared.update(|s| listing.publish(s));
@@ -2916,7 +3147,7 @@ impl Actor<'_> {
                 Remote::Shell(_) => Ok(()),
             },
             Action::Snapshot => match &mut self.remote {
-                Remote::Tmux(Some(c)) => c.sync_screens(false, true).await,
+                Remote::Tmux(Some(c)) => c.sync_screens(None, true).await,
                 _ => Ok(()),
             },
             Action::Resize { columns, rows } => self.resize(*columns, *rows).await,
@@ -2938,7 +3169,7 @@ impl Actor<'_> {
                     if c.ignoring_size {
                         ops.insert(0, Operation::CountSize);
                     }
-                    let result = c.refresh_screen_after(&ops, true).await;
+                    let result = c.refresh_screen_after(&ops).await;
                     if result.is_ok() {
                         c.ignoring_size = false;
                     }
@@ -2974,9 +3205,10 @@ impl Actor<'_> {
                 self.ssh,
                 self.shared.clone(),
                 session,
-                *self.size,
+                self.size,
                 pane,
                 false,
+                &mut self.requests,
             )
             .await?,
         );
@@ -2991,6 +3223,25 @@ impl Actor<'_> {
         let Remote::Tmux(control) = &mut self.remote else {
             return Err(Error::NotReady);
         };
+        // A listed session with no requested child can be validated directly by
+        // attach. Never turn an explicit window/pane into an unqualified selection.
+        if control.is_none()
+            && window.is_none()
+            && pane.is_none()
+            && self
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .remote
+                .sessions
+                .iter()
+                .any(|s| s.id == session)
+        {
+            self.attach_session(session.to_owned(), None).await?;
+            *self.remembered = self.shared.state.lock().unwrap().pane.clone();
+            return Ok(());
+        }
         let selected = if let Some(c) = control.as_mut() {
             // The attached client already lists every session.
             c.refresh().await?;
@@ -3010,7 +3261,11 @@ impl Actor<'_> {
             .as_mut()
             .filter(|_| current.as_deref() == Some(session))
         {
-            c.select_pane(selected.clone()).await?;
+            if self.shared.state.lock().unwrap().pane.as_ref() == Some(&selected) {
+                c.sync_screens(None, false).await?;
+            } else {
+                c.select_pane(selected.clone()).await?;
+            }
         } else {
             self.attach_session(session.to_owned(), Some(selected.clone()))
                 .await?;
@@ -3071,7 +3326,7 @@ impl Actor<'_> {
         if let Operation::SelectPane { target } = operation {
             return c.select_pane(target.clone()).await;
         }
-        c.refresh_screen_after(std::slice::from_ref(operation), false)
+        c.refresh_screen_after(std::slice::from_ref(operation))
             .await?;
         if let Some(window) = selected_window {
             let remote = self.shared.state.lock().unwrap().remote.clone();
@@ -3113,7 +3368,7 @@ impl Actor<'_> {
                 if count {
                     ops.insert(0, Operation::CountSize);
                 }
-                let result = c.refresh_screen_after(&ops, true).await;
+                let result = c.refresh_screen_after(&ops).await;
                 if count && result.is_ok() {
                     c.ignoring_size = false;
                 }
@@ -3165,6 +3420,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_full_renderer_queue_does_not_expire_a_received_tmux_reply() {
+        let (_fixture, ssh, mut control) = stalled_control(32).await;
+        let output = Arc::new(OutputQueue::default());
+        Arc::get_mut(&mut control.shared).unwrap().output = output.clone();
+        let target = control.shared.target().unwrap();
+        let sub = output.subscribe().unwrap();
+        for _ in 0..crate::flow::MAX_EVENTS {
+            output
+                .try_push(
+                    sub,
+                    target.clone(),
+                    OutputKind::Live,
+                    Size::default(),
+                    Vec::new(),
+                )
+                .unwrap();
+        }
+        let pane = target.pane_id.clone();
+        control
+            .screens
+            .insert(pane.clone(), (target, Size::default(), String::new()));
+        control.events.extend([
+            Event::Output {
+                pane,
+                bytes: b"live".to_vec(),
+            },
+            Event::Response {
+                timestamp: 0,
+                number: 1,
+                flags: 1,
+                lines: vec![b"ok".to_vec()],
+                failed: false,
+            },
+        ]);
+        tokio::time::pause();
+        let ack = async {
+            tokio::time::advance(Duration::from_secs(20)).await;
+            tokio::task::yield_now().await;
+            let event = output.poll(sub).unwrap().unwrap();
+            output.ack(sub, event.sequence).unwrap();
+        };
+        let (reply, _) = tokio::join!(biased; control.response(), ack);
+        assert_eq!(reply.unwrap(), [b"ok".to_vec()]);
+        assert_eq!(output.metrics(), (4, crate::flow::MAX_EVENTS));
+        tokio::time::resume();
+        ssh.abort();
+        ssh.close().await;
+    }
+
+    #[tokio::test]
     async fn tmux_failed_and_partial_writes_complete_input_without_returning_it_for_replay() {
         for window in [0, 32] {
             let (_fixture, ssh, mut control) = stalled_control(window).await;
@@ -3192,11 +3497,12 @@ mod tests {
                 unsent.requests.is_empty(),
                 "delivery is unknown; never enqueue it again"
             );
-            let results = shared.results.lock().unwrap();
-            assert_eq!(results.len(), 1);
-            assert_eq!(results[0].0.outcome, CompletionOutcome::TransportLost);
-            assert_eq!(results[0].0.error, Some(Error::Network));
-            drop(results);
+            {
+                let results = shared.results.lock().unwrap();
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].0.outcome, CompletionOutcome::TransportLost);
+                assert_eq!(results[0].0.error, Some(Error::Network));
+            }
             shared.phase(Phase::Reconnecting);
             assert_eq!(admit_input(&shared, &make_request(2)), Err(Error::NotReady));
             shared.update(|s| {
@@ -3217,7 +3523,7 @@ mod tests {
         let (_fixture, ssh, mut control) = stalled_control(0).await;
         let result = tokio::time::timeout(
             Duration::from_secs(18),
-            control.snapshot_pane("%34".into(), false),
+            control.request_captures(std::iter::once("%34")),
         )
         .await
         .unwrap();
@@ -3352,6 +3658,32 @@ mod tests {
         assert!(output.poll(next).unwrap().is_none());
         assert_eq!(output.metrics(), (0, 0));
     }
+    #[tokio::test]
+    async fn startup_layout_acknowledgement_must_match_the_session_layout_and_flags() {
+        let c = Connection::start(host(1), Credential::default(), None);
+        c.shared.update(|s| {
+            s.remote.windows = model::windows(&[
+                b"$12|@1|w|1|layout|0|80|24|0|visible".to_vec(),
+                b"$99|@2|w|1|layout|0|80|24|0|visible".to_vec(),
+            ])
+            .unwrap();
+        });
+        let state = c.state();
+        assert!(state.lists_layout("@1 layout visible *"));
+        for changed in [
+            "@2 layout visible *",
+            "@1 split visible *",
+            "@1 layout zoomed *Z",
+            "@1 layout visible *Z",
+            "@1 layout visible -",
+            "@1 layout",
+            "@1 layout visible * extra",
+        ] {
+            assert!(!state.lists_layout(changed), "{changed}");
+        }
+        c.close();
+        c.join().await;
+    }
     fn host(port: u16) -> HostProfile {
         HostProfile {
             id: "retry-fixture".into(),
@@ -3390,6 +3722,32 @@ mod tests {
             s.phase = phase.clone();
             assert_eq!(s.browses_sessions(), expected, "{phase:?}");
         }
+    }
+    #[tokio::test]
+    async fn immediate_reconnect_keeps_progress_without_an_extra_failure_banner() {
+        let c = Connection::start(host(1), Credential::default(), None);
+        let mut state = (*c.state()).clone();
+        c.close();
+        c.join().await;
+        state.phase = Phase::Reconnecting;
+        state.error = Some(Error::Network);
+        state.retry.wait_seconds = Some(0);
+        assert!(!state.derived().network_notice && !state.accepts_input());
+        state.retry.attempt = 1;
+        state.retry.wait_seconds = None;
+        assert!(!state.network_notice() && state.retry_message().is_some());
+        state.retry.wait_seconds = Some(1);
+        assert!(state.network_notice());
+        state.retry.attempt = 2;
+        state.retry.wait_seconds = None;
+        assert!(state.network_notice());
+        state.phase = Phase::Failed;
+        assert!(state.derived().network_notice);
+        state.retry.stopped = true;
+        assert!(!state.network_notice());
+        state.retry.stopped = false;
+        state.error = Some(Error::Authentication);
+        assert!(!state.network_notice());
     }
     #[tokio::test]
     async fn retry_controls_hide_during_a_check_that_still_admits_retry() {
@@ -3796,6 +4154,51 @@ mod tests {
         assert_eq!(results.len(), 33);
         assert!(results.iter().all(|r| r.error == Some(Error::Cancelled)));
         assert_eq!(c.action(Action::CheckConnection), Err(Error::Closed));
+    }
+    #[tokio::test]
+    async fn session_click_and_split_cannot_cross_a_connection_generation() {
+        use crate::ssh::tests::{Fixture, until};
+        let fixture = Fixture::new(65536, 16384, false, false).await;
+        let c = fixture.connection();
+        // The fixture provides a plain shell. If a stale request gets through to
+        // the actor it would fail there as NotReady instead of StaleGeneration.
+        until(|| c.state().phase == Phase::Shell).await;
+        let state = c.state();
+        let select = || Action::SelectTarget {
+            session: "$1".into(),
+            window: Some("@2".into()),
+            pane: Some("%3".into()),
+        };
+        let mut other = (*state).clone();
+        other.handle += 1;
+        assert_eq!(
+            c.session_action(&other, select()),
+            Err(Error::StaleGeneration)
+        );
+        // A single-threaded runtime guarantees the actor cannot consume the
+        // queue before the generation changes below.
+        let click = c.session_action(&state, select()).unwrap();
+        let split = c
+            .action(Action::Manage {
+                operation: Operation::Split {
+                    target: "%3".into(),
+                    horizontal: true,
+                },
+            })
+            .unwrap();
+        c.shared.update(|s| s.generation.connection += 1);
+        assert_eq!(
+            c.session_action(&state, select()),
+            Err(Error::StaleGeneration)
+        );
+        until(|| c.shared.results.lock().unwrap().len() == 2).await;
+        for (result, request) in c.completions().into_iter().zip([click, split]) {
+            assert_eq!(result.request_id, request);
+            assert_eq!(result.error, Some(Error::StaleGeneration));
+            assert_eq!(result.outcome, CompletionOutcome::StaleGeneration);
+        }
+        c.close();
+        c.join().await;
     }
     #[tokio::test]
     async fn size_only_restore_accepts_bounded_input_and_rejects_recovery_or_changed_target() {

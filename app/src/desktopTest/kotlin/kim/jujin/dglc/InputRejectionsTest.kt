@@ -7,6 +7,7 @@ class InputRejectionsTest {
     @Test fun nativeCodesDistinguishPreparationQueueAndChangedTargets() {
         val messages = listOf("NotReady", "QueueFull", "StaleGeneration", "Cancelled").map(::nativeInputError)
         assertEquals(4, messages.toSet().size)
+        assertEquals(t("connection.closed_before_send_confirmed"), nativeInputError("Network"))
         for (code in listOf("NotReady", "QueueFull", "Cancelled", "Closed", "Network")) {
             assertFalse(nativeInputError(code).contains("대상 변경"))
             assertFalse(nativeInputError(code).contains("패널이 변경"))

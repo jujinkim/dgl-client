@@ -23,14 +23,15 @@ class TerminalResizeQueue {
         due = nowMillis + 50
     }
 
-    fun complete(id: ULong, succeeded: Boolean = true, nowMillis: Long) {
-        if (request?.first == id) {
-            // Submission only reserves a slot. Failed requests may have partly changed
-            // the remote grid, so even the previously applied size must be retryable.
-            applied = if (succeeded) request?.second else null
-            request = null
-            if (!succeeded) defer(nowMillis)
-        }
+    /** True only for a completion owned by this viewport. */
+    fun complete(id: ULong, succeeded: Boolean = true, nowMillis: Long): Boolean {
+        val current = request?.takeIf { it.first == id } ?: return false
+        // Submission only reserves a slot. Failed requests may have partly changed
+        // the remote grid, so even the previously applied size must be retryable.
+        applied = if (succeeded) current.second else null
+        request = null
+        if (!succeeded) defer(nowMillis)
+        return true
     }
 
     fun defer(nowMillis: Long) { due = maxOf(due, nowMillis + 150) }

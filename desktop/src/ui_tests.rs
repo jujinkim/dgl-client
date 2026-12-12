@@ -1626,7 +1626,9 @@ fn retry_buttons_keep_the_tab_terminal_and_connection(cx: &mut TestAppContext) {
     let handle = connection.state().handle;
     redraw(cx);
     assert_eq!(group, 1);
+    let viewport = cx.debug_bounds("terminal-area-1").unwrap();
     let stop = cx.debug_bounds("stop-retry-1").unwrap();
+    assert!(viewport.contains(&stop.center()), "stop overlays the grid");
     cx.simulate_click(stop.center(), Modifiers::default());
     wait("stop retrying", &|s| s.retry.stopped);
     view.update(cx, |_, cx| cx.notify());
@@ -1664,6 +1666,13 @@ fn retry_buttons_keep_the_tab_terminal_and_connection(cx: &mut TestAppContext) {
         });
     }
     wait("retry exhausted", &|s| s.retry_exhausted());
+    view.update(cx, |_, cx| cx.notify());
+    redraw(cx);
+    assert_eq!(
+        cx.debug_bounds("terminal-area-1").unwrap(),
+        viewport,
+        "changing retry controls must not resize the remote terminal"
+    );
     for width in [320., 900.] {
         cx.simulate_resize(gpui::size(px(width), px(500.)));
         view.update(cx, |_, cx| cx.notify());
@@ -1851,6 +1860,8 @@ fn add_terminal_at_port(
             session_name: None,
             session_title: None,
             pending_target: None,
+            selecting: None,
+            check_request: None,
             created_session: None,
             preset: None,
             files_shown: false,
@@ -3554,6 +3565,216 @@ fn sidebar_nests_each_hosts_sessions_under_its_row(cx: &mut TestAppContext) {
     redraw(ui);
     assert_eq!(ui.debug_bounds("host-section").unwrap(), hosts);
     assert!(ui.debug_bounds("host-row-h59").unwrap().top() > hosts.bottom());
+}
+
+#[gpui::test]
+fn recent_targets_save_the_last_click_and_keep_local_separate(cx: &mut TestAppContext) {
+    use super::local_host::Recent;
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| {
+        let recent = s.path.with_file_name("local-session.json");
+        s.local.hosts = vec![ordered_host("a", None)];
+        for session in ["$1", "$2", "$3"] {
+            s.recent_local.session = Some(session.into());
+            s.local.hosts[0].last_session = Some(format!("{session}0"));
+            s.recent_save.local = true;
+            s.recent_save.hosts = true;
+            s.recent_save.defer();
+        }
+        assert!(!s.path.exists() && !recent.exists());
+        s.recent_save.due = Some(std::time::Instant::now());
+        s.tick(cx);
+        assert_eq!(Recent::load(&recent).session.as_deref(), Some("$3"));
+        let saved = super::LocalState::read(&s.path).unwrap();
+        assert_eq!(saved.hosts.len(), 1);
+        assert_eq!(saved.hosts[0].last_session.as_deref(), Some("$30"));
+        assert!(s.recent_save.due.is_none());
+        s.recent_local.session = Some("$4".into());
+        s.recent_save.local = true;
+        s.recent_save.defer();
+        assert!(
+            s.flush_recent(),
+            "quitting before the timer saves immediately"
+        );
+        assert_eq!(Recent::load(&recent).session.as_deref(), Some("$4"));
+    });
+}
+
+#[gpui::test]
+fn rapid_window_clicks_wait_for_attachment_and_only_the_latest_target_survives(
+    cx: &mut TestAppContext,
+) {
+    use dgl_core::connection::Phase;
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let (view, ui) = setup_with_runtime(cx, runtime);
+    view.update(ui, |s, cx| {
+        // The new tab's connection has not been polled yet. A second live
+        // listing can still route clicks to it without creating other tabs.
+        let host = ordered_host("a", Some("$1"));
+        let id = s.create_tab(host.clone(), Credential::default(), None, cx);
+        let mut listing = (*s.tabs[0].connection.state()).clone();
+        listing.phase = Phase::Restoring;
+        listing.session_list_revision = 1;
+        listing
+            .remote
+            .sessions
+            .push(dgl_core::model::RemoteSession {
+                id: "$1".into(),
+                name: "one".into(),
+                attached: 0,
+            });
+        for target in ["@1", "@2", "@3"] {
+            assert_eq!(
+                s.route_session(host.clone(), "$1", Some(target.into()), None, &listing, cx),
+                Some(id)
+            );
+        }
+        assert_eq!(s.tabs.len(), 1);
+        let tab = &mut s.tabs[0];
+        assert!(tab.selecting.is_none());
+        assert_eq!(
+            tab.pending_target.as_ref().unwrap().window.as_deref(),
+            Some("@3")
+        );
+        listing.generation.connection += 1;
+        listing.phase = Phase::Ready;
+        tab.submit_target(&listing).unwrap();
+        assert!(tab.pending_target.is_none() && tab.selecting.is_none());
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn clicking_a_live_local_listing_moves_one_client_to_the_tab_and_focuses_its_pane(
+    cx: &mut TestAppContext,
+) {
+    use dgl_core::{
+        connection::Phase,
+        local::{LocalConfig, Multiplexer},
+    };
+    use std::time::{Duration, Instant};
+    let (view, ui) = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    std::fs::write(
+        &state,
+        r#"[{"id":"$1","name":"first"},{"id":"$2","name":"second"}]"#,
+    )
+    .unwrap();
+    let runtime = view.read_with(ui, |s, _| s.runtime.clone());
+    let connection = {
+        let _enter = runtime.enter();
+        Connection::start_local(LocalConfig {
+            executable: "python3".into(),
+            multiplexer: Multiplexer::Psmux,
+            arguments: vec![
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../fixtures/psmux/control_client.py"
+                )
+                .into(),
+                state.to_str().unwrap().into(),
+            ],
+            ..Default::default()
+        })
+    };
+    let wait_for = |phase| {
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while connection.state().phase != phase {
+                    assert!(
+                        !matches!(connection.state().phase, Phase::Failed | Phase::Closed),
+                        "{:?}",
+                        connection.state()
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+        });
+    };
+    wait_for(Phase::Selecting);
+    let listing = connection.state();
+    view.update(ui, |s, cx| {
+        let host = s.local_host();
+        s.expanded.insert(super::host_tree::expand_key(&host.id));
+        s.probes.insert(
+            host.id.clone(),
+            super::host_tree::Probe::new(host.clone(), connection.clone(), Instant::now()),
+        );
+        assert!(
+            s.select_session_tab(
+                &connection,
+                listing.generation.connection + 1,
+                "$1",
+                None,
+                None,
+                cx
+            )
+            .is_none()
+        );
+        let mut edited = host;
+        edited.username.push_str("-edited");
+        assert!(s.take_probe_tab(&edited, Some(&listing), cx).is_none());
+        assert_eq!(s.probes.len(), 1);
+        let probe = s.probes.values_mut().next().unwrap();
+        let used = probe.used;
+        probe.used -= super::host_tree::PROBE_IDLE;
+        probe.resume();
+        assert!(probe.refresh.is_none());
+        probe.used = used;
+        probe.resume();
+        let refresh = probe.refresh.unwrap();
+        probe.resume();
+        assert_eq!(probe.refresh, Some(refresh));
+        assert_eq!(probe.used, used);
+        assert!(!connection.state().checking);
+        cx.notify();
+    });
+    redraw(ui);
+    click_id(ui, "session-$1");
+    view.update(ui, |s, cx| {
+        assert!(s.probes.is_empty());
+        assert!(Arc::ptr_eq(&s.tabs[0].connection, &connection));
+        assert_eq!(s.tabs[0].session.as_deref(), Some("$1"));
+        for _ in 0..4 {
+            assert_eq!(
+                s.select_session_tab(
+                    &connection,
+                    listing.generation.connection,
+                    "$1",
+                    None,
+                    None,
+                    cx
+                ),
+                Some(s.tabs[0].id)
+            );
+        }
+        s.tick_probes(&mut Vec::new(), cx);
+        assert_eq!(s.tabs.len(), 1);
+    });
+    wait_for(Phase::Ready);
+    view.update(ui, |s, cx| s.tick(cx));
+    redraw(ui);
+    let focus = view.read_with(ui, |s, cx| {
+        let tab = s.active_tab().unwrap();
+        assert_eq!(tab.connection.state().handle, listing.handle);
+        assert_eq!(tab.connection.state().session.as_deref(), Some("$1"));
+        assert!(tab.selecting.is_none() && tab.pending_target.is_none());
+        tab.terminal.focus_handle(cx)
+    });
+    assert!(ui.update(|window, _| focus.is_focused(window)));
+    let log = std::fs::read_to_string(state.with_extension("log")).unwrap();
+    assert_eq!(log.matches("\"-V\"").count(), 1);
+    assert_eq!(log.matches("\"attach-session\"").count(), 1);
+    connection.close();
+    runtime.block_on(connection.join());
 }
 
 #[gpui::test]

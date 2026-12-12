@@ -30,7 +30,9 @@ class TerminalResizeQueueTest {
         val queue = TerminalResizeQueue()
         queue.resize(Size(90, 20), 0)
         queue.submitted(1u, queue.next(150)!!, 150)
-        queue.complete(1u, succeeded = false, nowMillis = 150)
+        assertFalse(queue.complete(9u, succeeded = false, nowMillis = 150))
+        assertTrue(queue.complete(1u, succeeded = false, nowMillis = 150))
+        assertFalse(queue.complete(1u, nowMillis = 151))
         assertEquals(Size(90, 20), queue.next(300))
     }
 

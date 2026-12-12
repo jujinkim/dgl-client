@@ -208,12 +208,18 @@ impl Desktop {
         if tab.preset.as_ref().is_some_and(|p| p.name == name) {
             return;
         }
-        tab.preset = Some(Pending {
-            generation: tab.connection.state().generation.connection,
+        let state = tab.connection.state();
+        let mut pending = Pending {
+            generation: state.generation.connection,
             request: None,
             name: name.into(),
             directory,
-        });
+        };
+        match pending.submit_if_ready(&tab.connection, &state) {
+            Ok(()) => tab.preset = Some(pending),
+            Err(error) => self.snackbar.show_snackbar(pending.error(error)),
+        }
+        crate::cadence::wake();
     }
     pub(super) fn preset_star(&self, id: String) -> Div {
         div()

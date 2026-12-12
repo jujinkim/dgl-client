@@ -21,9 +21,6 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 fn store() -> Result<Store> {
     Ok(Store(crate::platform::data_dir()?.join("credentials")))
 }
-pub fn read(reference: &str) -> Result<Credential> {
-    read_optional(reference)?.ok_or(Error::Storage)
-}
 pub fn read_optional(reference: &str) -> Result<Option<Credential>> {
     store()?.read(reference)
 }

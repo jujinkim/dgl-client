@@ -246,6 +246,46 @@ fn encrypted_key_validation_and_existing_credential_preservation() {
 }
 
 #[gpui::test]
+fn replacing_a_secret_invalidates_the_browser_even_with_the_same_reference(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = setup(cx);
+    let form = valid_form(&view, cx);
+    form[1].update(cx, |i, cx| i.set_content("127.0.0.1", cx));
+    form[2].update(cx, |i, cx| i.set_content("1", cx));
+    form[PASSWORD].update(cx, |i, cx| i.set_content("first", cx));
+    let host = view.update(cx, |s, cx| {
+        if let Some(Dialog::Host { key_auth, .. }) = &mut s.dialog {
+            *key_auth = false;
+        }
+        s.save_host_with(cx, |_| Ok(None), |_, _| Ok(()));
+        let host = s.local.hosts[0].clone();
+        let connection = s.connect(&host, Credential::default(), None);
+        s.probes.insert(
+            host.id.clone(),
+            crate::host_tree::Probe::new(host.clone(), connection, std::time::Instant::now()),
+        );
+        s.expanded.insert(crate::host_tree::expand_key(&host.id));
+        s.edit(Some(host.clone()), cx);
+        host
+    });
+    fields(&view, cx)[PASSWORD].update(cx, |i, cx| i.set_content("replacement", cx));
+    view.update(cx, |s, cx| {
+        s.save_host_with(
+            cx,
+            |_| Ok(None),
+            |reference, credential| {
+                assert_eq!(reference, host.credential_ref);
+                assert_eq!(credential.password, "replacement");
+                Ok(())
+            },
+        );
+        assert!(s.dialog.is_none());
+        assert!(s.probes.is_empty() && !s.host_expanded(&host.id));
+    });
+}
+
+#[gpui::test]
 fn edit_save_keeps_existing_key_and_ignores_stale_picker(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let old_fields = valid_form(&view, cx);

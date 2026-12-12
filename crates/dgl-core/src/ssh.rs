@@ -135,6 +135,23 @@ pub struct Probe {
     pub path: Option<String>,
     pub version: Option<String>,
 }
+
+fn tmux_probe(text: &str) -> Option<(&str, u32, &str)> {
+    const PATH: &str = "\x1eDGL_TMUX_PATH\x1f";
+    const STATUS: &str = "\x1eDGL_TMUX_STATUS\x1f";
+    let (_, frame) = text.split_once(PATH)?;
+    let (path, rest) = frame.split_once('\x1e')?;
+    if !path.starts_with('/') || command::quote(path).is_err() || frame.contains(PATH) {
+        return None;
+    }
+    let (version, tail) = rest.split_once(STATUS)?;
+    let (status, _) = tail.split_once('\x1e')?;
+    if tail.contains(STATUS) {
+        return None;
+    }
+    Some((path, status.parse().ok()?, version.trim()))
+}
+
 pub async fn connect(
     host: &HostProfile,
     credential: &Credential,
@@ -148,7 +165,6 @@ pub async fn connect(
         channel_buffer_size: 1,
         keepalive_interval: Some(Duration::from_secs(10)),
         keepalive_max: 3,
-        nodelay: true,
         ..Default::default()
     };
     let handler = Handler {
@@ -162,6 +178,9 @@ pub async fn connect(
     .await
     .map_err(|_| Error::Network)?
     .map_err(|_| Error::Network)?;
+    // russh's config.nodelay only applies to client::connect. We supply our own
+    // stream so that a dead connection can be interrupted through SocketGuard.
+    tcp.set_nodelay(true).map_err(|_| Error::Network)?;
     let socket = tcp.into_std().map_err(|_| Error::Network)?;
     let guard = SocketGuard(socket.try_clone().map_err(|_| Error::Network)?);
     let tcp = tokio::net::TcpStream::from_std(socket).map_err(|_| Error::Network)?;
@@ -186,12 +205,12 @@ pub async fn connect(
             Error::Network
         }
     })?;
-    let auth = tokio::time::timeout(Duration::from_secs(15), async {
+    let auth = tokio::time::timeout(TRANSPORT_TIMEOUT, async {
         match host.auth {
             AuthKind::Password => handle
                 .authenticate_password(&host.username, &credential.password)
                 .await
-                .map_err(|_| Error::Authentication),
+                .map_err(|_| Error::Network),
             AuthKind::PrivateKey => {
                 let key = russh::keys::decode_secret_key(
                     &credential.private_key,
@@ -202,24 +221,42 @@ pub async fn connect(
                     },
                 )
                 .map_err(|_| Error::Authentication)?;
-                let alg = handle
-                    .best_supported_rsa_hash()
-                    .await
-                    .map_err(|_| Error::Authentication)?
-                    .flatten();
+                // Waiting for server-sig-algs can cost a full second on older peers.
+                let alg = if matches!(key.algorithm(), russh::keys::Algorithm::Rsa { .. }) {
+                    handle
+                        .best_supported_rsa_hash()
+                        .await
+                        .map_err(|_| Error::Network)?
+                        .flatten()
+                } else {
+                    None
+                };
                 handle
                     .authenticate_publickey(
                         &host.username,
                         PrivateKeyWithHashAlg::new(Arc::new(key), alg),
                     )
                     .await
-                    .map_err(|_| Error::Authentication)
+                    .map_err(|_| Error::Network)
             }
         }
     })
     .await
-    .map_err(|_| Error::Authentication)??;
-    if !auth.success() {
+    .map_err(|_| Error::Network)??;
+    if let client::AuthResult::Failure {
+        remaining_methods,
+        partial_success,
+    } = auth
+    {
+        // russh also returns an empty auth failure if its reply channel closes.
+        // Only a lost transport is retryable. A server rejection, partial auth
+        // or explicit SSH disconnect must never start another credential attempt.
+        if !partial_success && remaining_methods.is_empty() && handle.is_closed() {
+            return match tokio::time::timeout(TRANSPORT_TIMEOUT, handle).await {
+                Ok(Err(russh::Error::IO(_) | russh::Error::Disconnect)) => Err(Error::Network),
+                _ => Err(Error::Authentication),
+            };
+        }
         let _ = handle
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await;
@@ -299,7 +336,9 @@ impl Ssh {
             .await
     }
     pub async fn discover(&mut self) -> Result<bool> {
-        let print = "printf '\\036DGL_TMUX_PATH\\037%s\\036' \"$dgl_tmux_path\"";
+        // Run -V in the same exec channel as the path probe. Frame both fields so
+        // a login banner cannot become part of the executable name or version.
+        let print = r#"printf '\036DGL_TMUX_PATH\037%s\036' "$dgl_tmux_path"; "$dgl_tmux_path" -V; printf '\036DGL_TMUX_STATUS\037%d\036' "$?""#;
         let probe = format!(
             "dgl_tmux_path=$(command -v tmux) || exit 127; case \"$dgl_tmux_path\" in /*) ;; *) exit 127 ;; esac; [ -f \"$dgl_tmux_path\" ] && [ -x \"$dgl_tmux_path\" ] || exit 126; {print}"
         );
@@ -333,21 +372,12 @@ impl Ssh {
                         continue;
                     }
                 };
-            let marker = "\x1eDGL_TMUX_PATH\x1f";
             let text = String::from_utf8_lossy(&out);
-            let parts: Vec<_> = text.split(marker).collect();
-            let path = if status == 0 && parts.len() == 2 {
-                parts[1]
-                    .split_once('\x1e')
-                    .map(|(p, _)| p)
-                    .filter(|p| p.starts_with('/') && command::quote(p).is_ok())
-            } else {
-                None
-            };
+            let found = (status == 0).then(|| tmux_probe(&text)).flatten();
             self.diagnostics.push(Probe {
                 stage: stage.into(),
                 exit_status: Some(status),
-                outcome: if path.is_some() {
+                outcome: if found.is_some() {
                     "found"
                 } else if status == 127 {
                     "not-found"
@@ -357,55 +387,39 @@ impl Ssh {
                     "invalid"
                 }
                 .into(),
-                path: path.map(str::to_owned),
+                path: found.map(|(p, _, _)| p.to_owned()),
                 version: None,
             });
-            if let Some(p) = path {
+            if let Some((p, code, version)) = found {
                 self.tmux = Some(p.to_string());
-                let (code, version) = self.execute(&format!("{} -V", command::quote(p)?)).await?;
-                if code == 0
-                    && String::from_utf8_lossy(&version)
-                        .lines()
-                        .any(|line| line.starts_with("psmux "))
-                {
+                if code == 0 && version.lines().any(|line| line.starts_with("psmux ")) {
                     self.tmux = None;
                     break;
                 }
-                let supported =
-                    code == 0 && command::supports_tmux(&String::from_utf8_lossy(&version));
+                let supported = code == 0 && command::supports_tmux(version);
                 if !supported {
                     self.diagnostics.push(Probe {
                         stage: "version".into(),
                         exit_status: Some(code),
                         outcome: if code != 0 {
                             "failed"
-                        } else if !String::from_utf8_lossy(&version)
-                            .trim()
-                            .starts_with("tmux ")
-                        {
+                        } else if !version.starts_with("tmux ") {
                             "invalid"
                         } else {
                             "unsupported"
                         }
                         .into(),
                         path: Some(p.to_string()),
-                        version: Some(
-                            String::from_utf8_lossy(&version)
-                                .trim()
-                                .chars()
-                                .take(128)
-                                .collect(),
-                        ),
+                        version: Some(version.chars().take(128).collect()),
                     });
                 }
                 if supported {
-                    self.tmux_version = Some(String::from_utf8_lossy(&version).trim().to_owned());
+                    self.tmux_version = Some(version.to_owned());
                 }
                 return Ok(supported);
             }
         }
-        // This fixed probe also identifies Windows when psmux is absent, so
-        // checking an ordinary SSH shell does not attempt the POSIX ":" command.
+        // This fixed probe also identifies Windows when psmux is absent.
         let probe = powershell(
             "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$p=(Get-Command psmux.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source;Write-Output ('DGL_WINDOWS='+$p)",
         );
@@ -445,7 +459,7 @@ impl Ssh {
         // `exec` leaves no shell between sshd and the client, so a client that outlives its
         // connection is a child of pid 1, as `end_orphans` expects.
         self.process(&format!(
-            "exec {} -u -C attach-session{} -t {}",
+            "exec {} -N -u -C attach-session{} -t {}",
             command::quote(self.tmux.as_deref().ok_or(Error::NotReady)?)?,
             if ignore_size { " -f ignore-size" } else { "" },
             command::target(id, '$')?
@@ -509,7 +523,8 @@ dgl_live=" $(echo $dgl_live) "
 printf '%s\n' "$dgl_ps" | while read -r pid ppid uid age args; do
   [ "$ppid" = 1 ] && [ "$uid" = "$dgl_uid" ] || continue
   case $age in 00:[0-9][0-9]) continue ;; *:*) ;; *) continue ;; esac
-  id=${{args#"$dgl_tmux -u -C attach-session "}}
+  id=${{args#"$dgl_tmux -N -u -C attach-session "}}
+  [ "$id" != "$args" ] || id=${{args#"$dgl_tmux -u -C attach-session "}}
   [ "$id" != "$args" ] || continue
   id=${{id#-f ignore-size }}
   case $id in '-t $'*) id=${{id#-t ?}} ;; *) continue ;; esac

@@ -13,7 +13,6 @@ use dgl_core::connection::{Action, Connection};
 use dgl_core::flow::{OutputEvent, OutputKind};
 use dgl_core::input::{Modifiers as KeyModifiers, TerminalShortcut};
 use dgl_core::scroll::{PageScroll, ScrollAssist};
-use dgl_core::tr;
 use gpui::{prelude::*, *};
 use std::{
     collections::HashSet,
@@ -141,8 +140,8 @@ pub struct Terminal {
     input_requests: HashSet<u64>,
     /// Keys held while `INPUT_IN_FLIGHT` requests are unanswered.
     backlog: InputBacklog,
-    /// Pointer reports queued behind a size claim. They carry the old grid's
-    /// coordinates, so the core may reject them; that rejection is not reported.
+    /// Hover reports and pointer events behind a size claim can refer to the
+    /// previous grid. Only their expected geometry races are silent.
     claimed_reports: HashSet<u64>,
     claims: Claims,
     pub modifiers: KeyModifiers,
@@ -305,68 +304,55 @@ impl Terminal {
         }
         #[cfg(test)]
         self.sent.push(bytes.clone());
-        if self.connection.target().is_none() {
-            self.notice = Some(
-                SnackbarRequest::new(
-                    dgl_core::i18n::t("input.rejected_recovering"),
-                    SnackbarDuration::Short,
-                )
-                .with_severity(Severity::Caution),
-            );
-        }
-        if let Some(t) = self
-            .connection
-            .target()
-            .filter(|t| self.pane_id.as_ref().is_none_or(|id| id == &t.pane_id))
+        let state = self.connection.state();
+        // Nothing typed during a check may enter the desktop backlog, even if
+        // the same pane is still current once the check completes.
+        let Some(target) = state.input_target().filter(|_| state.accepts_input()) else {
+            if claim {
+                self.notice = Some(SnackbarRequest::input_error(dgl_core::Error::NotReady));
+            }
+            return;
+        };
+        if self
+            .pane_id
+            .as_ref()
+            .is_some_and(|id| id != &target.pane_id)
         {
-            match self
-                .backlog
-                .admit(&t, bytes, claim, self.input_requests.len())
-            {
-                Admission::Send(bytes) => self.dispatch(t, bytes, claim),
-                Admission::Held | Admission::Skipped => {}
-                Admission::Overflow => {
-                    self.notice = Some(
-                        SnackbarRequest::new(
-                            tr!("terminal.send_failed", dgl_core::Error::QueueFull),
-                            SnackbarDuration::Short,
-                        )
-                        .with_severity(Severity::Caution),
-                    )
-                }
+            if claim {
+                self.notice = Some(SnackbarRequest::input_error(
+                    dgl_core::Error::StaleGeneration,
+                ));
+            }
+            return;
+        }
+        match self
+            .backlog
+            .admit(&target, bytes, claim, self.input_requests.len())
+        {
+            Admission::Send(bytes) => self.dispatch(target, bytes, claim),
+            Admission::Held | Admission::Skipped => {}
+            Admission::Overflow => {
+                self.notice = Some(SnackbarRequest::input_error(dgl_core::Error::QueueFull));
             }
         }
     }
     fn dispatch(&mut self, t: dgl_core::flow::PaneTarget, bytes: Vec<u8>, claim: bool) {
-        {
-            // Queued before the input, so the core resizes the window first.
-            if claim {
-                self.claims.before_input(&self.connection);
-            }
-            // A report queued behind any claim in flight may find a new grid.
-            let report = self.claims.pending() && input::pointer_report(&bytes);
-            crate::cadence::wake();
-            match self.connection.input(t, bytes) {
-                Ok(id) => {
-                    self.input_requests.insert(id);
-                    if report {
-                        self.claimed_reports.insert(id);
-                    }
-                }
-                // The claim already started resizing: the report would land on the
-                // old grid, so dropping it is the expected outcome of the claim.
-                // Any other refusal (`QueueFull`, `Closed`, ...) is still reported.
-                Err(e) if report && expected_report_error(Some(&e)) => {}
-                Err(e) => {
-                    self.notice = Some(
-                        SnackbarRequest::new(
-                            tr!("terminal.send_failed", e),
-                            SnackbarDuration::Short,
-                        )
-                        .with_severity(Severity::for_input(e)),
-                    )
+        // Queued before the input, so the core resizes the window first.
+        if claim {
+            self.claims.before_input(&self.connection);
+        }
+        let report = (!claim || self.claims.pending()) && input::pointer_report(&bytes);
+        crate::cadence::wake();
+        match self.connection.input(t, bytes) {
+            Ok(id) => {
+                self.input_requests.insert(id);
+                if report {
+                    self.claimed_reports.insert(id);
                 }
             }
+            // QueueFull, Closed and failed user input are still reported.
+            Err(e) if report && expected_report_error(Some(&e)) => {}
+            Err(e) => self.notice = Some(SnackbarRequest::input_error(e)),
         }
     }
     fn input_identity(&self) -> Option<(u64, u64, String, u64)> {
@@ -446,10 +432,10 @@ impl Terminal {
             self.backlog.discard();
             return completion;
         }
-        let target = self
-            .connection
-            .target()
-            .filter(|t| self.pane_id.as_ref().is_none_or(|id| id == &t.pane_id));
+        let state = self.connection.state();
+        let target = state.input_target().filter(|t| {
+            state.accepts_input() && self.pane_id.as_ref().is_none_or(|id| id == &t.pane_id)
+        });
         match self
             .backlog
             .release(target.as_ref(), self.input_requests.len())
@@ -457,13 +443,11 @@ impl Terminal {
             Ok(Some((bytes, claim))) => self.dispatch(target.unwrap(), bytes, claim),
             Ok(None) => {}
             Err(()) => {
-                self.notice = Some(
-                    SnackbarRequest::new(
-                        dgl_core::i18n::t("input.rejected_recovering"),
-                        SnackbarDuration::Short,
-                    )
-                    .with_severity(Severity::Caution),
-                )
+                self.notice = Some(SnackbarRequest::input_error(if state.accepts_input() {
+                    dgl_core::Error::StaleGeneration
+                } else {
+                    dgl_core::Error::NotReady
+                }));
             }
         }
         completion

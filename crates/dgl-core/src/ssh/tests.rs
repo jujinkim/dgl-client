@@ -39,10 +39,14 @@ impl server::Handler for Peer {
     async fn auth_password(
         &mut self,
         _: &str,
-        _: &str,
+        password: &str,
     ) -> std::result::Result<server::Auth, Self::Error> {
         self.authentications.fetch_add(1, Ordering::SeqCst);
-        Ok(server::Auth::Accept)
+        match password {
+            "drop-first" if self.number == 0 => Err(russh::Error::Disconnect),
+            "reject" => Ok(server::Auth::reject()),
+            _ => Ok(server::Auth::Accept),
+        }
     }
     async fn channel_open_session(
         &mut self,
@@ -232,7 +236,7 @@ impl Fixture {
         .await
         .unwrap()
     }
-    fn connection(&self) -> Arc<Connection> {
+    pub(crate) fn connection(&self) -> Arc<Connection> {
         Connection::start(
             self.host.clone(),
             Credential::default(),
@@ -251,7 +255,7 @@ impl Fixture {
     }
 }
 
-async fn until(mut ready: impl FnMut() -> bool) {
+pub(crate) async fn until(mut ready: impl FnMut() -> bool) {
     timeout(Duration::from_secs(5), async {
         while !ready() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -259,6 +263,36 @@ async fn until(mut ready: impl FnMut() -> bool) {
     })
     .await
     .expect("local peer did not reach the expected state");
+}
+
+#[tokio::test]
+async fn custom_stream_uses_nodelay_and_checks_without_opening_a_session() {
+    let fixture = Fixture::new(65536, 16384, false, true).await;
+    let ssh = fixture.connect().await;
+    assert!(ssh.socket.0.nodelay().unwrap());
+    // The peer never accepts a session channel. A working transport still answers.
+    let transport = crate::transport::Transport::Ssh(Arc::new(ssh));
+    timeout(Duration::from_secs(2), transport.check())
+        .await
+        .unwrap()
+        .unwrap();
+    transport.close().await;
+}
+
+#[test]
+fn path_and_version_share_a_probe_and_ignore_unframed_banners() {
+    let frame = "\x1eDGL_TMUX_PATH\x1f/tools 'bin/tmux\x1etmux 3.7c\n\x1eDGL_TMUX_STATUS\x1f0\x1e";
+    assert_eq!(
+        tmux_probe(&format!("profile banner\n{frame}trailer")),
+        Some(("/tools 'bin/tmux", 0, "tmux 3.7c"))
+    );
+    assert_eq!(
+        tmux_probe(&frame.replace("\x1f0", "\x1f126")),
+        Some(("/tools 'bin/tmux", 126, "tmux 3.7c"))
+    );
+    assert!(tmux_probe(&frame.replace("/tools", "tools")).is_none());
+    assert!(tmux_probe(&format!("{frame}{frame}")).is_none());
+    assert!(tmux_probe(frame.trim_end_matches('\x1e')).is_none());
 }
 
 #[tokio::test]
@@ -483,6 +517,37 @@ async fn close_immediately_cancels_a_partly_sent_input() {
 }
 
 #[tokio::test]
+async fn transport_loss_during_auth_recovers_but_a_rejection_stops() {
+    for (password, attempts, phase) in [
+        ("drop-first", 2, Phase::Shell),
+        ("reject", 1, Phase::Failed),
+    ] {
+        let fixture = Fixture::new(65536, 16384, false, false).await;
+        let c = Connection::start(
+            fixture.host.clone(),
+            Credential {
+                password: password.into(),
+                private_key: String::new(),
+                passphrase: String::new(),
+            },
+            Some(fixture.fingerprint.clone()),
+        );
+        until(|| matches!(c.state().phase, Phase::Shell | Phase::Failed)).await;
+        assert_eq!(c.state().phase, phase, "{:?}", c.state().error);
+        assert_eq!(
+            fixture.peer.authentications.load(Ordering::SeqCst),
+            attempts
+        );
+        if phase == Phase::Failed {
+            assert_eq!(c.state().error, Some(Error::Authentication));
+            assert_eq!(c.state().retry.attempt, 0);
+        }
+        c.close();
+        c.join().await;
+    }
+}
+
+#[tokio::test]
 async fn host_key_mismatch_blocks_authentication() {
     let fixture = Fixture::new(65536, 16384, false, false).await;
     let observed = Arc::new(Mutex::new(None));
@@ -514,6 +579,7 @@ fn orphan_cleanup_signals_only_old_unlisted_control_clients_of_this_user() {
     let uid = String::from_utf8(uid).unwrap().trim().to_owned();
     let tmux = path("tmux it's");
     let attach = format!("{tmux} -u -C attach-session");
+    let listed = format!("{tmux} -N -u -C attach-session -t $3");
     let other = (uid.parse::<u32>().unwrap() + 1).to_string();
     // (signalled, parent, user, age, arguments); real processes stand in for the clients.
     let rows = [
@@ -522,10 +588,17 @@ fn orphan_cleanup_signals_only_old_unlisted_control_clients_of_this_user() {
             true,
             "1",
             &uid,
+            "01:00",
+            format!("{tmux} -N -u -C attach-session -t $9"),
+        ),
+        (
+            true,
+            "1",
+            &uid,
             "30-03:07:31",
             format!("{attach} -f ignore-size -t $12"),
         ),
-        (false, "1", &uid, "02:00", format!("{attach} -t $3")), // listed by tmux
+        (false, "1", &uid, "02:00", listed.clone()),
         (false, "77", &uid, "02:00", format!("{attach} -t $2")),
         (false, "1", &other, "02:00", format!("{attach} -t $2")),
         (false, "1", &uid, "00:59", format!("{attach} -t $2")),
@@ -574,7 +647,7 @@ fn orphan_cleanup_signals_only_old_unlisted_control_clients_of_this_user() {
             "tmux it's",
             format!(
                 "#!/bin/sh\necho 999999\necho {}\nexit {exit}\n",
-                children[2].id()
+                children[rows.iter().position(|r| r.4 == listed).unwrap()].id()
             ),
         );
         let status = Command::new("/bin/sh")
