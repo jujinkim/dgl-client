@@ -1,5 +1,7 @@
 package kim.jujin.dglc
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +65,9 @@ class TabFilesTest {
             shell.sessionListing.value = SessionListing(1, emptySet())
             model.reconcileSessionTabs()
             assertTrue(second in model.connections.value, "a missing session waits for its transfer")
+            files.tabs.value += pending to browser.copy(editor = TextFileEditor("/work/a", "draft"))
+            model.reconcileSessionTabs()
+            assertTrue(second in model.connections.value, "a missing session keeps its open document")
             files.tabs.value += pending to browser.copy(transfers = mapOf(1L to FileProgress(done = true)))
             model.reconcileSessionTabs()
             assertFalse(second in model.connections.value)
@@ -81,6 +86,39 @@ class TabFilesTest {
         assertNull((null as FileTabState?).tabBadge(shown = true), "a tab without a browser has no label")
     }
 
+    @Test fun editorHistorySearchIndentAndFailedSavePreserveTheDraft() {
+        val doc = TextFileEditor("/work/a", "  한글")
+        doc.change(TextFieldValue("  한글", TextRange(4)))
+        doc.change(TextFieldValue("  한글\n", TextRange(5)))
+        assertEquals("  한글\n  ", doc.value.text)
+        doc.query = "한글"
+        doc.replacement = "🌐"
+        doc.find()
+        assertEquals(TextRange(2, 4), doc.value.selection)
+        doc.replace(false)
+        assertEquals("  🌐\n  ", doc.value.text)
+        doc.history(false)
+        assertEquals("  한글\n  ", doc.value.text)
+        doc.history(true)
+        doc.query = "  "
+        doc.replacement = "-"
+        doc.replace(true)
+        assertEquals("-🌐\n-", doc.beginSave())
+        assertNull(doc.beginSave())
+        doc.change(TextFieldValue("oops"))
+        doc.finishSave("disconnected")
+        assertTrue(doc.dirty)
+        assertEquals("-🌐\n-", doc.beginSave())
+        doc.finishSave(null)
+        assertFalse(doc.dirty)
+        doc.change(TextFieldValue("한".repeat(TextFileEditor.MAX_BYTES / 3 + 1)))
+        assertNotNull(doc.error)
+        assertFalse(doc.dirty)
+        doc.change(TextFieldValue("한", TextRange(1), TextRange(0, 1)))
+        assertEquals("한", doc.beginSave())
+        assertNull(doc.value.composition)
+    }
+
     private class Browsers : FileTabs {
         val opened = mutableListOf<FileTabKey>()
         val closed = mutableListOf<FileTabKey>()
@@ -96,6 +134,9 @@ class TabFilesTest {
         override fun delete(key: FileTabKey, names: Set<String>) {}
         override fun createFolder(key: FileTabKey, name: String) {}
         override fun rename(key: FileTabKey, from: String, name: String) {}
+        override fun editText(key: FileTabKey, name: String) {}
+        override fun saveText(key: FileTabKey) {}
+        override fun closeEditor(key: FileTabKey) {}
         override fun copy(key: FileTabKey, request: FileCopy) {}
         override fun showTransfers(key: FileTabKey, open: Boolean) {}
         override fun clearFinished(key: FileTabKey) {}

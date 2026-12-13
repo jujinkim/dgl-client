@@ -90,7 +90,7 @@ impl Desktop {
         }
         if let Some(t) = self.active_tab() {
             match self.shown_files(t.id) {
-                Some(files) => window.focus(&self.files[&files].focus),
+                Some(files) => window.focus(&self.files[&files].files_focus(cx)),
                 None => window.focus(&t.terminal.focus_handle(cx)),
             }
         } else {
@@ -345,6 +345,11 @@ impl Desktop {
                         _ => {}
                     }
                     cx.notify();
+                    return;
+                }
+                if s.editor_shortcut(&e.keystroke, w, cx) {
+                    cx.stop_propagation();
+                    w.prevent_default();
                     return;
                 }
                 use platform::AppShortcut::*;

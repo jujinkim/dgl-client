@@ -16,7 +16,9 @@ use tokio::{
 };
 
 mod edit;
+mod text;
 pub use edit::{EditSnapshot, OpenedFile};
+pub use text::{TEXT_LIMIT, TextDocument};
 
 /// IDs are opaque. Android supplies document URIs, the desktop supplies absolute paths.
 pub trait LocalTree: Send + Sync {
@@ -476,14 +478,14 @@ impl Transfer {
         self.write_remote(remote, &path, input, item.size, existing.is_some(), None)
             .await
     }
-    pub(super) async fn write_remote(
+    async fn write_remote(
         &self,
         remote: &SftpSession,
         path: &str,
-        input: tokio::fs::File,
+        input: impl AsyncRead + Unpin,
         size: Option<u64>,
         overwrite: bool,
-        edit: Option<&OpenedFile>,
+        edit: Option<&edit::Revision>,
     ) -> Result<()> {
         let parent = parent_of(path);
         let temp = child_path(parent, &temp_name())?;
@@ -501,7 +503,7 @@ impl Transfer {
             file.close().await?;
             self.check()?;
             if let Some(edit) = edit {
-                edit.check_destination(remote, &temp, self).await?;
+                edit.check_destination(remote, path, &temp, self).await?;
                 self.check()?;
             }
             publish_remote(remote, &temp, parent, path, overwrite).await

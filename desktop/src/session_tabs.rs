@@ -303,10 +303,9 @@ impl Desktop {
         let mut save_hosts = false;
         for (id, host, session) in missing {
             // Closing a tab cancels its file jobs. Let them finish first.
-            if self
-                .tab_files(id)
-                .is_some_and(|files| self.running_transfers(files) > 0)
-            {
+            if self.tab_files(id).is_some_and(|files| {
+                self.running_transfers(files) > 0 || self.files[&files].editing()
+            }) {
                 continue;
             }
             if host.id == local_host::ID && self.recent_local.session.as_ref() == Some(&session) {
@@ -344,7 +343,7 @@ impl Desktop {
     pub(super) fn focus_active_terminal(&self, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab() {
             let focus = match self.shown_files(tab.id) {
-                Some(files) => self.files[&files].focus.clone(),
+                Some(files) => self.files[&files].files_focus(cx),
                 None => tab.terminal.focus_handle(cx),
             };
             for handle in cx.windows() {

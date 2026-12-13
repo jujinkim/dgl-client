@@ -84,7 +84,8 @@ data class FileTabState(val title: String, val listing: FileListing = FileListin
     /** Whether the transfer list is expanded; new transfers and new overwrite prompts expand it. */
     val transfersOpen: Boolean = false,
     /** A folder is being created or an entry renamed. */
-    val working: Boolean = false) {
+    val working: Boolean = false,
+    val editor: TextFileEditor? = null) {
     /** The single selected entry of the open folder, the only selection that can be renamed. */
     val renameTarget: FileEntry? get() = selected.singleOrNull()?.let { name -> listing.entries.firstOrNull { it.name == name } }
     /** Whether the open folder can take a new folder or a rename now. */
@@ -112,6 +113,9 @@ interface FileTabs {
     fun createFolder(key: FileTabKey, name: String)
     /** Renames [from] in the open folder without replacing an existing [name], then selects it. */
     fun rename(key: FileTabKey, from: String, name: String)
+    fun editText(key: FileTabKey, name: String)
+    fun saveText(key: FileTabKey)
+    fun closeEditor(key: FileTabKey)
     fun copy(key: FileTabKey, request: FileCopy)
     fun showTransfers(key: FileTabKey, open: Boolean)
     /** Removes completed transfers from the list. */

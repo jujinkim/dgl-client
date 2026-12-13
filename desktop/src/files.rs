@@ -4,6 +4,8 @@ use dgl_core::sftp::{self, Browser, CopyRequest, Listing, LocalPaths, Progress, 
 
 mod columns;
 mod drag;
+mod editor;
+pub(crate) use editor::EditorClose;
 mod open;
 use columns::{BrowseAttempt, Folders, ParentColumn};
 #[cfg(target_os = "linux")]
@@ -32,6 +34,7 @@ pub(super) struct FileBrowser {
     error: Option<String>,
     jobs: Vec<Job>,
     edits: Vec<open::Edit>,
+    editor: Option<editor::Editor>,
     jobs_open: bool,
     jobs_scroll: ScrollHandle,
     /// The locale key of a running remote change; buttons that change files wait for it.
@@ -269,7 +272,7 @@ impl Desktop {
             self.workspace.select(group, tab);
         }
         self.activate_tab(tab);
-        window.focus(&self.files[&id].focus);
+        window.focus(&self.files[&id].files_focus(cx));
         cx.notify();
     }
     /// A connection of the host that lists its sessions: a tab or the sidebar probe.
@@ -338,6 +341,9 @@ impl Desktop {
     /// Ends a browser, or with `close_tab` its whole tab, asking first when that would
     /// stop transfers.
     pub(super) fn request_close(&mut self, tab: TabId, close_tab: bool, cx: &mut Context<Self>) {
+        if !self.allow_editor_close(EditorClose::Browser(tab, close_tab), cx) {
+            return;
+        }
         let files = self.tab_files(tab);
         let running = files.map_or(0, |id| self.running_transfers(id));
         if running == 0 {
@@ -409,6 +415,7 @@ impl Desktop {
                 error: None,
                 jobs: vec![],
                 edits: vec![],
+                editor: None,
                 jobs_open: false,
                 jobs_scroll: ScrollHandle::default(),
                 busy: None,
@@ -657,6 +664,9 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let tab = &self.files[&id];
+        if let Some(editor) = &tab.editor {
+            return self.editor_panel(id, editor, cx);
+        }
         let terminal_tab = tab.tab;
         let p = self.palette;
         let actions = div()

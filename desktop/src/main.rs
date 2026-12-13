@@ -130,6 +130,7 @@ impl PromptOp {
 }
 #[derive(Clone)]
 enum DeleteOp {
+    DiscardEditor(files::EditorClose),
     Host(HostProfile),
     Remote(Arc<Connection>, Operation),
     Trust(String),
@@ -992,6 +993,7 @@ impl Desktop {
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(Dialog::Delete { operation, .. }) = self.dialog.clone() {
             let result = match operation {
+                DeleteOp::DiscardEditor(target) => return self.discard_editor(target, cx),
                 DeleteOp::Host(host) => storage::delete(&host.credential_ref).map(|_| {
                     self.local.hosts.retain(|h| h.id != host.id);
                     self.local.session_presets.remove(&host.id);
@@ -1447,16 +1449,28 @@ impl Render for Desktop {
                         ));
                     }
                     Dialog::OpenFile(request) => {
+                        let internal = request.can_edit();
                         body = body
                             .child(div().text_xl().child(request.title()))
                             .child(request.source)
+                            .when(internal, |d| {
+                                d.child(div().text_sm().child(t("editor.open_note")))
+                            })
                             .child(div().text_sm().child(t("files.open_note")));
                         footer = footer.child(self.button(
                             "accept-file-open",
-                            t("files.open_now"),
+                            t("editor.external"),
                             cx,
                             |s, _, cx| s.accept_file_open(cx),
                         ));
+                        if internal {
+                            footer = footer.flex_wrap().child(
+                                self.button("edit-file", t("editor.open"), cx, |s, _, cx| {
+                                    s.accept_text_editor(cx)
+                                })
+                                .bg(rgb(self.palette.selection)),
+                            );
+                        }
                     }
                     Dialog::FileName { title, input, .. } => {
                         body = body
@@ -1472,11 +1486,13 @@ impl Render for Desktop {
 
                     Dialog::Delete { title, operation } => {
                         let confirm_label = match operation {
+                            DeleteOp::DiscardEditor(_) => t("editor.discard"),
                             DeleteOp::CloseFiles { .. } => t("common.close"),
                             _ => t("common.delete"),
                         };
                         body = body.child(div().text_xl().child(title));
                         body = match operation {
+                            DeleteOp::DiscardEditor(_) => body.child(t("editor.discard_note")),
                             DeleteOp::Host(_) => body.child(t("app.delete_host_note")),
                             DeleteOp::Remote(..) => body.child(t("app.delete_remote_note")),
                             DeleteOp::Trust(_) => body.child(t("settings.trust_removed_note")),
@@ -1731,7 +1747,6 @@ fn main() {
         .with_assets(launcher::Assets)
         .run(move |cx: &mut App| {
             text_input::bind_keys(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([KeyBinding::new(platform::QUIT_KEY, Quit, None)]);
             let saved = window_size::WindowSize::load(&path.with_file_name("window.json"));
             let display = cx.primary_display().map(|d| d.bounds().size);
@@ -1765,6 +1780,24 @@ fn main() {
                         window.activate_window();
                         desktop.init_appearance(window, cx);
                         desktop.watch_window_size(window, cx);
+                        let view = cx.weak_entity();
+                        window.on_window_should_close(cx, move |_, cx| {
+                            view.update(cx, |s, cx| {
+                                s.allow_editor_close(files::EditorClose::Quit, cx)
+                            })
+                            .unwrap_or(true)
+                        });
+                        let view = cx.weak_entity();
+                        App::on_action(cx, move |_: &Quit, cx| {
+                            if view
+                                .update(cx, |s, cx| {
+                                    s.allow_editor_close(files::EditorClose::Quit, cx)
+                                })
+                                .unwrap_or(true)
+                            {
+                                cx.quit();
+                            }
+                        });
                         desktop
                     })
                 },

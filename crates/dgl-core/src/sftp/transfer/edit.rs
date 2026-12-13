@@ -6,7 +6,7 @@ use std::io::{Read, Seek, Write};
 use std::sync::Weak;
 
 #[derive(Clone, PartialEq, Eq)]
-struct Revision {
+pub(super) struct Revision {
     size: u64,
     hash: [u8; 32],
 }
@@ -115,20 +115,30 @@ impl OpenedFile {
             revision,
         }))
     }
+}
+
+impl Revision {
+    pub(super) fn of(bytes: &[u8]) -> Self {
+        Self {
+            size: bytes.len() as u64,
+            hash: Sha256::digest(bytes).into(),
+        }
+    }
 
     // Check after streaming the replacement. Timestamps on SFTP v3 have only
     // second precision, so even an equal-size server edit needs a byte check.
     pub(super) async fn check_destination(
         &self,
         remote: &SftpSession,
+        path: &str,
         temp: &str,
         transfer: &Transfer,
     ) -> Result<()> {
-        let attrs = remote.symlink_metadata(&self.remote).await?;
-        if !attrs.file_type().is_file() || attrs.size != Some(self.synced.size) {
+        let attrs = remote.symlink_metadata(path).await?;
+        if !attrs.file_type().is_file() || attrs.size != Some(self.size) {
             return Err(FilesError::EditConflict);
         }
-        let mut input = remote.open(&self.remote).await?;
+        let mut input = remote.open(path).await?;
         let mut hash = Sha256::new();
         let mut buf = vec![0; 64 * 1024];
         let mut size = 0;
@@ -139,13 +149,13 @@ impl OpenedFile {
                 break;
             }
             size += n as u64;
-            if size > self.synced.size {
+            if size > self.size {
                 return Err(FilesError::EditConflict);
             }
             hash.update(&buf[..n]);
         }
         input.close().await?;
-        if size != self.synced.size || <[u8; 32]>::from(hash.finalize()) != self.synced.hash {
+        if size != self.size || <[u8; 32]>::from(hash.finalize()) != self.hash {
             return Err(FilesError::EditConflict);
         }
         if let Some(mode) = attrs.permissions.map(|mode| mode & 0o777)
@@ -155,7 +165,7 @@ impl OpenedFile {
             permissions.permissions = Some(mode);
             remote.set_metadata(temp, permissions).await?;
         }
-        let latest = remote.symlink_metadata(&self.remote).await?;
+        let latest = remote.symlink_metadata(path).await?;
         if latest.permissions != attrs.permissions
             || latest.size != attrs.size
             || latest.mtime != attrs.mtime
@@ -213,7 +223,7 @@ impl EditSnapshot {
                         tokio::fs::File::from_std(input),
                         size,
                         true,
-                        Some(&original),
+                        Some(&original.synced),
                     )
                     .await?;
                 original.synced = revision;

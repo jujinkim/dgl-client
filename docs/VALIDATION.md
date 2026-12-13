@@ -20,6 +20,7 @@ Windows는 `build_windows.ps1 -Test`로 별도 실행합니다.
 
 데스크톱 SFTP 회귀 검사는 GPUI에서 탭의 터미널과 파일 화면 전환, 분할 그룹의 상태 유지, 행 선택·폴더 이동, 전송 중 닫기, 파일 더블 클릭과 용량 한도 설정을 다룹니다.
 Rust의 로컬 SFTP fixture는 일반 파일 왕복, 승인한 크기 변경 시 중단, 폴더·링크가 섞인 요청의 쓰기 전 거절, Finder 파일 약속의 일괄 검사와 덮어쓰기·취소·재시도를 확인합니다.
+내장 편집기는 공통 코어에서 UTF-8 형식 보존과 원본 변경 감지를, GPUI와 JVM에서 각각 들여쓰기, 찾기·바꾸기와 실행 취소를 검사합니다.
 네이티브 파일 관리자 드래그와 Android 시스템 선택기는 [기능 인수](../TASKS.md#기능-인수)에 남아 있습니다.
 
 ## 기본 범위 밖
@@ -27,7 +28,7 @@ Rust의 로컬 SFTP fixture는 일반 파일 왕복, 승인한 크기 변경 시
 | 항목 | 실행 조건 |
 |---|---|
 | 격리 SSH/tmux 통합 | `scripts/integration.py`로 Rust `ssh_integration` ignore 검사 실행. 에이전트 관측은 `--agent-home` 필수. CI 수동 `verify_ssh`(tmux 3.3a·3.7c) |
-| 데스크톱 SFTP 통합 | [격리 OpenSSH 검사](DEVELOPMENT.md#선택-검사)에서 여러 파일의 개별 저장 완료와 덮어쓰기 대기, 파일별 열기·폴더 열기 경로, 임시 사본의 보관과 정리를 확인 |
+| 데스크톱 SFTP 통합 | [격리 OpenSSH 검사](DEVELOPMENT.md#선택-검사)에서 내장 편집기 저장과 충돌 처리, 닫기 확인, 여러 파일의 개별 저장 완료와 덮어쓰기 대기, 파일별 열기·폴더 열기 경로, 임시 사본의 보관과 정리를 확인 |
 | JVM 참조 엔진 SSH 회귀 | `integration.py --command ./gradlew :app:desktopTest --rerun-tasks` 후 `verify_test_results.py --mode ssh` |
 | Android 계측 | 전용 에뮬레이터·명시적 `ANDROID_SERIAL`에서 필요한 `Class#method`만 선택. `verify_android_results.py`는 skip을 허용하지 않음. 전체 API 35·36은 CI 수동 `verify_android` |
 | 배포 검사 | Release·계측 APK, Gradle·Cargo·npm 의존성 감사, 라이선스·산출물 검사. CI 수동 `verify_packaging` |

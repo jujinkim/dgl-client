@@ -137,6 +137,14 @@ impl NativeFiles {
                 code: e.to_string(),
             })
     }
+    pub fn open_text(&self, path: String, size: u64) -> Result<Arc<NativeTextDocument>, CoreError> {
+        runtime()
+            .block_on(self.browser.open_text(&path, size))
+            .map(|document| Arc::new(NativeTextDocument { document }))
+            .map_err(|e| CoreError::Failure {
+                code: e.to_string(),
+            })
+    }
     pub fn transfer(
         &self,
         documents: Box<dyn Documents>,
@@ -172,5 +180,26 @@ impl NativeFileTransfer {
     }
     pub fn overwrite(&self, expected: String) {
         self.job.overwrite(&expected);
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct NativeTextDocument {
+    document: dgl_core::sftp::TextDocument,
+}
+
+#[uniffi::export]
+impl NativeTextDocument {
+    pub fn text(&self) -> String {
+        self.document.text().to_owned()
+    }
+
+    pub fn save(&self, text: String) -> Result<Arc<NativeTextDocument>, CoreError> {
+        runtime()
+            .block_on(self.document.save(text))
+            .map(|document| Arc::new(Self { document }))
+            .map_err(|e| CoreError::Failure {
+                code: e.to_string(),
+            })
     }
 }

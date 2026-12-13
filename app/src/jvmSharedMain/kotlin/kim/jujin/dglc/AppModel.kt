@@ -391,7 +391,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         }.distinctUntilChanged().flatMapLatest { sources ->
             if (sources.isEmpty()) flowOf(Unit) else combine(sources) { Unit }
         }
-        val transfers = fileTabs?.tabs?.map { tabs -> tabs.filterValues { it.activeTransfers() > 0 }.keys }?.distinctUntilChanged()
+        val transfers = fileTabs?.tabs?.map { tabs -> tabs.filterValues { it.activeTransfers() > 0 || it.editor != null }.keys }?.distinctUntilChanged()
         merge(inventories, transfers?.map { Unit } ?: emptyFlow()).collect { reconcileSessionTabs() }
     }
     /** A tab or live probe can confirm the disappearance of any session on the same host. */
@@ -417,7 +417,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
                     owned.missingSession = session.takeUnless { it in latest.ids }
                 }
                 val key = FileTabKey(client.host.id, session)
-                if (owned.missingSession != session || activeTransfers(key) > 0) continue
+                if (owned.missingSession != session || activeTransfers(key) > 0 || fileTabs?.tabs?.value?.get(key)?.editor != null) continue
                 val saved = local.value.hosts.firstOrNull { sameHost(it, client.host) && it.lastSession == session }
                 if (saved != null) {
                     runCatching { update(local.value.copy(hosts = local.value.hosts.map {

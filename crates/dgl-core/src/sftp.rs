@@ -32,6 +32,8 @@ pub enum FilesError {
     SizeChanged,
     #[error("{}", crate::i18n::t("files.edit_conflict"))]
     EditConflict,
+    #[error("{}", crate::i18n::t("editor.unsupported"))]
+    UnsupportedText,
     #[error("{0}")]
     PromiseBatch(String),
     #[error("Cancelled")]

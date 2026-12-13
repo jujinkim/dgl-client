@@ -165,6 +165,12 @@ impl Modal {
             window.focus(first);
         }
     }
+    /// Use when confirming removes the control that opened the dialog.
+    pub fn restore_to(&mut self, focus: FocusHandle) {
+        if self.kind.is_some() {
+            self.previous = Some(focus);
+        }
+    }
     pub fn restore(&mut self, window: &mut Window) {
         if self.kind.take().is_some()
             && let Some(previous) = self.previous.take()

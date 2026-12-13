@@ -234,7 +234,10 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1200.), px(800.)));
     let env = |name| std::env::var(name).unwrap();
-    let dir = tempfile::tempdir_in(env("DGL_TEST_ROOT")).unwrap();
+    // Keep all three parent columns inside the fixture when a save refreshes the listing.
+    let parents = std::path::PathBuf::from(env("DGL_TEST_ROOT")).join("editor/work");
+    fs::create_dir_all(&parents).unwrap();
+    let dir = tempfile::tempdir_in(parents).unwrap();
     let remote = dir.path().to_str().unwrap();
     fs::write(dir.path().join("open.txt"), b"document").unwrap();
     fs::write(dir.path().join("second file.txt"), b"another").unwrap();
@@ -268,6 +271,70 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
         id
     });
     redraw(ui);
+    // The in-app editor never launches another app or starts a file watcher.
+    click(ui, "edit-file");
+    let wait = |ui: &mut VisualTestContext, ready: fn(&super::FileBrowser) -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            redraw(ui);
+            if view.read_with(ui, |s, _| ready(&s.files[&id])) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "editor timed out");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    wait(ui, |tab| tab.busy.is_none());
+    assert!(ui.debug_bounds("file-editor").is_some());
+    view.read_with(ui, |s, _| {
+        assert!(s.downloads.opened.is_empty() && s.files[&id].edits.is_empty());
+    });
+    let key = crate::platform::EDIT_MODIFIER;
+    ui.simulate_keystrokes(&format!("{key}-a"));
+    ui.simulate_input("new text");
+    assert_eq!(fs::read(dir.path().join("open.txt")).unwrap(), b"document");
+    ui.simulate_keystrokes(&format!("{key}-s"));
+    wait(ui, |tab| {
+        !tab.editor.as_ref().unwrap().saving && tab.folders.attempt.is_none()
+    });
+    assert_eq!(fs::read(dir.path().join("open.txt")).unwrap(), b"new text");
+    fs::write(dir.path().join("open.txt"), b"document").unwrap();
+    ui.simulate_input(" draft");
+    redraw(ui);
+    click(ui, "editor-save-1");
+    wait(ui, |tab| tab.editor.as_ref().unwrap().error.is_some());
+    assert_eq!(fs::read(dir.path().join("open.txt")).unwrap(), b"document");
+    click(ui, "editor-close-1");
+    click(ui, "cancel-dialog");
+    view.update(ui, |s, cx| {
+        assert!(s.dialog.is_none() && s.files[&id].editing());
+        s.request_close(s.files[&id].tab, true, cx);
+        assert!(matches!(s.dialog, Some(Dialog::Delete { .. })));
+    });
+    redraw(ui);
+    click(ui, "cancel-dialog");
+    view.update(ui, |s, cx| {
+        assert!(s.dialog.is_none() && s.files[&id].editing());
+        assert!(!s.allow_editor_close(crate::files::EditorClose::Quit, cx));
+    });
+    redraw(ui);
+    click(ui, "cancel-dialog");
+    click(ui, "editor-close-1");
+    click(ui, "confirm-delete");
+    view.read_with(ui, |s, _| {
+        assert!(s.dialog.is_none(), "discard dialog is still open");
+        assert!(s.files[&id].editor.is_none(), "discard kept editor");
+    });
+    ui.update(|w, cx| assert_eq!(view.read(cx).focused_files(w, cx), Some(id)));
+    let folder = view.read_with(ui, |s, _| s.files[&id].folders.listing.path.clone());
+    let row = ui
+        .debug_bounds(format!("file-row-{folder}/open.txt").leak())
+        .unwrap()
+        .center();
+    ui.simulate_mouse_down(row, MouseButton::Right, Modifiers::default());
+    ui.simulate_mouse_up(row, MouseButton::Right, Modifiers::default());
+    redraw(ui);
+    assert!(view.read_with(ui, |s, _| matches!(s.dialog, Some(Dialog::OpenFile(_)))));
     click(ui, "accept-file-open");
     let path = view.update(ui, |s, cx| {
         wait_for_transfer(&s.files[&id].jobs[0], |p| p.done);

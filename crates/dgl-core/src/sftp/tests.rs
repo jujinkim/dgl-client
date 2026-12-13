@@ -534,6 +534,46 @@ async fn opening_checks_the_confirmed_size_again_and_never_publishes_a_changed_f
 }
 
 #[tokio::test]
+async fn editor_saves_preserve_format_and_only_advance_the_successful_revision() {
+    let remote = tempfile::tempdir().unwrap();
+    let path = remote.path().join("file");
+    let raw = "\u{feff}a\r\nb\r\n";
+    fs::write(&path, raw).unwrap();
+    let (browser, _socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;
+    assert!(browser.open_text("/link", 1).await.is_err());
+    assert!(browser.open_text("/file", 1).await.is_err());
+    assert!(browser.open_text("/file", TEXT_LIMIT + 1).await.is_err());
+    // Both transfer slots may be waiting for overwrite prompts behind the editor.
+    let _busy: Vec<_> = (0..ACTIVE_TRANSFERS)
+        .map(|_| browser.queue.join())
+        .collect();
+    let (file, saved) = tokio::time::timeout(Duration::from_secs(10), async {
+        let file = browser.open_text("/file", raw.len() as u64).await.unwrap();
+        assert_eq!(file.text(), "a\nb\n");
+        let saved = file.save("한글\nb\n".into()).await.unwrap();
+        (file, saved)
+    })
+    .await
+    .expect("editing must not wait for transfer prompts");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}한글\r\nb\r\n");
+    assert!(matches!(
+        file.save("stale".into()).await,
+        Err(FilesError::EditConflict)
+    ));
+    let saved = saved.save("next".into()).await.unwrap();
+    fs::write(&path, "\u{feff}peer").unwrap();
+    assert!(matches!(
+        saved.save("draft".into()).await,
+        Err(FilesError::EditConflict)
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}peer");
+    fs::remove_file(&path).unwrap();
+    assert!(saved.save("draft".into()).await.is_err());
+    assert_eq!(fs::read_dir(remote.path()).unwrap().count(), 0);
+    server.abort();
+}
+
+#[tokio::test]
 async fn edits_publish_stable_snapshots_and_protect_server_changes_and_deletions() {
     let remote = tempfile::tempdir().unwrap();
     let local = tempfile::tempdir().unwrap();

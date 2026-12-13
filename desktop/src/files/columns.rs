@@ -64,7 +64,7 @@ pub(super) struct Folders {
     columns_scroll: ScrollHandle,
 }
 
-fn parent(path: &str) -> Option<&str> {
+pub(super) fn parent(path: &str) -> Option<&str> {
     let (prefix, leaf) = path.rsplit_once('/')?;
     (!leaf.is_empty()).then_some(if prefix.is_empty() { "/" } else { prefix })
 }
@@ -696,6 +696,14 @@ impl Desktop {
             d.child(div().pr_2().child(UiIcon::ChevronRight.render(color)))
         });
         if regular {
+            let (folder, file) = (path.clone(), name.clone());
+            row = row.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, _, _, cx| {
+                    s.request_file_open(id, &folder, &file);
+                    cx.notify();
+                }),
+            );
             let (path, name) = (path.clone(), name.clone());
             row = row.on_mouse_down(
                 MouseButton::Left,

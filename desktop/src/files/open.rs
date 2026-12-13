@@ -16,13 +16,17 @@ pub(crate) struct Downloads {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OpenRequest {
-    id: FileId,
+    pub(super) id: FileId,
     host: String,
     pub(crate) source: String,
-    size: u64,
+    pub(super) size: u64,
     modified: Option<u64>,
 }
 impl OpenRequest {
+    pub(crate) fn can_edit(&self) -> bool {
+        self.size <= sftp::TEXT_LIMIT
+    }
+
     pub(crate) fn title(&self) -> String {
         tr!(
             "files.open_prompt",
@@ -115,7 +119,7 @@ impl Desktop {
         }
     }
 
-    fn still_current(&self, request: &OpenRequest) -> bool {
+    pub(super) fn still_current(&self, request: &OpenRequest) -> bool {
         let Some((folder, name)) = request.source.rsplit_once('/') else {
             return false;
         };

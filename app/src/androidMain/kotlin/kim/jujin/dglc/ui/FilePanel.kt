@@ -52,7 +52,10 @@ import kim.jujin.dglc.core.*
     val download = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { files.copy(key, FileCopy(false, downloadFrom, it.toString())) }
     }
-    BackHandler(enabled = back, onBack = terminal)
+    state.editor?.let { editor ->
+        SftpEditor(editor, { files.saveText(key) }, { files.closeEditor(key) })
+    }
+    BackHandler(enabled = back && state.editor == null, onBack = terminal)
     Column(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             BorderedButton(terminal) { Text(t("files.terminal")) }
@@ -64,6 +67,10 @@ import kim.jujin.dglc.core.*
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ files.browse(key, path.substringBeforeLast('/').ifEmpty { "/" }) }, enabled = path.isNotEmpty() && path != "/") { Text(t("files.up")) }
+                val target = chosen.singleOrNull()?.takeIf { it.regular && !it.directory }
+                TextButton({ target?.let { files.editText(key, it.name) } }, enabled = target != null && state.editable && !state.loading) {
+                    Text(t("common.edit"))
+                }
                 TextButton({ uploadTo = path; uploadFiles.launch(arrayOf("*/*")) }, enabled = path.isNotEmpty()) { Text(t("files.upload")) }
                 // Folders can only be deleted for now, so a selection with any folder disables download.
                 TextButton({ downloadFrom = ArrayList(chosen.map { path.trimEnd('/') + "/" + it.name }); download.launch(null) },

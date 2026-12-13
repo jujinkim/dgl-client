@@ -10,6 +10,7 @@ use gpui::{
     point, prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::*;
+mod code;
 mod multiline;
 use multiline::{Multiline, MultilineElement};
 
@@ -39,6 +40,7 @@ actions!(
 
 pub struct TextInput {
     multiline: Option<Multiline>,
+    code: Option<code::Code>,
     strict_single_line: bool,
     pub read_only: bool,
     secret: bool,
@@ -59,6 +61,7 @@ impl TextInput {
     pub fn new(value: &str, placeholder: &str, secret: bool, cx: &mut Context<Self>) -> Self {
         Self {
             multiline: None,
+            code: None,
             strict_single_line: false,
             read_only: false,
             secret,
@@ -455,6 +458,9 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        if !self.prepare_change(&range, new_text, cx) {
+            return;
+        }
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -483,6 +489,9 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        if !self.prepare_change(&range, new_text, cx) {
+            return;
+        }
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -741,6 +750,9 @@ impl Render for TextInput {
         div()
             .flex()
             .min_w_0()
+            .when(self.code.is_some(), |d| {
+                d.size_full().font_family(crate::platform::TERMINAL_FONT)
+            })
             .key_context(if multiline {
                 "MultilineInput"
             } else {
@@ -785,6 +797,7 @@ impl Render for TextInput {
                     } else {
                         30. + 4. * 2.
                     }))
+                    .when(self.code.is_some(), |d| d.h_full())
                     .w_full()
                     .p(px(4.))
                     .bg(rgb(self.palette.input))

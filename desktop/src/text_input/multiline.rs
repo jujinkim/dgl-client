@@ -8,6 +8,8 @@ pub(super) struct Multiline {
     lines: Vec<EditorLine>,
     bounds: Bounds<Pixels>,
     scroll: Pixels,
+    left: Pixels,
+    width: Pixels,
     height: Pixels,
     reveal: bool,
 }
@@ -44,7 +46,7 @@ impl Multiline {
 
     pub(super) fn index_at(&self, position: Point<Pixels>, len: usize) -> usize {
         self.local_index(
-            position - self.bounds.origin + point(px(0.), self.scroll),
+            position - self.bounds.origin + point(self.left, self.scroll),
             len,
         )
     }
@@ -55,7 +57,7 @@ impl Multiline {
         }
         let start = self.position(range.start);
         let end = self.position(range.end);
-        let origin = self.bounds.origin - point(px(0.), self.scroll);
+        let origin = self.bounds.origin - point(self.left, self.scroll);
         Some(Bounds::new(
             origin + start,
             size(
@@ -79,7 +81,13 @@ impl TextInput {
 
     pub(super) fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.multiline.is_some() && !self.is_composing() {
-            self.replace_text_in_range(None, "\n", window, cx);
+            let mut newline = String::from("\n");
+            if self.code.is_some() {
+                let prefix = &self.content[..self.selected_range.start];
+                let line = prefix.rsplit('\n').next().unwrap();
+                newline.extend(line.chars().take_while(|c| matches!(c, ' ' | '\t')));
+            }
+            self.replace_text_in_range(None, &newline, window, cx);
         }
     }
 
@@ -116,11 +124,15 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if let Some(multiline) = &mut self.multiline {
-            multiline.scroll = (multiline.scroll - event.delta.pixel_delta(px(LINE_HEIGHT)).y)
-                .clamp(
-                    px(0.),
-                    (multiline.height - multiline.bounds.size.height).max(px(0.)),
-                );
+            let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
+            multiline.left = (multiline.left - delta.x).clamp(
+                px(0.),
+                (multiline.width - multiline.bounds.size.width).max(px(0.)),
+            );
+            multiline.scroll = (multiline.scroll - delta.y).clamp(
+                px(0.),
+                (multiline.height - multiline.bounds.size.height).max(px(0.)),
+            );
             multiline.reveal = false;
             cx.stop_propagation();
             cx.notify();
@@ -169,6 +181,12 @@ impl Element for MultilineElement {
     ) {
         let style = window.text_style();
         self.input.update(cx, |input, _| {
+            let mut bounds = bounds;
+            if input.code.is_some() {
+                let gutter = px(54.).min(bounds.size.width);
+                bounds.origin.x += gutter;
+                bounds.size.width -= gutter;
+            }
             let text = if input.content.is_empty() {
                 t(&input.placeholder).to_string().into()
             } else {
@@ -207,16 +225,19 @@ impl Element for MultilineElement {
                         ..run
                     },
                 ]
+            } else if input.code.is_some() {
+                code::highlight(&text, run, input.palette)
             } else {
                 vec![run]
             };
+            let wrap = input.code.as_ref().is_none_or(|code| !code.no_wrap);
             let shaped = window
                 .text_system()
                 .shape_text(
                     text,
                     style.font_size.to_pixels(window.rem_size()),
                     &runs,
-                    Some(bounds.size.width.max(px(1.))),
+                    wrap.then_some(bounds.size.width.max(px(1.))),
                     None,
                 )
                 .unwrap();
@@ -238,8 +259,23 @@ impl Element for MultilineElement {
                 })
                 .collect();
             multiline.height = y;
+            multiline.width = if wrap {
+                px(0.)
+            } else {
+                multiline
+                    .lines
+                    .iter()
+                    .map(|line| line.shaped.size(px(LINE_HEIGHT)).width)
+                    .fold(px(0.), Pixels::max)
+                    + px(2.)
+            };
             if multiline.reveal {
                 let p = multiline.position(cursor);
+                if p.x < multiline.left {
+                    multiline.left = p.x;
+                } else if p.x + px(2.) > multiline.left + bounds.size.width {
+                    multiline.left = p.x + px(2.) - bounds.size.width;
+                }
                 if p.y < multiline.scroll {
                     multiline.scroll = p.y;
                 }
@@ -248,6 +284,9 @@ impl Element for MultilineElement {
                 }
                 multiline.reveal = false;
             }
+            multiline.left = multiline
+                .left
+                .clamp(px(0.), (multiline.width - bounds.size.width).max(px(0.)));
             multiline.scroll = multiline
                 .scroll
                 .clamp(px(0.), (y - bounds.size.height).max(px(0.)));
@@ -271,7 +310,41 @@ impl Element for MultilineElement {
         );
         self.input.update(cx, |input, cx| {
             let multiline = input.multiline.as_ref().unwrap();
-            let origin = bounds.origin - point(px(0.), multiline.scroll);
+            if input.code.is_some() {
+                let style = window.text_style();
+                let gutter = Bounds::new(bounds.origin, size(px(50.), bounds.size.height));
+                window.with_content_mask(Some(ContentMask { bounds: gutter }), |window| {
+                    for (index, line) in multiline.lines.iter().enumerate() {
+                        let y = bounds.top() + line.y - multiline.scroll;
+                        if y > bounds.bottom() {
+                            break;
+                        }
+                        if y + px(LINE_HEIGHT) < bounds.top() {
+                            continue;
+                        }
+                        let number: SharedString = (index + 1).to_string().into();
+                        let run = TextRun {
+                            len: number.len(),
+                            font: style.font(),
+                            color: rgb(input.palette.muted).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let label = window
+                            .text_system()
+                            .shape_line(number, px(12.), &[run], None);
+                        let _ = label.paint(
+                            point(gutter.right() - label.width, y),
+                            px(LINE_HEIGHT),
+                            window,
+                            cx,
+                        );
+                    }
+                });
+            }
+            let bounds = multiline.bounds;
+            let origin = bounds.origin - point(multiline.left, multiline.scroll);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 if !input.selected_range.is_empty() {
                     let start = multiline.position(input.selected_range.start);
@@ -279,7 +352,11 @@ impl Element for MultilineElement {
                     let mut y = start.y;
                     while y <= end.y {
                         let left = if y == start.y { start.x } else { px(0.) };
-                        let right = if y == end.y { end.x } else { bounds.size.width };
+                        let right = if y == end.y {
+                            end.x
+                        } else {
+                            bounds.size.width + multiline.left
+                        };
                         window.paint_quad(fill(
                             Bounds::new(
                                 origin + point(left, y),
@@ -337,6 +414,43 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().w(px(220.)).child(self.0.clone())
         }
+    }
+
+    #[gpui::test]
+    fn code_editor_indents_searches_wraps_and_undoes_unicode_edits(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (view, ui) =
+            cx.add_window_view(|_, cx| Editor(cx.new(|cx| TextInput::code("  key = true", cx))));
+        let input = view.read_with(ui, |view, _| view.0.clone());
+        ui.run_until_parked();
+        ui.update(|w, cx| w.focus(&input.focus_handle(cx)));
+        ui.simulate_keystrokes("end enter");
+        ui.simulate_input("한글 🌐");
+        ui.update(|w, cx| {
+            input.update(cx, |i, cx| {
+                assert_eq!(i.content.as_ref(), "  key = true\n  한글 🌐");
+                i.find_replace("한글", None, false, w, cx).unwrap();
+                assert_eq!(&i.content[i.selected_range.clone()], "한글");
+                i.find_replace("한글", Some("abc"), false, w, cx).unwrap();
+                assert!(i.content.ends_with("abc 🌐"));
+                i.history(false, cx);
+                assert!(i.content.ends_with("한글 🌐"));
+                i.history(true, cx);
+                i.find_replace("  ", Some("-"), true, w, cx).unwrap();
+                assert_eq!(i.content.as_ref(), "-key = true\n-abc 🌐");
+                i.toggle_wrap(cx);
+                assert!(!i.wraps());
+                i.replace_text_in_range(
+                    None,
+                    &"x".repeat(dgl_core::sftp::TEXT_LIMIT as usize),
+                    w,
+                    cx,
+                );
+                assert!(i.rejected_size());
+                assert_eq!(i.content.as_ref(), "-key = true\n-abc 🌐");
+            })
+        });
+        ui.run_until_parked();
     }
 
     #[gpui::test]

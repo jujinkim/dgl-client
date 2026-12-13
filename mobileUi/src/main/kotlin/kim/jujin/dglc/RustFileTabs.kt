@@ -10,6 +10,7 @@ import kotlinx.serialization.json.*
 import uniffi.dgl_core.CoreException
 import uniffi.dgl_core.NativeFileTransfer
 import uniffi.dgl_core.NativeFiles
+import uniffi.dgl_core.NativeTextDocument
 import java.security.MessageDigest
 
 internal fun HostProfile.trustReference() = "trust-" + MessageDigest.getInstance("SHA-256")
@@ -28,6 +29,7 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private class Tab(val host: HostProfile, val pane: String?) {
         var native: NativeFiles? = null
+        var document: NativeTextDocument? = null
         val opening = Mutex()
         var navigation = 0L
         val jobs = mutableMapOf<Long, NativeFileTransfer>()
@@ -149,6 +151,71 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
             if (error != null) change(key) { it.copy(error = error) }
         }
     }
+    override fun editText(key: FileTabKey, name: String) {
+        val tab = owners[key] ?: return
+        val state = tabs.value[key] ?: return
+        val client = tab.native ?: return
+        val entry = state.renameTarget?.takeIf { it.regular && !it.directory && it.name == name } ?: return
+        if (state.loading || !state.editable || state.editor != null) return
+        val size = entry.size
+        if (size == null || size !in 0L..TextFileEditor.MAX_BYTES.toLong()) {
+            change(key) { it.copy(error = t("editor.unsupported")) }
+            return
+        }
+        val path = state.listing.path.trimEnd('/') + "/" + name
+        val navigation = tab.navigation
+        change(key) { it.copy(working = true, error = null) }
+        scope.launch {
+            var opened: NativeTextDocument? = null
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    client.openText(path, size.toULong()).also { opened = it }.text()
+                }
+                if (owners[key] !== tab || navigation != tab.navigation) return@launch
+                tab.document = opened
+                opened = null
+                change(key) { it.copy(editor = TextFileEditor(path, text)) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (owners[key] === tab && navigation == tab.navigation)
+                    change(key) { it.copy(error = (e as? CoreException.Failure)?.code ?: e.toString()) }
+            } finally {
+                opened?.close()
+                if (owners[key] === tab) change(key) { it.copy(working = false) }
+            }
+        }
+    }
+
+    override fun saveText(key: FileTabKey) {
+        val tab = owners[key] ?: return
+        val original = tab.document ?: return
+        val editor = tabs.value[key]?.editor ?: return
+        val text = editor.beginSave() ?: return
+        scope.launch {
+            var saved: NativeTextDocument? = null
+            try {
+                withContext(Dispatchers.IO) { saved = original.save(text) }
+                if (owners[key] !== tab || tab.document !== original) return@launch
+                tab.document = saved
+                saved = null
+                original.close()
+                editor.finishSave(null)
+                browse(key, tabs.value.getValue(key).listing.path)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (owners[key] === tab) editor.finishSave((e as? CoreException.Failure)?.code ?: e.toString())
+            } finally { saved?.close() }
+        }
+    }
+
+    override fun closeEditor(key: FileTabKey) {
+        val tab = owners[key] ?: return
+        if (tabs.value[key]?.editor?.saving == true) return
+        tab.document?.close()
+        tab.document = null
+        change(key) { it.copy(editor = null) }
+    }
+
     override fun copy(key: FileTabKey, request: FileCopy) {
         val tab = owners[key] ?: return
         val job = tab.native?.transfer(documents, request.upload, request.sources, request.destination) ?: return
@@ -193,6 +260,7 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
     override fun close(key: FileTabKey) {
         val tab = owners.remove(key) ?: return
         tab.jobs.values.forEach { it.cancel(); it.close() }; tab.jobs.clear()
+        tab.document?.close()
         tab.native?.close()
         tabs.value -= key
     }
