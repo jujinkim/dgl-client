@@ -31,6 +31,7 @@ pub(super) struct FileBrowser {
     folders: Folders,
     error: Option<String>,
     jobs: Vec<Job>,
+    edits: Vec<open::Edit>,
     jobs_open: bool,
     jobs_scroll: ScrollHandle,
     /// The locale key of a running remote change; buttons that change files wait for it.
@@ -45,10 +46,10 @@ struct Job {
     request: CopyRequest,
     transfer: Arc<Transfer>,
     progress: Progress,
-    /// Keep quick-open and drag copies available while their rows are listed.
+    /// Staging directory for a drag or a quick open awaiting publication.
     /// A file manager may copy a drag elsewhere without reporting the final path.
     temporary: Option<Arc<tempfile::TempDir>>,
-    /// Only a confirmed temporary download launches the system app on completion.
+    /// Confirmed quick open, or a subsequent save of that same document.
     open: Option<OpenRequest>,
     #[cfg(target_os = "macos")]
     promise: Option<Arc<sftp::DownloadBatch>>,
@@ -106,9 +107,12 @@ impl Job {
     fn finished(&self) -> bool {
         self.progress.done && self.progress.error.is_none()
     }
+    fn auto_upload(&self) -> bool {
+        self.request.upload && self.open.is_some()
+    }
     /// Temporary folders are not permanent save locations.
     fn location(&self) -> Option<String> {
-        self.temporary.is_none().then(|| {
+        (self.temporary.is_none() && (self.open.is_none() || self.request.upload)).then(|| {
             if self.request.upload {
                 tr!("files.uploaded_to", self.request.destination)
             } else {
@@ -354,7 +358,7 @@ impl Desktop {
         if close_tab {
             self.close_tab(tab);
         } else if let Some(id) = self.tab_files(tab) {
-            self.files.remove(&id);
+            self.close_file_browser(id);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
                 t.files_shown = false;
             }
@@ -404,6 +408,7 @@ impl Desktop {
                 folders: Folders::default(),
                 error: None,
                 jobs: vec![],
+                edits: vec![],
                 jobs_open: false,
                 jobs_scroll: ScrollHandle::default(),
                 busy: None,
@@ -556,15 +561,16 @@ impl Desktop {
                         tab.error = Some(t("files.drag_ready").into());
                     }
                     if finished
-                        && job.open.is_some()
                         && job.finished()
-                        && let Some(file) = job.download(0)
+                        && let Some(edit) = job.begin_edit(&self.runtime)
                     {
-                        open.push(file);
+                        open.push(edit.download());
+                        tab.edits.push(edit);
                     }
                     changed = true;
                 }
             }
+            changed |= tab.poll_edits(&self.runtime, &mut self.snackbar);
         }
         for (id, path) in refresh {
             self.browse_files(id, Some(path), cx);
@@ -653,23 +659,33 @@ impl Desktop {
         let tab = &self.files[&id];
         let terminal_tab = tab.tab;
         let p = self.palette;
-        let tools = div()
+        let actions = div()
             .flex()
             .flex_wrap()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .gap_1()
-            .child(self.button(
-                format!("files-refresh-{id}"),
-                UiIcon::Refresh,
-                cx,
-                move |s, _, cx| s.refresh_files(id, cx),
-            ))
             .child(self.file_picker_button(id, true, cx))
             .child(self.file_picker_button(id, false, cx))
             .child(self.file_change_button(id, FileChange::NewFolder, cx))
             .child(self.file_change_button(id, FileChange::Rename, cx))
             .child(self.file_delete_button(id, cx));
+        let tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(actions)
+            .child(
+                self.button(
+                    format!("files-refresh-{id}"),
+                    UiIcon::Refresh,
+                    cx,
+                    move |s, _, cx| s.refresh_files(id, cx),
+                )
+                .flex_none(),
+            );
         let header = div()
             .flex()
             .flex_wrap()
@@ -1140,7 +1156,13 @@ impl Desktop {
             } else {
                 format!("{} · {}", p.item, percent_label(p.percent(), p.bytes))
             };
-            let mut line = div().flex().flex_wrap().items_center().gap_1().child(label);
+            let mut line = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .when(job.auto_upload(), |d| d.child(t("files.auto_upload")))
+                .child(label);
             let pal = self.palette;
             let mut details = div()
                 .debug_selector(move || format!("file-job-items-{index}"))
@@ -1198,7 +1220,7 @@ impl Desktop {
                         }),
                 );
             }
-            let details = details.when_some(job.location(), |d, location| d.child(location));
+            details = details.when_some(job.location(), |d, location| d.child(location));
             if let Some(conflict) = p.conflict.clone() {
                 let transfer = job.transfer.clone();
                 line = line.child(self.button(
@@ -1217,7 +1239,15 @@ impl Desktop {
                     move |_, _, _| transfer.cancel(),
                 ));
             }
-            if p.error.is_some() {
+            // An ordinary retry could write a new file at a removed path or
+            // reconnect without the original revision. Offer the local copy.
+            if p.error.is_some() && job.auto_upload() {
+                details = details.child(self.download_actions(
+                    format!("edit-{id}-{index}"),
+                    open::Download::quick_open(PathBuf::from(&job.request.sources[0])),
+                    cx,
+                ));
+            } else if p.error.is_some() {
                 let transfer = job.transfer.clone();
                 line = line.child(self.button(
                     format!("retry-{id}-{index}"),
@@ -1450,6 +1480,13 @@ mod tests {
         let group = view.read_with(ui, |s, _| s.pointer.group_bounds[&1]);
         let panel = ui.debug_bounds("file-panel").unwrap();
         assert!(group.contains(&panel.origin) && panel.right() <= group.right());
+        let refresh = ui.debug_bounds("files-refresh-1").unwrap();
+        let delete = ui.debug_bounds("files-delete-1").unwrap();
+        assert!(refresh.left() > delete.right());
+        assert!(
+            panel.right() - refresh.right() <= px(10.),
+            "{panel:?} {refresh:?}"
+        );
         assert!(ui.debug_bounds("terminal-area-2").is_some());
         assert!(ui.debug_bounds("tab-files-badge-1").is_some());
         // Parent columns stay narrow and the open folder takes the remaining width.

@@ -61,18 +61,20 @@ import kim.jujin.dglc.core.*
             TextButton(close) { Text(t("files.close_sftp")) }
         }
         if (path.isNotEmpty()) Breadcrumbs(path) { files.browse(key, it) }
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ files.browse(key, path.substringBeforeLast('/').ifEmpty { "/" }) }, enabled = path.isNotEmpty() && path != "/") { Text(t("files.up")) }
-            TextButton({ files.browse(key, state.browsePath ?: path.takeIf(String::isNotEmpty)) }) { Text(t("common.refresh")) }
-            TextButton({ uploadTo = path; uploadFiles.launch(arrayOf("*/*")) }, enabled = path.isNotEmpty()) { Text(t("files.upload")) }
-            // Folders can only be deleted for now, so a selection with any folder disables download.
-            TextButton({ downloadFrom = ArrayList(chosen.map { path.trimEnd('/') + "/" + it.name }); download.launch(null) },
-                enabled = chosen.isNotEmpty() && chosen.all(FileEntry::regular)) { Text(t("files.download")) }
-            TextButton({ naming = Naming.Folder }, enabled = state.editable) { Text(t("files.new_folder")) }
-            TextButton({ naming = Naming.Rename }, enabled = state.editable && state.renameTarget != null) {
-                Text(t("common.rename_ellipsis"))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ files.browse(key, path.substringBeforeLast('/').ifEmpty { "/" }) }, enabled = path.isNotEmpty() && path != "/") { Text(t("files.up")) }
+                TextButton({ uploadTo = path; uploadFiles.launch(arrayOf("*/*")) }, enabled = path.isNotEmpty()) { Text(t("files.upload")) }
+                // Folders can only be deleted for now, so a selection with any folder disables download.
+                TextButton({ downloadFrom = ArrayList(chosen.map { path.trimEnd('/') + "/" + it.name }); download.launch(null) },
+                    enabled = chosen.isNotEmpty() && chosen.all(FileEntry::regular)) { Text(t("files.download")) }
+                TextButton({ naming = Naming.Folder }, enabled = state.editable) { Text(t("files.new_folder")) }
+                TextButton({ naming = Naming.Rename }, enabled = state.editable && state.renameTarget != null) {
+                    Text(t("common.rename_ellipsis"))
+                }
+                TextButton({ confirmDelete = true }, enabled = chosen.isNotEmpty() && !state.deleting && !state.working) { Text(t("common.delete")) }
             }
-            TextButton({ confirmDelete = true }, enabled = chosen.isNotEmpty() && !state.deleting && !state.working) { Text(t("common.delete")) }
+            TextButton({ files.browse(key, state.browsePath ?: path.takeIf(String::isNotEmpty)) }) { Text(t("common.refresh")) }
         }
         if (state.loading || state.deleting || state.working) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(Modifier.padding(horizontal = 8.dp)) {

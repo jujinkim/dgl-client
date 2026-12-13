@@ -534,6 +534,85 @@ async fn opening_checks_the_confirmed_size_again_and_never_publishes_a_changed_f
 }
 
 #[tokio::test]
+async fn edits_publish_stable_snapshots_and_protect_server_changes_and_deletions() {
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let source = remote.path().join("note.txt");
+    let copy = local.path().join("note.txt");
+    fs::write(&source, b"hello").unwrap();
+    let (browser, socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;
+    let job = browser.start_open(
+        CopyRequest {
+            upload: false,
+            sources: vec!["/note.txt".into()],
+            destination: local.path().display().to_string(),
+            name: None,
+        },
+        5,
+    );
+    assert_eq!(wait_for(&job, |p| p.done).await.error, None);
+    let opened = job.opened_file().unwrap();
+    assert!(opened.connected() && opened.unchanged());
+    fs::write(&copy, b"hello").unwrap();
+    assert!(opened.snapshot().unwrap().is_none());
+    fs::write(&copy, b"first").unwrap();
+    let first = opened.snapshot().unwrap().unwrap();
+    fs::write(&copy, b"second").unwrap();
+    let (request, upload) = first.start();
+    assert_eq!(request.destination, "/");
+    assert_eq!(wait_for(&upload, |p| p.done).await.error, None);
+    assert_eq!(fs::read(&source).unwrap(), b"first");
+    let saved = upload.opened_file().unwrap();
+    let (_, next) = saved.snapshot().unwrap().unwrap().start();
+    assert_eq!(wait_for(&next, |p| p.done).await.error, None);
+    assert_eq!(fs::read(&source).unwrap(), b"second");
+    let saved = next.opened_file().unwrap();
+    assert!(saved.unchanged());
+    fs::write(&copy, b"newer").unwrap();
+    fs::write(&source, b"remote").unwrap();
+    for deleted in [false, true] {
+        if deleted {
+            fs::remove_file(&source).unwrap();
+        }
+        let (_, upload) = saved.snapshot().unwrap().unwrap().start();
+        assert!(wait_for(&upload, |p| p.done).await.error.is_some());
+        assert!(upload.opened_file().is_none());
+        if !deleted {
+            assert_eq!(fs::read(&source).unwrap(), b"remote");
+        }
+        assert_eq!(
+            fs::read_dir(remote.path()).unwrap().count(),
+            usize::from(!deleted)
+        );
+        assert_eq!(fs::read(&copy).unwrap(), b"newer");
+    }
+    // A snapshot waiting in the UI must not start a new connection on save.
+    let pending = saved.snapshot().unwrap().unwrap();
+    socket
+        .await
+        .unwrap()
+        .shutdown(std::net::Shutdown::Both)
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while saved.connected() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (_, disconnected) = pending.start();
+    assert!(wait_for(&disconnected, |p| p.done).await.error.is_some());
+    assert!(!source.exists());
+    #[cfg(unix)]
+    {
+        fs::remove_file(&copy).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &copy).unwrap();
+        assert!(matches!(saved.snapshot(), Err(FilesError::SourceType(_))));
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn regular_files_round_trip_and_overwrite_cancel_then_retry() {
     let remote = tempfile::tempdir().unwrap();
     let (browser, _socket, server) = subsystem_browser(FileFixture::new(remote.path())).await;

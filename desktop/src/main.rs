@@ -313,6 +313,7 @@ impl Desktop {
         let window_size = window_size::Tracker::new(path.with_file_name("window.json"));
         #[cfg(not(windows))]
         cx.on_app_quit(|s, _| {
+            s.close_file_browsers();
             s.flush_recent();
             async {}
         })
@@ -890,7 +891,7 @@ impl Desktop {
     /// Closes the tab with its SFTP browser; transfers in it stop.
     fn close_tab(&mut self, id: TabId) {
         if let Some(files) = self.tab_files(id) {
-            self.files.remove(&files);
+            self.close_file_browser(files);
         }
         self.composers.remove(&id);
         if matches!(self.dialog, Some(Dialog::Compose(tab)) if tab == id) {
@@ -1265,7 +1266,7 @@ impl Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.flush_recent();
-        self.files.clear();
+        self.close_file_browsers();
         for tab in &self.tabs {
             tab.connection.close();
         }

@@ -1,4 +1,4 @@
-use super::{Entry, FilesError, Result, child_path};
+use super::{Entry, FilesError, Result, child_path, parent_of};
 use russh_sftp::{
     client::{SftpSession, error::Error as SftpError},
     protocol::{FileAttributes, OpenFlags, StatusCode},
@@ -14,6 +14,9 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{oneshot, watch},
 };
+
+mod edit;
+pub use edit::{EditSnapshot, OpenedFile};
 
 /// IDs are opaque. Android supplies document URIs, the desktop supplies absolute paths.
 pub trait LocalTree: Send + Sync {
@@ -247,6 +250,7 @@ impl Progress {
 struct State {
     progress: Progress,
     overwrite: Option<oneshot::Sender<()>>,
+    opened: Option<OpenedFile>,
 }
 pub struct Transfer {
     state: Mutex<State>,
@@ -263,6 +267,10 @@ impl Default for Transfer {
     }
 }
 impl Transfer {
+    /// The exact revision published by a successful quick open or save.
+    pub fn opened_file(&self) -> Option<OpenedFile> {
+        self.state.lock().unwrap().opened.clone()
+    }
     pub(super) fn for_open(size: u64) -> Self {
         Self {
             approved_size: Some(size),
@@ -465,6 +473,19 @@ impl Transfer {
         self.check()?;
         regular_source(&item.id, local.entry(&item.id)?)?;
         let input = tokio::fs::File::from_std(local.open(&item.id, false)?);
+        self.write_remote(remote, &path, input, item.size, existing.is_some(), None)
+            .await
+    }
+    pub(super) async fn write_remote(
+        &self,
+        remote: &SftpSession,
+        path: &str,
+        input: tokio::fs::File,
+        size: Option<u64>,
+        overwrite: bool,
+        edit: Option<&OpenedFile>,
+    ) -> Result<()> {
+        let parent = parent_of(path);
         let temp = child_path(parent, &temp_name())?;
         let mut attrs = FileAttributes::empty();
         attrs.permissions = Some(0o600);
@@ -476,10 +497,14 @@ impl Transfer {
             )
             .await?;
         let result: Result<()> = async {
-            self.stream(input, &mut file, item.size).await?;
+            self.stream(input, &mut file, size).await?;
             file.close().await?;
             self.check()?;
-            publish_remote(remote, &temp, parent, &path, existing.is_some()).await
+            if let Some(edit) = edit {
+                edit.check_destination(remote, &temp, self).await?;
+                self.check()?;
+            }
+            publish_remote(remote, &temp, parent, path, overwrite).await
         }
         .await;
         if result.is_err() {

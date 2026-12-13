@@ -283,14 +283,50 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
     click(ui, "open-download-1-0-0");
     click(ui, "open-download-folder-1-0-0");
     click(ui, "files-clear-finished-1");
-    view.update(ui, |s, _| {
+    view.update(ui, |s, cx| {
         assert!(s.files[&id].jobs.is_empty());
         assert_eq!(s.downloads.opened, [&path, &path, path.parent().unwrap()]);
-        assert_eq!(s.downloads.temporary.len(), 1);
+        assert!(s.downloads.temporary.is_empty());
+        assert_eq!(s.files[&id].edits.len(), 1);
         s.downloads.opened.clear();
-        assert!(path.exists());
-        s.downloads.temporary.clear();
-        assert!(!path.exists());
+        let folder = s.files[&id].folders.listing.path.clone();
+        s.request_file_open(id, &folder, "open.txt");
+        s.accept_file_open(cx);
+        assert_eq!(s.downloads.opened.as_slice(), std::slice::from_ref(&path));
+        s.downloads.opened.clear();
+        assert!(s.files[&id].jobs.is_empty());
+
+        // Save with replacement while browsing elsewhere. A burst of saves
+        // uploads only the last revision to the originally approved path.
+        s.files.get_mut(&id).unwrap().folders.listing.path = "/elsewhere".into();
+        let source = dir.path().join("open.txt");
+        fs::write(&path, b"partial").unwrap();
+        let replacement = path.with_extension("new");
+        fs::write(&replacement, b"modified").unwrap();
+        fs::rename(replacement, &path).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            s.tick_files(cx);
+            if !s.files[&id].jobs.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?}",
+                s.files[&id].error
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let job = &s.files[&id].jobs[0];
+        assert!(job.request.upload);
+        assert_eq!(job.request.destination, folder);
+        wait_for_transfer(job, |p| p.done);
+        s.tick_files(cx);
+        assert_eq!(fs::read(&source).unwrap(), b"modified");
+        let tab = s.files.get_mut(&id).unwrap();
+        assert_eq!(tab.jobs.len(), 1);
+        tab.clear_finished();
+        tab.folders.listing.path = folder;
     });
 
     // Only the first file has been published while the second awaits approval.
@@ -404,16 +440,52 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
         click(ui, "open-download-1-2-0");
         view.read_with(ui, |s, _| {
             assert_eq!(s.downloads.opened, [finder.path(), &renamed]);
-            assert_eq!(fs::read(&renamed).unwrap(), b"document");
+            assert_eq!(fs::read(&renamed).unwrap(), b"modified");
         });
     }
     click(ui, "files-clear-finished-1");
-    view.update(ui, |s, _| {
+    let on_quit = view.update(ui, |s, cx| {
         assert!(s.files[&id].jobs.is_empty());
-        s.files.remove(&id);
+        let folder = s.files[&id].folders.listing.path.clone();
+        let browser = s.files[&id].browser.clone();
+        s.request_file_open(id, &folder, "second file.txt");
+        s.accept_file_open(cx);
+        wait_for_transfer(&s.files[&id].jobs[0], |p| p.done);
+        s.tick_files(cx);
+        let dirty = s.files[&id].jobs[0].download(0).unwrap().path;
+        fs::write(&dirty, b"just before close").unwrap();
+        let tab = s.files[&id].tab;
+        s.finish_close(tab, false, cx);
+        assert!(!path.parent().unwrap().exists());
+        assert_eq!(fs::read(&dirty).unwrap(), b"just before close");
+        assert_eq!(
+            fs::read(dir.path().join("second file.txt")).unwrap(),
+            b"another"
+        );
+        fs::remove_dir_all(dirty.parent().unwrap()).unwrap();
         assert_eq!(s.downloads.temporary.len(), 1);
         assert_eq!(fs::read(&staged).unwrap(), b"another");
         s.downloads.temporary.clear();
         assert!(!staged.exists() && first.exists() && second.exists());
+
+        // A normal app quit must release even a copy whose row is still visible.
+        let (_, id) = files_tab(s, cx);
+        let tab = s.files.get_mut(&id).unwrap();
+        tab.browser = browser;
+        tab.folders.listing = s
+            .runtime
+            .block_on(tab.browser.browse(Some(&folder)))
+            .unwrap();
+        s.request_file_open(id, &folder, "open.txt");
+        s.accept_file_open(cx);
+        wait_for_transfer(&s.files[&id].jobs[0], |p| p.done);
+        s.tick_files(cx);
+        #[cfg(windows)]
+        std::rc::Rc::new(crate::windows_shutdown::Shutdown::default()).install(cx);
+        s.files[&id].jobs[0].download(0).unwrap().path
     });
+    redraw(ui);
+    assert!(on_quit.is_file());
+    cx.quit();
+    assert!(!on_quit.parent().unwrap().exists());
 }

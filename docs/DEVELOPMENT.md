@@ -257,7 +257,7 @@ python3 scripts/integration.py --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command 
 python3 scripts/integration.py --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop files::open::tests::desktop_sftp_open_round_trip -- --ignored --exact
 ```
 
-데스크톱 SFTP 검사는 실제 격리 서버에서 파일을 받아 열기 요청이 한 번 발생하는지, 하단 전송 목록에서 파일과 폴더를 다시 열 수 있는지 확인합니다. 외부 앱을 실행하는 대신 테스트에서 열기 요청의 경로를 기록합니다.
+데스크톱 SFTP 검사는 격리 서버에서 파일을 받아 열고, 전송 목록을 비우고 다른 폴더로 이동한 뒤에도 원래 경로에 자동 업로드되는지 확인합니다. 파일 교체 방식의 저장, 전송 목록에서 파일·폴더 다시 열기, SFTP 닫기와 앱 종료 시 사본 정리, 업로드 전 편집본 보존도 검사합니다. 외부 앱은 실행하지 않고 열기 요청의 경로를 기록합니다.
 
 개별 선택 이름은 `isolated_auth_management_input_reconnect`, `workspace_focus_tree_and_independent_connections`,
 `hierarchy_titles_all_sessions_without_screen_reset`, `last_focused_client_takes_the_window_size`,

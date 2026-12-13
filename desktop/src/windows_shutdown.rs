@@ -69,7 +69,7 @@ impl Shutdown {
         desktop.window_size.flush();
         self.log("window_size_flush_returned");
         // Dropping the browsers cancels their SFTP jobs and pending listings.
-        desktop.files.clear();
+        desktop.close_file_browsers();
         self.log("sftp_cancel_requested");
         let tabs = desktop.tabs.iter().map(|tab| &tab.connection);
         let probes = desktop

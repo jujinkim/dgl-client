@@ -1,8 +1,9 @@
-//! Double-clicking a remote file is a one-time, confirmed local download.
-//! Opened copies belong to the desktop so closing a tab or clearing the
-//! transfer list cannot remove a document while another application reads it.
+//! Confirmed double-clicks belong to their SFTP browser. Drag copies opened
+//! from the transfer list remain independent of the editing session.
 use super::*;
 use std::path::Path;
+mod edit;
+pub(super) use edit::Edit;
 #[cfg(test)]
 mod tests;
 
@@ -35,12 +36,14 @@ impl OpenRequest {
 pub(super) struct Download {
     path: PathBuf,
     temporary: Option<Arc<tempfile::TempDir>>,
+    quick_open: bool,
 }
 
 impl Job {
     pub(super) fn download(&self, index: usize) -> Option<Download> {
         let folder = Path::new(&self.request.destination);
         if self.request.upload
+            || (self.open.is_some() && !self.finished())
             || self
                 .temporary
                 .as_ref()
@@ -51,6 +54,7 @@ impl Job {
         Some(Download {
             path: published_path(folder, &self.progress, index)?,
             temporary: self.temporary.clone(),
+            quick_open: self.open.is_some(),
         })
     }
 }
@@ -141,6 +145,17 @@ impl Desktop {
         let Some(tab) = self.files.get_mut(&open.id) else {
             return;
         };
+        if let Some(edit) = tab.edits.iter().find(|edit| edit.source() == open.source) {
+            let file = edit.download();
+            self.open_download(&file, false, cx);
+            return;
+        }
+        if tab.jobs.iter().any(|job| {
+            !job.progress.done && job.open.as_ref().is_some_and(|r| r.source == open.source)
+        }) {
+            tab.jobs_open = true;
+            return;
+        }
         let dir = match temporary_directory("dgl-open-") {
             Ok(dir) => dir,
             Err(error) => {
@@ -180,7 +195,14 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut actions = div().flex().flex_wrap().max_w_full().items_center().gap_1();
-        if file.temporary.is_some() {
+        if file.quick_open
+            && self
+                .files
+                .values()
+                .any(|tab| tab.edits.iter().any(|edit| edit.path() == file.path))
+        {
+            actions = actions.child(t("files.auto_upload"));
+        } else if file.quick_open || file.temporary.is_some() {
             actions = actions.child(t("files.temporary_copy"));
         }
         for (folder, prefix, label) in [
@@ -230,6 +252,13 @@ impl Desktop {
 }
 
 impl Download {
+    pub(super) fn quick_open(path: PathBuf) -> Self {
+        Self {
+            path,
+            temporary: None,
+            quick_open: true,
+        }
+    }
     fn target(&self, folder: bool) -> &Path {
         if folder {
             self.path.parent().expect("published files have a parent")

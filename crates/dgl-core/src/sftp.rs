@@ -30,6 +30,8 @@ pub enum FilesError {
     SourceType(String),
     #[error("{}", crate::i18n::t("files.source_changed"))]
     SizeChanged,
+    #[error("{}", crate::i18n::t("files.edit_conflict"))]
+    EditConflict,
     #[error("{0}")]
     PromiseBatch(String),
     #[error("Cancelled")]
@@ -476,7 +478,7 @@ impl Browser {
                     None => None,
                 };
                 let files = browser.connection().await?;
-                if let Start::Promise(batch) = start {
+                if let Start::Promise(ref batch) = start {
                     let validated = batch
                         .preflight
                         .get_or_init(|| async {
@@ -493,10 +495,13 @@ impl Browser {
                     }
                 }
                 let result = files.copy(local.as_ref(), &request, &worker).await;
-                if matches!(
-                    &result,
-                    Err(FilesError::Connection(_) | FilesError::Remote(_))
-                ) {
+                if result.is_ok() && matches!(start, Start::Open(_)) {
+                    worker.record_open(&files, &request, &browser.queue)?;
+                }
+                if matches!(&result, Err(FilesError::Connection(_)))
+                    || matches!(&result, Err(FilesError::Remote(e))
+                        if !matches!(e, russh_sftp::client::error::Error::Status(_)))
+                {
                     browser.forget_connection(&files).await;
                 }
                 result
