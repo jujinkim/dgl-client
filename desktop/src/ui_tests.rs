@@ -3856,7 +3856,13 @@ fn scroll_assist_choice_is_saved_and_reaches_pane_terminals(cx: &mut TestAppCont
 #[gpui::test]
 fn chrome_parts_repaint_for_desktop_changes_not_for_terminal_output(cx: &mut TestAppContext) {
     use super::chrome::Part;
-    let (view, ui) = setup(cx);
+    // Leave the connection task unpolled. A state change would make
+    // `Desktop::tick` notify all parts while we count renders.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (view, ui) = setup_with_runtime(cx, Arc::new(runtime));
     let terminal = add_terminal(&view, ui);
     // Sticky modifiers only hold in an active window.
     ui.update(|w, _| w.activate_window());
@@ -3914,21 +3920,15 @@ fn chrome_parts_repaint_for_desktop_changes_not_for_terminal_output(cx: &mut Tes
     terminal.update(ui, |_, cx| cx.notify());
     ui.run_until_parked();
     let themed = renders(ui);
-    assert!(
-        themed
-            .iter()
-            .zip(sticky)
-            .all(|(now, before)| *now == before + 1)
-    );
+    assert_eq!(themed, sticky.map(|n| n + 1), "theme change for {parts:?}");
     // Any `Desktop` change repaints them.
     view.update(ui, |_, cx| cx.notify());
     ui.run_until_parked();
     let notified = renders(ui);
-    assert!(
-        notified
-            .iter()
-            .zip(themed)
-            .all(|(now, before)| *now == before + 1)
+    assert_eq!(
+        notified,
+        themed.map(|n| n + 1),
+        "desktop notification for {parts:?}"
     );
     // A group that is gone leaves no view or measurement behind.
     view.update(ui, |s, cx| {
