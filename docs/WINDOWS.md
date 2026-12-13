@@ -211,6 +211,30 @@ Android 바인딩 `dgl-uniffi`는 Windows 앱에 포함되지 않으므로 여�
 - 탐색기에서 분할 화면의 SFTP 패널로 여러 파일을 놓아 해당 원격 폴더에 업로드되는지 확인. 더블 클릭 확인창과 하단 전송 목록의 **바로 열기**·**폴더 열기**도 확인.
 - 다른 Windows 사용자에서 암호문 복호화 거부, 실제 프로필/DPAPI 키 손실 처리.
 
+### 종료와 진단
+
+창의 **X**, `Alt+F4`, `Ctrl+Shift+Q`는 모두 보류 중인 최근 세션과 창 크기를 저장하고 SFTP 전송을 취소한다.
+열린 탭과 사이드바의 조회용 연결에 종료를 요청하며 원격 tmux 세션과 로컬 psmux 서버는 유지한다.
+연결 정리와 Tokio 런타임 종료의 대기 시간은 모두 합쳐 최대 3초다.
+
+각 종료 방법을 연결이 없을 때, SSH 재접속 중, Local psmux 연결 중, SFTP 전송 중에 확인한다.
+종료 요청 후 5초 안에 기존 `dgl-desktop.exe`의 PID가 사라지는지 확인하고, 다시 실행해 창 크기와 기존 작업으로의 복귀를 확인한다.
+빌드 스크립트의 `-Run`은 이전 프로세스를 강제 종료할 수 있으므로 이 검사에서는 EXE를 직접 실행한다.
+
+종료가 지연되면 ZIP을 푼 실행 파일 폴더에서 PowerShell로 진단 로그를 켜고 PID를 기록한다.
+
+```powershell
+$env:DGL_SHUTDOWN_LOG = '1'
+$app = Start-Process -FilePath .\dgl-desktop.exe -PassThru
+Remove-Item Env:DGL_SHUTDOWN_LOG
+$app.Id
+```
+
+창을 닫은 뒤 같은 PowerShell에서 `$app.HasExited`와 설정 폴더의 `shutdown.log`를 확인한다.
+기본 경로는 `%LOCALAPPDATA%\dgl-rust-candidate-v1\shutdown.log`이며 `DGL_CANDIDATE_DIR`을 지정하면 그 폴더에 기록한다.
+로그는 기본적으로 꺼져 있으며 PID, 종료 시작 후 경과 시간(ms), 단계 이름만 남긴다.
+`event_loop_returned`는 GPUI 루프 복귀, `connections_timeout`은 연결 대기 만료, `runtime_returned`는 런타임 종료 호출의 복귀를 뜻한다.
+
 ## 6. 저장 영역과 키보드
 
 설정은 `%LOCALAPPDATA%\dgl-rust-candidate-v1\settings.json`, 자격 증명은 같은 폴더의

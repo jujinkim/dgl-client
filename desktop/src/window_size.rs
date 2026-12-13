@@ -92,7 +92,7 @@ impl Tracker {
         true
     }
 
-    fn flush(&mut self) {
+    pub(super) fn flush(&mut self) {
         self.save = None;
         if let Some(size) = self.pending.take()
             && Some(size) != self.saved
@@ -119,6 +119,7 @@ impl Desktop {
             }));
         })
         .detach();
+        #[cfg(not(windows))]
         cx.on_app_quit(|s, _| {
             s.window_size.flush();
             async {}

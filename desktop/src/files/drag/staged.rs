@@ -46,7 +46,7 @@ impl Outgoing {
         &mut self,
         sources: Vec<String>,
         browser: Arc<Browser>,
-        runtime: Arc<tokio::runtime::Runtime>,
+        runtime: DesktopRuntime,
         jobs: &mut Vec<Job>,
         _window: &mut Window,
     ) -> Result<(), String> {

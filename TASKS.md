@@ -22,6 +22,7 @@
   실제 키보드·IME·clipboard·TUI·탭/resize와 Keychain 저장 후 재실행 포함.
 - [ ] (우선) Windows MSVC x64 네이티브 빌드·포터블 ZIP 실행·개인키 선택·DPAPI·알림·GUI 확인.
   Windows 실기 검증은 사용자가 진행한다. [Windows 체크리스트](docs/WINDOWS.md)
+- [ ] Windows에서 X·Alt+F4·Ctrl+Shift+Q로 종료한 뒤 기존 PID가 5초 이내에 사라지고 tmux·psmux 작업이 유지되는지 확인. [종료와 진단](docs/WINDOWS.md#종료와-진단)
 - [ ] Android 물리 기기에서 실제 한국어/일본어 키보드, 선택·스크롤, Wi-Fi↔셀룰러 전환과 태블릿·폴더블 창 크기/마우스 조작 확인.
   삼성 키보드를 열자마자 한글을 입력할 때 조합 글자의 커서 부착·최종 문자열을 영문/숫자와 비교하고, 폰트 초기화 FAB가 키보드·포커스를 유지하는지 확인.
   길게 눌러 선택·끌어서 확장·복사·붙여넣기·링크 열기를 일반 셸·마우스 모드 TUI·비활성 pane·키보드 표시 상태에서 확인하고,

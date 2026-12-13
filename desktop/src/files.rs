@@ -135,7 +135,7 @@ impl FileBrowser {
         let path = self.folders.listing.path.as_str();
         (!path.is_empty() && self.folders.attempt.is_none() && self.busy.is_none()).then_some(path)
     }
-    fn upload_paths(&mut self, paths: &[PathBuf], runtime: &tokio::runtime::Runtime) -> bool {
+    fn upload_paths(&mut self, paths: &[PathBuf], runtime: &DesktopRuntime) -> bool {
         if self.drop_destination().is_none() || paths.is_empty() {
             return false;
         }
@@ -164,13 +164,13 @@ impl FileBrowser {
     fn clear_finished(&mut self) {
         self.jobs.retain(|job| !job.finished());
     }
-    fn start(&mut self, request: CopyRequest, runtime: &tokio::runtime::Runtime) -> usize {
+    fn start(&mut self, request: CopyRequest, runtime: &DesktopRuntime) -> usize {
         self.start_job(request, runtime, None)
     }
     fn start_job(
         &mut self,
         request: CopyRequest,
-        runtime: &tokio::runtime::Runtime,
+        runtime: &DesktopRuntime,
         stage: Option<Arc<tempfile::TempDir>>,
     ) -> usize {
         let _guard = runtime.enter();
@@ -1346,6 +1346,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn windows_shutdown_cancels_sftp_before_the_view_is_released(cx: &mut TestAppContext) {
+        use std::{
+            rc::Rc,
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .max_blocking_threads(1)
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let (view, ui) = crate::ui_tests::setup_with_runtime(cx, runtime.clone());
+        // Keep the transfer queued until app quit. It must observe cancellation
+        // on its first poll, before it can try to open an SFTP connection.
+        let (release, wait) = mpsc::channel();
+        runtime.spawn_blocking(move || wait.recv_timeout(Duration::from_secs(5)));
+        let shutdown = Rc::new(crate::windows_shutdown::Shutdown::default());
+        let (transfer, connection) = view.update(ui, |s, cx| {
+            shutdown.clone().install(cx);
+            let (_, id) = files_tab(s, cx);
+            let tab = s.files.get_mut(&id).unwrap();
+            tab.start(
+                super::CopyRequest {
+                    upload: false,
+                    sources: vec!["/example".into()],
+                    destination: "/".into(),
+                    name: None,
+                },
+                &s.runtime,
+            );
+            (tab.jobs[0].transfer.clone(), s.tabs[0].connection.clone())
+        });
+        cx.quit();
+        assert!(view.read_with(cx, |s, _| s.files.is_empty()));
+        assert_eq!(
+            connection.action(crate::Action::Refresh),
+            Err(dgl_core::Error::Closed)
+        );
+        release.send(()).unwrap();
+        runtime.block_on(runtime.spawn_blocking(|| ())).unwrap();
+        assert_eq!(transfer.progress().error.as_deref(), Some("Cancelled"));
+    }
+
+    #[gpui::test]
     fn sftp_takes_the_place_of_its_tab_terminal_and_toggles_back(cx: &mut TestAppContext) {
         let (view, ui) = setup(cx);
         // Both sidebars and two groups wide enough to show every folder column.
@@ -1804,8 +1852,6 @@ mod tests {
 
     #[gpui::test]
     fn new_folders_and_renames_ask_for_a_name_and_wait_for_the_server(cx: &mut TestAppContext) {
-        let (view, ui) = setup(cx);
-        ui.simulate_resize(size(px(1200.), px(700.)));
         // Requests only progress while the test drives this runtime.
         let runtime = std::sync::Arc::new(
             tokio::runtime::Builder::new_current_thread()
@@ -1813,8 +1859,9 @@ mod tests {
                 .build()
                 .unwrap(),
         );
+        let (view, ui) = crate::ui_tests::setup_with_runtime(cx, runtime.clone());
+        ui.simulate_resize(size(px(1200.), px(700.)));
         let id = view.update(ui, |s, cx| {
-            s.runtime = runtime.clone();
             let (_, id) = files_tab(s, cx);
             s.files.get_mut(&id).unwrap().folders.listing = listing(
                 "/work",

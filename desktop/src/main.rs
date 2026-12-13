@@ -52,6 +52,8 @@ mod ui_tests;
 mod window_size;
 #[cfg(target_os = "windows")]
 mod windows_ime;
+#[cfg(any(windows, test))]
+mod windows_shutdown;
 mod workspace;
 mod workspace_ui;
 use dgl_core::{
@@ -188,8 +190,15 @@ enum Dialog {
     AgentStatus,
     Compose(TabId),
 }
+// On Windows only main owns the runtime, so no UI destructor can wait for its
+// blocking pool. Other platforms keep their existing window-scoped lifetime.
+#[cfg(windows)]
+type DesktopRuntime = tokio::runtime::Handle;
+#[cfg(not(windows))]
+type DesktopRuntime = Arc<tokio::runtime::Runtime>;
+
 struct Desktop {
-    runtime: Arc<tokio::runtime::Runtime>,
+    runtime: DesktopRuntime,
     path: PathBuf,
     local: LocalState,
     tabs: Vec<Tab>,
@@ -233,7 +242,7 @@ struct Desktop {
 }
 impl Desktop {
     fn new(
-        runtime: Arc<tokio::runtime::Runtime>,
+        runtime: DesktopRuntime,
         path: PathBuf,
         initial_state: dgl_core::Result<LocalState>,
         cx: &mut Context<Self>,
@@ -302,6 +311,7 @@ impl Desktop {
             cx.text_system(),
         ));
         let window_size = window_size::Tracker::new(path.with_file_name("window.json"));
+        #[cfg(not(windows))]
         cx.on_app_quit(|s, _| {
             s.flush_recent();
             async {}
@@ -1251,6 +1261,7 @@ impl Desktop {
         cx.notify();
     }
 }
+#[cfg(not(windows))]
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.flush_recent();
@@ -1691,16 +1702,22 @@ impl Render for Desktop {
     }
 }
 fn main() {
-    let runtime = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap(),
-    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    #[cfg(windows)]
+    let ui_runtime = runtime.handle().clone();
+    #[cfg(not(windows))]
+    let ui_runtime = Arc::new(runtime);
     let path = platform::data_dir()
         .expect("application data directory unavailable")
         .join("settings.json");
+    #[cfg(windows)]
+    let shutdown = windows_shutdown::Shutdown::new(&path);
+    #[cfg(windows)]
+    let ui_shutdown = shutdown.clone();
     let initial_state = LocalState::read(&path);
     let preferences = initial_state.as_ref().ok().map(|s| &s.preferences);
     let language = preferences.map_or("system", |p| p.language.as_str());
@@ -1738,7 +1755,9 @@ fn main() {
                     #[cfg(target_os = "windows")]
                     windows_ime::install(window).expect("Windows IME handler unavailable");
                     cx.new(|cx| {
-                        let mut desktop = Desktop::new(runtime, path, initial_state, cx);
+                        let mut desktop = Desktop::new(ui_runtime, path, initial_state, cx);
+                        #[cfg(windows)]
+                        ui_shutdown.install(cx);
                         desktop.launch_access =
                             launcher_accessibility::LauncherAccessibility::install(window, cx);
                         #[cfg(not(target_os = "linux"))]
@@ -1752,4 +1771,6 @@ fn main() {
             .unwrap();
             cx.activate(true);
         });
+    #[cfg(windows)]
+    shutdown.finish(runtime);
 }

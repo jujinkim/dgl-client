@@ -24,7 +24,7 @@ pub struct Appearance {
     pub accent: Option<u32>,
 }
 impl Appearance {
-    pub fn new(_runtime: &tokio::runtime::Runtime) -> Self {
+    pub fn new(_runtime: &crate::DesktopRuntime) -> Self {
         Self {
             #[cfg(target_os = "linux")]
             native: native::Appearance::new(_runtime),

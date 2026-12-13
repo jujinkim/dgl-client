@@ -18,7 +18,23 @@ pub(super) fn setup(cx: &mut TestAppContext) -> (Entity<Desktop>, &mut VisualTes
     setup_with_runtime(cx, Arc::new(tokio::runtime::Runtime::new().unwrap()))
 }
 
-fn setup_with_runtime(
+// Test windows have no main() to own the runtime. Keep it alive until the
+// fixture is released, including for tests driving a current-thread runtime.
+pub(super) fn test_runtime(
+    runtime: Arc<tokio::runtime::Runtime>,
+    _cx: &mut gpui::Context<Desktop>,
+) -> super::DesktopRuntime {
+    #[cfg(windows)]
+    {
+        let handle = runtime.handle().clone();
+        _cx.on_release(move |_, _| drop(runtime)).detach();
+        handle
+    }
+    #[cfg(not(windows))]
+    runtime
+}
+
+pub(super) fn setup_with_runtime(
     cx: &mut TestAppContext,
     runtime: Arc<tokio::runtime::Runtime>,
 ) -> (Entity<Desktop>, &mut VisualTestContext) {
@@ -33,7 +49,9 @@ fn setup_with_runtime(
                 .as_nanos()
         ))
         .join("settings.json");
-    cx.add_window_view(|_, cx| Desktop::new(runtime, path, Ok(Default::default()), cx))
+    cx.add_window_view(|_, cx| {
+        Desktop::new(test_runtime(runtime, cx), path, Ok(Default::default()), cx)
+    })
 }
 pub(super) fn redraw(cx: &mut VisualTestContext) {
     cx.update(|w, _| w.refresh());
@@ -276,7 +294,7 @@ fn indefinite_snackbar_renders_without_gauge_and_can_be_closed(cx: &mut TestAppC
     assert!(view.read_with(ui, |s, _| s.snackbar.is_none()));
 }
 
-fn ordered_host(id: &str, session: Option<&str>) -> HostProfile {
+pub(super) fn ordered_host(id: &str, session: Option<&str>) -> HostProfile {
     serde_json::from_value(serde_json::json!({
         "id":id, "alias":id, "hostname":"127.0.0.1", "port":1,
         "username":"fixture", "credentialRef":"fixture", "lastSession":session
@@ -433,15 +451,13 @@ fn newer_host_listing_closes_missing_tabs_and_clears_their_resume_target(cx: &mu
 
 #[gpui::test]
 fn manual_reconnect_replaces_connection_in_place(cx: &mut TestAppContext) {
-    let (view, ui) = setup(cx);
+    // Hold the real actors in Connecting.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (view, ui) = setup_with_runtime(cx, Arc::new(runtime));
     view.update(ui, |s, cx| {
-        // Hold the real actors in Connecting.
-        s.runtime = Arc::new(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        );
         let a = ordered_host("a", Some("$1"));
         let b = ordered_host("b", Some("$2"));
         s.local.hosts = vec![a.clone(), b.clone()];
@@ -492,15 +508,13 @@ fn manual_reconnect_replaces_connection_in_place(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn session_clicks_reuse_tabs_across_groups_keep_entities_and_host_history(cx: &mut TestAppContext) {
-    let (view, ui) = setup(cx);
+    // Hold the real actors in Connecting; identity must exist before any async work.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (view, ui) = setup_with_runtime(cx, Arc::new(runtime));
     let (a1, a2, b1, terminal, connection) = view.update(ui, |s, cx| {
-        // Hold the real actors in Connecting; identity must exist before any async work.
-        s.runtime = Arc::new(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        );
         let a = ordered_host("a", Some("$1"));
         let a_other = ordered_host("a", Some("$2"));
         let b = ordered_host("b", Some("$1"));
@@ -1566,11 +1580,10 @@ fn retry_buttons_keep_the_tab_terminal_and_connection(cx: &mut TestAppContext) {
         });
         (port, server)
     });
-    let (view, cx) = setup_with_runtime(cx, runtime);
+    let (view, cx) = setup_with_runtime(cx, runtime.clone());
     let terminal = add_terminal_at_port(&view, cx, port);
-    let (runtime, connection, group, tab) = view.read_with(cx, |s, _| {
+    let (connection, group, tab) = view.read_with(cx, |s, _| {
         (
-            s.runtime.clone(),
             s.tabs[0].connection.clone(),
             s.workspace.active,
             s.tabs[0].id,

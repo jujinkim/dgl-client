@@ -382,7 +382,10 @@ mod tests {
         let path = dir.path().join("settings.json");
         let runtime = std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap());
         let (view, ui) = cx.add_window_view(|_, cx| Preview {
-            desktop: cx.new(|cx| Desktop::new(runtime, path.clone(), LocalState::read(&path), cx)),
+            desktop: cx.new(|cx| {
+                let runtime = crate::ui_tests::test_runtime(runtime, cx);
+                Desktop::new(runtime, path.clone(), LocalState::read(&path), cx)
+            }),
             reported: Decorations::Server,
         });
         redraw(ui);
