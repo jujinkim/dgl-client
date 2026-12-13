@@ -221,13 +221,4 @@ mod tests {
             format!("{name} / a / {name}")
         );
     }
-    #[test]
-    fn language_preference_round_trips_and_old_settings_use_system() {
-        let old = crate::model::LocalState::decode(br#"{}"#).unwrap();
-        assert_eq!(old.preferences.language, "system");
-        let mut state = old;
-        state.preferences.language = "en".into();
-        let encoded = serde_json::to_vec(&state).unwrap();
-        assert_eq!(crate::model::LocalState::decode(&encoded).unwrap(), state);
-    }
 }

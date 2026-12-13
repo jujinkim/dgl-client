@@ -463,44 +463,27 @@ mod tests {
         }
         std::fs::remove_file(path).unwrap();
     }
-}
 
-#[cfg(test)]
-mod title_visibility_tests {
-    use super::*;
     #[test]
-    fn foreground_enables_each_groups_selected_tab_only() {
-        let mut w = Workspace::new(Layout::default());
-        let a = w.add_tab();
-        let b = w.add_tab();
-        assert!(!w.title_updates_enabled(a, true));
-        assert!(w.title_updates_enabled(b, true));
-        assert!(!w.title_updates_enabled(b, false));
-        // Group selection, rather than active input focus, determines visibility.
-        w.groups.insert(
-            99,
-            Group {
-                tabs: vec![a],
-                selected: Some(a),
-            },
-        );
-        assert!(w.title_updates_enabled(a, true));
-        assert!(w.title_updates_enabled(b, true));
-        assert!(!w.title_updates_enabled(a, false));
-        assert!(!w.title_updates_enabled(999, true));
-    }
-    #[test]
-    fn visible_tabs_are_each_groups_selected_tab_in_layout_order() {
+    fn selected_tabs_stay_visible_in_layout_order_and_update_titles_in_foreground() {
         let mut w = Workspace::new(Layout::default());
         assert!(w.visible_tabs().is_empty());
         let a = w.add_tab();
         let b = w.add_tab();
         assert_eq!(w.visible_tabs(), vec![b]);
+        assert!(!w.title_updates_enabled(a, true));
+        assert!(w.title_updates_enabled(b, true));
+        assert!(!w.title_updates_enabled(b, false));
+        assert!(!w.title_updates_enabled(999, true));
+
         assert!(w.split(1, Axis::Horizontal, 1000., 600.));
         assert_eq!(w.visible_tabs(), vec![b], "a new group is empty");
         w.move_tab(a, w.active, None);
         assert_eq!(w.visible_tabs(), vec![b, a]);
         assert_eq!(w.selected(), Some(a));
+        assert!(w.title_updates_enabled(a, true));
+        assert!(w.title_updates_enabled(b, true));
+        assert!(!w.title_updates_enabled(a, false));
         w.select(1, b);
         assert_eq!(w.visible_tabs(), vec![b, a]);
         assert_eq!(w.selected(), Some(b));

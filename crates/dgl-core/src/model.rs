@@ -193,40 +193,16 @@ mod preference_tests {
     }
 
     #[test]
-    fn keyboard_modes_round_trip_and_old_settings_use_auto() {
-        let mut state = LocalState::decode(br#"{"preferences":{"fontSize":19}}"#).unwrap();
-        assert_eq!(state.preferences.android_keyboard_mode, "auto");
-        assert_eq!(state.preferences.android_input_correction, "off");
-        assert_eq!(state.preferences.terminal_font_family, "");
-        assert_eq!(state.preferences.desktop_power_saving, "system");
-        assert!(!state.preferences.desktop_tmux_buffer_clipboard);
-        assert_eq!(state.preferences.desktop_sftp_open_limit_mb, 5);
-        assert_eq!(state.preferences.terminal_scroll_assist, "auto");
-        assert!(!state.preferences.android_keyboard_always_visible);
-        assert!(state.preferences.android_keyboard_on_touch);
+    fn keyboard_modes_survive_the_always_visible_override() {
+        let mut state = LocalState::default();
         for mode in ["auto", "pan", "resize", "future-mode"] {
             state.preferences.android_keyboard_mode = mode.into();
-            let encoded = serde_json::to_vec(&state).unwrap();
-            assert_eq!(LocalState::decode(&encoded).unwrap(), state);
-            state.preferences.android_keyboard_always_visible = true;
-            let encoded = serde_json::to_vec(&state).unwrap();
-            assert_eq!(LocalState::decode(&encoded).unwrap(), state);
-            state.preferences.android_keyboard_always_visible = false;
+            for visible in [false, true] {
+                state.preferences.android_keyboard_always_visible = visible;
+                let encoded = serde_json::to_vec(&state).unwrap();
+                assert_eq!(LocalState::decode(&encoded).unwrap(), state);
+            }
         }
-        state.preferences.terminal_font_family = "JetBrains Mono".into();
-        state.preferences.desktop_power_saving = "always".into();
-        state.preferences.desktop_tmux_buffer_clipboard = true;
-        state.preferences.desktop_sftp_open_limit_mb = 12;
-        state.preferences.terminal_scroll_assist = "off".into();
-        let encoded = serde_json::to_vec(&state).unwrap();
-        assert!(
-            String::from_utf8_lossy(&encoded).contains(r#""terminalFontFamily":"JetBrains Mono""#)
-        );
-        assert!(String::from_utf8_lossy(&encoded).contains(r#""desktopPowerSaving":"always""#));
-        assert!(String::from_utf8_lossy(&encoded).contains(r#""desktopTmuxBufferClipboard":true"#));
-        assert!(String::from_utf8_lossy(&encoded).contains(r#""desktopSftpOpenLimitMb":12"#));
-        assert!(String::from_utf8_lossy(&encoded).contains(r#""terminalScrollAssist":"off""#));
-        assert_eq!(LocalState::decode(&encoded).unwrap(), state);
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

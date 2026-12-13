@@ -17,7 +17,9 @@ import kotlinx.serialization.Serializable
     val usage: Boolean = true, val context: Boolean = true, val breakdown: Boolean = true, val cache: Boolean = true,
     val model: Boolean = true, val effort: Boolean = true, val cost: Boolean = false,
     @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val sidebarHeightPercent: Int? = null)
+    val sidebarHeightPercent: Int? = null,
+    // Desktop-only placement is preserved when the shared settings are saved.
+    val rightSidebar: Boolean = true)
 
 /** Mirrors Rust `agent::AgentStatus` with its wire names. `null` is unknown and never means zero. */
 @Serializable data class AgentStatus(val at: Long? = null, val sources: List<String> = emptyList(), val model: ModelInfo? = null,

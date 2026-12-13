@@ -3,7 +3,6 @@ package kim.jujin.dglc
 import kim.jujin.dglc.core.UiCatalog
 import kim.jujin.dglc.ui.SettingsBack
 import kim.jujin.dglc.ui.SettingsCategory
-import kim.jujin.dglc.ui.SettingsLaunch
 import kim.jujin.dglc.ui.settingsBack
 import kim.jujin.dglc.ui.settingsClusters
 import kim.jujin.dglc.ui.shownCategory
@@ -11,32 +10,22 @@ import kotlin.test.*
 
 class SettingsNavigationTest {
     @Test fun compactBackReturnsToTheListThenCloses() {
-        // Opened from the menu: the category list, then a detail page.
-        val opened = SettingsLaunch(null).category
-        assertNull(shownCategory(opened, twoPane = false))
-        assertEquals(SettingsBack.Close, settingsBack(opened, twoPane = false))
+        assertNull(shownCategory(null, twoPane = false))
+        assertEquals(SettingsBack.Close, settingsBack(null, twoPane = false))
         for (category in SettingsCategory.entries) {
             assertEquals(category, shownCategory(category, twoPane = false))
             assertEquals(SettingsBack.List, settingsBack(category, twoPane = false))
         }
-    }
-
-    @Test fun directShortcutEntryBacksToTheList() {
-        val route = SettingsLaunch(SettingsCategory.Shortcuts).category
-        assertEquals(SettingsCategory.Shortcuts, shownCategory(route, twoPane = false))
-        assertEquals(SettingsBack.List, settingsBack(route, twoPane = false))
-        // Back clears the route; a second back closes settings.
-        assertNull(shownCategory(null, twoPane = false))
-        assertEquals(SettingsBack.Close, settingsBack(null, twoPane = false))
-        assertTrue(SettingsCategory.Shortcuts.scrollsItself)
         assertEquals(listOf(SettingsCategory.Shortcuts), SettingsCategory.entries.filter { it.scrollsItself })
     }
 
     @Test fun twoPaneShowsGeneralAndBackCloses() {
         assertEquals(SettingsCategory.General, shownCategory(null, twoPane = true))
-        assertEquals(SettingsCategory.Shortcuts, shownCategory(SettingsCategory.Shortcuts, twoPane = true))
         assertEquals(SettingsBack.Close, settingsBack(null, twoPane = true))
-        for (category in SettingsCategory.entries) assertEquals(SettingsBack.Close, settingsBack(category, twoPane = true))
+        for (category in SettingsCategory.entries) {
+            assertEquals(category, shownCategory(category, twoPane = true))
+            assertEquals(SettingsBack.Close, settingsBack(category, twoPane = true))
+        }
     }
 
     @Test fun categoryTextKeysExistInEveryLanguage() {

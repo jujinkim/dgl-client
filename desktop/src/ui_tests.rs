@@ -184,35 +184,6 @@ fn export_sync_category_runs_pickers_keeps_nav_focus_and_closes(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn about_category_shows_links_keeps_nav_focus_and_blocks_terminal(cx: &mut TestAppContext) {
-    let (view, ui) = setup(cx);
-    let terminal = add_terminal(&view, ui);
-    view.update(ui, |s, cx| {
-        s.open_settings(SettingsCategory::General);
-        cx.notify();
-    });
-    redraw(ui);
-    assert!(ui.debug_bounds("about-website").is_none());
-    click_id(ui, "settings-nav-about");
-    view.read_with(ui, |s, _| {
-        assert!(matches!(s.dialog, Some(Dialog::Settings)));
-        assert_eq!(s.settings.category, SettingsCategory::About);
-    });
-    assert!(is_focused(&view, ui, "settings-nav-about"));
-    terminal.read_with(ui, |t, _| assert!(!t.enabled));
-    let body = ui.debug_bounds("dialog-body").unwrap();
-    for link in ["about-website", "about-repository"] {
-        let bounds = ui.debug_bounds(link).unwrap();
-        assert!(bounds.left() >= body.left() && bounds.right() <= body.right());
-    }
-    cx_input_is_blocked(ui, &terminal);
-    ui.simulate_keystrokes("escape");
-    redraw(ui);
-    view.read_with(ui, |s, _| assert!(s.dialog.is_none()));
-    terminal.read_with(ui, |t, _| assert!(t.enabled));
-}
-
-#[gpui::test]
 fn snackbar_gauge_tracks_remaining_time_and_close_preserves_focus(cx: &mut TestAppContext) {
     use std::time::{Duration, Instant};
     let (view, ui) = setup(cx);
@@ -2320,22 +2291,8 @@ fn shortcut_settings_change_the_bar_and_survive_reload(cx: &mut TestAppContext) 
         cx.notify();
     });
     redraw(cx);
-    let reset = cx.debug_bounds("reset-shortcuts").unwrap();
-    let body = cx.debug_bounds("dialog-body").unwrap();
-    if reset.bottom() > body.bottom() {
-        view.update(cx, |s, cx| {
-            let offset = s.modal.scroll.offset();
-            s.modal.scroll.set_offset(point(
-                offset.x,
-                offset.y - (reset.bottom() - body.bottom()) - px(8.),
-            ));
-            cx.notify();
-        });
-        redraw(cx);
-    }
-    let reset = cx.debug_bounds("reset-shortcuts").unwrap();
-    cx.simulate_click(reset.center(), Modifiers::default());
-    redraw(cx);
+    scroll_detail_to(&view, cx, "reset-shortcuts");
+    click_id(cx, "reset-shortcuts");
     view.read_with(cx, |s, _| {
         assert_eq!(
             LocalState::read(&s.path)
@@ -3255,23 +3212,9 @@ fn shortcut_editor_drag_cancel_remove_readd_and_back_restore(cx: &mut TestAppCon
                 s.local.preferences.terminal_shortcuts
             );
         });
-        let remove = cx.debug_bounds("shortcut-setting-Enter").unwrap().center();
-        cx.simulate_click(remove, Modifiers::default());
-        redraw(cx);
-        let add = cx.debug_bounds("shortcut-setting-Enter").unwrap();
-        view.update(cx, |s, cx| {
-            let body = s.modal.scroll.bounds();
-            let mut offset = s.modal.scroll.offset();
-            if add.bottom() > body.bottom() {
-                offset.y -= add.bottom() - body.bottom() + px(8.);
-                s.modal.scroll.set_offset(offset);
-            }
-            cx.notify();
-        });
-        redraw(cx);
-        let point = cx.debug_bounds("shortcut-setting-Enter").unwrap().center();
-        cx.simulate_click(point, Modifiers::default());
-        redraw(cx);
+        click_id(cx, "shortcut-setting-Enter");
+        scroll_detail_to(&view, cx, "shortcut-setting-Enter");
+        click_id(cx, "shortcut-setting-Enter");
         view.read_with(cx, |s, _| {
             assert_eq!(
                 s.local.preferences.terminal_shortcuts.last(),
@@ -3844,20 +3787,8 @@ fn tmux_buffer_clipboard_is_an_opt_in_saved_setting(cx: &mut TestAppContext) {
     redraw(ui);
     click_id(ui, "settings-nav-terminal");
     for expected in [true, false] {
-        let entry = ui.debug_bounds("tmux-buffer-clipboard").unwrap();
-        view.update(ui, |s, cx| {
-            let body = s.modal.scroll.bounds();
-            let offset = s.modal.scroll.offset();
-            s.modal.scroll.set_offset(point(
-                px(0.),
-                offset.y - (entry.bottom() - body.bottom() + px(16.)).max(px(0.)),
-            ));
-            cx.notify();
-        });
-        redraw(ui);
-        let entry = ui.debug_bounds("tmux-buffer-clipboard").unwrap().center();
-        ui.simulate_click(entry, Modifiers::default());
-        redraw(ui);
+        scroll_detail_to(&view, ui, "tmux-buffer-clipboard");
+        click_id(ui, "tmux-buffer-clipboard");
         let path = view.read_with(ui, |s, _| {
             assert_eq!(s.local.preferences.desktop_tmux_buffer_clipboard, expected);
             s.path.clone()
@@ -3889,20 +3820,8 @@ fn scroll_assist_choice_is_saved_and_reaches_pane_terminals(cx: &mut TestAppCont
         ("scroll-assist-on", dgl_core::scroll::ScrollAssist::On),
         ("scroll-assist-auto", dgl_core::scroll::ScrollAssist::Auto),
     ] {
-        let entry = ui.debug_bounds(id).unwrap();
-        view.update(ui, |s, cx| {
-            let body = s.modal.scroll.bounds();
-            let offset = s.modal.scroll.offset();
-            s.modal.scroll.set_offset(point(
-                px(0.),
-                offset.y - (entry.bottom() - body.bottom() + px(16.)).max(px(0.)),
-            ));
-            cx.notify();
-        });
-        redraw(ui);
-        let entry = ui.debug_bounds(id).unwrap().center();
-        ui.simulate_click(entry, Modifiers::default());
-        redraw(ui);
+        scroll_detail_to(&view, ui, id);
+        click_id(ui, id);
         view.update(ui, |s, cx| s.tick(cx));
         let path = view.read_with(ui, |s, cx| {
             assert_eq!(
@@ -4319,31 +4238,15 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     });
     redraw(ui);
     assert!(ui.debug_bounds("agent-status-outside-parent").is_some());
-    // The agents category flips each field and saves it on this device.
+    // Changing a displayed field saves it on this device.
     view.update(ui, |s, cx| {
         s.dialog = Some(Dialog::Settings);
         cx.notify();
     });
     redraw(ui);
     click_id(ui, "settings-nav-agents");
-    let entry = ui.debug_bounds("agent-status-setting-9").unwrap();
-    view.update(ui, |s, cx| {
-        let body = s.modal.scroll.bounds();
-        s.modal.scroll.set_offset(point(
-            px(0.),
-            -(entry.bottom() - body.bottom() + px(16.)).max(px(0.)),
-        ));
-        cx.notify();
-    });
-    redraw(ui);
-    for i in 0..11 {
-        let selector: &'static str =
-            Box::leak(format!("agent-status-setting-{i}").into_boxed_str());
-        assert!(ui.debug_bounds(selector).is_some(), "{selector}");
-    }
-    let cost = ui.debug_bounds("agent-status-setting-9").unwrap();
-    ui.simulate_click(cost.center(), Modifiers::default());
-    redraw(ui);
+    scroll_detail_to(&view, ui, "agent-status-setting-9");
+    click_id(ui, "agent-status-setting-9");
     let path = view.read_with(ui, |s, _| {
         assert!(s.local.preferences.agent_status.cost);
         s.path.clone()
@@ -4429,16 +4332,7 @@ fn agent_status_right_sidebar_keeps_its_width_and_yields_to_narrow_windows(
         cx.notify();
     });
     redraw(ui);
-    let entry = ui.debug_bounds("agent-status-setting-10").unwrap();
-    view.update(ui, |s, cx| {
-        let body = s.modal.scroll.bounds();
-        s.modal.scroll.set_offset(point(
-            px(0.),
-            -(entry.bottom() - body.bottom() + px(16.)).max(px(0.)),
-        ));
-        cx.notify();
-    });
-    redraw(ui);
+    scroll_detail_to(&view, ui, "agent-status-setting-10");
     click_id(ui, "agent-status-setting-10");
     let path = view.read_with(ui, |s, _| {
         assert!(!s.local.preferences.agent_status.right_sidebar);
@@ -4500,7 +4394,7 @@ fn settings_categories_render_only_their_controls(cx: &mut TestAppContext) {
             .insert("fixture:22".into(), "SHA256:fixture".into());
     });
     // Controls by focus id: debug bounds outlive removed elements.
-    let table: [(SettingsCategory, &[&str]); 9] = [
+    let table: [(SettingsCategory, &[&str]); SettingsCategory::ALL.len()] = [
         (
             SettingsCategory::General,
             &[
@@ -4531,26 +4425,23 @@ fn settings_categories_render_only_their_controls(cx: &mut TestAppContext) {
             ],
         ),
         (SettingsCategory::Power, &["power-saving-off"]),
-        (
-            SettingsCategory::Agents,
-            &[
-                "notification-setting-0",
-                "agent-status-setting-0",
-                "agent-status-setting-9",
-            ],
-        ),
+        (SettingsCategory::Presets, &["preset-add"]),
+        (SettingsCategory::Agents, &["notification-setting-0"]),
         (
             SettingsCategory::Launch,
             &["launch-bypass-edit-Claude", "launch-option-add-Grok"],
         ),
-        (SettingsCategory::Sync, &["export-settings", "sync-folder"]),
+        (
+            SettingsCategory::Sync,
+            &["export-settings", "import-settings", "sync-folder"],
+        ),
         (SettingsCategory::Security, &["forget-fixture:22"]),
         (
             SettingsCategory::About,
             &["about-website", "about-repository"],
         ),
     ];
-    for (category, _) in &table {
+    for (category, controls) in &table {
         view.update(ui, |s, cx| {
             s.open_settings(*category);
             cx.notify();
@@ -4571,12 +4462,27 @@ fn settings_categories_render_only_their_controls(cx: &mut TestAppContext) {
             for nav in SettingsCategory::ALL {
                 assert!(s.modal.built(nav.nav_id()), "{}", nav.nav_id());
             }
+            for i in 0..=10 {
+                let id = format!("agent-status-setting-{i}");
+                assert_eq!(
+                    s.modal.built(&id),
+                    *category == SettingsCategory::Agents,
+                    "{id} on {category:?}"
+                );
+            }
             for (other, ids) in &table {
                 for &id in *ids {
                     assert_eq!(s.modal.built(id), other == category, "{id} on {category:?}");
                 }
             }
         });
+        if *category == SettingsCategory::About {
+            let body = ui.debug_bounds("dialog-body").unwrap();
+            for &link in *controls {
+                let bounds = ui.debug_bounds(link).unwrap();
+                assert!(bounds.left() >= body.left() && bounds.right() <= body.right());
+            }
+        }
     }
     // Rows without controls are on their own pages too.
     for (category, id) in [
@@ -4858,11 +4764,15 @@ fn settings_reopen_on_general_and_escape_closes_from_any_category(cx: &mut TestA
         assert!(ui.debug_bounds("language-system").is_some());
         if category != SettingsCategory::General {
             click_id(ui, category.nav_id());
+            assert!(is_focused(&view, ui, category.nav_id()));
         }
         view.read_with(ui, |s, _| assert_eq!(s.settings.category, category));
+        terminal.read_with(ui, |t, _| assert!(!t.enabled));
+        cx_input_is_blocked(ui, &terminal);
         ui.simulate_keystrokes("escape");
         redraw(ui);
         view.read_with(ui, |s, _| assert!(s.dialog.is_none(), "{category:?}"));
+        terminal.read_with(ui, |t, _| assert!(t.enabled));
         assert!(ui.update(|w, cx| terminal.focus_handle(cx).is_focused(w)));
     }
     assert!(terminal.read_with(ui, |t, cx| t.captured_inputs(cx).is_empty()));

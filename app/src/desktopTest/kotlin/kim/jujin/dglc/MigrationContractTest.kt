@@ -113,7 +113,12 @@ class MigrationContractTest {
     @Test fun inputFixtures() {
         val keys = fixture.getValue("keys").jsonObject
         assertEquals(TerminalKey.entries.map { it.name }.toSet(), keys.keys)
-        keys.forEach { (name, expected) -> assertEquals(expected.jsonPrimitive.content, TerminalKey.valueOf(name).bytes().hex()) }
+        for ((name, expected) in keys) {
+            val key = TerminalKey.valueOf(name)
+            val shortcut = VolumeBinding(VolumeAction.Shortcut, listOf(MacroStep.Key(key)))
+            assertEquals(expected.jsonPrimitive.content, key.bytes().hex(), name)
+            assertEquals(expected.jsonPrimitive.content, shortcut.bytes()?.hex(), name)
+        }
         for (case in cases("input")) {
             val steps = case.getValue("steps").jsonArray.map { row ->
                 val step = row.jsonObject

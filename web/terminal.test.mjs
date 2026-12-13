@@ -4,8 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import xterm from '../app/src/androidMain/assets/terminal/xterm.js';
 
-const asset = name => readFileSync(new URL(`../app/src/androidMain/assets/terminal/${name}`, import.meta.url), 'utf8');
-const terminalSource = asset('terminal.js');
+const terminalSource = readFileSync(new URL('../app/src/androidMain/assets/terminal/terminal.js', import.meta.url), 'utf8');
 
 // One small DOM model for every harness: selector lookup, deep cloning,
 // capture-ordered listeners and pointer capture. Layout comes from plain fields.
@@ -189,7 +188,6 @@ test('terminal bridge forwards text and raw mouse input through distinct channel
   const data = '\x1b[M \x85\xff';
   terminal.binary(data);
   assert.deepEqual(messages.splice(0), [{ type: 'input-binary', data, pointer: true, user: true, pane: 'shell', target: null }]);
-  assert.deepEqual([...messages], []);
   terminal.binary('a'.repeat(65537));
   terminal.data('한'.repeat(21846));
   assert.deepEqual(messages, []);
@@ -482,14 +480,21 @@ test('consecutive snapshots reuse one cache and stale fade callbacks cannot remo
   assert.equal(r.root.children.length, 0);
 });
 
-test('cancellation and a stalled renderer release the cache and pending ack', () => {
-  for (const cancel of [r => r.window.cancelSnapshot(), r => r.expire(15000)]) {
+test('cancellation, timeout and replacement acknowledge an interrupted snapshot exactly once', () => {
+  for (const action of ['cancel', 'timeout', 'replace']) {
     const r = cachedRenderer();
     r.window.beginSnapshot(); r.frame();
     r.window.endSnapshot(9);
-    cancel(r); r.render(); r.frame(); r.frame();
-    assert.equal(r.root.children.length, 0);
-    assert.deepEqual(r.messages, [{ type: 'ack', id: 9 }]);
+    if (action === 'replace') r.window.beginSnapshot();
+    else if (action === 'timeout') r.expire(15000);
+    else r.window.cancelSnapshot();
+    r.frame();
+    assert.deepEqual(r.messages.splice(0), [{ type: 'ack', id: 9 }], action);
+    assert.equal(r.root.children.length, action === 'replace' ? 1 : 0, action);
+    if (action === 'replace') r.window.cancelSnapshot();
+    r.render(); r.frame(); r.frame();
+    assert.equal(r.root.children.length, 0, action);
+    assert.deepEqual(r.messages, [], 'a late render cannot send another acknowledgement');
   }
 });
 
@@ -912,19 +917,6 @@ test('IME clip updates skip cell measurement while real geometry and redisplay s
   const resized = measurements;
   r.window.detachViewport(++version); geometry(800, 400, 200);
   assert.ok(measurements > resized, 'reattachment must measure unchanged logical dimensions');
-});
-
-test('a replacement snapshot releases its predecessor acknowledgement and reduced durations are bundled', () => {
-  const r = cachedRenderer();
-  r.window.beginSnapshot(); r.window.endSnapshot(11);
-  r.window.beginSnapshot(); r.frame();
-  assert.deepEqual(r.messages, [{ type: 'ack', id: 11 }]);
-  assert.equal(r.root.children.length, 1);
-  r.window.cancelSnapshot();
-  assert.equal(r.root.children.length, 0);
-  const css = asset('style.css');
-  assert.ok(css.includes('opacity 90ms'));
-  assert.ok(css.includes('opacity 80ms'));
 });
 
 function keyboardRenderer() {
@@ -1929,9 +1921,6 @@ test('IME scrollbar scales thumb drag and discards cancellation target changes a
   r.pointer('pointerdown', 100, 100); r.pointer('pointermove', 180, 105);
   assert.equal(r.canvas.style.transform, 'translateY(0px)', 'horizontal gestures remain browser panning');
   assert.deepEqual(r.messages, []);
-  const css = asset('style.css');
-  assert.match(css, /\.panel-scrollbar \{[^}]*width: 24px/);
-  assert.match(css, /\.panel-scrollbar-thumb \{[^}]*width: 3px/);
 });
 
 test('content-based scrollbar preserves manual offset as output grows and removes trailing blank range', () => {

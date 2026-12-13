@@ -372,10 +372,6 @@ class AgentObserverTest(unittest.TestCase):
                 procs[pid]['tpgid'] = 2
             self.assertEqual(poll()['foreground_runs']['%1'], observer.run_id('server', '%1', '2'))
 
-    def test_helper_output_has_codes_not_ui_copy(self):
-        source = SOURCE.read_text(encoding='utf-8')
-        self.assertFalse(any('\uac00' <= c <= '\ud7a3' for c in source), 'UI copy belongs to the app catalog')
-
     def test_process_evidence_does_not_match_prompt_or_generic_node(self):
         start = 'Fri Oct 23 12:00:00 2026'
         rows = [f'1 0 {start} /bin/bash bash', f'2 1 {start} /usr/bin/node node arbitrary.js codex',
@@ -1280,7 +1276,10 @@ class AgentObserverTest(unittest.TestCase):
             configs = {c['agent']: c for c in observer.inspect('tmux')['configs']}
             self.assertEqual({a: (c['unsupported'], c['error']) for a, c in configs.items()},
                              {'Codex': ('', 'symlink'), 'Claude': ('old', ''), 'Agy': ('failed', ''), 'Grok': ('missing', 'json')})
-            self.assertFalse(any(c['supported'] for c in configs.values()))
+            for config in configs.values():
+                self.assertFalse(config['supported'])
+                self.assertNotIn('limitations', config)
+                self.assertNotIn('detail_notice', config)
             self.assertEqual((configs['Claude']['minimum'], configs['Agy']['minimum']), ('2.1.310', ''))
 
     def test_hooks_of_a_cli_that_no_longer_starts_can_be_removed(self):

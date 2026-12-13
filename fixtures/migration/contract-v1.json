@@ -644,6 +644,7 @@
           "agentStatus": {
             "statusBar": true,
             "sidebar": true,
+            "rightSidebar": true,
             "account": true,
             "usage": true,
             "context": true,
@@ -729,6 +730,7 @@
           "agentStatus": {
             "statusBar": true,
             "sidebar": true,
+            "rightSidebar": true,
             "account": true,
             "usage": true,
             "context": true,
@@ -813,6 +815,7 @@
           "agentStatus": {
             "statusBar": true,
             "sidebar": true,
+            "rightSidebar": true,
             "account": true,
             "usage": true,
             "context": true,
@@ -964,6 +967,7 @@
           "agentStatus": {
             "statusBar": true,
             "sidebar": true,
+            "rightSidebar": true,
             "account": true,
             "usage": true,
             "context": true,
@@ -1073,6 +1077,7 @@
           "agentStatus": {
             "statusBar": true,
             "sidebar": true,
+            "rightSidebar": true,
             "account": true,
             "usage": true,
             "context": true,
@@ -1219,6 +1224,7 @@
           "agentStatus": {
             "statusBar": true,
             "sidebar": true,
+            "rightSidebar": true,
             "account": true,
             "usage": true,
             "context": true,
@@ -1289,6 +1295,7 @@
           "agentStatus": {
             "statusBar": true,
             "sidebar": true,
+            "rightSidebar": true,
             "account": true,
             "usage": true,
             "context": true,
@@ -1354,6 +1361,7 @@
           "agentStatus": {
             "statusBar": true,
             "sidebar": true,
+            "rightSidebar": true,
             "account": true,
             "usage": true,
             "context": true,

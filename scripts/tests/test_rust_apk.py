@@ -1,3 +1,4 @@
+import hashlib
 import io
 import sys
 import unittest
@@ -5,7 +6,9 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from collect_rust_android import ABIS, verify_rust_payload
+from collect_rust_android import verify_rust_payload
+
+ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 
 
 class RustApkTest(unittest.TestCase):
@@ -13,7 +16,7 @@ class RustApkTest(unittest.TestCase):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as apk:
             for abi in abis:
-                apk.writestr(f"lib/{abi}/libdgl_uniffi.so", b"native fixture")
+                apk.writestr(f"lib/{abi}/libdgl_uniffi.so", abi.encode())
             if foreign_abi:
                 apk.writestr("lib/mips/libjnidispatch.so", b"unsupported fixture")
             apk.writestr("assets/third-party-rust/DEPENDENCIES.json", "[]")
@@ -25,15 +28,12 @@ class RustApkTest(unittest.TestCase):
 
     def test_rust_app_has_four_library_hashes(self):
         with self.archive() as apk:
-            self.assertEqual(set(verify_rust_payload(apk)), ABIS)
+            self.assertEqual(verify_rust_payload(apk), {abi: hashlib.sha256(abi.encode()).hexdigest() for abi in ABIS})
 
-    def test_missing_abi_rejected(self):
-        with self.archive(abis={"arm64-v8a"}) as apk, self.assertRaisesRegex(ValueError, "four Rust ABIs"):
-            verify_rust_payload(apk)
-
-    def test_foreign_abi_without_rust_library_rejected(self):
-        with self.archive(foreign_abi=True) as apk, self.assertRaisesRegex(ValueError, "four Rust ABIs"):
-            verify_rust_payload(apk)
+    def test_missing_or_foreign_abis_are_rejected(self):
+        for options in ({"abis": ["arm64-v8a"]}, {"foreign_abi": True}):
+            with self.subTest(**options), self.archive(**options) as apk, self.assertRaisesRegex(ValueError, "four Rust ABIs"):
+                verify_rust_payload(apk)
 
     def test_test_only_engine_and_dependencies_rejected_in_secondary_dex(self):
         for descriptor in (b"Lkim/jujin/dglc/ClientModel;", b"Lkim/jujin/dglc/ssh/SshjTransport;",

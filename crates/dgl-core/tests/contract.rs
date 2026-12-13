@@ -89,6 +89,7 @@ fn event(e: Event) -> Value {
 #[test]
 fn contract_127_cases() {
     let f = fixtures();
+    assert_eq!(f["schema"], 1);
     let mut count = 0;
     for c in f["protocol"].as_array().unwrap() {
         count += 1;
@@ -192,18 +193,26 @@ fn contract_127_cases() {
             }
         }
     }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    assert_eq!(
+        model::LocalState::read(&path).unwrap(),
+        model::LocalState::default()
+    );
     for c in f["settings"].as_array().unwrap() {
         count += 1;
-        let result = model::LocalState::decode(c["source"].to_string().as_bytes());
+        let id = text(c, "id");
+        let bytes = serde_json::to_vec(&c["source"]).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let result = model::LocalState::read(&path);
         if c["error"] == true {
-            assert!(result.is_err(), "{}", c["id"])
+            assert_eq!(result, Err(dgl_core::Error::InvalidArgument), "{id}");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "{id}");
         } else {
-            assert_eq!(
-                serde_json::to_value(result.unwrap()).unwrap(),
-                c["expected"],
-                "{}",
-                c["id"]
-            );
+            let state = result.unwrap();
+            assert_eq!(json!(state), c["expected"], "{id}");
+            state.save(&path).unwrap();
+            assert_eq!(model::LocalState::read(&path).unwrap(), state, "{id}");
         }
     }
     for c in f["state"].as_array().unwrap() {
@@ -230,90 +239,39 @@ fn contract_127_cases() {
 }
 
 #[test]
-fn settings_atomic_round_trip_and_invalid_original_preserved() {
-    let dir = std::env::temp_dir().join(format!("dgl-rust-contract-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("settings.json");
-    assert!(
-        model::LocalState::read(&path)
-            .unwrap()
-            .preferences
-            .mobile_shortcut_bar_two_rows
-    );
-    for case in fixtures()["settings"].as_array().unwrap() {
-        let bytes = case["source"].to_string().into_bytes();
-        std::fs::write(&path, &bytes).unwrap();
-        let result = model::LocalState::read(&path);
-        if case["error"] == true {
-            assert!(result.is_err());
-            assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        } else {
-            let state = result.unwrap();
-            state.save(&path).unwrap();
-            assert_eq!(model::LocalState::read(&path).unwrap(), state);
-        }
-    }
-    let mut state = model::LocalState::default();
-    assert!(state.preferences.mobile_pane_toolbar_visible);
-    assert!(state.preferences.mobile_shortcut_bar_two_rows);
-    assert!(state.preferences.keep_connections_in_background);
-    state.preferences.keep_connections_in_background = false;
-    assert!(!state.preferences.show_all_hierarchy);
-    state.preferences.show_all_hierarchy = true;
-    state.preferences.mobile_pane_toolbar_visible = false;
-    state.preferences.mobile_shortcut_bar_two_rows = false;
-    assert!(!state.preferences.smooth_terminal_transitions);
-    state.preferences.smooth_terminal_transitions = true;
-    // Agent status display choices: everything but cost by default, kept on this device.
-    assert!(state.preferences.agent_status.status_bar);
-    assert!(!state.preferences.agent_status.cost);
-    state.preferences.agent_status.cost = true;
-    state.preferences.agent_status.sidebar = false;
-    state.save(&path).unwrap();
-    let status = model::LocalState::read(&path)
-        .unwrap()
-        .preferences
-        .agent_status;
-    assert!(status.cost && !status.sidebar && status.breakdown);
-    assert!(
-        !model::LocalState::read(&path)
-            .unwrap()
-            .preferences
-            .mobile_shortcut_bar_two_rows
-    );
-    assert!(
-        !model::LocalState::read(&path)
-            .unwrap()
-            .preferences
-            .keep_connections_in_background
-    );
-    assert!(
-        model::LocalState::read(&path)
-            .unwrap()
-            .preferences
-            .show_all_hierarchy
-    );
-    assert!(
-        !model::LocalState::read(&path)
-            .unwrap()
-            .preferences
-            .mobile_pane_toolbar_visible
-    );
-    assert!(
-        model::LocalState::read(&path)
-            .unwrap()
-            .preferences
-            .smooth_terminal_transitions
-    );
-    // A partial or legacy `agentStatus` object fills only the missing choices.
-    let partial = model::LocalState::decode(
-        br#"{"preferences":{"agentStatus":{"cost":true,"statusBar":false,"future":1}}}"#,
+fn partial_agent_status_and_local_preferences_survive_restart() {
+    let mut state = model::LocalState::decode(
+        br#"{"preferences":{"agentStatus":{"cost":true,"statusBar":false,"sidebar":false,"future":1}}}"#,
     )
-    .unwrap()
-    .preferences
-    .agent_status;
-    assert!(partial.cost && !partial.status_bar && partial.sidebar && partial.effort);
-    std::fs::remove_dir_all(dir).unwrap();
+    .unwrap();
+    let prefs = &mut state.preferences;
+    assert_eq!(
+        prefs.agent_status,
+        dgl_core::agent::AgentStatusSettings {
+            cost: true,
+            status_bar: false,
+            sidebar: false,
+            ..Default::default()
+        }
+    );
+    prefs.agent_status.right_sidebar = false;
+    prefs.agent_status.sidebar_height_percent = Some(58);
+    prefs.language = "en".into();
+    prefs.keep_connections_in_background = false;
+    prefs.show_all_hierarchy = true;
+    prefs.mobile_pane_toolbar_visible = false;
+    prefs.mobile_shortcut_bar_two_rows = false;
+    prefs.smooth_terminal_transitions = true;
+    prefs.terminal_font_family = "JetBrains Mono".into();
+    prefs.desktop_power_saving = "always".into();
+    prefs.desktop_tmux_buffer_clipboard = true;
+    prefs.desktop_sftp_open_limit_mb = 12;
+    prefs.terminal_scroll_assist = "off".into();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    state.save(&path).unwrap();
+    assert_eq!(model::LocalState::read(&path).unwrap(), state);
 }
 
 #[test]

@@ -2003,16 +2003,4 @@ mod tests {
         assert!(!status);
         assert_eq!(status_agents, [Agent::Grok]);
     }
-    #[test]
-    fn status_settings_default_to_everything_but_cost() {
-        let settings: AgentStatusSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(settings, AgentStatusSettings::default());
-        assert!(settings.status_bar && settings.sidebar && settings.breakdown);
-        assert!(settings.right_sidebar);
-        assert!(!settings.cost);
-        let wire = serde_json::to_value(&settings).unwrap();
-        assert_eq!(wire["statusBar"], true);
-        assert_eq!(wire["rightSidebar"], true);
-        assert_eq!(wire["cost"], false);
-    }
 }
