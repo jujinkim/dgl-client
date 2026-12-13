@@ -3132,7 +3132,7 @@ impl Actor<'_> {
                     change_agents,
                 );
                 let result = crate::agent::setup(self.ssh, &args).await.unwrap_or_else(
-                    |_| serde_json::json!({"error": t("agent.error.integration_check_failed")}),
+                    |error| serde_json::json!({"error": crate::agent::setup_error(&error)}),
                 );
                 self.shared.update(|s| s.agent_setup = Some(result));
                 Ok(())

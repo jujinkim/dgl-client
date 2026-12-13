@@ -858,10 +858,38 @@ fn limitations(agent: &str) -> &'static str {
         _ => "",
     }
 }
+/// Why a setup produced no reply at all: the helper never started, or did not finish.
+pub(crate) fn setup_error(error: &Error) -> &'static str {
+    match error {
+        Error::NotReady | Error::LocalToolMissing => t("agent.error.helper_not_started"),
+        Error::Network => t("agent.error.setup_timeout"),
+        _ => t("agent.error.integration_check_failed"),
+    }
+}
+fn support_notice(config: &serde_json::Value) -> String {
+    if config["supported"].as_bool() == Some(true) {
+        return t("agent.supported_version").into();
+    }
+    match config["unsupported"].as_str() {
+        Some("missing") => t("agent.unsupported.missing").into(),
+        Some("failed") => t("agent.unsupported.version_failed").into(),
+        Some("old") => tr!(
+            "agent.unsupported.old",
+            config["minimum"].as_str().unwrap_or("")
+        ),
+        _ => t("agent.unsupported.config").into(),
+    }
+}
 /// The helper reports codes; the wording and its translations stay in the app.
 fn localize_setup(mut value: serde_json::Value) -> serde_json::Value {
-    if value.get("error").is_some() {
-        value["error"] = t("agent.error.integration_failed").into();
+    if let Some(code) = value.get("error") {
+        value["error"] = match code.as_str() {
+            Some("changed") => t("agent.error.setup_changed"),
+            Some("locked") => t("agent.error.setup_locked"),
+            Some("python") => t("agent.error.python_version"),
+            _ => t("agent.error.integration_failed"),
+        }
+        .into();
     }
     if let Some(configs) = value.get_mut("configs").and_then(|v| v.as_array_mut()) {
         for c in configs.iter_mut().filter(|c| c.is_object()) {
@@ -875,8 +903,17 @@ fn localize_setup(mut value: serde_json::Value) -> serde_json::Value {
             c["detail_notice"] = notice.into();
             let limitations = limitations(c["agent"].as_str().unwrap_or(""));
             c["limitations"] = limitations.into();
-            if c["error"].as_str().is_some_and(|e| !e.is_empty()) {
-                c["error"] = t("agent.error.config_unreadable").into();
+            c["support_notice"] = support_notice(c).into();
+            if c["version"].as_str().is_none_or(str::is_empty) {
+                c["version"] = t("agent.unknown").into();
+            }
+            if let Some(code) = c["error"].as_str().filter(|e| !e.is_empty()) {
+                c["error"] = match code {
+                    "symlink" => t("agent.error.config_symlink"),
+                    "json" => t("agent.error.config_json"),
+                    _ => t("agent.error.config_unreadable"),
+                }
+                .into();
             }
         }
     }
@@ -1110,6 +1147,9 @@ pub(crate) async fn basic_for_transport(
 pub struct AgentStatusSettings {
     pub status_bar: bool,
     pub sidebar: bool,
+    /// Desktop only: the panel has a sidebar of its own on the right instead of the
+    /// space under the host list.
+    pub right_sidebar: bool,
     /// User-selected share of sidebar height. An unset value fits the panel to its contents.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_height_percent: Option<u8>,
@@ -1127,6 +1167,7 @@ impl Default for AgentStatusSettings {
         Self {
             status_bar: true,
             sidebar: true,
+            right_sidebar: true,
             sidebar_height_percent: None,
             account: true,
             usage: true,
@@ -1502,8 +1543,50 @@ mod tests {
             tr!("agent.changes.agy", "/custom/agy.json")
         );
         assert!(value.get("error").is_none());
+        // Each reason a CLI is left out has its own wording.
+        let reasons = localize_setup(serde_json::json!({"configs": [
+            {"supported": true, "version": "2.1.330", "error": ""},
+            {"supported": false, "unsupported": "missing", "version": "", "error": ""},
+            {"supported": false, "unsupported": "failed", "version": "", "error": ""},
+            {"supported": false, "unsupported": "old", "minimum": "2.1.310", "version": "2.1.200", "error": ""},
+            {"supported": false, "unsupported": "", "version": "2.1.330", "error": "symlink"},
+            {"supported": false, "unsupported": "", "version": "2.1.330", "error": "json"},
+        ]}));
+        let configs = reasons["configs"].as_array().unwrap();
+        let notices: Vec<_> = configs
+            .iter()
+            .map(|c| c["support_notice"].clone())
+            .collect();
+        assert_eq!(
+            notices,
+            [
+                t("agent.supported_version").to_owned(),
+                t("agent.unsupported.missing").to_owned(),
+                t("agent.unsupported.version_failed").to_owned(),
+                tr!("agent.unsupported.old", "2.1.310"),
+                t("agent.unsupported.config").to_owned(),
+                t("agent.unsupported.config").to_owned(),
+            ]
+        );
+        assert_eq!(configs[1]["version"], t("agent.unknown"));
+        assert_eq!(configs[3]["version"], "2.1.200");
+        assert_eq!(configs[4]["error"], t("agent.error.config_symlink"));
+        assert_eq!(configs[5]["error"], t("agent.error.config_json"));
         let failed = localize_setup(serde_json::json!({"error": "failed"}));
-        assert_ne!(failed["error"], "failed");
+        assert_eq!(failed["error"], t("agent.error.integration_failed"));
+        for (code, key) in [
+            ("changed", "agent.error.setup_changed"),
+            ("locked", "agent.error.setup_locked"),
+            ("python", "agent.error.python_version"),
+        ] {
+            let failed = localize_setup(serde_json::json!({"error": code}));
+            assert_eq!(failed["error"], t(key));
+        }
+        assert_eq!(
+            setup_error(&Error::NotReady),
+            t("agent.error.helper_not_started")
+        );
+        assert_eq!(setup_error(&Error::Network), t("agent.error.setup_timeout"));
         // Remote output: an odd entry is left alone rather than ending the connection.
         let odd = localize_setup(serde_json::json!({"configs": [1, null, "x"]}));
         assert_eq!(odd["configs"], serde_json::json!([1, null, "x"]));
@@ -1925,9 +2008,11 @@ mod tests {
         let settings: AgentStatusSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings, AgentStatusSettings::default());
         assert!(settings.status_bar && settings.sidebar && settings.breakdown);
+        assert!(settings.right_sidebar);
         assert!(!settings.cost);
         let wire = serde_json::to_value(&settings).unwrap();
         assert_eq!(wire["statusBar"], true);
+        assert_eq!(wire["rightSidebar"], true);
         assert_eq!(wire["cost"], false);
     }
 }

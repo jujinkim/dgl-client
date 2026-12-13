@@ -1348,7 +1348,8 @@ mod tests {
     #[gpui::test]
     fn sftp_takes_the_place_of_its_tab_terminal_and_toggles_back(cx: &mut TestAppContext) {
         let (view, ui) = setup(cx);
-        ui.simulate_resize(size(px(1500.), px(800.)));
+        // Both sidebars and two groups wide enough to show every folder column.
+        ui.simulate_resize(size(px(1772.), px(800.)));
         let (first, other, third, id) = view.update(ui, |s, cx| {
             let host = fixture_host();
             s.local.hosts.push(host.clone());

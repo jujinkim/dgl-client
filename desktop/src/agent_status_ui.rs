@@ -6,6 +6,11 @@ use dgl_core::agent::Snapshot;
 use dgl_core::agent::{self, Agent, AgentStatus, AgentStatusSettings, Observation, UsageLimit};
 
 const POPOVER_WIDTH: f32 = 400.;
+const AGENT_SIDEBAR_WIDTH: f32 = 272.;
+const AGENT_SIDEBAR_FOLDED_WIDTH: f32 = 36.;
+/// The right sidebar leaves the terminals at least this much; a narrower window shows
+/// the panel under the host list.
+const AGENT_SIDEBAR_MIN_WORKSPACE: f32 = 480.;
 
 /// HUD state that is not a preference. It stays on this device for this run only.
 #[derive(Default)]
@@ -17,6 +22,8 @@ pub(crate) struct Hud {
     pub from_sidebar: bool,
     /// The sidebar panel is folded.
     pub collapsed: bool,
+    /// This frame shows the panel in the right sidebar, not under the host list.
+    pub right: bool,
     /// Pending choices belong to a single inspection, never to a host preference.
     pub choices: Option<HookChoices>,
     /// Supplies the selected session, pane and server-wide poll in UI tests.
@@ -703,7 +710,7 @@ impl Desktop {
     /// Show the active tab’s details directly below the host list.
     pub(crate) fn agent_status_sidebar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let settings = &self.local.preferences.agent_status;
-        if !settings.sidebar {
+        if !settings.sidebar || self.agents.hud.right {
             return None;
         }
         let state = self.hud_state()?;
@@ -822,6 +829,137 @@ impl Desktop {
         Some(panel)
     }
 
+    /// The right sidebar's width, `None` when the panel is off or belongs under the host
+    /// list. `available` is the window width beside the host list. Neither the observed
+    /// agent nor the fold decides this: the terminals, and the tmux windows sized by them,
+    /// would otherwise resize whenever a CLI starts, ends or another tab is selected.
+    pub(crate) fn agent_sidebar_width(&self, available: f32) -> Option<f32> {
+        let settings = &self.local.preferences.agent_status;
+        let workspace = self
+            .workspace
+            .layout
+            .minimum()
+            .0
+            .max(AGENT_SIDEBAR_MIN_WORKSPACE);
+        (settings.sidebar
+            && settings.right_sidebar
+            && !self.tabs.is_empty()
+            && available - AGENT_SIDEBAR_WIDTH >= workspace)
+            .then_some(if self.agents.hud.collapsed {
+                AGENT_SIDEBAR_FOLDED_WIDTH
+            } else {
+                AGENT_SIDEBAR_WIDTH
+            })
+    }
+
+    /// The active tab's details in a sidebar of their own. A cached view
+    /// (`chrome::Part::AgentSidebar`): it reads `Desktop` only.
+    pub(crate) fn render_agent_sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let collapsed = self.agents.hud.collapsed;
+        let sidebar = div()
+            .debug_selector(|| "agent-sidebar".into())
+            .w(px(if collapsed {
+                AGENT_SIDEBAR_FOLDED_WIDTH
+            } else {
+                AGENT_SIDEBAR_WIDTH
+            }))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.panel))
+            .border_l_1()
+            .border_color(rgb(p.line));
+        let (icon, label) = if collapsed {
+            (UiIcon::ArrowLeft, t("common.expand"))
+        } else {
+            (UiIcon::ArrowRight, t("common.collapse"))
+        };
+        let toggle = self.icon_button(
+            "agent-status-toggle",
+            icon,
+            format!("{} · {label}", t("agent_status.title")),
+            cx,
+            |s, _, _| s.agents.hud.collapsed = !s.agents.hud.collapsed,
+        );
+        if collapsed {
+            return sidebar.items_center().py_1().child(toggle);
+        }
+        let now = agent::now_ms();
+        let state = self.hud_state();
+        let observed = state.as_ref().and_then(|state| {
+            let observation = state.agents.foreground_status(
+                state.session.as_deref(),
+                state.pane.as_deref(),
+                now,
+            )?;
+            Some((state, observation))
+        });
+        let header = div()
+            .flex_shrink_0()
+            .relative()
+            .flex()
+            .items_center()
+            .gap_1()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .child(
+                canvas(
+                    {
+                        let anchor = self.agents.hud.panel.clone();
+                        move |bounds, _, _| *anchor.borrow_mut() = bounds
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(t("agent_status.title")),
+            )
+            .when(observed.is_some(), |d| {
+                d.child(self.icon_button(
+                    "agent-status-open",
+                    UiIcon::Info,
+                    t("agent_status.open_details"),
+                    cx,
+                    |s, _, _| s.toggle_agent_status(true),
+                ))
+            })
+            .child(toggle);
+        let body = match observed {
+            Some((state, observation)) => div()
+                .id(SharedString::from(format!(
+                    "agent-status-panel-details-{}-{}",
+                    state.handle, observation.run
+                )))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_3()
+                .py_2()
+                .child(self.observation_status(state, observation, now))
+                .into_any_element(),
+            None => self
+                .muted_line(t("agent_status.no_agent"))
+                .debug_selector(|| "agent-sidebar-empty".into())
+                .px_3()
+                .py_2()
+                .into_any_element(),
+        };
+        sidebar.child(header).child(body)
+    }
+
     /// The agent status groups of the agents settings page: where the HUD shows and
     /// which values it lists.
     pub(crate) fn agent_status_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -838,23 +976,37 @@ impl Desktop {
                 6 => &mut settings.cache,
                 7 => &mut settings.model,
                 8 => &mut settings.effort,
+                10 => &mut settings.right_sidebar,
                 _ => &mut settings.cost,
             };
             *field = !*field;
             s.save();
         };
         let placement = [
-            (0, t("agent_status.show_status_bar"), s.status_bar),
-            (1, t("agent_status.show_sidebar"), s.sidebar),
+            (
+                0,
+                t("agent_status.show_status_bar"),
+                None,
+                s.status_bar,
+                true,
+            ),
+            (1, t("agent_status.show_panel"), None, s.sidebar, true),
+            (
+                10,
+                t("agent_status.right_sidebar"),
+                Some(t("agent_status.right_sidebar_description").into()),
+                s.right_sidebar,
+                s.sidebar,
+            ),
         ]
         .into_iter()
-        .map(|(i, label, on)| {
+        .map(|(i, label, description, on, enabled)| {
             self.settings_toggle(
                 format!("agent-status-setting-{i}"),
                 label,
-                None,
+                description,
                 on,
-                true,
+                enabled,
                 cx,
                 move |s, _, _| toggle(s, i),
             )

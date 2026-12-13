@@ -10,6 +10,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -67,7 +68,7 @@ class AgentObserverTest(unittest.TestCase):
                 observer.inspect('/bin/tmux')
         path = self.root / 'Codex.json'
         path.write_text('{"theme":"user"}')
-        def version(args):
+        def version(args, timeout=3):
             return 'codex-cli 0.163.0' if 'codex' in args[0] else 'Claude Code 2.1.310' if 'claude' in args[0] else 'tmux 3.3a'
         with patch.object(observer, 'run', side_effect=version), patch.object(observer.shutil, 'which', side_effect=lambda s: '/bin/' + s):
             before = observer.inspect('/bin/tmux')
@@ -437,7 +438,7 @@ class AgentObserverTest(unittest.TestCase):
                  ('0.162.9', '2.1.309', False), ('0.164.00', '2.1.310-beta.1', False),
                  ('0.164.0-alpha.1', '2.1.0310', False)]
         for codex, claude, expected in cases:
-            def run(args):
+            def run(args, timeout=3):
                 if args[0].endswith('codex'):
                     return 'codex-cli ' + codex
                 return claude + ' (Claude Code)' if args[0].endswith('claude') else 'fixture 1.4.4'
@@ -752,7 +753,7 @@ class AgentObserverTest(unittest.TestCase):
             gap = observer.poll('/bin/tmux', '$1', 1, initial['epoch'])
             self.assertTrue(gap['gap'])
             self.assertEqual(gap['events'], [])
-            def version(args):
+            def version(args, timeout=3):
                 return 'codex-cli 0.163.0' if 'codex' in args[0] else 'Claude Code 2.1.310' if 'claude' in args[0] else 'tmux 3.3a'
             with patch.object(observer, 'run', side_effect=version), patch.object(observer.shutil, 'which', side_effect=lambda s: '/bin/' + s):
                 preview = observer.inspect('/bin/tmux')
@@ -1075,7 +1076,7 @@ class AgentObserverTest(unittest.TestCase):
             self.fail('the timed-out original left its background job running')
 
     def versions(self, codex='0.171.0', claude='2.1.330'):
-        def version(args):
+        def version(args, timeout=3):
             name = Path(args[0]).name
             return {'codex': 'codex-cli ' + codex, 'claude': claude + ' (Claude Code)', 'agy': 'agy 1.5.13',
                     'grok': 'grok 1.0.45'}.get(name, 'tmux 3.3a')
@@ -1262,6 +1263,89 @@ class AgentObserverTest(unittest.TestCase):
         with patch.object(observer, 'run', return_value='0.1.0'), patch.object(observer.shutil, 'which', return_value=None):
             preview = {c['agent']: c for c in observer.inspect('/bin/tmux')['configs']}
             self.assertFalse(any(c['status_collection']['supported'] for c in preview.values()))
+
+    def test_setup_problems_are_reported_as_separate_codes(self):
+        def version(args, timeout=3):
+            name = Path(args[0]).name
+            if name == 'agy':
+                self.assertGreater(timeout, 3)
+                raise subprocess.TimeoutExpired(args, timeout)
+            return {'codex': 'codex-cli 0.171.0', 'claude': '2.1.200 (Claude Code)'}.get(name, 'tmux 3.3a')
+        target = self.root / 'dotfiles.json'
+        target.write_text('{}')
+        (self.root / 'Codex.json').symlink_to(target)
+        (self.root / 'Grok.json').write_text('{"a": 1, // comment\n}')
+        with patch.object(observer, 'run', side_effect=version), \
+                patch.object(observer.shutil, 'which', side_effect=lambda s: None if s == 'grok' else '/bin/' + s):
+            configs = {c['agent']: c for c in observer.inspect('tmux')['configs']}
+            self.assertEqual({a: (c['unsupported'], c['error']) for a, c in configs.items()},
+                             {'Codex': ('', 'symlink'), 'Claude': ('old', ''), 'Agy': ('failed', ''), 'Grok': ('missing', 'json')})
+            self.assertFalse(any(c['supported'] for c in configs.values()))
+            self.assertEqual((configs['Claude']['minimum'], configs['Agy']['minimum']), ('2.1.310', ''))
+
+    def test_hooks_of_a_cli_that_no_longer_starts_can_be_removed(self):
+        run, which = self.versions()
+        with run, which:
+            self.configure(True)
+        with patch.object(observer, 'run', return_value='tmux 3.3a'), patch.object(observer.shutil, 'which', return_value=None):
+            before = observer.inspect('/bin/tmux')
+            self.assertTrue(all(c['installed'] and c['unsupported'] == 'missing' for c in before['configs']))
+            self.assertFalse(any(c['installed'] for c in self.configure(False)['configs']))
+
+    def test_only_an_abandoned_install_lock_is_taken_over(self):
+        run, which = self.versions()
+        with run, which:
+            observer.ROOT.mkdir(parents=True)
+            lock = observer.ROOT / 'install.lock'
+            lock.touch()
+            with self.assertRaises(observer.Problem) as raised:
+                self.configure(True)
+            self.assertEqual(raised.exception.code, 'locked')
+            self.assertTrue(lock.exists())
+            self.assertFalse(observer.HELPER.exists())
+            old = time.time() - observer.LOCK_SECONDS - 1
+            os.utime(lock, (old, old))
+            self.assertTrue(all(c['installed'] for c in self.configure(True)['configs']))
+            self.assertFalse(lock.exists())
+
+    def test_an_install_reads_each_cli_version_once(self):
+        run, which = self.versions()
+        with run as fake, which:
+            token = observer.inspect('/bin/tmux')['token']
+            fake.reset_mock()
+            observer.configure('/bin/tmux', token, True, SOURCE.read_text(), change_agents=observer.EVENTS)
+            self.assertEqual(sum(c.args[0][1:] == ['--version'] for c in fake.call_args_list), len(observer.EVENTS))
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX shell fixture')
+    def test_helper_finds_clis_outside_the_login_path_and_reports_codes(self):
+        home = self.root / 'home'
+        def command(path, body):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('#!/bin/sh\n' + body + '\n')
+            path.chmod(0o755)
+        command(home / '.local/bin/claude', 'echo "2.1.330 (Claude Code)"')
+        # An npm launcher needs the node beside it; the newest release comes first.
+        for release in ('v9.11.2', 'v22.4.0'):
+            command(home / f'.nvm/versions/node/{release}/bin/node', f'echo "codex-cli 0.171.0 {release}"')
+            launcher = home / f'.nvm/versions/node/{release}/bin/codex'
+            launcher.write_text('#!/usr/bin/env node\n')
+            launcher.chmod(0o755)
+        command(self.root / 'login/agy', 'echo "agy 1.5.13"')
+        command(home / '.local/bin/agy', 'echo "agy 0.0.1"')
+        command(self.root / 'tmux', 'echo "tmux 3.3a"')
+        env = {'HOME': str(home), 'PATH': os.pathsep.join([str(self.root / 'login'), '/usr/bin', '/bin'])}
+        def helper(*args):
+            result = subprocess.run([sys.executable, str(SOURCE), *args, '--tmux', str(self.root / 'tmux')],
+                                    env=env, stdout=subprocess.PIPE, timeout=60)
+            return json.loads(result.stdout)
+        preview = helper('inspect')
+        configs = {c['agent']: c for c in preview['configs']}
+        self.assertEqual(configs['Claude']['version'], '2.1.330 (Claude Code)')
+        self.assertEqual(configs['Codex']['version'], 'codex-cli 0.171.0 v22.4.0')
+        self.assertEqual(configs['Agy']['version'], 'agy 1.5.13')
+        self.assertEqual(helper('install', '--token', 'stale', '--change-agent', 'Claude'), {'error': 'changed'})
+        installed = helper('install', '--token', preview['token'], '--change-agent', 'Claude')
+        self.assertEqual([c['agent'] for c in installed['configs'] if c['installed']], ['Claude'])
 
     def test_codex_post_model_request_is_installed_only_from_0_171(self):
         for version, expected in (('0.170.9', False), ('0.171.0', True), ('0.172.1', True), ('0.171.0-alpha.1', False)):

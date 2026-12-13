@@ -208,17 +208,33 @@ impl Desktop {
         });
         let p = self.palette;
         self.chrome.retain_groups(&self.workspace.groups);
+        let viewport_width = f32::from(window.viewport_size().width);
+        let agent_sidebar_width = self.agent_sidebar_width(viewport_width - SIDEBAR_WIDTH);
+        // The host list's cached view draws the status panel only without the right sidebar.
+        let right = agent_sidebar_width.is_some();
+        let placement_changed = std::mem::replace(&mut self.agents.hud.right, right) != right;
         let sidebar = self.chrome(
             crate::chrome::Part::Sidebar,
             StyleRefinement::default()
                 .w(px(SIDEBAR_WIDTH))
                 .flex_shrink_0()
                 .h_full(),
-            false,
+            placement_changed,
             cx,
         );
-        let viewport_width = f32::from(window.viewport_size().width);
-        let workspace_width = (viewport_width - SIDEBAR_WIDTH).max(0.);
+        let agent_sidebar = agent_sidebar_width.map(|width| {
+            self.chrome(
+                crate::chrome::Part::AgentSidebar,
+                StyleRefinement::default()
+                    .w(px(width))
+                    .flex_shrink_0()
+                    .h_full(),
+                false,
+                cx,
+            )
+        });
+        let workspace_width =
+            (viewport_width - SIDEBAR_WIDTH - agent_sidebar_width.unwrap_or(0.)).max(0.);
         let focused_files = self.focused_files(window, cx);
         let terminal_area = {
             let layout = self.workspace.layout.clone();
@@ -465,7 +481,8 @@ impl Desktop {
                             .min_h_0()
                             .flex()
                             .child(sidebar)
-                            .child(terminal_area),
+                            .child(terminal_area)
+                            .children(agent_sidebar),
                     )
                     .child(
                         self.chrome(

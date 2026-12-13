@@ -13,6 +13,7 @@ import argparse
 import base64
 import socket
 import struct
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from contextlib import closing
 import copy
@@ -91,6 +92,15 @@ CODEX_EFFORT_EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostModelRequest', '
 GROK_FILE_EVENTS = ('SessionStart', 'Stop', 'StopFailure')
 MISSING = object()
 ABSENT_SETTING = object()
+VERSION_SECONDS = 8  # A CLI's first start can be slow; the app waits 20 s for a whole setup.
+LOCK_SECONDS = 300  # Longer than any setup: an older lock belongs to one that was killed.
+
+
+class Problem(ValueError):
+    """A setup failure the app can explain. Only the fixed code leaves this process."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 def digest(value):
@@ -123,10 +133,10 @@ TMUX_ARGS = []
 MUX_EXE = None
 
 
-def run(args):
+def run(args, timeout=3):
     if TMUX_ARGS and args[0] == MUX_EXE:
         args = [args[0], *TMUX_ARGS, *args[1:]]
-    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=3).decode('utf-8', 'replace').strip()
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=timeout).decode('utf-8', 'replace').strip()
 
 
 APP_SERVER = re.compile(r'(?:^|/)codex(?:\.js)? app-server(?:\s|$)')
@@ -1870,13 +1880,20 @@ def status_paths():
     return {'Agy': Path.home() / '.gemini/antigravity-cli/settings.json'}
 
 
+def parse_config(raw):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise Problem('json', 'configuration is not valid JSON') from None
+
+
 def load_config(path):
     if path.is_symlink():
-        raise ValueError('symlink configuration is not supported')
+        raise Problem('symlink', 'symlink configuration is not supported')
     raw = path.read_bytes() if path.exists() else b''
     if len(raw) > 4 * 1024 * 1024:
         raise ValueError('configuration is too large')
-    data = json.loads(raw) if raw else {}
+    data = parse_config(raw) if raw else {}
     if not isinstance(data, dict) or not isinstance(data.get('hooks', {}), dict):
         raise ValueError('invalid hooks configuration')
     return raw, data
@@ -1884,11 +1901,11 @@ def load_config(path):
 
 def load_settings(path):
     if path.is_symlink():
-        raise ValueError('symlink configuration is not supported')
+        raise Problem('symlink', 'symlink configuration is not supported')
     raw = path.read_bytes() if path.exists() else b''
     if len(raw) > 4 * 1024 * 1024:
         raise ValueError('configuration is too large')
-    data = json.loads(raw) if raw.strip() else {}
+    data = parse_config(raw) if raw.strip() else {}
     if not isinstance(data, dict):
         raise ValueError('invalid settings')
     return raw, data
@@ -2473,31 +2490,79 @@ def mod_files():
             'hooks/register.ts': source.encode()}
 
 
-def inspect(tmux):
+def cli_folders():
+    """Where the CLIs' installers and Node version managers put commands."""
+    home = Path.home()
+    if WINDOWS:
+        roaming = os.environ.get('APPDATA')
+        return [home / '.local/bin'] + ([Path(roaming) / 'npm'] if roaming else [])
+    def release(folder):
+        return [int(n) for n in re.findall(r'\d+', folder.parent.name)]
+    nvm = Path(os.environ.get('NVM_DIR') or home / '.nvm')
+    return [home / '.local/bin', home / 'bin', home / '.claude/local', home / '.grok/bin', home / '.npm-global/bin',
+            home / '.volta/bin', home / '.bun/bin', home / '.asdf/shims', home / '.local/share/mise/shims',
+            home / '.local/share/pnpm', home / 'Library/pnpm', home / '.local/share/fnm/aliases/default/bin',
+            home / 'Library/Application Support/fnm/aliases/default/bin',
+            *sorted(nvm.glob('versions/node/*/bin'), key=release, reverse=True),
+            Path('/opt/homebrew/bin'), Path('/usr/local/bin'), Path('/home/linuxbrew/.linuxbrew/bin')]
+
+
+def extend_path():
+    """The login shell skips .zshrc and .bashrc, where many installers add their folder.
+    Appended, so a command the login shell does find stays the one used."""
+    entries = [e for e in os.environ.get('PATH', os.defpath).split(os.pathsep) if e]
+    for folder in map(str, cli_folders()):
+        if folder not in entries and os.path.isdir(folder):
+            entries.append(folder)
+    os.environ['PATH'] = os.pathsep.join(entries)
+
+
+def cli_version(agent):
+    """(version text, why it could not be read)."""
+    executable = shutil.which(agent.lower())
+    if not executable:
+        return '', 'missing'
+    try:
+        return run([executable, '--version'], timeout=VERSION_SECONDS), ''
+    except (OSError, subprocess.SubprocessError):
+        return '', 'failed'
+
+
+def cli_versions():
+    # Together, so that one slow CLI does not add to the others.
+    with ThreadPoolExecutor(len(EVENTS)) as pool:
+        return dict(zip(EVENTS, pool.map(cli_version, EVENTS)))
+
+
+def inspect(tmux, versions=None):
     if sys.version_info < (3, 9):
-        raise ValueError('Python 3.9 or newer required')
+        raise Problem('python', 'Python 3.9 or newer required')
+    versions = versions or cli_versions()
     configs = []
     token_parts = []
     for agent, path in config_paths().items():
         adapter = ADAPTERS[agent]
-        error, version, installed, supported, data = '', 'not installed', False, False, None
+        error, installed, data = '', False, None
+        # Codes: the app owns the wording and its translations. A CLI that cannot be used
+        # blocks installing only; hooks it already has can still be removed.
+        version, unsupported = versions[agent]
+        if not unsupported and not adapter.experimental and not release_supported(agent, version):
+            unsupported = 'old'
+        supported = not unsupported
         try:
             raw, data = adapter.load(path)
-            executable = shutil.which(agent.lower())
-            version = run([executable, '--version']) if executable else 'not installed'
-            supported = bool(executable) and (adapter.experimental or release_supported(agent, version))
             transformed(data, agent, tmux, supported, hook_events(agent, version))
             installed = any(owned(h) for h in adapter.handlers(data))
-        except Exception:
+        except Exception as problem:
             supported, data = False, None
-            # A code: the app owns the wording and its translations.
-            error = 'config'
+            error = problem.code if isinstance(problem, Problem) else 'config'
             # Keep the conflict token sensitive to malformed-file changes too.
             try:
                 raw = path.read_bytes() if path.is_file() and not path.is_symlink() else b''
             except OSError:
                 raw = b''
         configs.append(dict(agent=agent, path=str(path), version=version, supported=supported,
+                            unsupported=unsupported, minimum='.'.join(map(str, MINIMUM.get(agent, ()))),
                             installed=installed, experimental=adapter.experimental, error=error,
                             detail_path=str(status_paths().get(agent, path)) if agent in ('Claude', 'Agy') else None,
                             capabilities=CAPABILITIES[agent],
@@ -2535,7 +2600,7 @@ def atomic_write(path, raw, expected):
             os.fsync(f.fileno())
         current = path.read_bytes() if path.exists() else b''
         if path.is_symlink() or current != expected:
-            raise ValueError('configuration changed; inspect again')
+            raise Problem('changed', 'configuration changed; inspect again')
         if current:
             backup = path.with_name(path.name + '.dgl-backup-' + uuid.uuid4().hex)
             with backup.open('xb') as f:
@@ -2543,7 +2608,7 @@ def atomic_write(path, raw, expected):
                 f.write(current)
         # Recheck immediately before replacement. Arbitrary non-cooperating writers cannot be locked.
         if (path.read_bytes() if path.exists() else b'') != expected:
-            raise ValueError('configuration changed; inspect again')
+            raise Problem('changed', 'configuration changed; inspect again')
         os.replace(name, path)
     finally:
         if os.path.exists(name):
@@ -2554,20 +2619,33 @@ def encode(data):
     return (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode()
 
 
+def take_lock():
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = ROOT / 'install.lock'
+    with contextlib.suppress(FileNotFoundError):
+        # A setup killed midway never removes its lock. Writes recheck the contents themselves.
+        if abs(time.time() - lock.lstat().st_mtime) > LOCK_SECONDS:
+            lock.unlink()
+    try:
+        return lock, os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise Problem('locked', 'another setup is running') from None
+
+
 def configure(tmux, token, install, source, status=False, status_agents=(), change_agents=()):
     allowed = set(change_agents)
     if not allowed or not allowed.issubset(EVENTS) or not set(status_agents).issubset(allowed):
         raise ValueError('select the CLI settings to change')
-    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = ROOT / 'install.lock'
-    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    lock, fd = take_lock()
     try:
-        preview = inspect(tmux)
+        # Read once for the three inspections: the app gives up on a slow setup.
+        versions = cli_versions()
+        preview = inspect(tmux, versions)
         if token != preview['token']:
-            raise ValueError('configuration changed; inspect again')
+            raise Problem('changed', 'configuration changed; inspect again')
         targets = [c for c in preview['configs'] if c['agent'] in allowed]
         if install and not any(c['supported'] for c in targets):
-            raise ValueError('unsupported CLI version')
+            raise Problem('unsupported', 'unsupported CLI version')
         changes, saved, write_mod, drop_mod = [], [], False, False
         configs = {c['agent']: c for c in targets}
         selected = (allowed if status else set(status_agents)) if install else set()
@@ -2606,8 +2684,8 @@ def configure(tmux, token, install, source, status=False, status_agents=(), chan
                     changes.append((path, raw, encode(new)))
         # Recheck after preparing all changes; a writer may have changed a config
         # between the preview comparison and load_config above.
-        if inspect(tmux)['token'] != token:
-            raise ValueError('configuration changed; inspect again')
+        if inspect(tmux, versions)['token'] != token:
+            raise Problem('changed', 'configuration changed; inspect again')
         if install:
             old = HELPER.read_bytes() if HELPER.exists() else b''
             atomic_write(HELPER, source.encode(), old)
@@ -2664,10 +2742,11 @@ def configure(tmux, token, install, source, status=False, status_agents=(), chan
                 if 'Codex' in allowed:
                     db.execute('DELETE FROM threads')
                 db.execute("UPDATE meta SET value=? WHERE key='epoch'", (uuid.uuid4().hex,))
-        return inspect(tmux)
+        return inspect(tmux, versions)
     finally:
         os.close(fd)
-        lock.unlink()
+        with contextlib.suppress(FileNotFoundError):
+            lock.unlink()
 
 
 def serve(tmux):
@@ -2716,6 +2795,8 @@ def main(source=''):
             if code:
                 sys.exit(code)
             return
+        # Not for hooks and the statusline: a user's command there keeps its own PATH.
+        extend_path()
         if args.action == 'serve':
             serve(args.tmux)
             return
@@ -2727,14 +2808,15 @@ def main(source=''):
         print(('\x1e' if args.framed else '') + json.dumps(result, ensure_ascii=False))
     except SystemExit:
         raise
-    except Exception:
+    except Exception as problem:
         if args.action == 'record':
             print(json.dumps(ADAPTERS[args.agent].neutral(args.event)) if args.agent in ADAPTERS else '{}')
         elif args.action == 'statusline':
             return  # A statusline shows nothing rather than an error object.
         else:
             # Never echo configuration contents, payloads, commands or secret-bearing exceptions.
-            print(('\x1e' if args.framed else '') + json.dumps({'error': 'failed'}))
+            code = problem.code if isinstance(problem, Problem) else 'failed'
+            print(('\x1e' if args.framed else '') + json.dumps({'error': code}))
             sys.exit(1)
 
 

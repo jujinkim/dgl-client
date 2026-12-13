@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Part {
     Sidebar,
+    AgentSidebar,
     GroupHeader(GroupId),
     PaneToolbar(GroupId),
     InputTools,
@@ -34,6 +35,7 @@ impl Render for PartView {
         self.desktop
             .update(cx, |desktop, cx| match part {
                 Part::Sidebar => desktop.render_sidebar(cx).into_any_element(),
+                Part::AgentSidebar => desktop.render_agent_sidebar(cx).into_any_element(),
                 Part::GroupHeader(id) => desktop.render_group_header(id, cx).into_any_element(),
                 Part::PaneToolbar(id) => desktop.render_group_pane_toolbar(id, cx),
                 Part::InputTools => desktop.render_input_tools(cx).into_any_element(),
@@ -70,7 +72,7 @@ impl Chrome {
         });
         self.views.retain(|part, _| match part {
             Part::GroupHeader(id) | Part::PaneToolbar(id) => groups.contains_key(id),
-            Part::Sidebar | Part::InputTools | Part::StatusBar => true,
+            Part::Sidebar | Part::AgentSidebar | Part::InputTools | Part::StatusBar => true,
         });
     }
 }

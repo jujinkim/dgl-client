@@ -102,7 +102,7 @@ import kotlinx.serialization.json.*
                 configs.forEach { c ->
                     Text("${c["agent"]?.jsonPrimitive?.content}: ${c["version"]?.jsonPrimitive?.content}\n${c["path"]?.jsonPrimitive?.content}")
                     Text(if (c["installed"]?.jsonPrimitive?.boolean == true) t("agent.installed_check_activation_detail") else t("agent.not_installed"))
-                    Text(if (c["supported"]?.jsonPrimitive?.boolean == true) tr("agent.added_hooks", c["events"]?.jsonArray?.joinToString { it.jsonPrimitive.content }) else t("agent.unverified_cli_version"))
+                    Text(if (c["supported"]?.jsonPrimitive?.boolean == true) tr("agent.added_hooks", c["events"]?.jsonArray?.joinToString { it.jsonPrimitive.content }) else c["support_notice"]?.jsonPrimitive?.content.orEmpty())
                     if (c["experimental"]?.jsonPrimitive?.boolean == true) Text(t("agent.experimental_unverified"))
                     c["error"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Text(tr("agent.available_event_types", c["capabilities"]?.jsonArray?.joinToString { it.jsonPrimitive.content }))

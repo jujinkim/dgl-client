@@ -48,7 +48,7 @@
   `codex --cd`의 이후 `/new`, IDE·데스크톱 앱이 같은 데몬을 쓰는 경우, 추론 수준을 직접 고른 스레드의 state DB 값.
 - [ ] AGY 남은 실기: 사용자 statusline이 있을 때 출력 유지, 해제 후 복원, quota 버킷 ID의 사람이 읽을 이름 표시.
 - [ ] 실제 Grok Build 세션 폴더의 `signals.json`·`usage.json` 구조와 `StopFailure`의 `errorType`/`error` 키 확인.
-- [ ] 상태바·사이드바·설정과 Android 바텀시트를 macOS·Windows·Android에서 확인. 탭·pane 전환에 따른 포그라운드 CLI 표시, 사이드바 높이 복원, 좁은 폭에서의 항목 생략 순서를 포함한다.
+- [ ] 상태바·좌우 사이드바·설정과 Android 바텀시트를 macOS·Windows·Android에서 확인. 탭·pane 전환에 따른 포그라운드 CLI 표시, 왼쪽 패널 높이 복원, 우측 사이드바 접기·좁은 창 전환, 좁은 폭에서의 항목 생략 순서를 포함한다.
 - [ ] 상세 상태 수집을 켠 실제 구독 계정에서 Codex app-server 한도와 Grok ACP 크레딧의 잔여량·초기화 시각을 확인.
 - [ ] 추가 선택 소스 검토. AGY `agy -p /usage` 수동 조회, Grok statusline, Codex MCP statusline 공급자가 대상이다. 대화 파일 접근을 도입할 때는 별도 동의와 문서 공개가 필요하다.
 

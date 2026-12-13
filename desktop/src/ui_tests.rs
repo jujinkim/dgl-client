@@ -4222,6 +4222,7 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     add_terminal(&view, ui);
     ui.simulate_resize(gpui::size(px(1200.), px(800.)));
     view.update(ui, |s, cx| {
+        s.local.preferences.agent_status.right_sidebar = false;
         let mut snapshot = agent_status_snapshot();
         let mut previous = snapshot.observations[0].clone();
         previous.run = "older-claude".into();
@@ -4335,7 +4336,7 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
         cx.notify();
     });
     redraw(ui);
-    for i in 0..10 {
+    for i in 0..11 {
         let selector: &'static str =
             Box::leak(format!("agent-status-setting-{i}").into_boxed_str());
         assert!(ui.debug_bounds(selector).is_some(), "{selector}");
@@ -4358,6 +4359,96 @@ fn agent_status_sidebar_panel_folds_and_settings_toggle_fields(cx: &mut TestAppC
     redraw(ui);
     let hosts = ui.debug_bounds("host-section").unwrap();
     assert_eq!(hosts.bottom(), sidebar.bottom());
+}
+
+#[gpui::test]
+fn agent_status_right_sidebar_keeps_its_width_and_yields_to_narrow_windows(
+    cx: &mut TestAppContext,
+) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(gpui::size(px(1200.), px(800.)));
+    redraw(ui);
+    // Nothing to describe before the first tab.
+    assert!(ui.debug_bounds("agent-sidebar").is_none());
+    add_terminal(&view, ui);
+    redraw(ui);
+    // The default place is the right edge, reserved before any CLI is observed.
+    let idle = ui.debug_bounds("agent-sidebar").unwrap();
+    let tools = ui.debug_bounds("terminal-input-tools").unwrap();
+    assert_eq!((idle.right(), idle.size.width), (px(1200.), px(272.)));
+    assert_eq!(tools.right(), idle.left());
+    assert!(ui.debug_bounds("agent-sidebar-empty").is_some());
+    view.update(ui, |s, cx| {
+        s.agents.hud.snapshot = Some(("$1".into(), "%1".into(), agent_status_snapshot()));
+        cx.notify();
+    });
+    redraw(ui);
+    let shown = ui.debug_bounds("agent-sidebar").unwrap();
+    assert_eq!(shown, idle);
+    let details = ui.debug_bounds("agent-status-run%1-parent").unwrap();
+    assert!(details.left() >= shown.left() && details.right() <= shown.right());
+    // The host list has its whole sidebar back.
+    assert!(ui.debug_bounds("agent-status-panel").is_none());
+    assert_eq!(
+        ui.debug_bounds("host-section").unwrap().bottom(),
+        ui.debug_bounds("session-sidebar").unwrap().bottom()
+    );
+    // The larger view opens inside the window, then folding returns the width.
+    click_id(ui, "agent-status-open");
+    let popover = ui.debug_bounds("agent-status-popover").unwrap();
+    assert!(popover.left() >= px(0.) && popover.right() <= px(1200.));
+    assert!(popover.top() >= px(0.) && popover.bottom() <= px(800.));
+    click_id(ui, "close-agent-status");
+    click_id(ui, "agent-status-toggle");
+    let folded = ui.debug_bounds("agent-sidebar").unwrap();
+    assert_eq!((folded.right(), folded.size.width), (px(1200.), px(36.)));
+    assert_eq!(
+        ui.debug_bounds("terminal-input-tools").unwrap().right(),
+        folded.left()
+    );
+    click_id(ui, "agent-status-toggle");
+    assert_eq!(ui.debug_bounds("agent-sidebar").unwrap(), shown);
+    // 272 + 480 + 272: one pixel less moves the panel under the host list.
+    for (width, right) in [(1024., true), (1023., false), (1024., true)] {
+        ui.simulate_resize(gpui::size(px(width), px(800.)));
+        redraw(ui);
+        assert_eq!(view.read_with(ui, |s, _| s.agents.hud.right), right);
+        let tools = ui.debug_bounds("terminal-input-tools").unwrap();
+        let hosts = ui.debug_bounds("host-section").unwrap();
+        let sidebar = ui.debug_bounds("session-sidebar").unwrap();
+        assert_eq!(
+            tools.right(),
+            px(width) - px(if right { 272. } else { 0. }),
+            "{width}"
+        );
+        assert_eq!(hosts.bottom() == sidebar.bottom(), right, "{width}");
+    }
+    // The setting moves the panel back to the left and stays on this device.
+    view.update(ui, |s, cx| {
+        s.open_settings(SettingsCategory::Agents);
+        cx.notify();
+    });
+    redraw(ui);
+    let entry = ui.debug_bounds("agent-status-setting-10").unwrap();
+    view.update(ui, |s, cx| {
+        let body = s.modal.scroll.bounds();
+        s.modal.scroll.set_offset(point(
+            px(0.),
+            -(entry.bottom() - body.bottom() + px(16.)).max(px(0.)),
+        ));
+        cx.notify();
+    });
+    redraw(ui);
+    click_id(ui, "agent-status-setting-10");
+    let path = view.read_with(ui, |s, _| {
+        assert!(!s.local.preferences.agent_status.right_sidebar);
+        assert!(!s.agents.hud.right);
+        s.path.clone()
+    });
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["preferences"]["agentStatus"]["rightSidebar"], false);
+    let panel = ui.debug_bounds("agent-status-panel").unwrap();
+    assert!(panel.right() <= ui.debug_bounds("session-sidebar").unwrap().right());
 }
 
 #[gpui::test]

@@ -481,11 +481,7 @@ impl Desktop {
                             } else {
                                 t("agent.not_installed")
                             },
-                            if c["supported"].as_bool() == Some(true) {
-                                t("agent.supported_version")
-                            } else {
-                                t("agent.unverified_version")
-                            },
+                            c["support_notice"].as_str().unwrap_or(""),
                             c["events"]
                         ));
                         if let Some(agent) = c["agent"].as_str().and_then(Agent::from_command) {
