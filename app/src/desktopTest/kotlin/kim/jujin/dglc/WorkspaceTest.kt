@@ -400,7 +400,12 @@ class WorkspaceTest {
             assertSame(composer, model.composer(first)); assertSame(titles, model.connectionTitles(first))
             assertSame(shortcuts, model.shortcutInput(first)); assertSame(font, model.terminalFont(first))
             val kept = model.composer(second)
+            assertSame(composer.history, kept.history)
+            composer.history.save("one"); composer.history.save("two")
+            model.modify { it.copy(preferences = it.preferences.copy(composerHistoryLimit = 1)) }
+            assertEquals("two", kept.history.entries.value.single().text)
             model.removeConnection(first)
+            assertEquals("two", kept.history.entries.value.single().text)
             assertEquals("", composer.value.value.text, "removal closes the removed connection's draft")
             assertNotSame(composer, model.composer(first)); assertNotSame(titles, model.connectionTitles(first))
             assertNotSame(shortcuts, model.shortcutInput(first)); assertNotSame(font, model.terminalFont(first))

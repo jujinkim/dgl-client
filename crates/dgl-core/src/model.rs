@@ -88,6 +88,16 @@ pub enum LinuxWindowDecorations {
     Auto,
 }
 
+pub const COMPOSER_HISTORY_RANGE: std::ops::RangeInclusive<i32> = 1..=50;
+
+fn history_limit<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<i32, D::Error> {
+    let value = i64::deserialize(de)?;
+    Ok(value.clamp(
+        *COMPOSER_HISTORY_RANGE.start() as i64,
+        *COMPOSER_HISTORY_RANGE.end() as i64,
+    ) as i32)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
@@ -103,6 +113,9 @@ pub struct Preferences {
     /// keyboard button. Stays on this device.
     pub android_keyboard_on_touch: bool,
     pub font_size: i32,
+    /// Device-local capacity only. Drafts and saved text never enter LocalState.
+    #[serde(deserialize_with = "history_limit")]
+    pub composer_history_limit: i32,
     /// Installed monospace family for the terminal; empty uses the platform default.
     /// Stays on this device: another device may not have the same font installed.
     pub terminal_font_family: String,
@@ -145,6 +158,7 @@ impl Default for Preferences {
             android_keyboard_always_visible: false,
             android_keyboard_on_touch: true,
             font_size: 12,
+            composer_history_limit: 10,
             terminal_font_family: String::new(),
             desktop_power_saving: "system".into(),
             linux_window_decorations: LinuxWindowDecorations::Auto,
@@ -169,6 +183,28 @@ impl Default for Preferences {
 #[cfg(test)]
 mod preference_tests {
     use super::{LinuxWindowDecorations, LocalState};
+
+    #[test]
+    fn composer_history_limit_defaults_clamps_and_round_trips() {
+        assert_eq!(
+            LocalState::decode(b"{}")
+                .unwrap()
+                .preferences
+                .composer_history_limit,
+            10
+        );
+        for (value, expected) in [(-20, 1), (0, 1), (15, 15), (1000, 50)] {
+            let source = serde_json::json!({"preferences": {"composerHistoryLimit": value}});
+            let local = LocalState::decode(source.to_string().as_bytes()).unwrap();
+            assert_eq!(local.preferences.composer_history_limit, expected);
+            let encoded = serde_json::to_value(&local).unwrap();
+            assert_eq!(encoded["preferences"]["composerHistoryLimit"], expected);
+            assert_eq!(
+                LocalState::decode(encoded.to_string().as_bytes()).unwrap(),
+                local
+            );
+        }
+    }
 
     #[test]
     fn linux_window_decorations_round_trip_and_unknown_modes_use_auto() {

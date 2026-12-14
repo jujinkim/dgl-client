@@ -21,6 +21,16 @@ class PreferencesTest {
         return restored.preferences
     }
 
+    @Test fun composerHistoryLimitDefaultsClampsAndSurvivesRestart() {
+        assertEquals(10, repository.read().preferences.composerHistoryLimit)
+        for ((stored, expected) in listOf(-20 to 1, 0 to 1, 17 to 17, 1000 to 50)) {
+            directory.resolve("settings.json").writeText("""{"preferences":{"composerHistoryLimit":$stored}}""")
+            val restored = repository.read().preferences
+            assertEquals(expected, restored.composerHistoryLimit)
+            roundTrip(restored)
+        }
+    }
+
     @Test fun keyboardOverridePreservesModeAndUnknownInputSettingsUseDefaults() {
         for (mode in listOf("auto", "pan", "resize", "future-mode")) {
             val enabled = roundTrip(Preferences(androidKeyboardMode = mode, androidKeyboardAlwaysVisible = true))

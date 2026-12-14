@@ -61,6 +61,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     val agentNavigation = MutableStateFlow(0L)
     val backgroundConnectionError = MutableStateFlow<String?>(null)
     val local = MutableStateFlow(repository.read())
+    private val composerHistory = ComposerHistory(local.value.preferences.composerHistoryLimit)
     val connections = MutableStateFlow<List<ClientConnection>>(emptyList())
     val selected = MutableStateFlow<ClientConnection?>(null)
     val workspace = MutableStateFlow(repository.workspace.read())
@@ -129,7 +130,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         claimFocusedSizes()
     }
     @Synchronized fun composer(connection: ClientConnection): TextComposer =
-        resources(connection).run { composer ?: TextComposer(connection, agentScope).also { composer = it } }
+        resources(connection).run { composer ?: TextComposer(connection, agentScope, composerHistory).also { composer = it } }
     @Synchronized fun terminalFont(connection: ClientConnection): TerminalFontSize =
         resources(connection).run { font ?: TerminalFontSize(local.value.preferences.fontSize).also { font = it } }
     var fileTabs: FileTabs? = null
@@ -221,6 +222,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     @Synchronized fun update(value: LocalState) {
         repository.save(value)
         languageChanged(value.preferences.language)
+        composerHistory.setLimit(value.preferences.composerHistoryLimit)
         local.value = value
     }
     @Synchronized fun modify(transform: (LocalState) -> LocalState) { update(transform(local.value)) }
@@ -566,6 +568,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
             owned
         }
         fileTabs?.shutdown(); drafts.forEach { it.close() }; cloudSync?.close(); clients.forEach { it.close() }; probes.forEach { it.close() }
+        composerHistory.clear()
         synchronized(agentInbox) { agentInbox.close() }
     }
 }

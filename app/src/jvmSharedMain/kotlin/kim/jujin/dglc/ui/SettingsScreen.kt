@@ -244,6 +244,16 @@ private fun AppModel.editPreferences(change: (Preferences) -> Preferences) = mod
             Box(Modifier.padding(end = SettingsSpacing.rowH)) { SyncedMark() }
         }
     }
+    SettingsGroup(t("input.compose_text")) {
+        val limit = preferences.composerHistoryLimit
+        SettingsRow(tr("settings.composer_history_limit", limit)) {
+            fun adjust(delta: Int) = model.editPreferences {
+                it.copy(composerHistoryLimit = (it.composerHistoryLimit + delta).coerceIn(composerHistoryRange))
+            }
+            SettingsActionButton(t("settings.decrease"), { adjust(-1) }, enabled = limit > composerHistoryRange.first)
+            SettingsActionButton(t("settings.increase"), { adjust(1) }, enabled = limit < composerHistoryRange.last)
+        }
+    }
     SettingsGroup(t("settings.scroll_assist_title"), t("settings.scroll_assist_description")) {
         SettingsChoiceRow(null, listOf("auto" to t("settings.scroll_assist_auto"), "on" to t("settings.scroll_assist_on"), "off" to t("settings.scroll_assist_off")),
             preferences.effectiveTerminalScrollAssist, description = t(when (preferences.effectiveTerminalScrollAssist) {

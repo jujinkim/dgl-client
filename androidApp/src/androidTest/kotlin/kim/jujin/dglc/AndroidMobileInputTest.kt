@@ -132,7 +132,7 @@ class AndroidMobileInputTest {
                 click("텍스트 작성 열기"); awaitNode("전송할 텍스트"); waitDialogIme()
                 scenario.onActivity { assertFalse(renderer.view.hasWindowFocus()) }
                 assertTrue(first.writes.isEmpty())
-                click("취소"); waitIme(scenario, true)
+                click("숨기기"); waitIme(scenario, true)
                 stage = "pause and resume"
                 scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
                 scenario.onActivity { it.window.insetsController?.hide(WindowInsets.Type.ime()) }
@@ -395,6 +395,67 @@ class AndroidMobileInputTest {
         instrumentation.waitForIdleSync()
     }
 
+    private suspend fun checkSavedTexts(app: AppModel, first: Connection, draft: String, density: Float, stage: (String) -> Unit) {
+        stage("narrow composer actions and save")
+        val history = app.composer(first).history
+        val save = bounds(awaitNode("보관하고 비우기"))
+        val list = bounds(awaitNode("보관된 텍스트 (0)"))
+        assertTrue(save.right <= list.left)
+        assertTrue(list.bottom <= bounds(awaitNode("숨기기")).top)
+        val send = bounds(awaitNode("전송"))
+        val enter = bounds(awaitNode("본문 전송 후 Enter 입력"))
+        assertTrue(send.right < enter.left && send.bottom > enter.top)
+        click("보관하고 비우기")
+        waitDialogIme()
+        assertEquals("", app.composer(first).value.value.text)
+        assertEquals(draft, history.entries.value.single().text)
+        click("보관된 텍스트 (1)")
+        click(draft)
+        awaitNode("전송할 텍스트"); waitDialogIme()
+        assertEquals(draft, app.composer(first).value.value.text)
+        assertTrue(first.writes.isEmpty())
+        stage("two-line preview and scrollable tooltip")
+        val long = "첫째 줄\n둘째 줄\n" + "긴 문장 😀\n".repeat(40)
+        history.save(long)
+        click("보관된 텍스트 (2)")
+        val preview = awaitNode(long)
+        assertTrue("Preview must fit two lines", bounds(preview).height() in 1..(52 * density).toInt())
+        stage("show full text on long press")
+        // The list can move as the IME closes. Invoke the row's actual long-click action.
+        val row = generateSequence(preview) { it.parent }.first { it.isLongClickable }
+        assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+        awaitNode("닫기")
+        assertEquals(draft, app.composer(first).value.value.text)
+        assertTrue(awaitNode(long).isVisibleToUser)
+        stage("scroll and close full text")
+        val scroll = find(instrumentation.uiAutomation.rootInActiveWindow) { it.isScrollable }
+        assertTrue("Full text is scrollable", scroll?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true)
+        click("닫기"); awaitGone("닫기")
+        stage("remove one and confirm clear")
+        click("지우기")
+        assertEquals(draft, history.entries.value.single().text)
+        click("목록 비우기"); awaitNode("보관된 텍스트를 모두 지울까요?")
+        click("취소")
+        // Both dialogs have a Clear list button. Wait for the list window to regain focus.
+        awaitNode("보관된 텍스트 (1)")
+        assertEquals(1, history.entries.value.size)
+        stage("confirm clearing the remaining text")
+        click("목록 비우기"); awaitNode("보관된 텍스트를 모두 지울까요?"); click("목록 비우기")
+        stage("empty list")
+        awaitNode("보관된 텍스트가 없습니다.")
+        assertTrue(history.entries.value.isEmpty())
+        assertFalse(awaitNode("목록 비우기").parent.isEnabled)
+        stage("return to editor")
+        click("뒤로"); awaitNode("전송할 텍스트"); waitDialogIme()
+    }
+
+    private suspend fun checkLandscapeActions(dialogImeTop: Int, density: Float) {
+        val actions = listOf("보관하고 비우기", "보관된 텍스트 (0)", "숨기기", "전송", "본문 전송 후 Enter 입력").map { bounds(awaitNode(it)) }
+        assertTrue(actions.all { it.bottom <= dialogImeTop + 2 && !it.isEmpty })
+        assertTrue(actions.zipWithNext().all { (a, b) -> a.right <= b.left && a.bottom > b.top })
+        assertTrue("Editor must have room to type", bounds(awaitNode("전송할 텍스트")).height() >= 20 * density)
+    }
+
     @Test fun mobileLayoutImeComposerAndSharedPreference() = runBlocking<Unit> {
         val first = Connection("first"); val second = Connection("second")
         lateinit var app: AppModel
@@ -591,12 +652,18 @@ class AndroidMobileInputTest {
                 withTimeout(5000) { while (app.composer(first).value.value.selection.start != 0 || app.composer(first).value.value.selection.end != 2) delay(25) }
                 val editor = awaitAction("전송할 텍스트", AccessibilityNodeInfo.ACTION_COPY)
                 assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_COPY))
+                // Copy collapses the selection. Let that update finish before moving the caret.
+                instrumentation.waitForIdleSync()
+                instrumentation.uiAutomation.waitForIdle(150, 3000)
+                stage = "move cursor and paste at end"
                 selectText(8, 8)
                 withTimeout(5000) { while (app.composer(first).value.value.selection.start != 8 || app.composer(first).value.value.selection.end != 8) delay(25) }
                 assertTrue(awaitAction("전송할 텍스트", AccessibilityNodeInfo.ACTION_PASTE).performAction(AccessibilityNodeInfo.ACTION_PASTE))
                 withTimeout(5000) { while (app.composer(first).value.value.text != "한글😀\n두 줄한글") delay(20) }
                 screenshot("mobile-composer-portrait")
                 val draft = app.composer(first).value.value.text
+                val history = app.composer(first).history
+                checkSavedTexts(app, first, draft, density) { stage = it }
                 stage = "dialog background guard"
                 val count = first.writes.size
                 scenario.onActivity { activity ->
@@ -611,7 +678,6 @@ class AndroidMobileInputTest {
                 waitOrientation(scenario, true)
                 awaitNode("전송할 텍스트"); assertEquals(draft, app.composer(first).value.value.text)
                 waitDialogIme()
-                assertTrue(awaitNode("Enter 함께 보내기").isVisibleToUser)
                 var dialogImeTop = Int.MAX_VALUE
                 instrumentation.runOnMainSync {
                     android.view.inspector.WindowInspector.getGlobalWindowViews().lastOrNull { it.hasWindowFocus() }?.let { root ->
@@ -620,13 +686,13 @@ class AndroidMobileInputTest {
                     }
                 }
                 assertTrue("Send must remain above the landscape IME", bounds(awaitNode("전송")).bottom <= dialogImeTop + 2)
-                assertTrue("Enter option must remain above the landscape IME", bounds(awaitNode("Enter 함께 보내기")).bottom <= dialogImeTop + 2)
+                checkLandscapeActions(dialogImeTop, density)
                 screenshot("mobile-composer-landscape")
-                click("취소"); awaitNode("텍스트 작성 열기")
+                click("숨기기"); awaitNode("텍스트 작성 열기")
                 scenario.onActivity { app.selected.value = second }
                 click("텍스트 작성 열기"); awaitNode("전송할 텍스트")
                 assertTrue(app.composer(second).value.value.text.isEmpty())
-                click("취소")
+                click("숨기기")
                 scenario.onActivity { app.selected.value = first; it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
                 waitOrientation(scenario, false)
                 click("텍스트 작성 열기"); awaitNode("전송할 텍스트")
@@ -637,12 +703,9 @@ class AndroidMobileInputTest {
                 withTimeout(5000) { while (app.composer(first).error.value == null) delay(20) }
                 assertEquals(count, first.writes.size)
                 stage = "reopen after target rejection"
-                click("취소"); click("텍스트 작성 열기"); awaitNode("전송할 텍스트")
+                click("숨기기"); click("텍스트 작성 열기"); awaitNode("전송할 텍스트")
                 stage = "completion failure and duplicate guard"
-                // The label is intentionally a separate checkbox row; find its native checkable node.
-                val check = find(instrumentation.uiAutomation.rootInActiveWindow) { it.isCheckable }!!
-                assertFalse(check.isChecked); assertTrue(check.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                click("전송")
+                click("본문 전송 후 Enter 입력")
                 withTimeout(5000) { while (first.writes.size == count) delay(20) }
                 // Paste completion precedes a separately encoded Enter; a failed paste never sends it.
                 val paste = draft.replace('\n', '\r')
@@ -654,9 +717,10 @@ class AndroidMobileInputTest {
                 first.completion.complete(InputCompletion("합성 전송 실패"))
                 withTimeout(5000) { while (app.composer(first).sending.value) delay(20) }
                 assertEquals(count + 1, first.writes.size)
+                assertTrue(history.entries.value.isEmpty())
                 assertEquals(draft, app.composer(first).value.value.text)
                 first.completion = CompletableDeferred()
-                click("전송")
+                click("본문 전송 후 Enter 입력")
                 withTimeout(5000) { while (first.writes.size < count + 2) delay(20) }
                 first.completion.complete(InputCompletion())
                 awaitNode("텍스트 작성 열기")
@@ -665,6 +729,16 @@ class AndroidMobileInputTest {
                 assertEquals("\r", first.writes.last().decodeToString())
                 assertTrue(app.composer(first).value.value.text.isEmpty())
                 assertEquals(0, first.connects)
+                assertEquals(draft, app.composer(second).history.entries.value.single().text)
+                stage = "plain send after a send with Enter"
+                click("텍스트 작성 열기"); awaitNode("전송할 텍스트")
+                click("보관된 텍스트 (1)"); click(draft)
+                awaitNode("전송할 텍스트")
+                click("전송")
+                awaitNode("텍스트 작성 열기")
+                assertEquals(count + 4, first.writes.size)
+                assertEquals(paste, first.writes.last().decodeToString())
+                history.clear()
                 stage = "memory cleanup"
                 val removed = app.composer(second)
                 scenario.onActivity { app.removeConnection(second) }
@@ -1290,6 +1364,8 @@ class AndroidMobileInputTest {
                     .performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments)) delay(25)
         }
         instrumentation.waitForIdleSync()
+        // Compose updates the model before the next accessibility action sees the new selection.
+        instrumentation.uiAutomation.waitForIdle(150, 3000)
     }
     private suspend fun click(text: String) = withTimeout(5000) {
         while (true) {
@@ -1346,8 +1422,8 @@ class AndroidMobileInputTest {
                 }
             }
             val send = node("전송")?.let(::bounds)
-            val option = node("Enter 함께 보내기")?.let(::bounds)
-            val sample = viewport?.takeIf { send != null && option != null }?.plus(listOf(send!!.top, send.bottom, option!!.bottom))
+            val sendEnter = node("본문 전송 후 Enter 입력")?.let(::bounds)
+            val sample = viewport?.takeIf { send != null && sendEnter != null }?.plus(listOf(send!!.top, send.bottom, sendEnter!!.bottom))
             stable = if (sample != null && sample == previous) stable + 1 else 0
             if (stable >= 5) return@withTimeout
             previous = sample

@@ -2941,9 +2941,7 @@ fn input_tools_stay_under_terminals_with_fixed_ends_in_narrow_and_split_windows(
 }
 
 #[gpui::test]
-fn composer_restores_focus_draft_selection_and_enter_option_and_blocks_terminal(
-    cx: &mut TestAppContext,
-) {
+fn composer_restores_focus_draft_selection_and_blocks_terminal(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let terminal = add_terminal(&view, cx);
     redraw(cx);
@@ -2954,7 +2952,6 @@ fn composer_restores_focus_draft_selection_and_enter_option_and_blocks_terminal(
     });
     redraw(cx);
     let input = view.read_with(cx, |s, _| s.composers[&1].input.clone());
-    assert!(!view.read_with(cx, |s, _| s.composers[&1].include_enter));
     assert!(cx.update(|w, cx| input.focus_handle(cx).is_focused(w)));
     cx.simulate_input("첫 줄 😀");
     cx.simulate_keystrokes("enter");
@@ -2967,29 +2964,13 @@ fn composer_restores_focus_draft_selection_and_enter_option_and_blocks_terminal(
     let title = cx.debug_bounds("composer-session").unwrap();
     let count = cx.debug_bounds("composer-count").unwrap();
     assert!(title.bottom() <= count.top());
-    assert!(count.bottom() <= cx.debug_bounds("composer-enter-box").unwrap().top());
+    assert!(count.bottom() <= cx.debug_bounds("send-composer-enter").unwrap().top());
     cx.simulate_keystrokes("shift-left shift-left");
     let selection =
         cx.update(|w, cx| input.update(cx, |i, cx| i.selected_text_range(false, w, cx).unwrap()));
-    let checkbox = cx.debug_bounds("composer-enter-box").unwrap();
-    let label = cx.debug_bounds("composer-enter-label").unwrap();
-    assert_eq!(checkbox.size, gpui::size(px(18.), px(18.)));
-    assert!(checkbox.right() < label.left());
-    assert_eq!(checkbox.center().y, label.center().y);
-    cx.simulate_click(checkbox.center(), Modifiers::default());
+    cx.simulate_keystrokes("tab shift-tab");
     redraw(cx);
-    assert!(view.read_with(cx, |s, _| s.composers[&1].include_enter));
-    assert_eq!(checkbox, cx.debug_bounds("composer-enter-box").unwrap());
-    assert_eq!(label, cx.debug_bounds("composer-enter-label").unwrap());
-    cx.simulate_click(label.center(), Modifiers::default());
-    redraw(cx);
-    assert!(!view.read_with(cx, |s, _| s.composers[&1].include_enter));
-    cx.simulate_keystrokes("tab shift-tab space");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("space").unwrap(),
-    });
-    redraw(cx);
-    assert!(view.read_with(cx, |s, _| s.composers[&1].include_enter));
+    assert!(cx.update(|w, cx| input.focus_handle(cx).is_focused(w)));
     cx.simulate_keystrokes("escape");
     redraw(cx);
     assert!(cx.update(|w, cx| terminal.focus_handle(cx).is_focused(w)));
@@ -3005,7 +2986,6 @@ fn composer_restores_focus_draft_selection_and_enter_option_and_blocks_terminal(
     let restored =
         cx.update(|w, cx| input.update(cx, |i, cx| i.selected_text_range(false, w, cx).unwrap()));
     assert_eq!(selection.range, restored.range);
-    assert!(view.read_with(cx, |s, _| s.composers[&1].include_enter));
     cx.update(|w, cx| {
         input.update(cx, |i, cx| {
             i.replace_and_mark_text_in_range(None, "ㅎ", Some(1..1), w, cx);
@@ -3033,6 +3013,145 @@ fn composer_restores_focus_draft_selection_and_enter_option_and_blocks_terminal(
         cx.notify();
     });
     assert!(view.read_with(cx, |s, _| s.composers.is_empty()));
+}
+
+#[gpui::test]
+fn composer_history_actions_layout_preview_insertion_and_confirmation(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    add_terminal(&view, ui);
+    view.update(ui, |s, cx| {
+        s.open_composer(cx);
+        cx.notify();
+    });
+    ui.simulate_resize(gpui::size(px(850.), px(720.)));
+    redraw(ui);
+    let input = view.read_with(ui, |s, _| s.composers[&1].input.clone());
+    let save = ui.debug_bounds("composer-save").unwrap();
+    let history = ui.debug_bounds("composer-history").unwrap();
+    let hide = ui.debug_bounds("cancel-dialog").unwrap();
+    let send = ui.debug_bounds("send-composer").unwrap();
+    let send_enter = ui.debug_bounds("send-composer-enter").unwrap();
+    assert!(send.right() < send_enter.left());
+    assert_eq!(send.top(), send_enter.top());
+    assert!(
+        save.right() < history.left()
+            && history.right() < hide.left()
+            && hide.right() < send.left()
+    );
+    assert_eq!(save.top(), send.top());
+    ui.simulate_resize(gpui::size(px(400.), px(680.)));
+    redraw(ui);
+    assert!(
+        ui.debug_bounds("composer-history").unwrap().bottom()
+            < ui.debug_bounds("cancel-dialog").unwrap().top()
+    );
+    let send = ui.debug_bounds("send-composer").unwrap();
+    let send_enter = ui.debug_bounds("send-composer-enter").unwrap();
+    assert!(send.right() < send_enter.left() && send_enter.right() <= px(400.));
+    assert_eq!(send.top(), send_enter.top());
+    ui.simulate_input(" \n　");
+    click_id(ui, "composer-save");
+    assert_eq!(input.read_with(ui, |i, _| i.content.to_string()), " \n　");
+    click_id(ui, "composer-history");
+    click_id(ui, "composer-clear");
+    assert!(view.read_with(ui, |s, _| s.modal.built("composer-clear")
+        && !s.modal.built("composer-confirm-clear")));
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    let original = format!("  한글 😀\n두 번째\n{}", "길게 표시\n".repeat(40));
+    input.update(ui, |i, cx| i.set_content(&original, cx));
+    redraw(ui);
+    click_id(ui, "composer-save");
+    assert!(ui.update(|w, cx| input.focus_handle(cx).is_focused(w)));
+    assert!(input.read_with(ui, |i, _| i.content.is_empty()));
+    ui.simulate_input("앞😀뒤");
+    ui.simulate_keystrokes("left shift-left");
+    click_id(ui, "composer-history");
+    let preview = ui.debug_bounds("composer-preview-0").unwrap();
+    assert_eq!(preview.size.height, px(40.));
+    ui.simulate_mouse_move(preview.center(), None, Modifiers::default());
+    ui.run_until_parked();
+    ui.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    redraw(ui);
+    let tooltip = ui.debug_bounds("composer-tooltip").unwrap();
+    assert!(tooltip.size.height > preview.size.height && tooltip.size.height <= px(260.));
+    let full = ui.debug_bounds("composer-tooltip-text").unwrap();
+    assert!(full.size.height > tooltip.size.height);
+    ui.simulate_mouse_move(tooltip.center(), None, Modifiers::default());
+    ui.simulate_event(ScrollWheelEvent {
+        position: tooltip.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("composer-tooltip-text").unwrap().top() < full.top());
+    ui.simulate_mouse_move(point(px(2.), px(2.)), None, Modifiers::default());
+    redraw(ui); // Hoverable tooltips start the hide timer during prepaint.
+    ui.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    redraw(ui);
+    click_id(ui, "composer-insert-0");
+    assert!(ui.update(|w, cx| input.focus_handle(cx).is_focused(w)));
+    assert_eq!(
+        input.read_with(ui, |i, _| i.content.to_string()),
+        format!("앞{original}뒤")
+    );
+    click_id(ui, "composer-history");
+    click_id(ui, "composer-insert-0");
+    assert_eq!(
+        input.read_with(ui, |i, _| i.content.to_string()),
+        format!("앞{original}{original}뒤")
+    );
+    click_id(ui, "composer-save");
+    click_id(ui, "composer-history");
+    click_id(ui, "composer-remove-0");
+    click_id(ui, "composer-clear");
+    assert!(view.read_with(ui, |s, _| s.modal.built("composer-confirm-clear")));
+    click_id(ui, "cancel-dialog");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.composer_history.texts(), [original.as_str()])
+    });
+    click_id(ui, "composer-clear");
+    click_id(ui, "composer-confirm-clear");
+    assert!(view.read_with(ui, |s, _| s.composer_history.texts().is_empty()));
+    assert!(ui.debug_bounds("composer-empty").is_some());
+}
+
+#[gpui::test]
+fn composer_limit_trims_immediately_and_only_the_limit_is_saved(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| {
+        for i in 0..11 {
+            s.composer_history.save(format!("private-draft-{i}").into());
+        }
+        assert_eq!(s.composer_history.texts().len(), 10);
+        s.open_settings(SettingsCategory::Terminal);
+        cx.notify();
+    });
+    redraw(ui);
+    scroll_detail_to(&view, ui, "composer-limit--1");
+    click_id(ui, "composer-limit--1");
+    view.read_with(ui, |s, _| {
+        let texts = s.composer_history.texts();
+        assert_eq!(texts.len(), 9);
+        assert_eq!(texts.last(), Some(&"private-draft-2"));
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(!saved.contains("private-draft"));
+        assert_eq!(
+            super::LocalState::read(&s.path)
+                .unwrap()
+                .preferences
+                .composer_history_limit,
+            9
+        );
+    });
+    click_id(ui, "composer-limit-1");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.composer_history.texts().len(), 9);
+        assert_eq!(s.local.preferences.composer_history_limit, 10);
+    });
 }
 
 #[gpui::test]
@@ -3064,18 +3183,18 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
     });
     redraw(cx);
     cx.simulate_input("blocked");
+    click_id(cx, "composer-save");
+    assert!(view.read_with(cx, |s, _| s.composer_history.texts().is_empty()));
     let send = cx.debug_bounds("send-composer").unwrap();
     cx.simulate_click(send.center(), Modifiers::default());
     cx.simulate_click(send.center(), Modifiers::default());
-    let option = cx.debug_bounds("composer-enter").unwrap();
-    cx.simulate_click(option.center(), Modifiers::default());
+    click_id(cx, "send-composer-enter");
     for key in ["space", "enter"] {
         cx.simulate_keystrokes(key);
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
         });
     }
-    assert!(!view.read_with(cx, |s, _| s.composers[&2].include_enter));
     assert_eq!(
         input.read_with(cx, |i, _| i.content.to_string()),
         "second draft"
@@ -3099,6 +3218,7 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
     view.update(cx, |s, cx| {
         assert!(super::composer::complete(
             &mut s.composers,
+            &mut s.composer_history,
             &mut s.dialog,
             &s.tabs[1],
             false,
@@ -3112,6 +3232,7 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
         ));
         assert!(matches!(s.dialog, Some(Dialog::Compose(1))));
         assert!(!s.composers.contains_key(&2));
+        assert_eq!(s.composer_history.texts(), ["second draft"]);
         let composer = s.composers.get_mut(&1).unwrap();
         composer.pending = Some(Pending::Text {
             request: 701,
@@ -3119,6 +3240,7 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
         });
         assert!(super::composer::complete(
             &mut s.composers,
+            &mut s.composer_history,
             &mut s.dialog,
             &s.tabs[0],
             true,
@@ -3131,6 +3253,7 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
             cx
         ));
         assert!(s.composers[&1].error.is_some());
+        assert_eq!(s.composer_history.texts(), ["second draft"]);
         assert_eq!(
             s.composers[&1].input.read(cx).content.as_ref(),
             "first draft"
@@ -3145,6 +3268,7 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
         });
         assert!(super::composer::complete(
             &mut s.composers,
+            &mut s.composer_history,
             &mut s.dialog,
             &s.tabs[0],
             true,
@@ -3160,6 +3284,9 @@ fn composer_completion_preserves_other_drafts_and_restores_focus_on_success(
     });
     redraw(cx);
     assert!(view.read_with(cx, |s, _| s.dialog.is_none() && s.composers.is_empty()));
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.composer_history.texts(), ["first draft", "second draft"])
+    });
     assert!(cx.update(|w, cx| second.focus_handle(cx).is_focused(w)));
 }
 
@@ -4424,6 +4551,7 @@ fn settings_categories_render_only_their_controls(cx: &mut TestAppContext) {
             SettingsCategory::Terminal,
             &[
                 "font-size-1",
+                "composer-limit-1",
                 "terminal-font",
                 "scroll-assist-auto",
                 "tmux-buffer-clipboard",

@@ -980,6 +980,7 @@ mod tests {
         local.preferences.keep_connections_in_background = false;
         local.preferences.mobile_shortcut_bar_two_rows = false;
         local.preferences.android_keyboard_mode = "resize".into();
+        local.preferences.composer_history_limit = 33;
         local.preferences.android_keyboard_always_visible = true;
         local.preferences.android_keyboard_on_touch = false;
         local.preferences.android_input_correction = "boundary".into();
@@ -1012,6 +1013,7 @@ mod tests {
             "mobileShortcutBarTwoRows",
             "androidKeyboardMode",
             "androidKeyboardAlwaysVisible",
+            "composerHistoryLimit",
             "androidKeyboardOnTouch",
             "androidInputCorrection",
             "terminalFontFamily",
@@ -1044,6 +1046,7 @@ mod tests {
         assert!(other.local.preferences.mobile_shortcut_bar_two_rows);
         assert_eq!(other.local.preferences.android_keyboard_mode, "auto");
         assert!(!other.local.preferences.android_keyboard_always_visible);
+        assert_eq!(other.local.preferences.composer_history_limit, 10);
         assert!(other.local.preferences.android_keyboard_on_touch);
         assert_eq!(other.local.preferences.android_input_correction, "off");
         assert_eq!(other.local.preferences.terminal_font_family, "");

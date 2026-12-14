@@ -80,6 +80,7 @@ Android 영속 URI 권한으로 재실행 뒤에도 같은 문서를 연다.
 |  | Linux 창 테두리 그리기(`linuxWindowDecorations`, 기본 `auto`) |
 |  | 데스크톱 tmux 버퍼 클립보드 복사(`desktopTmuxBufferClipboard`, 기본 `false`) |
 |  | 데스크톱 SFTP 바로 열기 용량 한도(`desktopSftpOpenLimitMb`, 기본 5 MB) |
+|  | 텍스트 작성의 보관 개수(`composerHistoryLimit`, 기본 10개, 1~50개). 탭별 초안과 공용 보관 목록은 메모리에만 두며 내보내기·동기화에서 모두 제외한다. |
 |  | 언어·터미널 글꼴·하단 단축키·스크롤 보정(`terminalScrollAssist`)·데스크톱 절전 |
 |  | Android 키보드 대응·항상 보이기·화면 터치 시 키보드 열기(`androidKeyboardOnTouch`)·터미널 입력 보정(`androidInputCorrection`)·단축키 두 줄·pane 도구 막대 |
 |  | 에이전트 상태 표시(`agentStatus`)·부드러운 터미널 전환·전체 계층 표시 |

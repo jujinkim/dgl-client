@@ -1,6 +1,10 @@
 package kim.jujin.dglc.core
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 @Serializable
 data class HostProfile(
@@ -25,9 +29,22 @@ class Credential(val password: String = "", val privateKey: String = "", val pas
     override fun toString() = "Credential([redacted])"
 }
 
+const val DEFAULT_COMPOSER_HISTORY_LIMIT = 10
+val composerHistoryRange = 1..50
+
+private object ComposerHistoryLimitSerializer : KSerializer<Int> {
+    override val descriptor = Int.serializer().descriptor
+    override fun deserialize(decoder: Decoder) = decoder.decodeLong()
+        .coerceIn(composerHistoryRange.first.toLong(), composerHistoryRange.last.toLong()).toInt()
+    override fun serialize(encoder: Encoder, value: Int) = encoder.encodeInt(value.coerceIn(composerHistoryRange))
+}
+
 @Serializable data class Preferences(
     val language: String = "system",
     val theme: String = "system", val fontSize: Int = 12, val scrollback: Int = 5000,
+    /** Only the capacity is persisted locally. Text lives in the running app. */
+    @Serializable(with = ComposerHistoryLimitSerializer::class)
+    val composerHistoryLimit: Int = DEFAULT_COMPOSER_HISTORY_LIMIT,
     /** Installed monospace family; empty uses the platform default. Not synced: fonts differ by device. */
     val terminalFontFamily: String = "",
     /** Desktop idle pacing (system/always/off); unused on Android, kept for the shared settings format. */

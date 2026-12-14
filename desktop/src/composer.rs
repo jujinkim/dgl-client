@@ -6,9 +6,13 @@ use dgl_core::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+mod history;
+use history::Page;
+pub(super) use history::{History, PANEL_WIDTH};
+
 pub(super) struct Composer {
     pub input: Entity<TextInput>,
-    pub include_enter: bool,
+    page: Page,
     target: Option<Destination>,
     pub pending: Option<Pending>,
     pub error: Option<String>,
@@ -29,6 +33,7 @@ impl Pending {
 
 pub(super) fn complete(
     composers: &mut HashMap<TabId, Composer>,
+    history: &mut History,
     dialog: &mut Option<Dialog>,
     tab: &Tab,
     selected: bool,
@@ -41,6 +46,7 @@ pub(super) fn complete(
     };
     let claims = tab.terminal.read(cx).claims();
     if !composer.complete(
+        history,
         result,
         Destination::capture(&tab.connection),
         selected,
@@ -90,6 +96,7 @@ impl Composer {
     fn submit(
         &mut self,
         text: &str,
+        enter: bool,
         current: Option<Destination>,
         selected: bool,
         send: impl FnOnce(&PaneTarget, &str) -> Result<u64, String>,
@@ -118,10 +125,7 @@ impl Composer {
         })();
         match result {
             Ok(request) => {
-                self.pending = Some(Pending::Text {
-                    request,
-                    enter: self.include_enter,
-                });
+                self.pending = Some(Pending::Text { request, enter });
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
@@ -130,6 +134,7 @@ impl Composer {
 
     fn complete(
         &mut self,
+        history: &mut History,
         result: &Completion,
         current: Option<Destination>,
         selected: bool,
@@ -140,6 +145,11 @@ impl Composer {
             return false;
         };
         let sent = result.outcome == CompletionOutcome::Sent && result.error.is_none();
+        // The field stays read-only from submission through acknowledgement, so it still
+        // contains the pre-paste original. Enter is a separate request and never saves again.
+        if sent && matches!(pending, Pending::Text { .. }) {
+            history.save(self.input.read(cx).content.clone());
+        }
         let failure = || {
             result
                 .error
@@ -186,7 +196,6 @@ impl Composer {
         });
         if error.is_none() {
             self.input.update(cx, |input, cx| input.set_content("", cx));
-            self.include_enter = false;
             self.target = None;
         }
         self.error = error;
@@ -216,13 +225,18 @@ impl Desktop {
         };
         let id = tab.id;
         let target = Destination::capture(&tab.connection);
-        let composer = self.composers.entry(id).or_insert_with(|| Composer {
-            input: cx.new(TextInput::multiline),
-            include_enter: false,
-            target: None,
-            pending: None,
-            error: None,
+        let composer = self.composers.entry(id).or_insert_with(|| {
+            let input = cx.new(TextInput::multiline);
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            Composer {
+                input,
+                page: Page::Editor,
+                target: None,
+                pending: None,
+                error: None,
+            }
         });
+        composer.page = Page::Editor;
         if composer.pending.is_none() {
             composer.target = target;
         }
@@ -256,8 +270,12 @@ impl Desktop {
             _ => {}
         }
         if let Some(Dialog::Compose(id)) = self.dialog
-            && let Some(composer) = self.composers.get(&id)
+            && let Some(composer) = self.composers.get_mut(&id)
         {
+            if composer.back() {
+                cx.notify();
+                return;
+            }
             // Preserve the visible draft without carrying an abandoned IME session into reopening.
             composer
                 .input
@@ -266,7 +284,7 @@ impl Desktop {
         self.dialog = None;
     }
 
-    pub(super) fn send_composer(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn send_composer(&mut self, enter: bool, cx: &mut Context<Self>) {
         let Some(Dialog::Compose(id)) = self.dialog else {
             return;
         };
@@ -275,12 +293,16 @@ impl Desktop {
             return;
         };
         let composer = self.composers.get_mut(&id).unwrap();
-        if composer.pending.is_some() || composer.input.read(cx).is_composing() {
+        if composer.page != Page::Editor
+            || composer.pending.is_some()
+            || composer.input.read(cx).is_composing()
+        {
             return;
         }
         let text = composer.input.read(cx).content.to_string();
         composer.submit(
             &text,
+            enter,
             Destination::capture(&tab.connection),
             selected,
             |target, text| {
@@ -304,8 +326,6 @@ impl Desktop {
 
     pub(super) fn render_composer(&self, id: TabId, cx: &mut Context<Self>) -> Div {
         let composer = &self.composers[&id];
-        let pending = composer.pending.is_some();
-        let checked = composer.include_enter;
         let palette = self.palette;
         let session = self.tabs.iter().find(|t| t.id == id).map(|tab| {
             let state = tab.connection.state();
@@ -361,49 +381,6 @@ impl Desktop {
                             .child(tr!("input.character_count", count)),
                     ),
             )
-            .child(
-                self.button_base("composer-enter", cx, move |s, _, _| {
-                    if let Some(composer) = s.composers.get_mut(&id)
-                        && composer.pending.is_none()
-                    {
-                        composer.include_enter = !composer.include_enter;
-                    }
-                })
-                .flex()
-                .items_center()
-                .gap_2()
-                .h(px(36.))
-                .child(
-                    div()
-                        .debug_selector(|| "composer-enter-box".into())
-                        .size(px(18.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(rgb(if checked {
-                            palette.accent
-                        } else {
-                            palette.muted
-                        }))
-                        .bg(rgb(if checked {
-                            palette.accent_fill
-                        } else {
-                            palette.input
-                        }))
-                        .when(checked, |d| {
-                            d.child(UiIcon::Check.render(palette.on_accent))
-                        }),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "composer-enter-label".into())
-                        .child(t("input.send_with_enter")),
-                )
-                .when(pending, |d| d.opacity(0.35).cursor_default()),
-            )
             .when_some(composer.error.clone(), |d, error| {
                 d.child(div().text_color(rgb(0xd63751)).child(error))
             })
@@ -412,7 +389,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Composer, Destination, Pending, TextInput, char_count};
+    use super::{Composer, Destination, History, Pending, TextInput, char_count};
     use dgl_core::{
         Error,
         connection::{Completion, CompletionOutcome},
@@ -436,12 +413,12 @@ mod tests {
     }
     fn draft(cx: &mut App) -> Composer {
         Composer {
+            page: super::Page::Editor,
             input: cx.new(|cx| {
                 let mut i = TextInput::multiline(cx);
                 i.set_content("한글\n초안 😀", cx);
                 i
             }),
-            include_enter: true,
             target: Some(destination()),
             pending: None,
             error: None,
@@ -459,8 +436,14 @@ mod tests {
             error,
         }
     }
-    fn complete_without_enter(composer: &mut Composer, result: &Completion, cx: &mut App) -> bool {
+    fn complete_without_enter(
+        composer: &mut Composer,
+        history: &mut History,
+        result: &Completion,
+        cx: &mut App,
+    ) -> bool {
         composer.complete(
+            history,
             result,
             Some(destination()),
             true,
@@ -506,17 +489,17 @@ mod tests {
                 mutations.push(Some(changed));
             }
             for current in mutations {
-                composer.submit("hello", current, true, |_, _| {
+                composer.submit("hello", true, current, true, |_, _| {
                     panic!("stale draft entered input queue")
                 });
                 assert!(composer.error.is_some());
                 assert!(composer.pending.is_none());
             }
-            composer.submit("hello", Some(original.clone()), false, |_, _| {
+            composer.submit("hello", true, Some(original.clone()), false, |_, _| {
                 panic!("inactive tab submitted")
             });
             for text in [String::new(), "한".repeat(21846)] {
-                composer.submit(&text, Some(original.clone()), true, |_, _| {
+                composer.submit(&text, true, Some(original.clone()), true, |_, _| {
                     panic!("invalid size submitted")
                 });
                 assert!(composer.error.is_some());
@@ -531,16 +514,17 @@ mod tests {
     ) {
         cx.update(|cx| {
             let mut composer = draft(cx);
+            let mut history = History::new(10);
             let mut resized = destination();
             resized.target.generation.size += 9;
             let text = composer.input.read(cx).content.to_string();
             let mut calls = 0;
-            composer.submit(&text, Some(resized.clone()), true, |_, text| {
+            composer.submit(&text, true, Some(resized.clone()), true, |_, text| {
                 calls += 1;
                 assert_eq!(text, "한글\n초안 😀");
                 Ok(17)
             });
-            composer.submit(&text, Some(resized), true, |_, _| {
+            composer.submit(&text, false, Some(resized), true, |_, _| {
                 panic!("duplicate submitted")
             });
             assert_eq!(calls, 1);
@@ -553,30 +537,36 @@ mod tests {
             );
             assert!(!complete_without_enter(
                 &mut composer,
+                &mut history,
                 &result(16, None),
                 cx
             ));
             assert_eq!(composer.input.read(cx).content.as_ref(), text);
             assert!(complete_without_enter(
                 &mut composer,
+                &mut history,
                 &result(17, Some(Error::Network)),
                 cx
             ));
             assert!(composer.error.is_some());
             assert_eq!(composer.input.read(cx).content.as_ref(), text);
-            assert!(composer.include_enter);
             assert!(composer.pending.is_none());
+            assert!(history.texts().is_empty());
             // A manual retry can fail synchronously; neither failure retries itself.
-            composer.submit(&text, Some(destination()), true, |_, _| {
+            composer.submit(&text, true, Some(destination()), true, |_, _| {
                 Err("queue full".into())
             });
             assert_eq!(composer.error.as_deref(), Some("queue full"));
             assert!(composer.pending.is_none());
-            composer.include_enter = false;
-            composer.submit(&text, Some(destination()), true, |_, _| Ok(18));
-            assert!(complete_without_enter(&mut composer, &result(18, None), cx));
+            composer.submit(&text, false, Some(destination()), true, |_, _| Ok(18));
+            assert!(complete_without_enter(
+                &mut composer,
+                &mut history,
+                &result(18, None),
+                cx
+            ));
+            assert_eq!(history.texts(), [text.as_str()]);
             assert!(composer.input.read(cx).content.is_empty());
-            assert!(!composer.include_enter);
             assert!(composer.error.is_none());
         });
     }
@@ -585,14 +575,16 @@ mod tests {
     fn enter_waits_for_matching_text_success_and_its_own_completion(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let mut composer = draft(cx);
+            let mut history = History::new(10);
             let text = composer.input.read(cx).content.to_string();
-            composer.submit(&text, Some(destination()), true, |_, sent| {
+            composer.submit(&text, true, Some(destination()), true, |_, sent| {
                 assert_eq!(sent, text);
                 Ok(17)
             });
             composer.input.update(cx, |i, _| i.read_only = true);
             assert!(!complete_without_enter(
                 &mut composer,
+                &mut history,
                 &result(16, None),
                 cx
             ));
@@ -600,6 +592,7 @@ mod tests {
             resized.target.generation.size += 1;
             let mut enters = 0;
             assert!(composer.complete(
+                &mut history,
                 &result(17, None),
                 Some(resized.clone()),
                 true,
@@ -612,23 +605,30 @@ mod tests {
                 cx
             ));
             assert_eq!(enters, 1);
+            assert_eq!(history.texts(), [text.as_str()]);
+            history.save("saved in another tab".into());
             assert_eq!(composer.pending, Some(Pending::Enter { request: 18 }));
             assert_eq!(composer.input.read(cx).content.as_ref(), text);
             assert!(composer.input.read(cx).read_only);
-            assert!(composer.include_enter);
             assert!(!complete_without_enter(
                 &mut composer,
+                &mut history,
                 &result(17, None),
                 cx
             ));
-            composer.submit(&text, Some(destination()), true, |_, _| {
+            composer.submit(&text, true, Some(destination()), true, |_, _| {
                 panic!("duplicate text")
             });
-            assert!(complete_without_enter(&mut composer, &result(18, None), cx));
+            assert!(complete_without_enter(
+                &mut composer,
+                &mut history,
+                &result(18, None),
+                cx
+            ));
             assert!(composer.pending.is_none());
             assert!(composer.input.read(cx).content.is_empty());
+            assert_eq!(history.texts(), ["saved in another tab", text.as_str()]);
             assert!(!composer.input.read(cx).read_only);
-            assert!(!composer.include_enter);
         });
     }
 
@@ -637,10 +637,12 @@ mod tests {
         cx.update(|cx| {
             for failure in 0..3 {
                 let mut composer = draft(cx);
+                let mut history = History::new(10);
                 let text = composer.input.read(cx).content.to_string();
-                composer.submit(&text, Some(destination()), true, |_, _| Ok(17));
+                composer.submit(&text, true, Some(destination()), true, |_, _| Ok(17));
                 composer.input.update(cx, |i, _| i.read_only = true);
                 assert!(composer.complete(
+                    &mut history,
                     &result(17, None),
                     Some(destination()),
                     true,
@@ -651,6 +653,7 @@ mod tests {
                     },
                     cx
                 ));
+                assert_eq!(history.texts(), [text.as_str()]);
                 if failure != 0 {
                     let completion = if failure == 1 {
                         result(18, Some(Error::Network))
@@ -662,20 +665,26 @@ mod tests {
                             error: None,
                         }
                     };
-                    assert!(complete_without_enter(&mut composer, &completion, cx));
+                    assert!(complete_without_enter(
+                        &mut composer,
+                        &mut history,
+                        &completion,
+                        cx
+                    ));
                 }
                 assert!(composer.pending.is_none());
                 assert_eq!(composer.input.read(cx).content.as_ref(), text);
                 assert!(!composer.input.read(cx).read_only);
-                assert!(composer.include_enter);
                 assert!(composer.error.as_ref().unwrap().contains("Enter"));
                 assert!(!complete_without_enter(
                     &mut composer,
+                    &mut history,
                     &result(17, None),
                     cx
                 ));
                 assert!(!complete_without_enter(
                     &mut composer,
+                    &mut history,
                     &result(18, None),
                     cx
                 ));
@@ -690,8 +699,9 @@ mod tests {
         cx.update(|cx| {
             for change in 0..8 {
                 let mut composer = draft(cx);
+                let mut history = History::new(10);
                 let text = composer.input.read(cx).content.to_string();
-                composer.submit(&text, Some(destination()), true, |_, _| Ok(17));
+                composer.submit(&text, true, Some(destination()), true, |_, _| Ok(17));
                 let mut changed = destination();
                 match change {
                     0 => changed.session = Some("$2".into()),
@@ -706,6 +716,7 @@ mod tests {
                     completion.outcome = CompletionOutcome::Cancelled;
                 }
                 assert!(composer.complete(
+                    &mut history,
                     &completion,
                     (change != 5).then_some(changed),
                     change != 6,
@@ -715,6 +726,7 @@ mod tests {
                 assert!(composer.pending.is_none());
                 assert_eq!(composer.input.read(cx).content.as_ref(), text);
                 assert!(composer.error.is_some());
+                assert_eq!(history.texts().is_empty(), change == 7);
             }
         });
     }

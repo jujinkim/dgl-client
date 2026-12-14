@@ -1,13 +1,18 @@
 package kim.jujin.dglc
 
-import kim.jujin.dglc.core.t
-import kim.jujin.dglc.core.tr
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import kim.jujin.dglc.core.DEFAULT_COMPOSER_HISTORY_LIMIT
 import kim.jujin.dglc.core.TerminalInput
 import kim.jujin.dglc.core.TerminalModifiers
+import kim.jujin.dglc.core.composerHistoryRange
+import kim.jujin.dglc.core.t
+import kim.jujin.dglc.core.tr
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
+import java.time.Instant
 
 /** Native target identity, deliberately independent of grid/IME changes. */
 fun inputTargetIdentity(raw: String): String {
@@ -41,12 +46,32 @@ suspend fun pasteTerminalText(client: ClientConnection, destination: InputTarget
     catch (cause: Exception) { cause.message ?: t("input.send_unconfirmed") }
 }
 
+/** Shared by all of one AppModel's connections. Completions may arrive on different threads. */
+class ComposerHistory(limit: Int = DEFAULT_COMPOSER_HISTORY_LIMIT) {
+    class Entry(val text: String, val savedAt: Instant)
+
+    private val saved = MutableStateFlow<List<Entry>>(emptyList())
+    val entries = saved.asStateFlow()
+    private var capacity = limit.coerceIn(composerHistoryRange)
+
+    @Synchronized fun setLimit(limit: Int) {
+        capacity = limit.coerceIn(composerHistoryRange)
+        if (saved.value.size > capacity) saved.value = saved.value.take(capacity)
+    }
+
+    @Synchronized fun save(text: String, now: Instant = Instant.now()) {
+        saved.value = (listOf(Entry(text, now)) + saved.value.filterNot { it.text == text }).take(capacity)
+    }
+
+    @Synchronized fun remove(entry: Entry) { saved.value = saved.value - entry }
+    @Synchronized fun clear() { saved.value = emptyList() }
+}
+
 /** Connection-owned, memory only. Neither saved-state Bundles nor settings contain drafts. */
-class TextComposer(private val client: ClientConnection, parent: CoroutineScope) {
+class TextComposer(private val client: ClientConnection, parent: CoroutineScope, val history: ComposerHistory = ComposerHistory()) {
     private val job = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + job)
     val value = MutableStateFlow(TextFieldValue())
-    val includeEnter = MutableStateFlow(false)
     val opened = MutableStateFlow(false)
     val sending = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
@@ -55,13 +80,31 @@ class TextComposer(private val client: ClientConnection, parent: CoroutineScope)
     val targetSession: String? get() = target?.session
 
     fun open() {
-        if (!sending.value) { target = client.captureInputTarget(); error.value = null }
+        if (!sending.value) target = client.captureInputTarget()
         opened.value = true
     }
-    fun dismiss() { opened.value = false }
+    fun dismiss() {
+        opened.value = false
+        if (!sending.value) value.value = value.value.copy(composition = null)
+    }
     fun edit(next: TextFieldValue) { if (!sending.value) { value.value = next; error.value = null } }
 
-    @Synchronized fun send(current: () -> Boolean, preparePaste: suspend (String) -> ByteArray) {
+    fun saveAndClear() {
+        val text = value.value.text
+        if (sending.value || text.isBlank()) return
+        history.save(text)
+        edit(TextFieldValue())
+    }
+
+    fun insert(entry: ComposerHistory.Entry) {
+        if (sending.value || entry !in history.entries.value) return
+        val field = value.value
+        val selection = field.selection
+        val text = field.text.replaceRange(selection.min, selection.max, entry.text)
+        edit(TextFieldValue(text, TextRange(selection.min + entry.text.length)))
+    }
+
+    @Synchronized fun send(current: () -> Boolean, preparePaste: suspend (String) -> ByteArray, enter: Boolean = false) {
         if (sending.value || !opened.value) return
         val text = value.value.text
         if (text.isEmpty()) { error.value = t("input.empty_text"); return }
@@ -70,7 +113,6 @@ class TextComposer(private val client: ClientConnection, parent: CoroutineScope)
         fun matches() = destination != null && current() && destination == client.captureInputTarget()
         if (!matches()) { error.value = t("input.send_cancelled_target_changed_draft_kept"); return }
         sending.value = true
-        val enter = includeEnter.value
         scope.launch {
             var textSent = false
             fun failure(message: String) = if (textSent && enter) tr(
@@ -86,6 +128,7 @@ class TextComposer(private val client: ClientConnection, parent: CoroutineScope)
                     error.value = result.error
                     if (result.error != null) return@launch
                     textSent = true
+                    history.save(text)
                     if (enter) {
                         check(matches()) { t("input.cancelled_target_changed") }
                         val key = checkNotNull(client.encodeKeyboard("enter", null, TerminalModifiers(), false)) {
@@ -97,7 +140,7 @@ class TextComposer(private val client: ClientConnection, parent: CoroutineScope)
                             return@launch
                         }
                     }
-                    value.value = TextFieldValue(); includeEnter.value = false; opened.value = false
+                    value.value = TextFieldValue(); opened.value = false
                 }
             } catch (_: TimeoutCancellationException) { error.value = failure(t("input.prepare_timeout_draft_kept")) }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -105,5 +148,5 @@ class TextComposer(private val client: ClientConnection, parent: CoroutineScope)
             finally { sending.value = false }
         }
     }
-    fun close() { job.cancel(); value.value = TextFieldValue(); includeEnter.value = false; opened.value = false; target = null }
+    fun close() { job.cancel(); value.value = TextFieldValue(); opened.value = false; target = null }
 }

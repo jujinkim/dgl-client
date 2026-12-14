@@ -232,6 +232,7 @@ struct Desktop {
     pointer: workspace_ui::PointerState,
     dialog: Option<Dialog>,
     composers: HashMap<TabId, composer::Composer>,
+    composer_history: composer::History,
     snackbar: SnackbarState,
     focus: FocusHandle,
     agents: agent_ui::AgentState,
@@ -326,6 +327,7 @@ impl Desktop {
         Self {
             runtime,
             path,
+            composer_history: composer::History::new(local.preferences.composer_history_limit),
             local,
             tabs: vec![],
             files: HashMap::new(),
@@ -672,6 +674,7 @@ impl Desktop {
                 }
                 if composer::complete(
                     &mut self.composers,
+                    &mut self.composer_history,
                     &mut self.dialog,
                     tab,
                     self.workspace.selected() == Some(tab.id),
@@ -1354,7 +1357,7 @@ impl Render for Desktop {
                 Dialog::Notifications => ("notifications", vec![]),
                 Dialog::GeneralNotifications => ("general-notifications", vec![]),
                 Dialog::AgentStatus => ("agent-status", vec![]),
-                Dialog::Compose(id) => ("compose", vec![self.composers[id].input.clone()]),
+                Dialog::Compose(id) => self.composers[id].modal(),
             };
             for input in &inputs {
                 input.update(cx, |i, _| i.palette = self.palette);
@@ -1389,7 +1392,8 @@ impl Render for Desktop {
                     match &dialog {
                         Dialog::Settings => t("common.close"),
                         Dialog::TerminalFont => t("common.back"),
-                        Dialog::Compose(_) | Dialog::LaunchEditor(_) => t("common.cancel"),
+                        Dialog::Compose(id) => self.composers[id].dismiss_label(),
+                        Dialog::LaunchEditor(_) => t("common.cancel"),
                         _ => t("common.cancel_close"),
                     },
                     cx,
@@ -1543,23 +1547,7 @@ impl Render for Desktop {
                         unreachable!()
                     }
                     Dialog::Compose(id) => {
-                        body = body.child(self.render_composer(id, cx));
-                        let composer = &self.composers[&id];
-                        let enabled = composer.pending.is_none()
-                            && !composer.input.read(cx).content.is_empty();
-                        footer = footer.child(
-                            self.button(
-                                "send-composer",
-                                if composer.pending.is_some() {
-                                    t("input.sending")
-                                } else {
-                                    t("input.send")
-                                },
-                                cx,
-                                |s, _, cx| s.send_composer(cx),
-                            )
-                            .when(!enabled, |d| d.opacity(0.35).cursor_default()),
-                        );
+                        (body, footer) = self.composer_dialog(id, body, footer, window, cx);
                     }
                     Dialog::Settings | Dialog::TerminalFont => {}
                     Dialog::LaunchEditor(edit) => {
@@ -1591,6 +1579,8 @@ impl Render for Desktop {
                                 .debug_selector(|| "dialog-panel".into())
                                 .w(px(if settings_page {
                                     settings_ui::PANEL_WIDTH
+                                } else if matches!(self.dialog, Some(Dialog::Compose(_))) {
+                                    composer::PANEL_WIDTH
                                 } else {
                                     520.
                                 }))

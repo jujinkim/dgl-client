@@ -525,6 +525,44 @@ impl Desktop {
                 .into_any_element(),
             ],
         );
+        let limit = self.local.preferences.composer_history_limit;
+        let mut history_stepper = div().flex().items_center().gap_2();
+        for (delta, label) in [(-1, t("settings.decrease")), (1, t("settings.increase"))] {
+            let enabled = dgl_core::model::COMPOSER_HISTORY_RANGE.contains(&(limit + delta));
+            history_stepper = history_stepper.child(
+                self.settings_action(
+                    format!("composer-limit-{delta}"),
+                    label,
+                    ActionKind::Normal,
+                    cx,
+                    move |s, _, _| {
+                        if enabled {
+                            let next = limit + delta;
+                            s.local.preferences.composer_history_limit = next;
+                            if s.save() {
+                                s.composer_history.set_limit(next);
+                            } else {
+                                s.local.preferences.composer_history_limit = limit;
+                            }
+                        }
+                    },
+                )
+                .when(!enabled, settings_ui::settings_disabled),
+            );
+        }
+        let composer = self.settings_group(
+            "composer",
+            Some(t("input.compose_text").into()),
+            None,
+            vec![
+                self.settings_row(
+                    tr!("settings.composer_history_limit", limit),
+                    None,
+                    history_stepper,
+                )
+                .into_any_element(),
+            ],
+        );
         let display = self.settings_group(
             "display",
             Some(t("settings.group_display").into()),
@@ -620,6 +658,7 @@ impl Desktop {
             .gap(px(PAGE_GAP))
             .child(text)
             .child(display)
+            .child(composer)
             .child(scroll_assist)
             .child(clipboard)
     }

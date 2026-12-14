@@ -28,6 +28,7 @@ internal object UiIcons {
     val close: ImageVector by lazy { outline("Close", "M6 6L18 18 M18 6L6 18") }
     val compose: ImageVector by lazy { outline("Compose", "M14 5L19 10 M4 20L5 15L17 3L21 7L9 19Z M13 20H21") }
     val ended: ImageVector by lazy { outline("Ended", "M5 5H19V19H5Z") }
+    val enter: ImageVector by lazy { outline("Enter", "M21 5V14H3 M9 8L3 14L9 20") }
     val error: ImageVector by lazy { outline("Error", "M12 3L22 21H2Z M12 9V14 M12 17V17.1") }
     val fontSize: ImageVector by lazy { outline("FontSize", "M3 19L8 5L13 19 M5 14H11 M16 19L19 11L22 19 M17 16H21") }
     val grip: ImageVector by lazy { outline("Grip", "M5 7H19 M5 12H19 M5 17H19") }
