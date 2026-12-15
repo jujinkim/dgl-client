@@ -65,6 +65,28 @@ class RustFileTabs(context: Context, private val model: AppModel) : FileTabs {
         }
         return NativeFiles(json.encodeToString(HostProfile.serializer(), host), secret.toString(), trusted, key.session, tab.pane)
     }
+    override fun previewReference(raw: String): PreviewReference? =
+        uniffi.dgl_core.terminalFile(raw)?.let {
+            PreviewReference(raw, it.path, it.image, it.line?.coerceAtMost(Int.MAX_VALUE.toUInt())?.toInt())
+        }
+
+    override suspend fun preview(key: FileTabKey, reference: PreviewReference, host: HostProfile?,
+        pane: String?): PreviewContent {
+        val owner = if (host == null) owners[key] ?: error(t("preview.stale")) else null
+        val existing = owner?.native
+        val data = withContext(Dispatchers.IO) {
+            // Never navigate, replace or close an existing file browser on a terminal click.
+            if (host != null) {
+                check(host.id == key.host && pane != null) { t("preview.stale") }
+                native(Tab(host, pane), key).use { it.preview(reference.raw) }
+            } else {
+                checkNotNull(existing) { t("preview.stale") }.preview(reference.raw)
+            }
+        }
+        if (owner != null) check(owners[key] === owner && owner.native === existing) { t("preview.stale") }
+        return PreviewContent(data.path, data.bytes)
+    }
+
     override fun browse(key: FileTabKey, path: String?) {
         val tab = owners[key] ?: return
         val request = ++tab.navigation

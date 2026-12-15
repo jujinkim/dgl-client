@@ -17,9 +17,9 @@ const MAX_SHAPED: usize = 4096;
 pub(super) struct GlyphCache {
     family: SharedString,
     font_size: f32,
-    /// Printable ASCII, regular then bold: the common case needs no hashing.
+    /// Printable ASCII for each combination of bold and italic: the common case needs no hashing.
     ascii: Vec<Option<Arc<LineLayout>>>,
-    other: HashMap<(char, bool), Arc<LineLayout>>,
+    other: HashMap<(char, usize), Arc<LineLayout>>,
 }
 impl GlyphCache {
     pub fn layout(
@@ -29,18 +29,24 @@ impl GlyphCache {
         font_size: f32,
         c: char,
         zerowidth: Option<&[char]>,
-        bold: bool,
+        flags: Flags,
     ) -> Arc<LineLayout> {
         if self.font_size != font_size || self.family != face.family || self.ascii.is_empty() {
             self.family = face.family.clone();
             self.font_size = font_size;
-            self.ascii = vec![None; 2 * ASCII];
+            self.ascii = vec![None; 4 * ASCII];
             self.other.clear();
         }
+        let bold = flags.contains(Flags::BOLD);
+        let italic = flags.contains(Flags::ITALIC);
+        let style = bold as usize + 2 * italic as usize;
         let shape = |text: &str| {
             let mut font = face.font();
             if bold {
                 font.weight = FontWeight::BOLD;
+            }
+            if italic {
+                font.style = gpui::FontStyle::Italic;
             }
             window.text_system().layout_line(
                 text,
@@ -59,16 +65,16 @@ impl GlyphCache {
         let mut utf8 = [0; 4];
         match (c, zerowidth) {
             (' '..='~', None) => {
-                let slot = &mut self.ascii[c as usize - ' ' as usize + bold as usize * ASCII];
+                let slot = &mut self.ascii[c as usize - ' ' as usize + style * ASCII];
                 slot.get_or_insert_with(|| shape(c.encode_utf8(&mut utf8)))
                     .clone()
             }
             (_, None) => {
-                if self.other.len() >= MAX_SHAPED && !self.other.contains_key(&(c, bold)) {
+                if self.other.len() >= MAX_SHAPED && !self.other.contains_key(&(c, style)) {
                     self.other.clear();
                 }
                 self.other
-                    .entry((c, bold))
+                    .entry((c, style))
                     .or_insert_with(|| shape(c.encode_utf8(&mut utf8)))
                     .clone()
             }
@@ -118,7 +124,12 @@ pub(super) fn paint_grid<T>(term: &Term<T>, mut paint: impl FnMut(CellLayer, Ind
     for layer in [CellLayer::Background, CellLayer::Glyph] {
         for indexed in term.grid().display_iter() {
             if layer == CellLayer::Glyph
-                && (indexed.cell.c == ' '
+                && ((indexed.cell.c == ' '
+                    && !indexed
+                        .cell
+                        .flags
+                        .intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+                    && indexed.cell.extra.is_none())
                     || indexed
                         .cell
                         .flags
@@ -221,23 +232,33 @@ mod tests {
         ui.update(|window, _| {
             let face = TerminalFace::default();
             let mut cache = GlyphCache::default();
-            for (c, bold) in [('a', false), ('a', true), ('한', false), ('─', true)] {
-                let first = cache.layout(window, &face, 14., c, None, bold);
-                let again = cache.layout(window, &face, 14., c, None, bold);
-                assert!(Arc::ptr_eq(&first, &again), "{c} bold={bold}");
+            for (c, flags) in [
+                ('a', Flags::empty()),
+                ('a', Flags::BOLD),
+                ('a', Flags::ITALIC),
+                ('a', Flags::BOLD_ITALIC),
+                ('한', Flags::empty()),
+                ('─', Flags::BOLD),
+            ] {
+                let first = cache.layout(window, &face, 14., c, None, flags);
+                let again = cache.layout(window, &face, 14., c, None, flags);
+                assert!(Arc::ptr_eq(&first, &again), "{c} flags={flags:?}");
                 assert_eq!(first.font_size, px(14.));
             }
-            // Weight is part of the key: regular and bold fill separate slots.
-            assert_eq!(cache.ascii.iter().flatten().count(), 2);
+            // Regular, bold, italic and bold italic fill separate slots.
+            assert_eq!(cache.ascii.iter().flatten().count(), 4);
             assert_eq!(cache.other.len(), 2);
             // Combining sequences are shaped as one text and never stored.
             let stored = cache.other.len();
-            let combined = cache.layout(window, &face, 14., 'e', Some(&['\u{301}']), false);
+            let combined =
+                cache.layout(window, &face, 14., 'e', Some(&['\u{301}']), Flags::empty());
             assert_eq!(combined.len, "e\u{301}".len());
             assert_eq!(cache.other.len(), stored);
             // Another size or family starts over.
             assert_eq!(
-                cache.layout(window, &face, 18., 'a', None, false).font_size,
+                cache
+                    .layout(window, &face, 18., 'a', None, Flags::empty())
+                    .font_size,
                 px(18.)
             );
             assert!(cache.other.is_empty());
@@ -245,12 +266,12 @@ mod tests {
                 family: "Other".into(),
                 ..face.clone()
             };
-            cache.layout(window, &face, 18., '한', None, false);
-            cache.layout(window, &other, 18., 'a', None, false);
+            cache.layout(window, &face, 18., '한', None, Flags::empty());
+            cache.layout(window, &other, 18., 'a', None, Flags::empty());
             assert!(cache.other.is_empty());
             // The non-ASCII store is bounded.
             for c in ('가'..).take(MAX_SHAPED + 1) {
-                cache.layout(window, &other, 18., c, None, false);
+                cache.layout(window, &other, 18., c, None, Flags::empty());
             }
             assert_eq!(cache.other.len(), 1);
         });

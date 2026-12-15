@@ -119,8 +119,23 @@ DGL_LOCAL_TMUX=/absolute/path/to/tmux cargo test --locked -p dgl-core --test loc
 독립 `-L` socket과 `/dev/null` 설정을 사용하며 사용자 기본 tmux 서버를 건드리지 않습니다.
 첫 화면 크기·캡처 횟수, 세션 전환과 이전 대상 입력 거부, 외부 크기 변경과 캡처 중 pane 종료를 확인합니다.
 붙여넣기 버퍼 변경 알림은 tmux 3.4 이상에서 확인하고 3.3a에서는 알림이 없어도 같은 세션의 입력이 유지되는지 확인합니다.
+상대 경로 미리보기는 두 pane 중 선택한 쪽의 작업 디렉터리를 사용하고 사라진 pane에서는 중단하는지 검사합니다.
 일반 검사에서 이 테스트의 ignore는 통과로 계산하지 않습니다. psmux 프레임·세션별 ID·캡처 fixture는
 공통 코어 단위 검사에서 실행합니다. 실제 Windows psmux·DPAPI·GUI는 사용자 담당입니다.
+
+### 터미널 결과 미리보기 확인
+
+저장소 루트의 POSIX 셸에서 아래 출력을 만들면 실제 AI 요청 없이도 [파일 미리보기](USAGE.md#터미널-링크와-파일-미리보기)를 확인할 수 있습니다.
+
+```sh
+printf 'assets/app-icon/preview-sizes.png\nREADME.md:13\n'
+printf '\033]8;;file://%s/assets/app-icon/linux-256.png\033\\아이콘 보기\033]8;;\033\\\n' "$PWD"
+printf '\033]8;;https://ddal.ggak.life\033\\DGL\033]8;;\033\\\n'
+```
+
+첫 두 줄은 상대 경로와 줄 번호, 뒤 두 줄은 문구 안에 주소를 넣은 OSC 8 링크입니다.
+데스크톱에서 ⌘/Ctrl+클릭, Android에서 길게 누른 뒤 PNG 확대·축소, README의 강조 줄, 브라우저에 전달하기 전의 주소를 확인합니다.
+같은 pane에 재부착한 뒤 주소가 남는지는 tmux 버전과 화면 복원 방식에 따라 다릅니다. 파일을 자동으로 열거나 셸에 입력이 전송되면 안 됩니다.
 
 ## Android 빌드
 
@@ -257,7 +272,7 @@ python3 scripts/integration.py --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command 
 python3 scripts/integration.py --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop files::open::tests::desktop_sftp_open_round_trip -- --ignored --exact
 ```
 
-데스크톱 SFTP 검사는 격리 서버에서 내장 편집기의 단축키 저장, 원본 변경 감지, 미저장 변경 확인과 목록 복귀를 검사합니다. 외부 앱으로 열 때는 실행 요청 경로만 기록하며, 전송 목록을 비우고 다른 폴더로 이동한 뒤에도 원래 경로에 자동 업로드되는지 확인합니다. 파일 교체 방식의 저장, 전송 목록에서 파일·폴더 다시 열기, SFTP 닫기와 앱 종료 시 사본 정리, 업로드 전 편집본 보존도 검사합니다.
+데스크톱 SFTP 검사는 격리 서버에서 원격 PNG 미리보기·확대·닫기, 내장 편집기의 단축키 저장, 원본 변경 감지, 미저장 변경 확인과 목록 복귀를 검사합니다. 외부 앱으로 열 때는 실행 요청 경로만 기록하며, 전송 목록을 비우고 다른 폴더로 이동한 뒤에도 원래 경로에 자동 업로드되는지 확인합니다. 파일 교체 방식의 저장, 전송 목록에서 파일·폴더 다시 열기, SFTP 닫기와 앱 종료 시 사본 정리, 업로드 전 편집본 보존도 검사합니다.
 
 개별 선택 이름은 `isolated_auth_management_input_reconnect`, `workspace_focus_tree_and_independent_connections`,
 `hierarchy_titles_all_sessions_without_screen_reset`, `last_focused_client_takes_the_window_size`,

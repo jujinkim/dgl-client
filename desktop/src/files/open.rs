@@ -75,6 +75,16 @@ pub(super) fn temporary_directory(prefix: &str) -> Result<tempfile::TempDir, Str
 }
 
 impl Desktop {
+    pub(crate) fn preview_browser(
+        &self,
+        request: &OpenRequest,
+    ) -> Option<(FileId, Arc<Browser>, String)> {
+        if !self.still_current(request) {
+            return None;
+        }
+        let tab = self.files.get(&request.id)?;
+        Some((request.id, tab.browser.clone(), request.host.clone()))
+    }
     fn open_request(&self, id: FileId, folder: &str, name: &str) -> Result<OpenRequest, String> {
         let invalid = || t("files.invalid_path").to_owned();
         let tab = self.files.get(&id).ok_or_else(invalid)?;

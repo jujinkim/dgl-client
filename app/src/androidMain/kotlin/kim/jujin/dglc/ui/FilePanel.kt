@@ -41,6 +41,10 @@ import kim.jujin.dglc.core.*
 @Composable internal actual fun PlatformFilePanel(files: FileTabs, key: FileTabKey, state: FileTabState,
     terminal: () -> Unit, close: () -> Unit, back: Boolean) {
     val path = state.listing.path
+    var preview by remember(key, path) { mutableStateOf<PreviewReference?>(null) }
+    preview?.let { file ->
+        FilePreviewDialog(file, state.title, close = { preview = null }) { files.preview(key, file) }
+    }
     var uploadTo by rememberSaveable { mutableStateOf("") }
     var downloadFrom by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
@@ -68,6 +72,15 @@ import kim.jujin.dglc.core.*
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ files.browse(key, path.substringBeforeLast('/').ifEmpty { "/" }) }, enabled = path.isNotEmpty() && path != "/") { Text(t("files.up")) }
                 val target = chosen.singleOrNull()?.takeIf { it.regular && !it.directory }
+                val reference = remember(path, target) {
+                    target?.let {
+                        val raw = path.trimEnd('/') + "/" + it.name
+                        files.previewReference(raw)?.takeIf { ref -> ref.path == raw }
+                    }
+                }
+                if (reference != null) TextButton({ preview = reference }, enabled = state.editable && !state.loading) {
+                    Text(t("preview.open"))
+                }
                 TextButton({ target?.let { files.editText(key, it.name) } }, enabled = target != null && state.editable && !state.loading) {
                     Text(t("common.edit"))
                 }

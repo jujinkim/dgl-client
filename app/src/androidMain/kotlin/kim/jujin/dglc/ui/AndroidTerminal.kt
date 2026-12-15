@@ -63,6 +63,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import kim.jujin.dglc.ClientConnection
+import kim.jujin.dglc.PreviewReference
+import kim.jujin.dglc.InputTarget
+import kim.jujin.dglc.FileTabKey
 import kim.jujin.dglc.AppModel
 import kim.jujin.dglc.SnackbarDuration
 import kim.jujin.dglc.pasteTerminalText
@@ -380,17 +383,34 @@ private val LocalTerminalResources = staticCompositionLocalOf<TerminalResources?
             }
         }
     }
+    val files = resources?.model?.fileTabs
+    var preview by remember(client) { mutableStateOf<PanePreview?>(null) }
+    preview?.let { request ->
+        if (files != null) FilePreviewDialog(request.file, client.host.alias, close = { preview = null }) {
+            fun checkTarget() {
+                check(client.captureInputTarget() == request.target && entry.visible && client.status.value.acceptsInput &&
+                    (request.pane == "shell" || client.remote.value.panes.any { it.id == request.pane })) { t("preview.stale") }
+            }
+            checkTarget()
+            files.preview(FileTabKey(client.host.id, request.target.session), request.file, client.host, request.pane)
+                .also { checkTarget() }
+        }
+    }
     val selection = entry.selection
     if (selection != null && overlay != null && !presenting)
-        TerminalSelectionPopup(client, entry, selection, overlay, terminalBounds, menuScope, allowed && status.acceptsInput)
+        TerminalSelectionPopup(client, entry, selection, overlay, terminalBounds, menuScope, allowed && status.acceptsInput,
+            files, { preview = it })
 }
+
+private data class PanePreview(val pane: String, val target: InputTarget, val file: PreviewReference)
 
 /**
  * The selection menu above the terminal, with a handle at each visible end. Every action, an
  * outside tap and Back clear the selection. Dragging a handle hides the menu until it lifts.
  */
 @Composable private fun TerminalSelectionPopup(client: ClientConnection, entry: TerminalEntry, selection: TerminalSelection,
-    overlay: CliMenuOverlay, terminalBounds: Rect, scope: CoroutineScope, inputAllowed: Boolean) {
+    overlay: CliMenuOverlay, terminalBounds: Rect, scope: CoroutineScope, inputAllowed: Boolean,
+    files: kim.jujin.dglc.FileTabs?, showPreview: (PanePreview) -> Unit) {
     val context = LocalContext.current
     val terminal = entry.terminal
     val clipboard = remember(context) { context.applicationContext.getSystemService(ClipboardManager::class.java) }
@@ -408,6 +428,12 @@ private val LocalTerminalResources = staticCompositionLocalOf<TerminalResources?
     val pasteTarget = remember(selection) {
         selection.target?.let { raw -> runCatching { kim.jujin.dglc.inputTargetIdentity(raw) }.getOrNull() }
             ?.let { identity -> client.captureInputTarget()?.takeIf { it.identity == identity } }
+    }
+    val fileTarget = remember(selection, files) {
+        val file = selection.fileCandidate?.let { files?.previewReference(it) }
+        val identity = selection.previewTarget?.let { runCatching { kim.jujin.dglc.inputTargetIdentity(it) }.getOrNull() }
+        if (file == null || identity == null) null else client.captureInputTarget()?.takeIf { it.identity == identity }
+            ?.let { PanePreview(selection.pane, it, file) }
     }
     val anchor = with(selection.bounds.translate(terminalBounds.topLeft)) {
         Rect(left.coerceIn(terminalBounds.left, terminalBounds.right), top.coerceIn(terminalBounds.top, terminalBounds.bottom),
@@ -473,7 +499,14 @@ private val LocalTerminalResources = staticCompositionLocalOf<TerminalResources?
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
                 } catch (_: ActivityNotFoundException) { notice(t("terminal.no_link_handler")) }
             },
-            copyLink = { selection.url?.let(::clip); dismiss() })
+            copyLink = { selection.url?.let(::clip); dismiss() },
+            file = fileTarget?.file?.path,
+            preview = fileTarget?.let { request -> {
+                if (entry.selection === selection && inputAllowed && client.captureInputTarget() == request.target)
+                    showPreview(request)
+                else notice(t("preview.stale"))
+                dismiss()
+            } })
     }
 }
 
@@ -704,7 +737,9 @@ class AndroidTerminal(context: Context, preferences: Preferences, private val in
                                 return TerminalSelectionHandle(at("x", view.width), minOf(rowTop, rowBottom), maxOf(rowTop, rowBottom))
                             }
                             selection(TerminalSelection(pane, target(), url, Rect(minOf(left, right), minOf(top, bottom), maxOf(left, right), maxOf(top, bottom)),
-                                lineBreaks = json.optBoolean("lineBreaks"), start = handle("start"), end = handle("end")))
+                                lineBreaks = json.optBoolean("lineBreaks"), start = handle("start"), end = handle("end"),
+                                fileCandidate = json.optString("fileCandidate").takeIf { url == null && it.length in 1..4096 },
+                                previewTarget = json.optString("previewTarget").takeIf { it.length in 1..2048 }))
                             if (json.optBoolean("adjusted")) view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
                         }
                         "cleared" -> selection(null)

@@ -484,14 +484,16 @@ impl Desktop {
         if self.host_order.connection_started(&host.id) {
             self.save_host_order();
         }
-        cx.new(|cx| {
+        let terminal = cx.new(|cx| {
             Terminal::new(
                 connection.clone(),
                 self.local.preferences.font_size,
                 self.local.preferences.scrollback,
                 cx,
             )
-        })
+        });
+        cx.subscribe(&terminal, Self::terminal_link).detach();
+        terminal
     }
 
     /// Move the live session browser into a tab. A cached listing, an edited

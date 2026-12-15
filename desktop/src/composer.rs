@@ -246,6 +246,9 @@ impl Desktop {
     }
 
     pub(super) fn dismiss_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(Dialog::Preview(preview)) = &self.dialog {
+            preview.release(cx);
+        }
         // Second-level settings pages return to their category; settings close.
         match self.dialog {
             Some(Dialog::Preset(ref edit)) if edit.settings => {

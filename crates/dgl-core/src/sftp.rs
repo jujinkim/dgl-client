@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod preview;
+pub use preview::{PreviewData, PreviewFile};
 mod transfer;
 pub use transfer::*;
 #[cfg(test)]
@@ -34,6 +36,8 @@ pub enum FilesError {
     EditConflict,
     #[error("{}", crate::i18n::t("editor.unsupported"))]
     UnsupportedText,
+    #[error("{}", crate::i18n::t("preview.limit"))]
+    PreviewLimit,
     #[error("{0}")]
     PromiseBatch(String),
     #[error("Cancelled")]
@@ -117,34 +121,66 @@ impl Files {
         let Some(session) = session else {
             return self.list(".").await;
         };
-        let path = async {
-            let target = command::target(session, '$')?;
-            let lookup = if let Some(pane) = pane {
-                command::target(pane, '%')?;
-                // Restrict the pane lookup to this session, including linked windows.
-                format!("list-panes -s -t {target} -f '#{{==:#{{pane_id}},{pane}}}' -F '#{{pane_current_path}}'")
-            } else {
-                format!("display-message -p -t {target} '#{{pane_current_path}}'")
+        let path = self.pane_directory(session, pane).await;
+        initial_listing(&self.remote, path).await
+    }
+
+    async fn pane_directory(&mut self, session: &str, pane: Option<&str>) -> crate::Result<String> {
+        let target = command::target(session, '$')?;
+        let lookup = if let Some(pane) = pane {
+            command::target(pane, '%')?;
+            // Restrict the pane lookup to this session, including linked windows.
+            format!(
+                "list-panes -s -t {target} -f '#{{==:#{{pane_id}},{pane}}}' -F '#{{pane_current_path}}'"
+            )
+        } else {
+            format!("display-message -p -t {target} '#{{pane_current_path}}'")
+        };
+        if !self.ssh.discover().await? {
+            return Err(crate::Error::MissingSession);
+        }
+        if self.ssh.windows_host {
+            let id = match pane {
+                Some(pane) => preview::psmux_target(pane, Some(session))?,
+                None => session.to_owned(),
             };
-            if !self.ssh.discover().await? {
-                return Err(crate::Error::MissingSession);
-            }
-            let tmux = command::quote(
+            let args = [
+                "display-message".into(),
+                "-p".into(),
+                "-t".into(),
+                id,
+                "#{pane_current_path}".into(),
+            ];
+            let wire = ssh::windows_process(
                 self.ssh
                     .tmux
                     .as_deref()
                     .ok_or(crate::Error::MissingSession)?,
+                &args,
+                None,
             )?;
-            let (code, path) = self.ssh.execute(&format!("{tmux} {lookup}")).await?;
-            let path = path.strip_suffix(b"\n").unwrap_or(&path);
-            let path = std::str::from_utf8(path).map_err(|_| crate::Error::Protocol)?;
-            if code != 0 || !path.starts_with('/') {
+            let (code, bytes) = self.ssh.execute(&wire).await?;
+            let cwd = std::str::from_utf8(&bytes)
+                .map_err(|_| crate::Error::Protocol)?
+                .trim_end_matches(['\r', '\n']);
+            if code != 0 || !preview::drive(cwd) || cwd.chars().any(char::is_control) {
                 return Err(crate::Error::MissingSession);
             }
-            Ok(path.to_owned())
+            return Ok(format!("/{}", cwd.replace('\\', "/")));
         }
-        .await;
-        initial_listing(&self.remote, path).await
+        let tmux = command::quote(
+            self.ssh
+                .tmux
+                .as_deref()
+                .ok_or(crate::Error::MissingSession)?,
+        )?;
+        let (code, path) = self.ssh.execute(&format!("{tmux} {lookup}")).await?;
+        let path = path.strip_suffix(b"\n").unwrap_or(&path);
+        let path = std::str::from_utf8(path).map_err(|_| crate::Error::Protocol)?;
+        if code != 0 || !path.starts_with('/') {
+            return Err(crate::Error::MissingSession);
+        }
+        Ok(path.to_owned())
     }
 
     pub async fn copy(

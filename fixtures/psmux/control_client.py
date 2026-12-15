@@ -81,7 +81,12 @@ elif args[0] == '-CC':
         else:
             print(f'%end 1 {number} 1')
         if command[0] == 'capture-pane':
-            print(r'%extended-output %0 0 : AFTER_CAPTURE\015\012')
+            preview = state_path.with_suffix('.md')
+            if preview.exists():
+                print(r'%extended-output %0 0 : \033[H\033]8;;' + preview.resolve().as_uri()
+                      + r'#L2\007Results\033]8;;\007')
+            else:
+                print(r'%extended-output %0 0 : AFTER_CAPTURE\015\012')
         if command[:3] == ['refresh-client', '-f', 'pause-after=2']:
             print('%pause %0')
         sys.stdout.flush()

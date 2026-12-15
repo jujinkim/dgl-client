@@ -28,7 +28,7 @@ pub(super) struct FileBrowser {
     session: Option<String>,
     pane: Option<String>,
     pub(super) title: String,
-    browser: Arc<Browser>,
+    pub(super) browser: Arc<Browser>,
     pub(super) focus: FocusHandle,
     folders: Folders,
     error: Option<String>,

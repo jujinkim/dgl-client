@@ -81,6 +81,29 @@ impl LocalTree for DocumentTree {
     }
 }
 
+#[derive(uniffi::Record)]
+pub struct NativePreviewRef {
+    pub path: String,
+    pub line: Option<u32>,
+    pub image: bool,
+}
+
+#[uniffi::export]
+pub fn terminal_file(raw: String) -> Option<NativePreviewRef> {
+    let file = dgl_core::sftp::PreviewFile::parse(&raw)?;
+    Some(NativePreviewRef {
+        path: file.path().to_owned(),
+        line: file.line,
+        image: file.image,
+    })
+}
+
+#[derive(uniffi::Record)]
+pub struct NativePreview {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(uniffi::Object)]
 pub struct NativeFiles {
     browser: Arc<Browser>,
@@ -133,6 +156,18 @@ impl NativeFiles {
     pub fn rename(&self, path: String, name: String) -> Result<String, CoreError> {
         runtime()
             .block_on(self.browser.rename(&path, &name))
+            .map_err(|e| CoreError::Failure {
+                code: e.to_string(),
+            })
+    }
+    pub fn preview(&self, raw: String) -> Result<NativePreview, CoreError> {
+        let file = dgl_core::sftp::PreviewFile::parse(&raw).ok_or_else(invalid)?;
+        runtime()
+            .block_on(self.browser.preview(&file))
+            .map(|value| NativePreview {
+                path: value.path,
+                bytes: value.bytes,
+            })
             .map_err(|e| CoreError::Failure {
                 code: e.to_string(),
             })

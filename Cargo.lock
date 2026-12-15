@@ -1978,6 +1978,7 @@ dependencies = [
  "futures-lite 2.6.1",
  "gpui",
  "guth-wayland-dnd",
+ "image",
  "rand 0.10.3",
  "raw-window-handle",
  "russh",

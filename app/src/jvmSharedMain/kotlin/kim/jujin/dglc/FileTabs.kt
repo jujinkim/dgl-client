@@ -99,7 +99,16 @@ private const val EXISTS = "Already exists: "
 data class FileTarget(val upload: Boolean, val location: String)
 data class FileCopy(val upload: Boolean, val sources: List<String>, val destination: String)
 
+data class PreviewReference(val raw: String, val path: String, val image: Boolean, val line: Int?)
+data class PreviewContent(val path: String, val bytes: ByteArray)
+
 interface FileTabs {
+    fun previewReference(raw: String): PreviewReference? = null
+    /** An explicit read. A terminal supplies its own connection and selected pane,
+     * independent of any open SFTP tab or transfer. */
+    suspend fun preview(key: FileTabKey, reference: PreviewReference, host: HostProfile? = null,
+        pane: String? = null): PreviewContent = error("Preview unavailable")
+
     val tabs: StateFlow<Map<FileTabKey, FileTabState>>
     /** Opens the browser of a connection tab, or keeps the one already open for [session]. */
     fun open(host: HostProfile, session: String?, pane: String?, name: String?)

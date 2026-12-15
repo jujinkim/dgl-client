@@ -2098,6 +2098,23 @@ async fn sftp_session_folder_and_streaming_round_trip() {
             .entries
             .is_empty()
     );
+    let note = remote.join("한 글.md");
+    std::fs::write(&note, "# Preview\n").unwrap();
+    let reference = dgl_core::sftp::PreviewFile::parse("./한 글.md:1").unwrap();
+    let preview = files.preview(&reference).await.unwrap();
+    assert_eq!(preview.path, note.to_str().unwrap());
+    assert_eq!(preview.bytes, b"# Preview\n");
+    let absolute = dgl_core::sftp::PreviewFile::parse(note.to_str().unwrap()).unwrap();
+    assert_eq!(files.preview(&absolute).await.unwrap().bytes, preview.bytes);
+    let stale = Browser::new(
+        host.clone(),
+        credential.clone(),
+        Some(key.clone()),
+        Some(ids.0.into()),
+        Some("%9999999".into()),
+    );
+    assert!(stale.preview(&reference).await.is_err());
+    std::fs::remove_file(note).unwrap();
     let default = Browser::new(host, credential, Some(key), None, None)
         .browse(None)
         .await

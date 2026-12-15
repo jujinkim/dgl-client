@@ -9,6 +9,8 @@ accesskit = "=0.25.2"
 accesskit_xplat = { version = "=0.2.1", default-features = false, features = ["accesskit_unix", "tokio"] }
 dgl-core = { path = "../crates/dgl-core" }
 gpui = "=0.2.2"
+image = { version = "=0.25.10", default-features = false, features = ["png","jpeg","webp","gif"] }
+url = "=2.5.8"
 alacritty_terminal = "=0.26.0"
 # Already built for russh; formats SFTP modification times in the local time zone.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
@@ -32,7 +34,6 @@ sha2 = "=0.10.9"
 [target.'cfg(target_os = "linux")'.dependencies]
 guth-wayland-dnd = "=0.3.1"
 x11rb = "=0.13.2"
-url = "=2.5.8"
 # GPUI's portal client also provides the key picker start folder and desktop accent.
 ashpd = { version = "=0.11.1", default-features = false, features = ["async-std", "raw_handle"] }
 secret-service = { version = "=5.2.0", features = ["rt-async-io-crypto-rust"] }

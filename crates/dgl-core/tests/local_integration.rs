@@ -676,3 +676,31 @@ async fn isolated_local_paste_buffers_reach_the_clipboard_only_when_enabled() {
     c.join().await;
     reader.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires explicit DGL_LOCAL_TMUX and a private socket"]
+async fn terminal_preview_uses_the_selected_pane_directory() {
+    use dgl_core::sftp::PreviewFile;
+    let fixture = Fixture::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().canonicalize().unwrap();
+    std::fs::write(path.join("한 글.md"), "hello").unwrap();
+    let pane = fixture.external(&[
+        "new-session",
+        "-dP",
+        "-F",
+        "#{pane_id}",
+        "-c",
+        path.to_str().unwrap(),
+    ]);
+    let pane = pane.trim();
+    fixture.external(&["split-window", "-t", pane, "-c", "/"]);
+    let file = PreviewFile::parse("./한 글.md:1").unwrap();
+    let got = file.local(fixture.config.clone(), pane).await.unwrap();
+    assert_eq!(got.bytes, b"hello");
+    assert!(
+        file.local(fixture.config.clone(), "%9999999")
+            .await
+            .is_err()
+    );
+}

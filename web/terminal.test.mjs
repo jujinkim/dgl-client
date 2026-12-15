@@ -1242,6 +1242,58 @@ const selectionMessages = r => r.messages.filter(message => message.type === 'se
 const handles = (startX, startRow, endX, endRow) => ({
   start: { x: startX, top: startRow * 20, bottom: startRow * 20 + 20 }, end: { x: endX, top: endRow * 20, bottom: endRow * 20 + 20 } });
 
+test('bundled xterm parser retains terminal file targets on the long-pressed buffer cells', async () => {
+  const r = touchRenderer({ lines: [''] }), t = r.terminals[0];
+  const parser = new xterm.Terminal({ allowProposedApi: true });
+  const write = data => new Promise(done => parser.write(data, done));
+  await write('\x1b]8;;file:///work/a%20');
+  await write('b.png\x1b\\미리 보기\x1b]8;;\x1b\\');
+  t._core = parser._core;
+  t.buffer.active.getLine = y => parser.buffer.active.getLine(y - 50);
+  r.longPress(15, 10); r.pointer('pointerup', 15, 10);
+  assert.equal(r.messages.at(-1).fileCandidate, 'file:///work/a%20b.png');
+  r.window.clearSelection();
+  await write('\r\x1b[2Kplain');
+  r.longPress(15, 10); r.pointer('pointerup', 15, 10);
+  assert.equal(r.messages.at(-1).fileCandidate, undefined);
+  parser.dispose();
+});
+
+test('selection follows OSC 8 metadata without emitting a mouse event and forgets overwritten links', () => {
+  const r = touchRenderer({ lines: ['screen shot', 'reference'] }), t = r.terminals[0];
+  const links = [null, { uri: 'file:///tmp/a%20b.png' }, { uri: 'https://example.org/docs' }];
+  t._core = { _oscLinkService: { getLinkData: id => links[id] } };
+  for (let i = 0; i < 11; ++i) t.buffer.active.getLine(50).getCell(i).extended = { urlId: 1 };
+  for (let i = 0; i < 9; ++i) t.buffer.active.getLine(51).getCell(i).extended = { urlId: 2 };
+  r.longPress(25, 10); r.pointer('pointerup', 25, 10);
+  assert.equal(r.window.selectedText(), 'screen shot');
+  assert.equal(r.messages.at(-1).fileCandidate, links[1].uri);
+  assert.equal(r.messages.at(-1).previewTarget, 'one');
+  assert.equal(r.messages.at(-1).url, null);
+  r.window.clearSelection();
+  r.longPress(25, 30); r.pointer('pointerup', 25, 30);
+  assert.equal(r.messages.at(-1).url, links[2].uri);
+  r.window.clearSelection();
+  links[2].uri = 'javascript:bad.js';
+  r.longPress(25, 30); r.pointer('pointerup', 25, 30);
+  assert.equal(r.messages.at(-1).url, null);
+  assert.equal(r.messages.at(-1).fileCandidate, undefined);
+  assert.ok(r.messages.every(m => m.type === 'selection'));
+});
+
+test('visible Markdown, quoted, source and wrapped references reach native file validation', () => {
+  for (const [lines, name, x, y] of [
+    [['![result](artifacts/a b.png)'], 'artifacts/a b.png', 45, 10],
+    [['"한 글.jpg"'], '한 글.jpg', 45, 10],
+    [['see src/lib.rs:13:2'], 'src/lib.rs:13:2', 65, 10],
+    [[' '.repeat(60) + '/tmp/abcdefghijklmno', { text: 'p.webp', wrapped: true }], '/tmp/abcdefghijklmnop.webp', 15, 30],
+  ]) {
+    const r = touchRenderer({ lines });
+    r.longPress(x, y); r.pointer('pointerup', x, y);
+    assert.equal(r.messages.at(-1).fileCandidate, name);
+  }
+});
+
 test('long press selects a word or a wrapped link and opens the menu without remote input', () => {
   const r = touchRenderer({ lines: [
     'echo hello-world done',

@@ -645,11 +645,57 @@
     const index = spans.findIndex(([start, end]) => offset >= start && offset <= end);
     return index < 0 ? null : { text, spans, index };
   };
+  // xterm 6 exposes OSC 8 to mouse handlers, but not to touch selections. Read
+  // the link on the actual buffer cell, including restored/scrollback rows.
+  // These two optional fields are private to the pinned bundle. Fall back to
+  // visible text when the terminal has no OSC link service.
+  const oscAt = offset => {
+    const line = term.buffer?.active?.getLine?.(Math.floor(offset / term.cols));
+    const cell = line?.getCell?.(offset % term.cols);
+    const id = cell?.extended?.urlId;
+    return id ? term._core?._oscLinkService?.getLinkData?.(id) : null;
+  };
+  const selectedLink = ([start, end]) => {
+    const link = oscAt(start);
+    if (!link || end - start > 4096) return null;
+    for (let i = start + 1; i <= end; ++i)
+      if (cellWidth(i) !== 0 && oscAt(i)?.uri !== link.uri) return null;
+    return link.uri;
+  };
+  const reference = range => {
+    const hidden = selectedLink(range);
+    const visible = rangeText(range);
+    const value = hidden ?? visible;
+    if (hidden != null && (value.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(value))) return { url: null };
+    const url = hidden != null ? (isLink(value) ? value : null) : leadingLink(visible);
+    if (url) return { url };
+    if (value.length <= 4096 && !/[\r\n]/.test(value) &&
+        (value.includes('.') || /(?:^|\/)(?:Makefile|Dockerfile|README|LICENSE|CHANGELOG)$/.test(value)) &&
+        (!hidden || hidden.startsWith('file:'))) {
+      return { url: null, fileCandidate: value, previewTarget: inputTarget };
+    }
+    return { url: null };
+  };
   // A link containing the cell, else its word, else the cell itself.
   const initialRange = offset => {
+    const link = oscAt(offset);
+    if (link) {
+      let start = offset, end = offset;
+      while (start > 0 && offset - start < 4096 && oscAt(start - 1)?.uri === link.uri) --start;
+      while (end - start < 4096 && oscAt(end + 1)?.uri === link.uri) ++end;
+      return [start, end];
+    }
     const line = logicalLine(offset);
     if (!line) return [offset, offset];
     const { text, spans, index } = line;
+    // Markdown printed as text and quoted paths with spaces.
+    for (const match of text.matchAll(/\[[^\]\n]{0,512}\]\(([^()\n]{1,4096})\)|(["'\x60])([^"'\x60\n]{1,4096})\2/g)) {
+      const dest = match[1] || match[3];
+      if (index >= match.index && index < match.index + match[0].length && dest.includes('.')) {
+        const start = match.index + (match[1] ? match[0].indexOf('](') + 2 : 1);
+        return [spans[start][0], spans[start + dest.length - 1][1]];
+      }
+    }
     for (const match of text.matchAll(LINKS)) {
       const url = trimLink(match[0]);
       if (index >= match.index && index < match.index + url.length && isLink(url))
@@ -711,7 +757,7 @@
     if (!rect) { api.clearSelection(true); return; }
     // Copy keeps xterm's text; `lineBreaks` offers a copy without its line breaks as well.
     const message = { type: 'selection', pane, state: 'menu', target: pane === active ? inputTarget : null,
-      url: leadingLink(rangeText(range)), lineBreaks: /[\r\n]/.test(term.getSelection?.() ?? ''), ...rect, handles: handlePoints(range) };
+      ...reference(range), lineBreaks: /[\r\n]/.test(term.getSelection?.() ?? ''), ...rect, handles: handlePoints(range) };
     const key = JSON.stringify(message);
     if (key === shownMenu) return;
     shownMenu = key;

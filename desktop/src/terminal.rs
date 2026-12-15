@@ -23,6 +23,8 @@ use std::{
 mod font_size;
 pub mod fonts;
 mod input;
+mod links;
+pub(crate) use links::{Link, LinkClick};
 #[cfg(test)]
 mod input_tests;
 mod paint;
@@ -581,6 +583,10 @@ impl Terminal {
             return;
         };
         window.focus(&self.focus);
+        if self.click_link(e, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if let Some(id) = self.pane_id.as_ref()
             && self.connection.state().pane.as_ref() != Some(id)
         {
@@ -1053,24 +1059,64 @@ impl Render for Terminal {
                                 if ink.0 != fg {
                                     ink = (fg, rgb(fg).into());
                                 }
+                                let origin = point(
+                                    bounds.left() + px(indexed.point.column.0 as f32 * w),
+                                    bounds.top() + px(row as f32 * h),
+                                );
+                                let mut foreground = ink.1;
+                                if cell.flags.contains(Flags::DIM) {
+                                    foreground.a *= 0.65;
+                                }
+                                let width = px(if cell.flags.contains(Flags::WIDE_CHAR) {
+                                    w * 2.
+                                } else {
+                                    w
+                                });
+                                // Include spaces and both columns of wide characters in a linked label.
+                                if cell.flags.intersects(Flags::ALL_UNDERLINES)
+                                    || cell.hyperlink().is_some()
+                                {
+                                    let line_color = cell
+                                        .underline_color()
+                                        .map_or(foreground, |c| rgb(color(c)).into());
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(origin.x, origin.y + px(h - 1.)),
+                                            size(width, px(1.)),
+                                        ),
+                                        line_color,
+                                    ));
+                                    if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                point(origin.x, origin.y + px(h - 3.)),
+                                                size(width, px(1.)),
+                                            ),
+                                            line_color,
+                                        ));
+                                    }
+                                }
+                                if cell.flags.contains(Flags::STRIKEOUT) {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(origin.x, origin.y + px(h * 0.5)),
+                                            size(width, px(1.)),
+                                        ),
+                                        foreground,
+                                    ));
+                                }
+                                if cell.c == ' ' {
+                                    return;
+                                }
                                 let layout = glyphs.layout(
                                     window,
                                     face,
                                     font_size,
                                     cell.c,
                                     cell.zerowidth(),
-                                    cell.flags.contains(Flags::BOLD),
+                                    cell.flags,
                                 );
-                                paint::paint_glyphs(
-                                    &layout,
-                                    point(
-                                        bounds.left() + px(indexed.point.column.0 as f32 * w),
-                                        bounds.top() + px(row as f32 * h),
-                                    ),
-                                    px(h),
-                                    ink.1,
-                                    window,
-                                );
+                                paint::paint_glyphs(&layout, origin, px(h), foreground, window);
                             });
                             paint_run(runs.finish(), window);
                             if !this.marked.is_empty() {

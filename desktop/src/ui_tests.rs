@@ -3744,6 +3744,7 @@ fn clicking_a_live_local_listing_moves_one_client_to_the_tab_and_focuses_its_pan
     let (view, ui) = setup(cx);
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state.json");
+    std::fs::write(state.with_extension("md"), "# Results\nline two").unwrap();
     std::fs::write(
         &state,
         r#"[{"id":"$1","name":"first"},{"id":"$2","name":"second"}]"#,
@@ -3853,7 +3854,38 @@ fn clicking_a_live_local_listing_moves_one_client_to_the_tab_and_focuses_its_pan
         tab.terminal.focus_handle(cx)
     });
     assert!(ui.update(|window, _| focus.is_focused(window)));
+    // A live OSC 8 label reaches the owning desktop tab. Wait for the
+    // viewport resize to settle before submitting the modified click.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        view.update(ui, |s, cx| s.tick(cx));
+        redraw(ui);
+        let origin = ui.debug_bounds("terminal").unwrap().origin;
+        ui.simulate_click(
+            origin + point(px(4.), px(5.)),
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        redraw(ui);
+        if view.read_with(ui, |s, _| s.modal.built("preview-accept")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing link confirmation");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    click_id(ui, "preview-accept");
+    while !view.read_with(ui, |s, _| s.modal.built("preview-toggle")) {
+        assert!(Instant::now() < deadline, "missing local Markdown preview");
+        std::thread::sleep(Duration::from_millis(10));
+        redraw(ui);
+    }
+    click_id(ui, "preview-toggle");
+    click_id(ui, "cancel-dialog");
+    assert!(view.read_with(ui, |s, _| s.dialog.is_none()));
     let log = std::fs::read_to_string(state.with_extension("log")).unwrap();
+    assert!(!log.contains("send-keys"));
     assert_eq!(log.matches("\"-V\"").count(), 1);
     assert_eq!(log.matches("\"attach-session\"").count(), 1);
     connection.close();

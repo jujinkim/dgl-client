@@ -33,6 +33,7 @@ mod notifications;
 mod pane_toolbar;
 mod platform;
 mod power;
+mod preview;
 mod resume;
 mod scrollbar;
 mod session_presets;
@@ -169,6 +170,7 @@ enum Dialog {
         operation: DeleteOp,
     },
     OpenFile(files::OpenRequest),
+    Preview(preview::Preview),
     /// A name for a new remote folder in `target`, or for the entry at `target`.
     FileName {
         title: String,
@@ -1345,6 +1347,7 @@ impl Render for Desktop {
                 }
                 Dialog::Delete { .. } => ("delete", vec![]),
                 Dialog::OpenFile(_) => ("open-file", vec![]),
+                Dialog::Preview(_) => ("preview", vec![]),
                 Dialog::Settings => (self.settings.category.kind(), vec![]),
                 Dialog::LaunchEditor(edit) => ("launch-editor", edit.inputs()),
                 Dialog::Preset(edit) => (
@@ -1390,7 +1393,7 @@ impl Render for Desktop {
                 let mut footer = div().flex().gap_2().justify_end().child(self.button(
                     "cancel-dialog",
                     match &dialog {
-                        Dialog::Settings => t("common.close"),
+                        Dialog::Settings | Dialog::Preview(_) => t("common.close"),
                         Dialog::TerminalFont => t("common.back"),
                         Dialog::Compose(id) => self.composers[id].dismiss_label(),
                         Dialog::LaunchEditor(_) => t("common.cancel"),
@@ -1452,7 +1455,20 @@ impl Render for Desktop {
                             |s, _, cx| s.save_preset(cx),
                         ));
                     }
+                    Dialog::Preview(preview) => {
+                        (body, footer) = self.preview_dialog(preview, body, footer, window, cx);
+                    }
                     Dialog::OpenFile(request) => {
+                        if dgl_core::sftp::PreviewFile::parse(&request.source)
+                            .is_some_and(|f| f.path() == request.source)
+                        {
+                            footer = footer.flex_wrap().child(self.button(
+                                "preview-file",
+                                t("preview.open"),
+                                cx,
+                                |s, _, cx| s.preview_file(cx),
+                            ));
+                        }
                         let internal = request.can_edit();
                         body = body
                             .child(div().text_xl().child(request.title()))
@@ -1581,6 +1597,8 @@ impl Render for Desktop {
                                     settings_ui::PANEL_WIDTH
                                 } else if matches!(self.dialog, Some(Dialog::Compose(_))) {
                                     composer::PANEL_WIDTH
+                                } else if matches!(self.dialog, Some(Dialog::Preview(_))) {
+                                    900.
                                 } else {
                                     520.
                                 }))

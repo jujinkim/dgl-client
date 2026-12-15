@@ -17,6 +17,20 @@ AGY가 보고하는 도구 확인 대화상자는 승인 대기로, Grok의 터�
 
 상태 조회는 터미널에 명령을 입력하지 않는다. Codex 제어 소켓이나 Claude의 상태 명령이 없는 버전에서는 설치된 훅이 보내는 상태를 사용한다.
 
+## 에이전트의 결과 링크
+
+[터미널 미리보기](USAGE.md#터미널-링크와-파일-미리보기)는 CLI의 프로세스 이름이나 대화 기록을 조회하지 않는다. 화면 셀에 붙은 OSC 8 주소와 선택한 텍스트를 사용한다. 다음은 구현을 검토한 출력 형식이며, 각 CLI 버전과 기기 조합의 실기 호환성 목록은 아니다.
+
+| 도구 | 확인한 출력 방식 |
+|---|---|
+| [Codex CLI](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/tui/src/terminal_hyperlinks.rs) | 웹 주소와 검증된 로컬 파일에 링크 정보를 붙인다. [이미지 직접 표시](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/tui/src/transcript_image.rs)는 터미널 그래픽 기능에 따라 달라진다. |
+| [Claude Code](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) | 지원 터미널의 파일 경로와 웹 링크에 OSC 8을 사용한다. Markdown 링크가 문구와 괄호 안 주소로 표시되기도 한다. |
+| [Antigravity CLI](https://antigravity.google/docs/changelog/?tab=cli) | 터미널에 따라 OSC 8을 사용한다. [자체 결과 뷰어](https://antigravity.google/docs/cli/artifacts/)에만 있는 파일은 경로가 필요하다. |
+| [Grok Build](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-markdown/src/output.rs) | Markdown 링크의 대상과 줄별 셀 범위를 구분해 관리한다. |
+| [OpenTUI](https://github.com/anomalyco/opentui/pull/607), [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/terminal-setup.md) | Markdown 하이퍼링크와 터미널 기능 감지 여부에 따라 주소 전달이 달라진다. |
+
+Gemini CLI, OpenCode 등 다른 도구도 같은 형식으로 출력하면 동일한 조작을 사용할 수 있다. tmux나 CLI 설정은 변경하지 않는다. Kitty Graphics, Sixel, iTerm2 인라인 이미지 스트림은 해석하지 않는다. 대화 파일을 읽거나 이미지 미리보기를 위해 외부 서버에 파일을 업로드하지 않는다.
+
 ## CLI 실행 메뉴
 
 하단 `…` 메뉴가 기본 설정에서 활성 터미널에 보내는 명령입니다. 명령 뒤에 Enter를 한 번 전송합니다.

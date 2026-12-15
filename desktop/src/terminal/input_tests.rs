@@ -195,6 +195,44 @@ fn position(
 }
 
 #[gpui::test]
+fn link_cells_survive_fragmented_osc_and_forget_overwritten_labels(cx: &mut TestAppContext) {
+    use super::{CellPoint, Column, Line, Link};
+    let (_runtime, terminal, ui) = setup(cx);
+    output(&terminal, ui, b"\x1b]8;;file:///tmp/a%20");
+    output(
+        &terminal,
+        ui,
+        "b.png\x1b\\한글 label\x1b]8;;\x1b\\\r\nsrc/main.rs:21".as_bytes(),
+    );
+    terminal.read_with(ui, |t, _| {
+        for column in [0,1,4,6] {
+            let link = t.link_at(CellPoint::new(Line(0),Column(column)));
+            assert!(matches!(link,Some(Link::File(ref file)) if file.path()=="/tmp/a b.png"), "{link:?}");
+        }
+        assert!(matches!(t.link_at(CellPoint::new(Line(1),Column(4))), Some(Link::File(file)) if file.line==Some(21)));
+    });
+    output(&terminal, ui, b"\x1b[H\x1b[2Kplain");
+    terminal.read_with(ui, |t, _| {
+        assert_eq!(t.link_at(CellPoint::new(Line(0), Column(0))), None)
+    });
+    assert!(take_sent(&terminal, ui).is_empty());
+}
+
+#[gpui::test]
+fn restored_link_across_tmux_rows(cx: &mut TestAppContext) {
+    use super::{CellPoint, Column, GridSize, Line, Link};
+    let (_runtime, terminal, ui) = setup(cx);
+    terminal.update(ui,|t,_|{
+        t.term.resize(GridSize(28,4));
+        t.parser.advance(&mut t.term,b"  /tmp/agent/012345678901\x1b[2;1H  2345.png");
+        for (y,x) in [(0,3),(1,5)] {
+            let link=t.link_at(CellPoint::new(Line(y),Column(x)));
+            assert!(matches!(link,Some(Link::File(ref f)) if f.path()=="/tmp/agent/0123456789012345.png"),"{link:?}");
+        }
+    });
+}
+
+#[gpui::test]
 fn key_events_and_ime_commit_do_not_duplicate_input(cx: &mut TestAppContext) {
     let (_runtime, terminal, cx) = setup(cx);
     cx.simulate_keystrokes("ctrl-shift-left alt-enter ctrl-space ctrl-alt-c shift-f5");

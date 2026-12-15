@@ -39,7 +39,8 @@ import kim.jujin.dglc.core.t
  * [start] and [end] attach the drag handles; null while that end's row is off screen.
  */
 data class TerminalSelection(val pane: String, val target: String?, val url: String?, val bounds: Rect,
-    val lineBreaks: Boolean = false, val start: TerminalSelectionHandle? = null, val end: TerminalSelectionHandle? = null)
+    val lineBreaks: Boolean = false, val start: TerminalSelectionHandle? = null, val end: TerminalSelectionHandle? = null,
+    val fileCandidate: String? = null, val previewTarget: String? = null)
 
 /** Where a handle attaches in terminal-view pixels: the selection edge [x] and that row's [top] and [bottom]. */
 data class TerminalSelectionHandle(val x: Float, val top: Float, val bottom: Float)
@@ -66,17 +67,20 @@ internal val SelectionHandleTouch = 44.dp
  * [copyWithoutLineBreaks] hides that copy for a selection without line breaks.
  */
 @Composable internal fun TerminalSelectionMenu(url: String?, paste: (() -> Unit)?, pasteEnabled: Boolean,
-    copy: () -> Unit, copyWithoutLineBreaks: (() -> Unit)?, openLink: () -> Unit, copyLink: () -> Unit) {
+    copy: () -> Unit, copyWithoutLineBreaks: (() -> Unit)?, openLink: () -> Unit, copyLink: () -> Unit,
+    file: String? = null, preview: (() -> Unit)? = null) {
     Surface(modifier = Modifier.semantics { paneTitle = t("terminal.selection_menu") }, shadowElevation = 8.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.widthIn(min = 160.dp, max = 320.dp).width(IntrinsicSize.Max).focusProperties { canFocus = false }) {
-            if (url != null) {
-                Text(url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            val destination = url ?: file
+            if (destination != null) {
+                Text(destination, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 HorizontalDivider()
             }
             if (copyWithoutLineBreaks == null) SelectionAction(t("terminal.copy"), copy)
             else CopyActions(copy, copyWithoutLineBreaks)
+            if (preview != null) SelectionAction(t("preview.open"), preview)
             if (paste != null) SelectionAction(t("common.paste"), paste, pasteEnabled)
             if (url != null) {
                 SelectionAction(t("terminal.open_link"), openLink)

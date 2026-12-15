@@ -240,6 +240,11 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir_in(parents).unwrap();
     let remote = dir.path().to_str().unwrap();
     fs::write(dir.path().join("open.txt"), b"document").unwrap();
+    fs::write(
+        dir.path().join("preview.png"),
+        include_bytes!("../../../../assets/app-icon/linux-48.png"),
+    )
+    .unwrap();
     fs::write(dir.path().join("second file.txt"), b"another").unwrap();
     let id = view.update(ui, |s, cx| {
         let (_, id) = files_tab(s, cx);
@@ -266,9 +271,29 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
             .unwrap();
         // OpenSSH resolves aliases such as /tmp -> /private/tmp on macOS.
         let folder = tab.folders.listing.path.clone();
-        s.request_file_open(id, &folder, "open.txt");
+        s.request_file_open(id, &folder, "preview.png");
         assert!(matches!(s.dialog, Some(Dialog::OpenFile(_))));
         id
+    });
+    redraw(ui);
+    click(ui, "preview-file");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while ui.debug_bounds("preview-canvas").is_none() {
+        assert!(std::time::Instant::now() < deadline, "preview timed out");
+        std::thread::sleep(Duration::from_millis(15));
+        redraw(ui);
+    }
+    click(ui, "preview-in");
+    click(ui, "preview-fit");
+    click(ui, "cancel-dialog");
+    view.update(ui, |s, cx| {
+        assert!(
+            s.dialog.is_none() && s.files[&id].jobs.is_empty() && s.files[&id].edits.is_empty()
+        );
+        assert!(s.downloads.opened.is_empty());
+        let folder = s.files[&id].folders.listing.path.clone();
+        s.request_file_open(id, &folder, "open.txt");
+        cx.notify();
     });
     redraw(ui);
     // The in-app editor never launches another app or starts a file watcher.
