@@ -10,6 +10,7 @@ import re
 import subprocess
 from xml.etree import ElementTree
 import zipfile
+from app_version import from_cargo, msix_version, version_code
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,18 +18,24 @@ ROOT = Path(__file__).resolve().parents[1]
 def workspace_version(root=None):
     root = root or ROOT  # Read at call time so a patched ROOT applies.
     section = (root / "Cargo.toml").read_text().split("[workspace.package]", 1)[1].split("\n[", 1)[0]
-    return re.search(r'^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$', section, re.M)[1]
+    match = re.search(r'^version\s*=\s*"([^"]+)"\s*$', section, re.M)
+    if not match:
+        raise ValueError("Cargo.toml is missing workspace.package.version")
+    return from_cargo(match[1])
 
 
 def android_version_code(root=None):
     version = workspace_version(root)
-    major, minor, patch = map(int, version.split('.'))
-    if not (0 <= major <= 9 and 0 <= minor <= 99 and 0 <= patch <= 99):
-        raise ValueError("Android version requires major 0..9, minor 0..99 and patch 0..99")
-    code = major * 10000 + minor * 100 + patch
-    if code <= 0:
-        raise ValueError("Android versionCode must be positive")
+    code = version_code(version)
+    if not 1 <= code <= 2_100_000_000:
+        raise ValueError(f"versionCode {code} for {version} is outside Google Play's supported range")
     return str(code)
+
+
+def check_build(output, version):
+    build = json.loads((output / "build.json").read_text())
+    assert build["version"] == version and build["versionCode"] == version_code(version), output
+    return build
 
 
 def main():
@@ -42,7 +49,7 @@ def main():
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
     for package in metadata["packages"]:
-        assert package["version"] == version, package["name"]
+        assert from_cargo(package["version"]) == version, package["name"]
     checked = ["Cargo"]
     if args.android or not (args.mac or args.windows or args.linux):
         kotlin = (ROOT / "app/build/generated/appVersion/kim/jujin/dglc/AppVersion.kt").read_text()
@@ -55,25 +62,25 @@ def main():
     if args.mac:
         output = ROOT / "artifacts/rust-candidate/mac"
         info = plistlib.loads((output / "DaGaLi.app/Contents/Info.plist").read_bytes())
-        assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == version, "macOS bundle version"
-        assert json.loads((output / "build.json").read_text())["version"] == version, "macOS build metadata"
+        assert (info["CFBundleShortVersionString"], info["CFBundleVersion"]) == tuple(version.rsplit(".", 1)), "macOS bundle version"
+        check_build(output, version)
         checked.append("macOS")
     if args.windows:
         output = ROOT / "artifacts/rust-candidate/windows"
-        assert json.loads((output / "build.json").read_text())["version"] == version, "Windows build metadata"
+        build = check_build(output, version)
         with zipfile.ZipFile(output / "dgl-rust-windows-x64.zip") as archive:
-            assert json.loads(archive.read("dgl-rust-windows-x64/build.json"))["version"] == version, "Windows ZIP metadata"
+            assert json.loads(archive.read("dgl-rust-windows-x64/build.json")) == build, "Windows ZIP metadata"
         msix = output / "dgl-rust-windows-x64.msix"
         if msix.is_file():  # Optional; ZIP-only builds remove any earlier MSIX.
             with zipfile.ZipFile(msix) as package:
                 identity = ElementTree.fromstring(package.read("AppxManifest.xml")).find(
                     "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}Identity")
-                assert identity.get("Version") == f"{version}.0", "Windows MSIX version"
+                assert identity.get("Version") == build["msixVersion"] == msix_version(version), "Windows MSIX version"
         checked.append("Windows ZIP/MSIX" if msix.is_file() else "Windows ZIP")
     if args.linux:
         output = ROOT / "artifacts/rust-candidate/linux"
-        build = json.loads((output / "build.json").read_text())
-        assert build["version"] == version and build["arch"] == "x86_64-unknown-linux-gnu", "Linux build metadata"
+        build = check_build(output, version)
+        assert build["arch"] == "x86_64-unknown-linux-gnu", "Linux build metadata"
         image = output / f"DaGaLi-{version}-x86_64.AppImage"
         deb = output / f"dagali_{version}_amd64.deb"
         checksums = dict(line.split("  ", 1)[::-1] for line in (output / "SHA256SUMS").read_text().splitlines())

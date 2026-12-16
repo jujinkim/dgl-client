@@ -19,7 +19,7 @@ class MacPackageTest(unittest.TestCase):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(name.encode())
-            metadata = {"target_directory": str(root / "custom-target"), "packages": [{"name": "dgl-desktop", "version": "9.8.7"}]}
+            metadata = {"target_directory": str(root / "custom-target"), "packages": [{"name": "dgl-desktop", "version": "9.8.7+456"}]}
             with patch.object(mac, "ROOT", root), patch.object(sys, "argv", ["package_rust_mac.py", "--release"]), \
                  patch.object(mac.subprocess, "run"), patch.object(mac.subprocess, "check_output", return_value=json.dumps(metadata)), \
                  patch.object(mac, "host_target", return_value="aarch64-apple-darwin"), patch.object(mac, "collect") as notices:
@@ -29,6 +29,8 @@ class MacPackageTest(unittest.TestCase):
             output = root / "artifacts/rust-candidate/mac"
             info = plistlib.loads((output / "DaGaLi.app/Contents/Info.plist").read_bytes())
             self.assertEqual(info["CFBundleShortVersionString"], "9.8.7")
-            self.assertEqual(info["CFBundleVersion"], "9.8.7")
-            self.assertEqual(json.loads((output / "build.json").read_text())["version"], "9.8.7")
+            self.assertEqual(info["CFBundleVersion"], "456")
+            build = json.loads((output / "build.json").read_text())
+            self.assertEqual(build["version"], "9.8.7.456")
+            self.assertEqual(build["versionCode"], 9_080_700_456)
             self.assertEqual((output / "DaGaLi.app/Contents/MacOS/dgl-desktop").read_bytes(), b"custom-target/release/dgl-desktop")

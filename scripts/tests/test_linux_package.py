@@ -25,10 +25,12 @@ class LinuxPackageTests(unittest.TestCase):
             for kind in ("deb", "AppImage"):
                 with self.subTest(kind=kind):
                     dest = root / kind
-                    build = package.stage(binary, dest, "0.1.2")
+                    build = package.stage(binary, dest, "0.1.2.3")
+                    self.assertEqual(build["versionCode"], 10_200_003)
                     if kind == "deb":
-                        package.prepare_deb(dest, "0.1.2")
+                        package.prepare_deb(dest, "0.1.2.3")
                         control = (dest / "DEBIAN/control").read_text()
+                        self.assertIn("Version: 0.1.2.3\n", control)
                         depends = next(line for line in control.splitlines() if line.startswith("Depends:"))
                         for dep in ["libwayland-client0", "libxcb1", "libvulkan1", "libxkbcommon-x11-0"]:
                             self.assertIn(dep, depends)
@@ -83,21 +85,21 @@ class LinuxPackageTests(unittest.TestCase):
         import verify_app_versions as versions
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.2"\n')
+            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.2+3"\n')
             output = root / "artifacts/rust-candidate/linux"
             output.mkdir(parents=True)
             metadata = output / "build.json"
-            metadata.write_text(json.dumps({"version": "0.1.2", "arch": package.TARGET}))
-            image = output / "DaGaLi-0.1.2-x86_64.AppImage"
+            metadata.write_text(json.dumps({"version": "0.1.2.3", "versionCode": 10_200_003, "arch": package.TARGET}))
+            image = output / "DaGaLi-0.1.2.3-x86_64.AppImage"
             image.write_bytes(b"synthetic package checksum fixture")
-            deb = output / "dagali_0.1.2_amd64.deb"
+            deb = output / "dagali_0.1.2.3_amd64.deb"
             deb.write_bytes(b"synthetic deb checksum fixture")
             (output / "SHA256SUMS").write_text("".join(
                 f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in [deb, image, metadata]))
             def output_for(command, **kwargs):
                 if command[0] == "dpkg-deb":
-                    return "Package: dagali\nVersion: 0.1.2\nArchitecture: amd64\n"
-                return b'{"packages":[{"name":"dgl-desktop","version":"0.1.2"}]}'
+                    return "Package: dagali\nVersion: 0.1.2.3\nArchitecture: amd64\n"
+                return b'{"packages":[{"name":"dgl-desktop","version":"0.1.2+3"}]}'
             with patch.object(versions, "ROOT", root), patch.object(sys, "argv", ["verify_app_versions.py", "--linux"]), patch.object(versions.subprocess, "check_output", side_effect=output_for):
                 versions.main()
                 for path in (deb, image):

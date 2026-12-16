@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Microsoft Store MSIX manifest, filled in by scripts/package_rust_windows.py.
      Before Store submission, replace Identity Name/Publisher and PublisherDisplayName with
-     the values from Partner Center > Product identity. Version is x.y.z.0 from Cargo.toml.
+     the values from Partner Center > Product identity. Version encodes the app version code.
      ToastActivatorCLSID must match PACKAGE_ACTIVATOR in desktop/src/notifications/windows.rs. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"

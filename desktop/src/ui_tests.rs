@@ -63,6 +63,9 @@ fn app_title_tracks_selected_tab_group_remote_metadata_and_last_close(cx: &mut T
     let (view, ui) = setup(cx);
     redraw(ui);
     let base = super::app_info::base_title();
+    let version = env!("CARGO_PKG_VERSION").replace('+', ".");
+    assert_eq!(version.split('.').count(), 4);
+    assert_eq!(base, format!("DaGaLi v{version}"));
     view.read_with(ui, |s, _| assert_eq!(s.window_title, base));
     add_terminal(&view, ui);
     view.update(ui, |s, cx| {

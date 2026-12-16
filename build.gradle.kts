@@ -25,20 +25,22 @@ plugins {
 
 apply(from = "gradle/dependency-inventory.gradle")
 
-// Cargo's workspace version is the source for every product surface and package.
+// The last component is SemVer build metadata in Cargo and a dotted revision in the app.
 val workspaceManifest = providers.fileContents(layout.projectDirectory.file("Cargo.toml")).asText.get()
 val workspacePackage = workspaceManifest.substringAfter("[workspace.package]").substringBefore("\n[")
-val appVersion = Regex("""(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$""")
-    .find(workspacePackage)?.groupValues?.get(1)
-    ?: error("Cargo.toml must declare a numeric workspace.package.version")
+val appVersion = Regex("""(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+\+[0-9]+)"\s*$""")
+    .find(workspacePackage)?.groupValues?.get(1)?.replace('+', '.')
+    ?: error("Cargo.toml must declare major.minor.patch+revision")
 extra["appVersion"] = appVersion
-val (major, minor, patch) = appVersion.split('.').map { it.toInt() }
-require(major in 0..9 && minor in 0..99 && patch in 0..99) {
-    "Android version requires major 0..9, minor 0..99 and patch 0..99"
+val (major, minor, patch, revision) = appVersion.split('.').map { it.toLong() }
+require(major in 0..99 && minor in 0..99 && patch in 0..99 && revision in 0..99999) {
+    "Expected major/minor/patch in 0..99 and revision in 0..99999, got $appVersion"
 }
-val androidVersionCode = major * 10000 + minor * 100 + patch
-require(androidVersionCode > 0) { "Android versionCode must be positive" }
-extra["androidVersionCode"] = androidVersionCode
+val androidVersionCode = ((major * 100 + minor) * 100 + patch) * 100_000 + revision
+require(androidVersionCode in 1L..2_100_000_000L) {
+    "versionCode $androidVersionCode for $appVersion is outside Google Play's supported range"
+}
+extra["androidVersionCode"] = androidVersionCode.toInt()
 
 subprojects {
     // Lint runs in a separate classloader and does not inherit the plugin classpath fixes.

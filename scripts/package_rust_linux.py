@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import urllib.request
+from app_version import from_cargo, version_code
 from collect_rust_notices import collect
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
@@ -90,7 +91,7 @@ def stage(binary, root, version):
     shutil.copy2(ROOT / "LICENSE", docs / "copyright")
     for source in ["desktop/NOTICE", "desktop/LICENSE-APACHE-GPUI", "licenses/simple-icons-LICENSE.md", "docs/LINUX.md"]:
         shutil.copy2(ROOT / source, docs)
-    build = {"version": version, "profile": "release", "arch": TARGET, "minimumOs": "Ubuntu 24.04",
+    build = {"version": version, "versionCode": version_code(version), "profile": "release", "arch": TARGET, "minimumOs": "Ubuntu 24.04",
              "binarySha256": sha256(binary), "runtimeValidation": "not-performed", "tools": TOOLS}
     (docs / "build.json").write_text(json.dumps(build, indent=2) + "\n")
     return build
@@ -153,7 +154,7 @@ def main():
         parser.error("The distribution build baseline is Ubuntu 24.04; newer OS builds can break compatibility")
     subprocess.run(["cargo", "build", "--locked", "--release", "-p", "dgl-desktop", "--target", TARGET], cwd=ROOT, check=True)
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
-    version = next(p["version"] for p in metadata["packages"] if p["name"] == "dgl-desktop")
+    version = from_cargo(next(p["version"] for p in metadata["packages"] if p["name"] == "dgl-desktop"))
     binary = Path(metadata["target_directory"]) / TARGET / "release/dgl-desktop"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)

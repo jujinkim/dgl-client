@@ -1,4 +1,16 @@
 fn main() {
+    // Cargo stores the fourth app version component as SemVer build metadata.
+    let (release, revision) = env!("CARGO_PKG_VERSION")
+        .split_once('+')
+        .expect("expected major.minor.patch+revision");
+    assert!(revision.parse::<u32>().is_ok_and(|n| n <= 99_999));
+    assert!(
+        release
+            .split('.')
+            .all(|n| n.parse::<u32>().is_ok_and(|n| n <= 99))
+    );
+    println!("cargo:rustc-env=DGL_APP_VERSION={release}.{revision}");
+
     println!("cargo:rerun-if-changed=resources/windows/app.rc");
     println!("cargo:rerun-if-changed=resources/windows/dgl.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

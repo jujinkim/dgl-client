@@ -17,6 +17,7 @@ import tempfile
 from xml.etree import ElementTree
 import zipfile
 
+from app_version import from_cargo, msix_version, version_code
 from collect_rust_notices import collect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,14 +42,6 @@ def verify_executable(path):
             raise ValueError("Expected an x64 Windows PE executable")
         if struct.unpack_from("<H", pe, 24)[0] != 0x20b:
             raise ValueError("Expected PE32+ optional header")
-
-
-def msix_version(version):
-    """Map Cargo's x.y.z to MSIX x.y.z.0; the Store reserves the revision field."""
-    parts = version.split(".")
-    if len(parts) != 3 or not all(part.isdigit() and int(part) <= 65535 for part in parts):
-        raise ValueError(f"MSIX needs a numeric x.y.z version with fields up to 65535: {version}")
-    return f"{version}.0"
 
 
 def msix_manifest(version):
@@ -93,7 +86,7 @@ def package(binary, output, version, msix=False):
             encoding="utf-8",
         )
         build = {
-            "version": version, "profile": "release", "arch": TARGET,
+            "version": version, "versionCode": version_code(version), "profile": "release", "arch": TARGET,
             "signing": "unsigned", "runtimeValidation": "not-performed",
             "crt": "static", "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         }
@@ -151,7 +144,7 @@ def main():
                    cwd=ROOT, env=env, check=True)
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
-    version = next(p["version"] for p in metadata["packages"] if p["name"] == "dgl-desktop")
+    version = from_cargo(next(p["version"] for p in metadata["packages"] if p["name"] == "dgl-desktop"))
     binary = Path(metadata["target_directory"]) / TARGET / "release/dgl-desktop.exe"
     for path in package(binary, ROOT / "artifacts/rust-candidate/windows", version, msix=args.msix):
         print(path)

@@ -10,6 +10,7 @@
 |---|---|
 | `build_rust_android.py` | Windows·macOS·Linux에서 Gradle이 선택한 SDK/NDK로 Rust 네 ABI 빌드·UniFFI 생성 |
 | `collect_rust_android.py` | 원본 Debug APK의 ID·SDK·네 ABI·Rust payload·서명 확인, `artifacts/rust-candidate/android/build.json` 기록 |
+| `app_version.py` | Cargo의 빌드 메타데이터를 포함한 앱 버전과 11자리 버전 코드, Store MSIX 버전 변환 |
 | `verify_app_versions.py` | Cargo 버전과 플랫폼 패키지 대조. 기본은 Android이며 `--android`, `--mac`, `--windows`, `--linux`를 조합할 수 있음 |
 | `collect_artifacts.py` | 원본 Android Debug/Release APK 정책·assets·라이선스 검사, `artifacts/` manifest·해시 생성 |
 | `package_rust_linux.py` | Ubuntu 24.04 x86_64 DEB·AppImage 생성, 공통 Release 실행 파일·시스템 라이브러리 미포함 검사·고지·SHA-256 |

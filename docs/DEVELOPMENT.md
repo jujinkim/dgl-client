@@ -202,28 +202,33 @@ Google Play Console에 DGL 앱과 첫 AAB를 먼저 등록하고 Play App Signin
 
 ### 앱 버전 관리
 
-버전은 `메이저.마이너.패치` 순서로 표기합니다. 한 릴리스에 여러 종류의 변경이 있으면 가장 큰 변경을 기준으로 올리고, 그 아래 자리는 0으로 되돌립니다.
+앱 버전은 `major.minor.patch.revision`입니다. 루트 [Cargo.toml](../Cargo.toml)의 `[workspace.package].version`에
+마지막 자리를 SemVer 빌드 메타데이터로 기록합니다. 예를 들어 `1.2.3+45`는 앱에서 `1.2.3.45`로 표시합니다.
 
-| 올릴 자리 | 변경 기준 |
-| --- | --- |
-| 메이저 | 도구 전반이 발전하면서 기본 기반이나 제품 콘셉트가 바뀔 때 |
-| 마이너 | 기능을 추가할 때 |
-| 패치 | 버그를 고치거나 스타일을 미세하게 조정할 때 |
+- 디버그와 릴리스 모두 새 빌드마다 직전 revision에 1을 더합니다. 상위 자리가 바뀌어도 revision을 유지하며 증가시킵니다.
+- 릴리스마다 patch에 1을 더합니다. major와 minor는 명시적 요청이 있을 때만 올립니다.
+  major를 올리면 minor와 patch를, minor를 올리면 patch를 0으로 둡니다.
+- 빌드 전에 버전을 정하고 `Cargo.lock`도 함께 갱신합니다. 같은 빌드의 모든 플랫폼 패키지는 동일한 버전을 사용합니다.
 
-루트 [Cargo.toml](../Cargo.toml)의 `[workspace.package].version`이 앱 버전의 기준입니다.
-Rust 코어·데스크톱은 workspace 버전을 상속하고 표시에는 빌드 시 `CARGO_PKG_VERSION`을 사용합니다.
-Gradle은 같은 값을 Android `versionName`과 `app/build/generated/appVersion/`의 Kotlin `APP_VERSION`으로 생성합니다.
-생성 디렉터리는 Git에 추가하지 않습니다. macOS 번들 두 버전 필드·`build.json`과 Windows ZIP의
-`build.json`도 Cargo 메타데이터를 사용합니다. Windows MSIX는 같은 버전에 Store 예약 자리 `.0`을 붙입니다.
+버전 코드는 `((major × 100 + minor) × 100 + patch) × 100000 + revision`입니다.
+앞 세 자리는 각각 0–99, revision은 0–99999입니다. `1.2.3.45`의 코드는 `1020300045`입니다.
+[Google Play의 versionCode 범위](https://developer.android.com/studio/publish/versioning)는 1–2100000000입니다.
+허용 범위를 벗어나면 빌드를 중단하고 값을 확인합니다.
 
-Android `versionCode`는 `major × 10000 + minor × 100 + patch`로 자동 계산합니다.
-major는 0–9, minor·patch는 각각 0–99이며 `0.0.0`은 허용하지 않습니다.
-예: `0.1.1 → 101`, `0.10.0 → 1000`, `1.2.3 → 10203`입니다. 앞의 0은 정수에서 생략됩니다.
-배포 시 workspace 버전을 이전 배포보다 높이고 APK와 필요한 데스크톱 패키지를 다시 빌드한 뒤:
+데스크톱은 창 제목과 앱 정보에 네 자리를 표시하고 `build.json`에 버전과 코드를 기록합니다.
+[macOS 번들](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html)은
+`CFBundleShortVersionString`에 앞 세 자리, `CFBundleVersion`에 revision을 사용합니다.
+[Windows MSIX](WINDOWS.md#2-빌드와-산출물)는 Store 전용 버전으로 변환합니다.
+Gradle은 네 자리 버전을 Android `versionName`과 `app/build/generated/appVersion/`의 Kotlin `APP_VERSION`으로 생성합니다.
+생성 디렉터리는 Git에 추가하지 않습니다.
+
+빌드한 플랫폼만 골라 검사합니다. GitHub Release는 데스크톱 전용이고 APK·AAB는 별도 Android 릴리스에서 빌드합니다.
 
 ```sh
-python3 scripts/verify_app_versions.py --android --mac
-# Windows 네이티브 패키지는 --windows, Linux DEB·AppImage는 --linux
+python3 scripts/verify_app_versions.py --mac
+python3 scripts/verify_app_versions.py --windows
+python3 scripts/verify_app_versions.py --linux
+python3 scripts/verify_app_versions.py --android
 ```
 
 플랫폼을 생략하면 생성 Kotlin·Cargo 메타데이터·원본 Debug APK 버전을 비교합니다. `--android`·`--mac`·

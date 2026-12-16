@@ -1,6 +1,6 @@
 use super::*;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("DGL_APP_VERSION");
 pub const WEBSITE: &str = "https://ddal.ggak.life";
 pub const REPOSITORY: &str = "https://github.com/jujinkim/dgl-client";
 pub(super) const ICON_ASSET: &str = "app-icon.png";

@@ -90,7 +90,8 @@ class WindowsPackageTest(unittest.TestCase):
                 self.assertEqual(manifest["signing"], "unsigned")
                 self.assertEqual(manifest["runtimeValidation"], "not-performed")
                 self.assertEqual(manifest["binarySha256"], hashlib.sha256(binary.read_bytes()).hexdigest())
-                self.assertEqual(manifest.get("msixVersion"), workspace_version() + ".0" if msix else None)
+                self.assertEqual(manifest["versionCode"], windows.version_code(workspace_version()))
+                self.assertEqual(manifest.get("msixVersion"), windows.msix_version(workspace_version()) if msix else None)
                 self.assertIn(prefix + "third-party-rust/DEPENDENCIES.json", zipped.namelist())
                 self.assertEqual(zipped.read(prefix + "third-party-rust/LICENSE"), b"dependency license\n")
                 self.assertEqual(zipped.getinfo(prefix + "third-party-rust/LICENSE").date_time[:3], (1980, 1, 1))
@@ -109,7 +110,7 @@ class WindowsPackageTest(unittest.TestCase):
                     self.assertFalse(names & windows.ZIP_ONLY)
                     self.assertFalse(any("old-secret" in n for n in names))
                     identity = ElementTree.fromstring(package.read("AppxManifest.xml")).find(windows.APPX + "Identity")
-                    self.assertEqual(identity.get("Version"), workspace_version() + ".0")
+                    self.assertEqual(identity.get("Version"), manifest["msixVersion"])
             else:
                 self.assertFalse((output / f"{windows.NAME}.msix").exists(), "stale MSIX must not outlive a ZIP-only build")
             sums = dict(reversed(line.split("  ", 1)) for line in (output / "SHA256SUMS").read_text().splitlines())
@@ -124,7 +125,7 @@ class WindowsPackageTest(unittest.TestCase):
             archive.write_bytes(b"previous completed artifact")
             with patch.object(windows, "collect", side_effect=RuntimeError("collection failed")):
                 with self.assertRaises(RuntimeError):
-                    windows.package(binary, root, "0.1.0")
+                    windows.package(binary, root, "0.1.0.2")
             self.assertEqual(archive.read_bytes(), b"previous completed artifact")
 
     def test_failed_msix_pack_preserves_previous_packages(self):
@@ -143,21 +144,21 @@ class WindowsPackageTest(unittest.TestCase):
             with patch.object(windows, "collect", side_effect=notices), \
                     patch.object(windows, "pack_msix", side_effect=OSError("makeappx failed")):
                 with self.assertRaises(OSError):
-                    windows.package(binary, root, "0.1.0", msix=True)
+                    windows.package(binary, root, "0.1.0.2", msix=True)
             for name, data in previous.items():
                 self.assertEqual((root / name).read_bytes(), data)
 
     def test_msix_version_reserves_store_revision(self):
-        self.assertEqual(windows.msix_version("0.1.0"), "0.1.0.0")
-        self.assertEqual(windows.msix_version(workspace_version()), workspace_version() + ".0")
-        for version in ("0.1", "0.1.0.0", "0.1.0-beta", "65536.0.0", ""):
+        self.assertEqual(windows.msix_version("0.4.2.402"), "1.4020.402.0")
+        self.assertEqual(windows.msix_version("99.99.99.99999"), "1000.9999.9999.0")
+        for version in ("0.1", "0.1.0", "0.1.0-beta", "100.0.0.0", "0.4.2.100000", ""):
             with self.assertRaises(ValueError):
                 windows.msix_version(version)
 
     def test_msix_manifest_matches_payload_and_toast_activator(self):
-        text, identity = windows.msix_manifest("1.2.3")
+        text, identity = windows.msix_manifest("1.2.3.45")
         self.assertNotIn("$", text)
-        self.assertEqual(identity.get("Version"), "1.2.3.0")
+        self.assertEqual(identity.get("Version"), "11.2030.45.0")
         self.assertEqual(identity.get("ProcessorArchitecture"), "x64")
         root = ElementTree.fromstring(text.encode())
         application = root.find(f"{windows.APPX}Applications/{windows.APPX}Application")
