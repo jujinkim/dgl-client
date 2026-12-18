@@ -4,6 +4,7 @@ import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import java.nio.file.Files
 import kotlin.test.*
 
@@ -118,6 +119,46 @@ class WorkspaceTest {
             assertEquals(mapOf("later" to "/new"), model.repository.read().sessionPresets["a"])
             model.removePreset("a", "later")
             assertEquals(mapOf("b" to mapOf("work" to "")), model.repository.read().sessionPresets)
+        }
+    }
+    @Test fun presetProgressFollowsThePendingClickPerHost() = runBlocking {
+        withModel { model, created ->
+            val a = HostProfile("a", "first", "server", username = "me")
+            val b = a.copy(id = "b", alias = "second")
+            model.modify { it.copy(hosts = listOf(a, b)) }
+            model.savePreset("a", null, "work", "")
+            model.savePreset("b", null, "work", "")
+            model.savePreset("b", null, "other", "")
+            model.openPreset(a, "work", null)
+            assertEquals(mapOf("a" to "work"), model.openingPresets.value)
+            val first = created.single()
+            val started = CompletableDeferred<Unit>()
+            val done = CompletableDeferred<String>()
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            first.preset = { _, _ -> calls.incrementAndGet(); started.complete(Unit); done.await() }
+            first.status.value = ConnectionStatus(Phase.Selecting)
+            withTimeout(2000) { started.await() }
+            model.openPreset(a, "work", first)
+            model.openPreset(b, "work", null)
+            assertEquals(mapOf("a" to "work", "b" to "work"), model.openingPresets.value)
+            val second = created.last()
+            model.openPreset(b, "other", second)
+            assertEquals("other", model.openingPresets.value["b"])
+            done.complete("new-id")
+            withTimeout(2000) { model.openingPresets.first { "a" !in it } }
+            assertEquals(1, calls.get())
+            assertEquals("new-id", first.targets.single().first())
+            assertEquals(mapOf("b" to "other"), model.openingPresets.value)
+            second.preset = { _, _ -> error("fixture failure") }
+            second.status.value = ConnectionStatus(Phase.Selecting)
+            withTimeout(2000) { model.openingPresets.first { it.isEmpty() } }
+            assertContains(model.backgroundConnectionError.value.orEmpty(), "fixture failure")
+            second.status.value = ConnectionStatus(Phase.Connecting)
+            model.openPreset(b, "work", second)
+            assertEquals("work", model.openingPresets.value["b"])
+            model.removeConnection(second)
+            withTimeout(2000) { model.openingPresets.first { it.isEmpty() } }
+            assertTrue(second.targets.isEmpty())
         }
     }
     @Test fun sessionsReserveBeforeConnectAndReuseAcrossGroups() = runBlocking {
@@ -609,7 +650,7 @@ class WorkspaceTest {
         override fun trust() {}
         override fun selectSession(id: String) {}
         override fun selectPane(id: String) {}
-        var preset: (String, String) -> String? = { _, _ -> null }
+        var preset: suspend (String, String) -> String? = { _, _ -> null }
         override suspend fun openPreset(name: String, directory: String, expectedGeneration: Long) = preset(name, directory)
         override fun createSession(name: String) {}
         val creations = mutableListOf<Pair<String, (String) -> Unit>>()

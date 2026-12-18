@@ -531,6 +531,7 @@
   "pane.split_horizontally": "tmux 패널 좌우 분할",
   "pane.split_vertically": "tmux 패널 상하 분할",
   "pane.tools": "tmux 패널 도구",
+  "presets.connecting": "접속 중…",
   "presets.description": "호스트별로 세션 이름과 시작 폴더를 저장합니다.",
   "presets.duplicate": "이 호스트에 같은 이름의 프리셋이 있습니다.",
   "presets.edit": "프리셋 편집",

@@ -15,15 +15,23 @@ import kim.jujin.dglc.core.*
         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
 }
 
+@Composable internal fun PresetProgress() {
+    Text(t("presets.connecting"), color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.labelMedium, maxLines = 1)
+}
+
 @Composable internal fun PresetRows(model: AppModel, host: HostProfile, source: ClientConnection?, remote: RemoteState,
     presets: Map<String, String>, enabled: Boolean = true) {
+    val opening by model.openingPresets.collectAsState()
     val live = remote.sessions.mapTo(mutableSetOf()) { it.name }
     for (name in presets.keys.sorted().filterNot(live::contains)) key(host.id, name) {
+        val pending = opening[host.id] == name
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ model.openPreset(host, name, source) }, enabled = enabled, modifier = Modifier.weight(1f)) {
+            TextButton({ model.openPreset(host, name, source) }, enabled = enabled && !pending, modifier = Modifier.weight(1f)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     PresetStar()
-                    Text(name, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(name, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (pending) PresetProgress()
                 }
             }
             TreeMenu(tr("common.menu_for", name), listOf(t("presets.remove") to { model.removePreset(host.id, name) }))

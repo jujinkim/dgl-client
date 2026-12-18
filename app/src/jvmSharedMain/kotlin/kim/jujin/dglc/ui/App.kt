@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -541,6 +542,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     var registering by remember(client, row.key) { mutableStateOf(false) }
     val presets = if (model != null && row.kind == TreeKind.Session) model.local.collectAsState().value.sessionPresets[client.host.id].orEmpty() else emptyMap()
     val preset = sessionName != null && sessionName in presets
+    val openingPreset = preset && model != null && model.openingPresets.collectAsState().value[client.host.id] == sessionName
     if (registering && model != null && sessionName != null) {
         PresetDialog(model, client.host.id, null, sessionName, "", client, row.session) { registering = false }
     }
@@ -582,7 +584,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             val snapshot by client.agents.collectAsState()
             AgentBadge(snapshot.panelState(window, client.agentEndpoint, notices, System.currentTimeMillis())) { showAgents(window) }
         } }, selectable = selectable,
-        current = row.kind == TreeKind.Session && row.session == currentSession, preset = preset)
+        current = row.kind == TreeKind.Session && row.session == currentSession, preset = preset, openingPreset = openingPreset)
     if (expanded[row.key] == true) row.children.forEach { child ->
         key(child.key) { HierarchyEntry(child, depth + 1, client, remote, session, pane, expanded, enabled, notices, showAgents, prompt, delete, selectTarget, selectable, currentSession) }
     }
@@ -603,7 +605,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun TreeRow(label: TreeLabel, depth: Int, active: Boolean, expanded: Boolean?, toggle: () -> Unit,
     select: () -> Unit, enabled: Boolean, actions: List<Pair<String, () -> Unit>>, status: @Composable () -> Unit = {},
-    selectable: Boolean = enabled, current: Boolean = false, preset: Boolean = false) {
+    selectable: Boolean = enabled, current: Boolean = false, preset: Boolean = false, openingPreset: Boolean = false) {
     val guideColor = MaterialTheme.colorScheme.outlineVariant
     val background = when {
         active -> MaterialTheme.colorScheme.secondaryContainer
@@ -621,15 +623,19 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
         Box(Modifier.weight(1f)) {
             TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
                 tooltip = { PlainTooltip { Text(label.fullText) } }, state = rememberTooltipState(), modifier = Modifier.fillMaxWidth()) {
-                TextButton(select, enabled = selectable, shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .semantics { contentDescription = label.fullText }) {
+                TextButton(select, enabled = selectable && !openingPreset, shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .semantics {
+                        contentDescription = label.fullText
+                        if (openingPreset) stateDescription = t("presets.connecting")
+                    }) {
                     Column(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (preset) PresetStar()
-                            Text(label.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            Text(label.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 fontSize = if (depth < 2) 16.sp else 14.sp,
                                 lineHeight = if (depth < 2) 22.sp else 19.sp,
                                 fontWeight = if (depth < 2) FontWeight.Bold else FontWeight.Medium)
+                            if (openingPreset) PresetProgress()
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (label.subtitle.isNotEmpty()) Text(label.subtitle, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,

@@ -37,9 +37,11 @@ elif args[0] == 'list-sessions':
             time.sleep(0.01)
     for session in state:
         print(f"{prefix}{session['id']}|{session['name']}|0")
-elif args[:3] == ['new-session', '-d', '-s']:
-    assert not state and len(args) == 4
-    state_path.write_text(json.dumps([{'id': '$1', 'name': args[3]}]))
+elif args[:2] == ['new-session', '-d']:
+    # Presets combine -s and the name to keep a literal trailing semicolon.
+    assert not state and args[2].startswith('-s')
+    name = args[3] if args[2] == '-s' else args[2][2:]
+    state_path.write_text(json.dumps([{'id': '$1', 'name': name}]))
 elif args[0] == 'list-windows':
     name = next(session for session in state if session['id'] == target()).get('window', 'window')
     print(f'{target()}|@0|{name}|1|fixture-layout|0|80|24|0|fixture-layout')

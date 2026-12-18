@@ -16,7 +16,7 @@ pub(super) struct Editor {
 pub(super) struct Pending {
     pub generation: u64,
     pub request: Option<u64>,
-    name: String,
+    pub name: String,
     directory: String,
 }
 impl Pending {
@@ -169,7 +169,17 @@ impl Desktop {
                 .insert(name.into(), previous);
         }
     }
+    pub(super) fn preset_opening(&self, host: &HostProfile, name: &str) -> bool {
+        self.tabs.iter().any(|tab| {
+            tab.preset.as_ref().is_some_and(|p| p.name == name)
+                && session_tabs::same_host(&tab.host, host)
+        })
+    }
     pub(super) fn open_preset(&mut self, host: &HostProfile, name: &str, cx: &mut Context<Self>) {
+        // The listing may have moved to another tab since the first click.
+        if self.preset_opening(host, name) {
+            return;
+        }
         let Some(directory) = self
             .local
             .session_presets
@@ -205,9 +215,6 @@ impl Desktop {
             self.activate_tab(id);
         }
         let tab = &mut self.tabs[index];
-        if tab.preset.as_ref().is_some_and(|p| p.name == name) {
-            return;
-        }
         let state = tab.connection.state();
         let mut pending = Pending {
             generation: state.generation.connection,
@@ -220,6 +227,21 @@ impl Desktop {
             Err(error) => self.snackbar.show_snackbar(pending.error(error)),
         }
         crate::cadence::wake();
+    }
+    pub(super) fn preset_progress(&self, id: &str) -> Div {
+        let selector = format!("{id}-connecting");
+        div()
+            .debug_selector(move || selector)
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .rounded_sm()
+            .px_1()
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(rgb(self.palette.selection))
+            .text_color(rgb(self.palette.fg))
+            .child(t("presets.connecting"))
     }
     pub(super) fn preset_star(&self, id: String) -> Div {
         div()
@@ -244,6 +266,9 @@ impl Desktop {
         let menu = format!("{id}-menu");
         let star_id = format!("{id}-preset-star");
         let opened = self.menu.as_ref() == Some(&menu);
+        let progress = self
+            .preset_opening(&host, &name)
+            .then(|| self.preset_progress(&id));
         let click = name.clone();
         let target = host.clone();
         let remove = name.clone();
@@ -267,7 +292,8 @@ impl Desktop {
                         .native_tooltip(name.clone())
                         .text_color(rgb(self.palette.muted))
                         .child(self.preset_star(star_id))
-                        .child(div().min_w_0().truncate().child(name)),
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .children(progress),
                     )
                     .child(
                         self.button(menu.clone(), UiIcon::More, cx, move |s, _, _| {

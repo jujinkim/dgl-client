@@ -574,13 +574,14 @@ impl Desktop {
             } else if Recovery::Network.finished(&state) {
                 tab.network_issue = false;
             }
-            if let Some(pending) = tab.preset.as_mut() {
-                if let Err(error) = pending.submit_if_ready(&tab.connection, &state) {
-                    if error != dgl_core::Error::StaleGeneration {
-                        self.snackbar.show_snackbar(pending.error(error));
-                    }
-                    tab.preset = None;
+            if let Some(pending) = tab.preset.as_mut()
+                && let Err(error) = pending.submit_if_ready(&tab.connection, &state)
+            {
+                if error != dgl_core::Error::StaleGeneration {
+                    self.snackbar.show_snackbar(pending.error(error));
                 }
+                tab.preset = None;
+                changed = true;
             }
             if let Err(e) = tab.submit_target(&state) {
                 self.snackbar

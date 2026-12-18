@@ -305,9 +305,10 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
 
     private val presetReady = setOf(Phase.Ready, Phase.Selecting, Phase.MissingSession)
     private val presetOpens = mutableMapOf<String, Job>()
+    internal val openingPresets = MutableStateFlow<Map<String, String>>(emptyMap())
     @Synchronized fun openPreset(host: HostProfile, name: String, source: ClientConnection?) {
         val savedHost = local.value.hosts.firstOrNull { it.id == host.id } ?: return
-        if (!sameHost(savedHost, host)) return
+        if (!sameHost(savedHost, host) || openingPresets.value[host.id] == name) return
         val directory = local.value.sessionPresets[host.id]?.get(name) ?: return
         val probe = hostProbes.value[host.id]
         val client = source?.takeIf {
@@ -335,8 +336,8 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
                 }
                 if (client.generation != generation || ready.phase !in presetReady) return@launch
                 val session = client.openPreset(name, directory, generation) ?: return@launch
-                ensureActive()
                 synchronized(this@AppModel) {
+                    ensureActive()
                     if (client.generation != generation) return@synchronized
                     if (workspaceEnabled) openSession(client, session, expectedGeneration = generation)
                     else if (client in connections.value) client.selectTarget(session)
@@ -348,7 +349,16 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
             }
         }
         presetOpens[host.id] = job
-        job.invokeOnCompletion { synchronized(this) { if (presetOpens[host.id] === job) presetOpens.remove(host.id) } }
+        openingPresets.value += host.id to name
+        job.invokeOnCompletion {
+            synchronized(this) {
+                // A superseded request must never clear the next preset's progress.
+                if (presetOpens[host.id] === job) {
+                    presetOpens.remove(host.id)
+                    openingPresets.value -= host.id
+                }
+            }
+        }
         job.start()
     }
     /** A session created from [source] opens like a click on its row. */

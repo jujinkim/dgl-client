@@ -721,11 +721,14 @@ fn sidebar_selects_open_sessions_while_the_listing_connection_is_busy_or_replace
             None,
             cx,
         );
-        s.local
-            .session_presets
-            .entry("a".into())
-            .or_default()
-            .insert("work".into(), String::new());
+        s.local.session_presets.insert(
+            "a".into(),
+            [
+                ("work".into(), String::new()),
+                ("other".into(), String::new()),
+            ]
+            .into(),
+        );
         (
             starred,
             plain,
@@ -733,8 +736,12 @@ fn sidebar_selects_open_sessions_while_the_listing_connection_is_busy_or_replace
         )
     });
     state.phase = dgl_core::connection::Phase::Ready;
-    state.remote.sessions =
-        dgl_core::model::sessions(&[b"$1|work|0".to_vec(), b"$2|shell|0".to_vec()]).unwrap();
+    state.remote.sessions = dgl_core::model::sessions(&[
+        b"$1|work|0".to_vec(),
+        b"$2|shell|0".to_vec(),
+        b"$3|other|0".to_vec(),
+    ])
+    .unwrap();
     let owner = desktop.clone();
     let (preview, ui) = cx.add_window_view(|_, _| HierarchyPreview {
         desktop: owner,
@@ -748,6 +755,10 @@ fn sidebar_selects_open_sessions_while_the_listing_connection_is_busy_or_replace
         assert_eq!(s.workspace.selected(), Some(starred));
         assert!(s.tabs.iter().all(|tab| tab.preset.is_none()));
     });
+    // A named session without a tab still needs to resolve its preset.
+    click_id(ui, "session-$3");
+    assert!(ui.debug_bounds("session-$3-connecting").is_some());
+    assert!(ui.debug_bounds("session-$1-connecting").is_none());
     // A row from an older listing can still focus an open tab locally.
     preview.update(ui, |p, cx| {
         p.state.generation.connection -= 1;
@@ -755,9 +766,11 @@ fn sidebar_selects_open_sessions_while_the_listing_connection_is_busy_or_replace
     });
     redraw(ui);
     click_id(ui, "session-$2");
+    click_id(ui, "session-$3");
     desktop.read_with(ui, |s, _| {
         assert_eq!(s.workspace.selected(), Some(plain));
         assert_eq!(s.tabs.len(), 2);
+        assert_eq!(s.tabs.iter().filter(|tab| tab.preset.is_some()).count(), 1);
     });
 }
 
@@ -3736,14 +3749,154 @@ fn rapid_window_clicks_wait_for_attachment_and_only_the_latest_target_survives(
 }
 
 #[cfg(unix)]
+fn psmux_fixture(runtime: &tokio::runtime::Runtime, state: &std::path::Path) -> Arc<Connection> {
+    use dgl_core::local::{LocalConfig, Multiplexer};
+    let _enter = runtime.enter();
+    Connection::start_local(LocalConfig {
+        executable: "python3".into(),
+        multiplexer: Multiplexer::Psmux,
+        arguments: vec![
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../fixtures/psmux/control_client.py"
+            )
+            .into(),
+            state.to_str().unwrap().into(),
+        ],
+        ..Default::default()
+    })
+}
+
+#[cfg(unix)]
+fn drive_psmux_until(
+    runtime: &tokio::runtime::Runtime,
+    connection: &Connection,
+    mut done: impl FnMut() -> bool,
+) {
+    use dgl_core::connection::Phase;
+    use std::time::Duration;
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !done() {
+                let state = connection.state();
+                assert!(
+                    !matches!(state.phase, Phase::Failed | Phase::Closed),
+                    "{state:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{:?}", connection.state()));
+    })
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn preset_click_shows_progress_before_the_server_answers_and_clears_on_failure_or_open(
+    cx: &mut TestAppContext,
+) {
+    use dgl_core::connection::Phase;
+    use std::time::Instant;
+    // The actor only runs inside block_on, so a fast machine cannot race the first paint.
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let (view, ui) = setup_with_runtime(cx, runtime.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    std::fs::write(&state, "[]").unwrap();
+    let connection = psmux_fixture(&runtime, &state);
+    drive_psmux_until(&runtime, &connection, || {
+        connection.state().phase == Phase::Selecting
+    });
+    view.update(ui, |s, cx| {
+        let host = s.local_host();
+        s.local.session_presets.insert(
+            host.id.clone(),
+            [
+                ("work".into(), String::new()),
+                (
+                    "a-long-project-name-with-a-missing-directory".into(),
+                    dir.path().join("missing").display().to_string(),
+                ),
+            ]
+            .into(),
+        );
+        s.expanded.insert(super::host_tree::expand_key(&host.id));
+        s.probes.insert(
+            host.id.clone(),
+            super::host_tree::Probe::new(host, connection.clone(), Instant::now()),
+        );
+        cx.notify();
+    });
+    redraw(ui);
+    let long_row = "preset-row-:local-a-long-project-name-with-a-missing-directory";
+    let before = ui.debug_bounds(long_row).unwrap();
+    click_id(ui, long_row);
+    let long_status = ui
+        .debug_bounds("preset-row-:local-a-long-project-name-with-a-missing-directory-connecting")
+        .unwrap();
+    assert_eq!(before.size, ui.debug_bounds(long_row).unwrap().size);
+    assert!(long_status.right() <= before.right() && long_status.size.width > px(0.));
+    assert!(
+        ui.debug_bounds("preset-row-:local-work-connecting")
+            .is_none()
+    );
+    drive_psmux_until(&runtime, &connection, || {
+        view.update(ui, |s, cx| {
+            s.tick(cx);
+            s.active_tab().unwrap().preset.is_none()
+        })
+    });
+    view.read_with(ui, |s, _| {
+        assert!(s.snackbar.is_some());
+        assert_eq!(
+            s.active_tab().unwrap().name(),
+            super::t("common.select_session")
+        );
+    });
+    redraw(ui);
+    click_id(ui, "preset-row-:local-work");
+    let row = ui.debug_bounds("preset-row-:local-work").unwrap();
+    let status = ui
+        .debug_bounds("preset-row-:local-work-connecting")
+        .unwrap();
+    assert_eq!(status.size, long_status.size);
+    assert!(status.right() <= row.right());
+    let request = view.read_with(ui, |s, _| {
+        let tab = s.active_tab().unwrap();
+        assert_eq!(tab.name(), "work");
+        tab.preset.as_ref().unwrap().request.unwrap()
+    });
+    click_id(ui, "preset-row-:local-work");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.tabs[0].preset.as_ref().unwrap().request, Some(request))
+    });
+    drive_psmux_until(&runtime, &connection, || {
+        view.update(ui, |s, cx| {
+            s.tick(cx);
+            connection.state().phase == Phase::Ready && s.active_tab().unwrap().preset.is_none()
+        })
+    });
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.tabs.len(), 1);
+        assert_eq!(s.tabs[0].session.as_deref(), Some("$1"));
+        assert_eq!(s.tabs[0].name(), "work");
+    });
+    connection.close();
+    runtime.block_on(connection.join());
+}
+
+#[cfg(unix)]
 #[gpui::test]
 fn clicking_a_live_local_listing_moves_one_client_to_the_tab_and_focuses_its_pane(
     cx: &mut TestAppContext,
 ) {
-    use dgl_core::{
-        connection::Phase,
-        local::{LocalConfig, Multiplexer},
-    };
+    use dgl_core::connection::Phase;
     use std::time::{Duration, Instant};
     let (view, ui) = setup(cx);
     let dir = tempfile::tempdir().unwrap();
@@ -3755,39 +3908,10 @@ fn clicking_a_live_local_listing_moves_one_client_to_the_tab_and_focuses_its_pan
     )
     .unwrap();
     let runtime = view.read_with(ui, |s, _| s.runtime.clone());
-    let connection = {
-        let _enter = runtime.enter();
-        Connection::start_local(LocalConfig {
-            executable: "python3".into(),
-            multiplexer: Multiplexer::Psmux,
-            arguments: vec![
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../fixtures/psmux/control_client.py"
-                )
-                .into(),
-                state.to_str().unwrap().into(),
-            ],
-            ..Default::default()
-        })
-    };
-    let wait_for = |phase| {
-        runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while connection.state().phase != phase {
-                    assert!(
-                        !matches!(connection.state().phase, Phase::Failed | Phase::Closed),
-                        "{:?}",
-                        connection.state()
-                    );
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .unwrap();
-        });
-    };
-    wait_for(Phase::Selecting);
+    let connection = psmux_fixture(&runtime, &state);
+    drive_psmux_until(&runtime, &connection, || {
+        connection.state().phase == Phase::Selecting
+    });
     let listing = connection.state();
     view.update(ui, |s, cx| {
         let host = s.local_host();
@@ -3847,7 +3971,9 @@ fn clicking_a_live_local_listing_moves_one_client_to_the_tab_and_focuses_its_pan
         s.tick_probes(&mut Vec::new(), cx);
         assert_eq!(s.tabs.len(), 1);
     });
-    wait_for(Phase::Ready);
+    drive_psmux_until(&runtime, &connection, || {
+        connection.state().phase == Phase::Ready
+    });
     view.update(ui, |s, cx| s.tick(cx));
     redraw(ui);
     let focus = view.read_with(ui, |s, cx| {

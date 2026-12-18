@@ -1729,7 +1729,11 @@ impl Desktop {
                                 .debug_selector(move || format!("select-session-hint-{id}"))
                                 .text_center()
                                 .text_color(rgb(p.muted))
-                                .child(t("workspace.select_or_create_session")),
+                                .child(if tab.preset.is_some() {
+                                    t("presets.connecting")
+                                } else {
+                                    t("workspace.select_or_create_session")
+                                }),
                         ),
                 );
             }
@@ -2264,6 +2268,10 @@ impl Desktop {
                 row.pane.as_deref().unwrap()
             ),
         };
+        let progress = preset
+            .as_ref()
+            .filter(|name| open_tab.is_none() && self.preset_opening(host, name))
+            .map(|_| self.preset_progress(&id));
         let mut line = div()
             .id(SharedString::from(format!("row-{expand}")))
             .relative()
@@ -2343,6 +2351,7 @@ impl Desktop {
                     }
                 },
             ))
+            .children(progress)
             .when_some(expand_button, |d, button| d.child(button))
             .when_some(connection, |d, connection| {
                 let mut controls = div()

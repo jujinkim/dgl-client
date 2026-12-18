@@ -221,11 +221,14 @@ impl Tab {
         let alias = hierarchy::display_text(&self.host.alias);
         format!("{alias} · {}", self.title())
     }
-    /// The session name, its ID before metadata arrives, or the selection prompt.
+    /// An unbound tab shows the preset being opened or the selection prompt.
     pub(super) fn name(&self) -> String {
         match self.session.as_deref() {
             Some(id) => hierarchy::display_text(self.session_name.as_deref().unwrap_or(id)),
-            None => t("common.select_session").into(),
+            None => self.preset.as_ref().map_or_else(
+                || t("common.select_session").into(),
+                |pending| hierarchy::display_text(&pending.name),
+            ),
         }
     }
     /// The session's window and pane title; empty when it has none beyond the name.

@@ -531,6 +531,7 @@
   "pane.split_horizontally": "Split tmux pane horizontally",
   "pane.split_vertically": "Split tmux pane vertically",
   "pane.tools": "tmux pane tools",
+  "presets.connecting": "Connecting…",
   "presets.description": "Save session names and starting folders for each host.",
   "presets.duplicate": "A preset with this name already exists on this host.",
   "presets.edit": "Edit preset",

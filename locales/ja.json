@@ -531,6 +531,7 @@
   "pane.split_horizontally": "tmux ペインを左右に分割",
   "pane.split_vertically": "tmux ペインを上下に分割",
   "pane.tools": "tmux ペインツール",
+  "presets.connecting": "接続中…",
   "presets.description": "ホストごとにセッション名と開始フォルダーを保存します。",
   "presets.duplicate": "このホストには同じ名前のプリセットがあります。",
   "presets.edit": "プリセットを編集",

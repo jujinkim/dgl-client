@@ -41,6 +41,7 @@ TESTS = {
                                   'staleSubscriptionsAndCyclesCannotClearRecoveryOrReplayInput',
                                   'failuresStayDimmedAndResizeAloneDoesNotStartRecovery'],
     'WorkspaceTest': ['presetsSurviveClosedSessionsAndKeepEachHostsDirectory', 'imeProjectionKeepsEveryGroupAndLogicalTerminalSize', 'splitMoveMergeSelectionAndEmptyGroups', 'minimumSpaceGroupLimitAndResizePreserveLayout',
+                      'presetProgressFollowsThePendingClickPerHost',
                       'validatedDropsAndCancelledDragsDoNotMutateState', 'geometryOnlyPersistenceAndMalformedFilesStartEmpty',
                       'sessionsReserveBeforeConnectAndReuseAcrossGroups', 'freshHostListingsCloseOnlyTabsForMissingSessions', 'createdSessionsOpenLikeTheirRowsOnlyForTheirGeneration',
                       'staleConnectionGenerationsRejectDelayedTargetsAndModalGates',
