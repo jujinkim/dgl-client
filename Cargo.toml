@@ -4,7 +4,7 @@ default-members = ["crates/dgl-core", "crates/dgl-uniffi"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.2+402"
+version = "0.4.3+403"
 edition = "2024"
 license = "Apache-2.0"
 
