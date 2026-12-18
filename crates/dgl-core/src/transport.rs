@@ -286,7 +286,7 @@ impl Transport {
     }
 }
 
-/// A missing tmux socket and a socket left by a stopped server are both empty lists.
+/// Both tmux and psmux exit with status 1 when there is no server to list.
 pub(crate) fn inventory_output(code: u32, stdout: Vec<u8>, stderr: &[u8]) -> Result<Vec<u8>> {
     if code == 0 {
         return Ok(stdout);
@@ -295,8 +295,9 @@ pub(crate) fn inventory_output(code: u32, stdout: Vec<u8>, stderr: &[u8]) -> Res
     let message = message.trim();
     if code == 1
         && stdout.is_empty()
-        && !message.contains('\n')
+        && !message.contains(['\r', '\n'])
         && (message.starts_with("no server running on ")
+            || message.starts_with("psmux: no server running on ")
             || message.starts_with("error connecting to ")
                 && message.ends_with("(No such file or directory)")
             // An empty server can outlive its last session: list-sessions prints no
@@ -319,6 +320,8 @@ mod tests {
             read(1, b"", b"no server running on /tmp/test\n"),
             Ok(vec![])
         );
+        let psmux = b"psmux: no server running on C:\\Users\\Test User\\.psmux\r\n";
+        assert_eq!(read(1, b"", psmux), Ok(vec![]));
         assert_eq!(
             read(
                 1,
@@ -332,6 +335,11 @@ mod tests {
             (1, b"", b"error connecting to /tmp/test (Permission denied)"),
             (127, b"", b"tmux: not found"),
             (1, b"s|$0|work|1", b"no server running on /tmp/test"),
+            (1, b"", b"psmux: list-sessions: access denied"),
+            (1, b"", b"psmux: no server running on C:\\tmp\rdenied"),
+            (1, b"", b"psmux: no server running on C:\\tmp\r\ndenied"),
+            (1, b"s|$0|work|1", psmux),
+            (2, b"", psmux),
         ] {
             assert_eq!(read(code, out, err), Err(Error::InvalidArgument));
         }

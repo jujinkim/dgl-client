@@ -24,25 +24,71 @@ async fn until(c: &Connection, f: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("{:?}", c.state()));
 }
 fn start_fixture() -> (tempfile::TempDir, std::path::PathBuf, Arc<Connection>) {
+    start_fixture_with(
+        r#"[{"id":"$1","name":"first"},{"id":"$2","name":"second"}]"#,
+        None,
+    )
+}
+fn start_fixture_with(
+    sessions: &str,
+    last_session: Option<&str>,
+) -> (tempfile::TempDir, std::path::PathBuf, Arc<Connection>) {
     let dir = tempfile::tempdir().unwrap();
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../fixtures/psmux/control_client.py"
     );
     let state = dir.path().join("state.json");
-    std::fs::write(
-        &state,
-        r#"[{"id":"$1","name":"first"},{"id":"$2","name":"second"}]"#,
-    )
-    .unwrap();
+    std::fs::write(&state, sessions).unwrap();
     let c = Connection::start_local(LocalConfig {
         executable: "python3".into(),
         multiplexer: Multiplexer::Psmux,
         arguments: vec![fixture.into(), state.to_str().unwrap().into()],
-        last_session: None,
+        last_session: last_session.map(str::to_owned),
         last_pane: None,
     });
     (dir, state, c)
+}
+
+#[tokio::test]
+async fn empty_psmux_after_restart_allows_browsing_and_creating_the_first_session() {
+    for (last, phase) in [
+        (None, Phase::Selecting),
+        (Some("$7"), Phase::MissingSession),
+    ] {
+        let (_dir, _state, c) = start_fixture_with("[]", last);
+        until(&c, || c.state().phase == phase).await;
+        let empty = c.state();
+        assert_eq!(empty.error, None);
+        assert!(empty.session_list_revision > 0);
+        assert!(empty.remote.sessions.is_empty());
+        assert!(!empty.accepts_input());
+
+        c.action(Action::Refresh).unwrap();
+        until(&c, || {
+            c.state().session_list_revision > empty.session_list_revision
+        })
+        .await;
+        assert!(c.state().remote.sessions.is_empty());
+        c.action(Action::Manage {
+            operation: Operation::NewSession {
+                name: "work".into(),
+            },
+        })
+        .unwrap();
+        until(&c, || !c.state().remote.sessions.is_empty()).await;
+        let session = &c.state().remote.sessions[0];
+        assert_eq!(session.name, "work");
+        c.action(Action::SelectSession {
+            id: session.id.clone(),
+        })
+        .unwrap();
+        until(&c, || c.state().phase == Phase::Ready).await;
+        assert_eq!(c.state().generation.connection, 1);
+        assert_eq!(c.state().session.as_ref(), Some(&session.id));
+        c.close();
+        c.join().await;
+    }
 }
 
 #[tokio::test]

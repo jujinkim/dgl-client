@@ -1098,6 +1098,7 @@ fn hierarchy_recovery_preserves_row_positions_expansion_and_scroll(cx: &mut Test
         (Phase::Reconnecting, true),
         (Phase::Ready, false),
         (Phase::Selecting, false),
+        (Phase::MissingSession, false),
     ] {
         preview.update(ui, |p, cx| {
             p.state.phase = phase;

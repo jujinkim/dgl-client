@@ -22,6 +22,9 @@ if args == ['-V']:
 elif args == ['list-commands']:
     print('capture-pane refresh-client send-keys list-sessions')
 elif args[0] == 'list-sessions':
+    if not state:
+        print(r'psmux: no server running on C:\Users\Test User\.psmux', file=sys.stderr)
+        sys.exit(1)
     prefix = 's|' if args[args.index('-F') + 1].startswith('s|') else ''
     hold = state_path.with_suffix('.hold')
     if prefix and hold.exists():
@@ -34,6 +37,9 @@ elif args[0] == 'list-sessions':
             time.sleep(0.01)
     for session in state:
         print(f"{prefix}{session['id']}|{session['name']}|0")
+elif args[:3] == ['new-session', '-d', '-s']:
+    assert not state and len(args) == 4
+    state_path.write_text(json.dumps([{'id': '$1', 'name': args[3]}]))
 elif args[0] == 'list-windows':
     name = next(session for session in state if session['id'] == target()).get('window', 'window')
     print(f'{target()}|@0|{name}|1|fixture-layout|0|80|24|0|fixture-layout')
