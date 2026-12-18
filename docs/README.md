@@ -1,6 +1,6 @@
 # 문서 안내
 
-[프로젝트 README](../README.md)에서 지원 플랫폼·배포본·빠른 시작을 확인할 수 있습니다.
+프로젝트 README에서 지원 플랫폼, 배포본, 시작 방법을 확인하세요. [English](../README.md) · [한국어](../README.ko.md) · [日本語](../README.ja.md)
 
 ## 앱 사용
 

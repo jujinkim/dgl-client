@@ -234,7 +234,8 @@ python3 scripts/verify_app_versions.py --android
 플랫폼을 생략하면 생성 Kotlin·Cargo 메타데이터·원본 Debug APK 버전을 비교합니다. `--android`·`--mac`·
 `--windows`·`--linux`를 조합해 필요한 플랫폼만 검사할 수 있습니다. macOS는 실제 `.app`과 메타데이터,
 Windows는 ZIP 내부·외부 메타데이터와 MSIX가 있으면 그 매니페스트 버전을 비교하며 Android 도구가 필요하지 않습니다. 실제 네이티브 실행 검증은 별도입니다.
-버전을 변경할 때는 README의 버전과 Git에서 제외한 `.dashboard-props.json`의 프로젝트·파일별 버전 및 빌드 번호를 별도로 대조합니다.
+버전을 변경할 때는 [영어](../README.md)·[한국어](../README.ko.md)·[일본어](../README.ja.md) README의 버전과 릴리스 링크를 확인합니다.
+Git에서 제외한 `.dashboard-props.json`의 프로젝트·파일별 버전 및 빌드 번호도 별도로 대조합니다.
 
 ## 데스크톱 패키징
 
