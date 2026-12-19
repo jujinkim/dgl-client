@@ -9,7 +9,7 @@ use alacritty_terminal::{
     term::{ClipboardType, Config, Osc52, TermMode, cell::Flags},
     vte::ansi::{Color, CursorShape, Processor},
 };
-use dgl_core::connection::{Action, Connection};
+use dgl_core::connection::{Action, Connection, State};
 use dgl_core::flow::{OutputEvent, OutputKind};
 use dgl_core::input::{Modifiers as KeyModifiers, TerminalShortcut};
 use dgl_core::scroll::{PageScroll, ScrollAssist};
@@ -24,7 +24,7 @@ mod font_size;
 pub mod fonts;
 mod input;
 mod links;
-pub(crate) use links::{Link, LinkClick};
+pub(crate) use links::{Link, LinkClick, SelectionRequest};
 #[cfg(test)]
 mod input_tests;
 mod paint;
@@ -115,7 +115,7 @@ pub struct Terminal {
     /// Shared with the window so pane painting and the size requested from tmux agree.
     face: fonts::TerminalFace,
     glyphs: paint::GlyphCache,
-    font_owner: Option<WeakEntity<WindowTerminal>>,
+    owner: Option<WeakEntity<WindowTerminal>>,
     bounds: Bounds<Pixels>,
     marked: String,
     marked_target: Option<Option<(u64, u64, String, u64)>>,
@@ -196,7 +196,7 @@ impl Terminal {
             font_size: font_size.clamp(10, 28) as f32,
             face: fonts::TerminalFace::default(),
             glyphs: paint::GlyphCache::default(),
-            font_owner: None,
+            owner: None,
             bounds: Bounds::default(),
             marked: String::new(),
             marked_target: None,
@@ -301,12 +301,14 @@ impl Terminal {
     }
     /// `claim` is false for pointer motion: hovering is not operating the screen.
     fn send_input(&mut self, bytes: Vec<u8>, claim: bool) {
-        if !self.enabled {
-            return;
+        if self.enabled {
+            self.queue_input(bytes, claim, &self.connection.state());
         }
+    }
+    /// Preserve key/paste ordering and use only the destination in the checked snapshot.
+    fn queue_input(&mut self, bytes: Vec<u8>, claim: bool, state: &State) {
         #[cfg(test)]
         self.sent.push(bytes.clone());
-        let state = self.connection.state();
         // Nothing typed during a check may enter the desktop backlog, even if
         // the same pane is still current once the check completes.
         let Some(target) = state.input_target().filter(|_| state.accepts_input()) else {
@@ -583,6 +585,13 @@ impl Terminal {
             return;
         };
         window.focus(&self.focus);
+        // A right press on an existing local selection belongs to the menu, even
+        // if Shift was released after selecting in a mouse-tracking application.
+        if e.button == MouseButton::Right && self.request_selection_menu(e.position, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.click_link(e, cx) {
             cx.stop_propagation();
             return;
@@ -689,7 +698,7 @@ impl Terminal {
     fn scroll_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(delta) = font_wheel_delta(e) {
             self.scroll = ScrollAccumulator::default();
-            if let Some(owner) = &self.font_owner {
+            if let Some(owner) = &self.owner {
                 let _ = owner.update(cx, |t, cx| {
                     t.font.adjust(delta);
                     cx.notify();

@@ -3899,6 +3899,7 @@ fn clicking_a_live_local_listing_moves_one_client_to_the_tab_and_focuses_its_pan
     use dgl_core::connection::Phase;
     use std::time::{Duration, Instant};
     let (view, ui) = setup(cx);
+    ui.update(|w, _| w.activate_window());
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state.json");
     std::fs::write(state.with_extension("md"), "# Results\nline two").unwrap();
@@ -4014,10 +4015,74 @@ fn clicking_a_live_local_listing_moves_one_client_to_the_tab_and_focuses_its_pan
     click_id(ui, "preview-toggle");
     click_id(ui, "cancel-dialog");
     assert!(view.read_with(ui, |s, _| s.dialog.is_none()));
+    // The same OSC 8 label is selectable without opening anything. An
+    // explicit right click on the selection offers the text and its path.
+    let width = view.read_with(ui, |s, _| {
+        super::terminal::fonts::TerminalFace::default()
+            .cell_size(s.local.preferences.font_size as f32)
+            .0
+    });
+    let start = ui.debug_bounds("terminal").unwrap().origin + point(px(width * 0.5), px(5.));
+    let end = start + point(px(width * 6.), px(0.));
+    let plain = Modifiers::default();
+    ui.simulate_mouse_down(start, gpui::MouseButton::Left, plain);
+    ui.simulate_mouse_move(end, gpui::MouseButton::Left, plain);
+    ui.simulate_mouse_up(end, gpui::MouseButton::Left, plain);
+    redraw(ui);
+    assert!(view.read_with(ui, |s, _| s.dialog.is_none()));
+    let open = |ui: &mut VisualTestContext| {
+        ui.simulate_mouse_down(start, gpui::MouseButton::Right, plain);
+        ui.simulate_mouse_up(start, gpui::MouseButton::Right, plain);
+        redraw(ui);
+        view.read_with(ui, |s, _| {
+            assert!(s.modal.built("selection-copy"));
+            assert!(!s.modal.built("selection-join"));
+            assert!(s.modal.built("selection-paste"));
+            assert!(s.modal.built("selection-open"));
+        });
+    };
+    let clipboard = |ui: &mut VisualTestContext| {
+        ui.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap())
+    };
+    open(ui);
+    click_id(ui, "selection-copy");
+    assert_eq!(clipboard(ui), "Results");
+    assert!(ui.update(|w, _| focus.is_focused(w)));
+    open(ui);
+    click_id(ui, "selection-copy-link");
+    assert_eq!(
+        clipboard(ui),
+        state
+            .with_extension("md")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    open(ui);
+    click_id(ui, "selection-open");
+    assert!(view.read_with(ui, |s, _| s.modal.built("preview-accept")));
+    click_id(ui, "cancel-dialog");
     let log = std::fs::read_to_string(state.with_extension("log")).unwrap();
     assert!(!log.contains("send-keys"));
     assert_eq!(log.matches("\"-V\"").count(), 1);
     assert_eq!(log.matches("\"attach-session\"").count(), 1);
+    open(ui);
+    let terminal = view.read_with(ui, |s, _| s.tabs[0].terminal.clone());
+    terminal.update(ui, |t, cx| {
+        let current = connection.target().unwrap();
+        let mut stale = current.clone();
+        stale.generation.pane += 1;
+        assert!(t.paste_from_menu(&stale, "wrong pane", cx).is_err());
+        assert!(t.paste_from_menu(&current, &"a".repeat(65537), cx).is_err());
+        assert!(t.captured_inputs(cx).is_empty());
+    });
+    ui.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\ntwo".into())));
+    click_id(ui, "selection-paste");
+    assert_eq!(
+        terminal.read_with(ui, |t, cx| t.captured_inputs(cx)),
+        [b"one\rtwo"]
+    );
     connection.close();
     runtime.block_on(connection.join());
 }

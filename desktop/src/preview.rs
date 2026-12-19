@@ -145,10 +145,7 @@ impl Desktop {
             source: Source::Pane(tab.id, event.target.clone()),
             link: event.link.clone(),
             host: tab.host.alias.clone(),
-            path: match &event.link {
-                Link::File(f) => f.path().into(),
-                Link::Web(url) => url.clone(),
-            },
+            path: event.link.destination().to_owned(),
             state: Stage::Confirm,
             scale: 1.,
             formatted: true,

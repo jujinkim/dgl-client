@@ -36,6 +36,7 @@ mod power;
 mod preview;
 mod resume;
 mod scrollbar;
+mod selection_menu;
 mod session_presets;
 mod session_tabs;
 mod settings;
@@ -171,6 +172,7 @@ enum Dialog {
     },
     OpenFile(files::OpenRequest),
     Preview(preview::Preview),
+    TerminalSelection(Rc<selection_menu::Menu>),
     /// A name for a new remote folder in `target`, or for the entry at `target`.
     FileName {
         title: String,
@@ -1312,6 +1314,11 @@ impl Render for Desktop {
         self.palette = palette;
         self.sync_title_updates(window.is_window_active());
         self.sync_launcher(window, cx);
+        if let Some(Dialog::TerminalSelection(menu)) = &self.dialog
+            && (!window.is_window_active() || !menu.current(self))
+        {
+            self.dismiss_dialog(cx);
+        }
         let bg = self.palette.bg;
         if self.dialog.is_none() {
             self.modal.restore(window);
@@ -1349,6 +1356,7 @@ impl Render for Desktop {
                 Dialog::Delete { .. } => ("delete", vec![]),
                 Dialog::OpenFile(_) => ("open-file", vec![]),
                 Dialog::Preview(_) => ("preview", vec![]),
+                Dialog::TerminalSelection(_) => ("terminal-selection", vec![]),
                 Dialog::Settings => (self.settings.category.kind(), vec![]),
                 Dialog::LaunchEditor(edit) => ("launch-editor", edit.inputs()),
                 Dialog::Preset(edit) => (
@@ -1376,6 +1384,8 @@ impl Render for Desktop {
                 root = root.child(self.render_notification_panel(window, cx));
             } else if matches!(dialog, Dialog::AgentStatus) {
                 root = root.child(self.render_agent_status_panel(window, cx));
+            } else if let Dialog::TerminalSelection(menu) = dialog {
+                root = root.child(self.render_selection_menu(menu, window, cx));
             } else {
                 let viewport = window.viewport_size();
                 let max_h = (f32::from(viewport.height) - 180.).clamp(100., 620.);
@@ -1560,9 +1570,10 @@ impl Render for Desktop {
                     Dialog::AgentHooks(connection, alias) => {
                         body = body.child(self.agent_hook_settings(connection, alias, cx));
                     }
-                    Dialog::Notifications | Dialog::GeneralNotifications | Dialog::AgentStatus => {
-                        unreachable!()
-                    }
+                    Dialog::Notifications
+                    | Dialog::GeneralNotifications
+                    | Dialog::AgentStatus
+                    | Dialog::TerminalSelection(_) => unreachable!(),
                     Dialog::Compose(id) => {
                         (body, footer) = self.composer_dialog(id, body, footer, window, cx);
                     }
@@ -1623,7 +1634,11 @@ impl Render for Desktop {
         if let Some(snackbar) = self.snackbar.current.as_ref()
             && !matches!(
                 self.dialog,
-                Some(Dialog::GeneralNotifications | Dialog::Notifications)
+                Some(
+                    Dialog::GeneralNotifications
+                        | Dialog::Notifications
+                        | Dialog::TerminalSelection(_)
+                )
             )
         {
             let id = snackbar.id;

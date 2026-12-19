@@ -518,6 +518,101 @@ fn one_shot_modifiers_combine_consume_once_and_ignore_paste_mouse(cx: &mut TestA
 }
 
 #[gpui::test]
+fn selection_menu_only_intercepts_a_right_press_on_selected_cells(cx: &mut TestAppContext) {
+    use super::{Link, SelectionRequest, WindowTerminal};
+    use gpui::AppContext;
+    use std::{cell::RefCell, rc::Rc};
+
+    let (_runtime, terminal, ui) = setup(cx);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let (_owner, _subscription) = ui.update(|_, cx| {
+        let connection = terminal.read(cx).connection.clone();
+        let owner = cx.new(|cx| WindowTerminal::new(connection, 14, 5000, cx));
+        terminal.update(cx, |t, _| t.owner = Some(owner.downgrade()));
+        let sink = requests.clone();
+        let subscription = cx.subscribe(&owner, move |_, request: &SelectionRequest, _| {
+            sink.borrow_mut().push(request.clone());
+        });
+        (owner, subscription)
+    });
+    let plain = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..plain
+    };
+    let drag = |ui: &mut VisualTestContext, from, to, mods| {
+        ui.simulate_mouse_down(from, MouseButton::Left, mods);
+        ui.simulate_mouse_move(to, MouseButton::Left, mods);
+        ui.simulate_mouse_up(to, MouseButton::Left, mods);
+    };
+    let right = |ui: &mut VisualTestContext, p| {
+        ui.simulate_mouse_down(p, MouseButton::Right, plain);
+        ui.simulate_mouse_up(p, MouseButton::Right, plain);
+    };
+    output(
+        &terminal,
+        ui,
+        "x \x1b]8;;https://example.org/doc\x07한글\x1b]8;;\x07 end\r\nnext".as_bytes(),
+    );
+    let at = |x, y| position(&terminal, ui, x, y);
+    let (outside, start, inside, end, next) = (at(0, 0), at(2, 0), at(3, 0), at(5, 0), at(2, 1));
+    right(ui, inside);
+    drag(ui, start, end, plain);
+    right(ui, outside);
+    assert!(requests.borrow().is_empty());
+    right(ui, inside);
+    {
+        let entries = requests.borrow();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].position, inside);
+        assert_eq!(&*entries[0].text, "한글");
+        assert_eq!(
+            entries[0].link,
+            Some(Link::Web("https://example.org/doc".into()))
+        );
+        assert!(entries[0].paste.is_none());
+    }
+    output(&terminal, ui, b"\x1b[?1000h\x1b[?1006h");
+    drag(ui, start, next, shift);
+    assert_eq!(requests.borrow().len(), 1);
+    right(ui, next);
+    assert_eq!(&*requests.borrow()[1].text, "한글 end\nnex");
+    assert!(requests.borrow()[1].link.is_none());
+    assert!(take_sent(&terminal, ui).is_empty());
+    // An unselected cell still belongs to the remote application, press and release.
+    right(ui, outside);
+    assert_eq!(take_sent(&terminal, ui), b"\x1b[<2;1;1M\x1b[<2;1;1m");
+    drag(ui, start, end, shift);
+    output(&terminal, ui, b"\x1b[H\x1b[2Kchanged");
+    right(ui, inside);
+    assert_eq!(requests.borrow().len(), 2);
+    assert_eq!(take_sent(&terminal, ui), b"\x1b[<2;4;1M\x1b[<2;4;1m");
+
+    // A selected path can span multiple words. A plain URL uses the whole
+    // clicked token, but an unsupported OSC 8 destination hides link actions.
+    let url = "https://example.org/test";
+    let path = "/tmp/My Documents/result file.md";
+    for (wire, label, expected) in [
+        (path.to_owned(), path, Some(path)),
+        (url.to_owned(), url, Some(url)),
+        (
+            format!("\x1b]8;;javascript:alert(1)\x07{url}\x1b]8;;\x07"),
+            url,
+            None,
+        ),
+    ] {
+        output(&terminal, ui, format!("\x1b[H\x1b[2K{wire}").as_bytes());
+        let last = position(&terminal, ui, label.len() - 1, 0);
+        drag(ui, outside, last, shift);
+        right(ui, last);
+        let request = requests.borrow_mut().pop().unwrap();
+        assert_eq!(&*request.text, label);
+        assert_eq!(request.link.as_ref().map(Link::destination), expected);
+        assert!(take_sent(&terminal, ui).is_empty());
+    }
+}
+
+#[gpui::test]
 fn copy_keeps_a_shift_drag_selection_that_a_redraw_erased(cx: &mut TestAppContext) {
     let (_runtime, terminal, cx) = setup(cx);
     let copy = |cx: &mut VisualTestContext| {

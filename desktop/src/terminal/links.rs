@@ -2,6 +2,7 @@
 //! received bytes. OSC 8 survives a redraw only as long as its cells do.
 use super::*;
 use dgl_core::{flow::PaneTarget, sftp::PreviewFile};
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
@@ -15,7 +16,26 @@ pub(crate) struct LinkClick {
 }
 impl EventEmitter<LinkClick> for WindowTerminal {}
 
+/// Snapshot at the right press. A redraw while the menu is open must not
+/// substitute new text, a different OSC 8 address or another paste destination.
+#[derive(Clone)]
+pub(crate) struct SelectionRequest {
+    pub position: Point<Pixels>,
+    pub text: Rc<str>,
+    pub link: Option<Link>,
+    pub target: Option<PaneTarget>,
+    pub paste: Option<PaneTarget>,
+}
+impl EventEmitter<SelectionRequest> for WindowTerminal {}
+
 impl Link {
+    pub(crate) fn destination(&self) -> &str {
+        match self {
+            Self::Web(url) => url,
+            Self::File(file) => file.path(),
+        }
+    }
+
     fn parse(raw: &str) -> Option<Self> {
         if raw.len() > 4096 {
             return None;
@@ -119,11 +139,16 @@ impl Terminal {
         Some((end, indent))
     }
 
-    pub(super) fn link_at(&self, mut p: CellPoint) -> Option<Link> {
-        let grid = self.term.grid();
-        if grid[p].flags.contains(Flags::WIDE_CHAR_SPACER) && p.column.0 > 0 {
+    fn character_start(&self, mut p: CellPoint) -> CellPoint {
+        if self.term.grid()[p].flags.contains(Flags::WIDE_CHAR_SPACER) && p.column.0 > 0 {
             p.column.0 -= 1;
         }
+        p
+    }
+
+    pub(super) fn link_at(&self, p: CellPoint) -> Option<Link> {
+        let grid = self.term.grid();
+        let p = self.character_start(p);
         if grid[p].flags.contains(Flags::HIDDEN) {
             return None;
         }
@@ -172,6 +197,83 @@ impl Terminal {
         Link::at(&text, index?)
     }
 
+    fn pointer_target(&self, state: &State) -> Option<PaneTarget> {
+        let pane = self.pane_id.as_deref()?;
+        let target = if pane == "shell" {
+            state.input_target()
+        } else {
+            state.render_targets.get(pane).cloned()
+        };
+        target.filter(|t| t.pane_id == pane && state.accepts_pointer() && state.accepts_output(t))
+    }
+
+    fn selection_link(&self, p: CellPoint, text: &str) -> Option<Link> {
+        let cell = &self.term.grid()[p];
+        let clicked = self.link_at(p);
+        // Never reinterpret an unsupported OSC 8 label as its destination.
+        if cell.flags.contains(Flags::HIDDEN) || cell.hyperlink().is_some() {
+            return clicked;
+        }
+        let text = text.trim();
+        // An explicit selection can delimit an unquoted path containing spaces.
+        // Otherwise keep the complete link under the pointer, even across rows.
+        if clicked.is_none() || (matches!(clicked, Some(Link::File(_))) && text.contains(' ')) {
+            Link::parse(text).or(clicked)
+        } else {
+            clicked
+        }
+    }
+
+    pub(super) fn request_selection_menu(
+        &self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.dragging || self.mouse_button.is_some() || !self.bounds.contains(&position) {
+            return false;
+        }
+        // The keyboard copy fallback survives erased lines. It has no hit area.
+        let Some(range) = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|s| s.to_range(&self.term))
+        else {
+            return false;
+        };
+        let p = self.character_start(self.point(position));
+        let cell = &self.term.grid()[p];
+        if !range.contains(p)
+            && !(cell.flags.contains(Flags::WIDE_CHAR)
+                && range.contains(CellPoint::new(p.line, p.column + 1)))
+        {
+            return false;
+        }
+        let Some(owner) = &self.owner else {
+            return false;
+        };
+        let Some(text) = self.term.selection_to_string().filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let link = self.selection_link(p, &text);
+        let state = self.connection.state();
+        let target = self.pointer_target(&state);
+        let paste = state
+            .input_target()
+            .filter(|input| target.as_ref().is_some_and(|t| t.pane_id == input.pane_id));
+        owner
+            .update(cx, |_, cx| {
+                cx.emit(SelectionRequest {
+                    position,
+                    text: text.into(),
+                    link,
+                    target,
+                    paste,
+                })
+            })
+            .is_ok()
+    }
+
     pub(super) fn click_link(&self, e: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         if e.button != MouseButton::Left
             || !(e.modifiers.platform || e.modifiers.control)
@@ -180,23 +282,13 @@ impl Terminal {
         {
             return false;
         }
-        let Some(owner) = &self.font_owner else {
+        let Some(owner) = &self.owner else {
             return false;
         };
         let Some(link) = self.link_at(self.point(e.position)) else {
             return false;
         };
-        let state = self.connection.state();
-        let Some(pane) = self.pane_id.as_deref() else {
-            return false;
-        };
-        let target = if pane == "shell" {
-            state.input_target()
-        } else {
-            state.render_targets.get(pane).cloned()
-        };
-        if let Some(target) = target.filter(|t| state.accepts_pointer() && state.accepts_output(t))
-        {
+        if let Some(target) = self.pointer_target(&self.connection.state()) {
             let _ = owner.update(cx, |_, cx| cx.emit(LinkClick { target, link }));
         }
         true

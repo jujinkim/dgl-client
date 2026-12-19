@@ -50,7 +50,7 @@ impl WindowTerminal {
                 scrollback,
                 cx,
             );
-            terminal.font_owner = Some(owner);
+            terminal.owner = Some(owner);
             terminal
         });
         Self {
@@ -92,7 +92,7 @@ impl WindowTerminal {
                         self.scrollback,
                         cx,
                     );
-                    terminal.font_owner = Some(owner);
+                    terminal.owner = Some(owner);
                     terminal
                 })
             })
@@ -250,6 +250,22 @@ impl WindowTerminal {
             return Err(dgl_core::i18n::t("input.too_large_with_paste").into());
         }
         Ok(bytes)
+    }
+    /// While the menu blocks background input, its explicit Paste action
+    /// still uses the original pane's key queue and the captured destination.
+    pub fn paste_from_menu(
+        &self,
+        target: &PaneTarget,
+        text: &str,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        let state = self.connection.state();
+        if !state.accepts_pointer() || state.input_target().as_ref() != Some(target) {
+            return Err(dgl_core::i18n::t("input.paste_cancelled_target_changed").into());
+        }
+        let bytes = self.prepare_paste(target, text, cx)?;
+        self.panes[&target.pane_id].update(cx, |pane, _| pane.queue_input(bytes, true, &state));
+        Ok(())
     }
     pub fn complete(
         &mut self,

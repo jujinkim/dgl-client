@@ -496,6 +496,7 @@ impl Desktop {
             )
         });
         cx.subscribe(&terminal, Self::terminal_link).detach();
+        cx.subscribe(&terminal, Self::terminal_selection).detach();
         terminal
     }
 

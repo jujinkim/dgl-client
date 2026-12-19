@@ -166,6 +166,17 @@ impl Desktop {
         anchor: Rc<RefCell<Bounds<Pixels>>>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.popover_backdrop(id, cx).child(AtNotificationButton {
+            child: panel,
+            anchor,
+        })
+    }
+
+    pub(super) fn popover_backdrop(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .debug_selector(move || id.into())
@@ -191,10 +202,6 @@ impl Desktop {
                 }),
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .child(AtNotificationButton {
-                child: panel,
-                anchor,
-            })
     }
 }
 
