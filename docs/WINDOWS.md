@@ -136,7 +136,7 @@ GPU 경로는 GPUI 0.2.2의 Direct3D 11이다. 설치·실행 성공 여부는 W
 `README.txt`·`build.json`·`SHA256SUMS`는 넣지 않는다. 매니페스트 원본은
 `desktop/resources/windows/msix/AppxManifest.xml`이고 [Store 버전 규칙](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements#package-version-numbering)에 맞게
 11자리 버전 코드를 왼쪽부터 3·4·4자리로 나눈다. 첫 칸에는 1을 더하고 Store가 예약한 마지막 칸은 0으로 둔다.
-예를 들어 앱 `0.4.3.403`의 코드 `00040300403`은 MSIX에서 `1.4030.403.0`이 된다. 로고는 [앱 아이콘 생성기](../assets/app-icon/README.md)가 만든
+예를 들어 앱 `0.4.4.404`의 코드 `00040400404`는 MSIX에서 `1.4040.404.0`이 된다. 로고는 [앱 아이콘 생성기](../assets/app-icon/README.md)가 만든
 배율 100 크기 PNG이며 `resources.pri`는 만들지 않는다. 패키저는 MSIX에 서명하지 않으므로
 그대로는 설치되지 않는다. Store 제출과 로컬 확인은 [4절](#4-microsoft-store-msix)을 따른다.
 
