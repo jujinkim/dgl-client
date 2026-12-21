@@ -435,6 +435,10 @@ private data class PanePreview(val pane: String, val target: InputTarget, val fi
         if (file == null || identity == null) null else client.captureInputTarget()?.takeIf { it.identity == identity }
             ?.let { PanePreview(selection.pane, it, file) }
     }
+    if (selection.linkTap && selection.url == null && fileTarget == null) {
+        LaunchedEffect(selection) { dismiss() }
+        return
+    }
     val anchor = with(selection.bounds.translate(terminalBounds.topLeft)) {
         Rect(left.coerceIn(terminalBounds.left, terminalBounds.right), top.coerceIn(terminalBounds.top, terminalBounds.bottom),
             right.coerceIn(terminalBounds.left, terminalBounds.right), bottom.coerceIn(terminalBounds.top, terminalBounds.bottom))
@@ -480,7 +484,7 @@ private data class PanePreview(val pane: String, val target: InputTarget, val fi
             }
         }
     }) {
-        if (!adjusting) TerminalSelectionMenu(selection.url,
+        if (!adjusting) TerminalSelectionMenu(selection.url, selection.linkTap,
             paste = pasteTarget?.let { target -> {
                 dismiss()
                 val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
@@ -499,7 +503,7 @@ private data class PanePreview(val pane: String, val target: InputTarget, val fi
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
                 } catch (_: ActivityNotFoundException) { notice(t("terminal.no_link_handler")) }
             },
-            copyLink = { selection.url?.let(::clip); dismiss() },
+            copyLink = { (selection.url ?: fileTarget?.file?.path)?.let(::clip); dismiss() },
             file = fileTarget?.file?.path,
             preview = fileTarget?.let { request -> {
                 if (entry.selection === selection && inputAllowed && client.captureInputTarget() == request.target)
@@ -709,13 +713,13 @@ class AndroidTerminal(context: Context, preferences: Preferences, private val in
                         if (columns in 2..500 && rows in 2..250) resize(Size(columns, rows))
                     }
                     "ack" -> if (json.getLong("id") == awaiting?.first) awaiting?.second?.complete(Unit)
-                    "selection" -> when (json.getString("state")) {
+                    "selection" -> when (val state = json.getString("state")) {
                         "start" -> {
                             // Keep a sideways selection drag inside the WebView.
                             view.parent?.requestDisallowInterceptTouchEvent(true)
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         }
-                        "menu" -> {
+                        "menu", "link" -> {
                             val pane = json.getString("pane").takeIf { it.length in 1..64 } ?: return@addWebMessageListener
                             val density = view.resources.displayMetrics.density
                             fun px(name: String, limit: Int): Float {
@@ -739,7 +743,8 @@ class AndroidTerminal(context: Context, preferences: Preferences, private val in
                             selection(TerminalSelection(pane, target(), url, Rect(minOf(left, right), minOf(top, bottom), maxOf(left, right), maxOf(top, bottom)),
                                 lineBreaks = json.optBoolean("lineBreaks"), start = handle("start"), end = handle("end"),
                                 fileCandidate = json.optString("fileCandidate").takeIf { url == null && it.length in 1..4096 },
-                                previewTarget = json.optString("previewTarget").takeIf { it.length in 1..2048 }))
+                                previewTarget = json.optString("previewTarget").takeIf { it.length in 1..2048 },
+                                linkTap = state == "link"))
                             if (json.optBoolean("adjusted")) view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
                         }
                         "cleared" -> selection(null)

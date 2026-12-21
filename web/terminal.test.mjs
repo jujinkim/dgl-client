@@ -1242,6 +1242,109 @@ const selectionMessages = r => r.messages.filter(message => message.type === 'se
 const handles = (startX, startRow, endX, endRow) => ({
   start: { x: startX, top: startRow * 20, bottom: startRow * 20 + 20 }, end: { x: endX, top: endRow * 20, bottom: endRow * 20 + 20 } });
 
+test('a short tap reads a hidden OSC 8 web or file target from bundled xterm without clicking through', async t => {
+  const r = touchRenderer(), term = r.terminals[0];
+  const parser = new xterm.Terminal();
+  t.after(() => parser.dispose());
+  const write = data => new Promise(done => parser.write(data, done));
+  term._core = parser._core;
+  term.buffer.active.getLine = y => parser.buffer.active.getLine(y - 50);
+  term.modes.mouseTrackingMode = 'any';
+  await write('\x1b]8;;https://example.org/');
+  await write('docs?q=1#top\x1b\\공식 문서\x1b]8;;\x1b\\\r\n\x1b]8;;file:///work/a%20b.png\x1b\\미리 보기\x1b]8;;\x1b\\');
+  r.pointer('pointerdown', 15, 10); // Right half of the first syllable.
+  assert.deepEqual(r.messages, []);
+  r.pointer('pointerup', 15, 10);
+  r.hold();
+  for (const type of ['mousemove', 'mousedown', 'mouseup', 'click']) {
+    assert.equal(r.pointer(type, 15, 10, term, { sourceCapabilities: { firesTouchEvents: true } }).stopped, true);
+  }
+  assert.deepEqual(r.messages, [{ type: 'selection', state: 'link', pane: 'shell',
+    url: 'https://example.org/docs?q=1#top', left: 10, top: 0, right: 20, bottom: 20 }]);
+  assert.equal(term.selection, null);
+  assert.equal(term.focuses, 0);
+  await write('\x1b[H\x1b[2Kchanged');
+  term.render();
+  assert.equal(r.messages.length, 1, 'rendering cannot change an open link menu');
+  r.window.clearSelection();
+  r.pointer('pointerdown', 45, 30); // Space inside the OSC 8 file label.
+  r.pointer('pointerup', 45, 30);
+  assert.deepEqual(r.messages.at(-1), { type: 'selection', state: 'link', pane: 'shell', url: null,
+    fileCandidate: 'file:///work/a%20b.png', previewTarget: 'one', left: 40, top: 20, right: 50, bottom: 40 });
+  r.layout('two');
+  assert.equal(r.messages.at(-1).state, 'cleared');
+});
+
+test('short taps recognize visible and wrapped web addresses but leave ordinary TUI text alone', () => {
+  const r = touchRenderer({ lines: ['See https://example.org/a(b).', '[docs](https://example.org/manual)',
+    ' '.repeat(56) + 'https://example.org/part', { text: 'two', wrapped: true }, 'source.rs:8'] });
+  for (const [x, y, url] of [[85, 10, 'https://example.org/a(b)'], [25, 30, 'https://example.org/manual'],
+    [15, 70, 'https://example.org/parttwo']]) {
+    r.pointer('pointerdown', x, y); r.pointer('pointerup', x, y);
+    assert.equal(r.messages.at(-1)?.url, url);
+    assert.equal(r.messages.at(-1)?.state, 'link');
+    r.window.clearSelection();
+  }
+  r.messages.length = 0;
+  r.pointer('pointerdown', 15, 90); r.pointer('pointerup', 15, 90);
+  assert.equal(r.pointer('mousedown', 15, 90).stopped, undefined);
+  r.pointer('click', 15, 90);
+  assert.deepEqual(r.messages, [{ type: 'show-keyboard' }]);
+});
+
+test('modified left clicks use the same link menu and leave unmodified mouse input to xterm', () => {
+  for (const key of ['ctrlKey', 'metaKey']) {
+    const r = touchRenderer({ lines: ['https://example.org'] }), term = r.terminals[0];
+    term.modes.mouseTrackingMode = 'any';
+    const mouse = { pointerType: 'mouse', button: 0 };
+    for (const modifiers of [{}, { [key]: true, shiftKey: true }, { [key]: true, button: 2 }]) {
+      assert.equal(r.pointer('pointerdown', 15, 10, term, { ...mouse, ...modifiers }).stopped, undefined);
+      assert.equal(r.pointer('mousedown', 15, 10, term, mouse).stopped, undefined);
+    }
+    assert.equal(r.pointer('pointerdown', 15, 10, term, { ...mouse, [key]: true }).stopped, true);
+    for (const type of ['mousedown', 'mouseup', 'click']) assert.equal(r.pointer(type, 15, 10, term, mouse).stopped, true);
+    assert.deepEqual(r.messages.map(m => [m.state, m.url]), [['link', 'https://example.org']]);
+  }
+});
+
+test('taps never reinterpret an unsupported OSC 8 label or follow a replaced destination', () => {
+  const r = touchRenderer({ lines: ['https://visible.example'] }), term = r.terminals[0];
+  let uri = 'javascript:alert(1)';
+  term._core = { _oscLinkService: { getLinkData: () => ({ uri }) } };
+  term.buffer.active.getLine(50).getCell(1).extended = { urlId: 1 };
+  for (uri of ['javascript:alert(1)', 'data:text/html,bad', 'https://a.example/\n', 'https://a.example/' + 'a'.repeat(2048)]) {
+    r.pointer('pointerdown', 15, 10); r.pointer('pointerup', 15, 10);
+  }
+  uri = 'https://first.example';
+  r.pointer('pointerdown', 15, 10);
+  uri = 'https://second.example';
+  r.pointer('pointerup', 15, 10);
+  assert.equal(r.pointer('click', 15, 10).stopped, true);
+  assert.deepEqual(r.messages, []);
+});
+
+test('link taps yield to long press, scroll, input gates and target changes, including inactive panes', () => {
+  for (const cancel of [r => r.window.setPointerEnabled(false), r => r.window.setInputEnabled(false),
+    r => r.window.beginSnapshot(), r => r.window.setConnectionRecovery(true), r => r.window.setFontGesture(true),
+    r => r.window.setImeAnimation(true, 1), r => r.layout('two'), r => r.pointer('pointercancel', 15, 10),
+    r => r.pointer('pointermove', 15, 45), r => r.pointer('pointermove', 45, 10)]) {
+    const r = touchRenderer({ lines: ['https://example.org'] });
+    r.pointer('pointerdown', 15, 10); cancel(r); r.pointer('pointerup', 15, 10);
+    assert.deepEqual(selectionMessages(r), []);
+  }
+  const r = touchRenderer({ lines: ['https://example.org'] });
+  r.layout('one', '%1', true);
+  const right = r.terminals[2];
+  r.messages.length = 0;
+  r.pointer('pointerdown', 15, 10, right); r.pointer('pointerup', 15, 10, right);
+  r.pointer('click', 15, 10, right);
+  assert.deepEqual(r.messages.map(m => [m.type, m.state, m.pane]), [['selection', 'link', '%2']]);
+  r.window.clearSelection();
+  r.longPress(15, 10, right); r.pointer('pointerup', 15, 10, right);
+  assert.equal(r.messages.at(-1).state, 'menu');
+  assert.equal(r.window.selectedText(), 'https://example.org');
+});
+
 test('bundled xterm parser retains terminal file targets on the long-pressed buffer cells', async () => {
   const r = touchRenderer({ lines: [''] }), t = r.terminals[0];
   const parser = new xterm.Terminal({ allowProposedApi: true });

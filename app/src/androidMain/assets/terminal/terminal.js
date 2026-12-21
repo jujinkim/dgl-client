@@ -174,7 +174,9 @@
     cursorBlink: true, scrollback: 5000, fontSize: 12,
     fontFamily: 'monospace', allowProposedApi: false,
     theme: { background: '#11151b', foreground: '#dce1e8' },
-    linkHandler: { activate() {}, hover() {}, leave() {} },
+    // Tap handling below checks the cells before WebView synthesizes mouse input.
+    // Never let xterm navigate directly or open a second prompt on mouseup.
+    linkHandler: { activate() {} },
   });
   term.open(host);
   applyInputMode(term.textarea);
@@ -585,6 +587,8 @@
     return (buffer.viewportY + row) * term.cols + column;
   };
   const cellWidth = offset => term.buffer?.active?.getLine?.(Math.floor(offset / term.cols))?.getCell?.(offset % term.cols)?.getWidth?.() ?? 1;
+  // The right half of a wide character belongs to the same link as its left half.
+  const characterStart = offset => offset % term.cols > 0 && cellWidth(offset) === 0 ? offset - 1 : offset;
   // A cell's character; the right half of a wide character reads as its left half.
   const cellChar = (line, x) => {
     const cell = line?.getCell?.(x);
@@ -664,10 +668,9 @@
   };
   const reference = range => {
     const hidden = selectedLink(range);
-    const visible = rangeText(range);
-    const value = hidden ?? visible;
+    const value = hidden ?? rangeText(range);
     if (hidden != null && (value.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(value))) return { url: null };
-    const url = hidden != null ? (isLink(value) ? value : null) : leadingLink(visible);
+    const url = hidden != null ? (isLink(value) ? value : null) : leadingLink(value);
     if (url) return { url };
     if (value.length <= 4096 && !/[\r\n]/.test(value) &&
         (value.includes('.') || /(?:^|\/)(?:Makefile|Dockerfile|README|LICENSE|CHANGELOG)$/.test(value)) &&
@@ -678,6 +681,7 @@
   };
   // A link containing the cell, else its word, else the cell itself.
   const initialRange = offset => {
+    offset = characterStart(offset);
     const link = oscAt(offset);
     if (link) {
       let start = offset, end = offset;
@@ -707,6 +711,21 @@
     while (end + 1 < text.length && !WORD_SEPARATOR.test(text[end + 1])) ++end;
     return [spans[start][0], spans[end][1]];
   };
+  // Only explicit web links and file URIs own a tap. In particular a source
+  // filename in a TUI list must still get its ordinary remote mouse click.
+  const tapLink = cell => {
+    if (cell === null) return null;
+    const start = characterStart(cell);
+    // The OSC 8 destination belongs to the cell, including a space within a label.
+    if (oscAt(start)) {
+      const ref = reference([start, start]);
+      return ref.url || ref.fileCandidate ? ref : null;
+    }
+    const line = term.buffer?.active?.getLine?.(Math.floor(start / term.cols));
+    if (!line || !cellChar(line, start % term.cols).trim()) return null;
+    const ref = reference(initialRange(start));
+    return ref.url ? ref : null;
+  };
   const selectRange = ([start, end]) => term.select?.(start % term.cols, Math.floor(start / term.cols), end - start + 1);
   // The selected cells as one text for link detection: wrapped and continued rows join,
   // other rows end trimmed with a line break.
@@ -735,6 +754,19 @@
     const single = first === last, top = Math.max(0, first), bottom = Math.min(term.rows - 1, last);
     return { left: single ? bounds.left + start % columns * width : bounds.left, top: bounds.top + top * height,
       right: single ? bounds.left + (end % columns + 1) * width : bounds.right, bottom: bounds.top + (bottom + 1) * height };
+  };
+  // Capture the destination once. Repaints while the native menu is visible
+  // must not change what its open and copy actions use.
+  const showLink = (event, pressed = null) => {
+    if (pointerBlocked() || draggingBoundary) return false;
+    const cell = cellAt(event.clientX, event.clientY, false);
+    const link = tapLink(cell);
+    if (!link || (pressed && (link.url !== pressed.url || link.fileCandidate !== pressed.fileCandidate))) return false;
+    const rect = rangeRect([cell, cell]);
+    if (!rect) return false;
+    selectionOwner = api;
+    send({ type: 'selection', state: 'link', pane, ...link, ...rect });
+    return true;
   };
   // Client CSS px where the native handles attach: below the first cell's left edge and the
   // last cell's right edge, with that row's top and bottom. A row off screen has no handle.
@@ -796,10 +828,10 @@
   };
   api.clearSelection = notify => {
     cancelPress();
-    if (selectionOwner === api) selectionOwner = null;
-    if (!picking && !picked) return;
+    if (selectionOwner !== api) return;
+    selectionOwner = null;
+    if (picking || picked) term.clearSelection?.();
     picking = null; picked = null; shownMenu = null;
-    term.clearSelection?.();
     if (notify) send({ type: 'selection', pane, state: 'cleared' });
   };
   api.selectedText = () => picked ? term.getSelection?.() ?? '' : null;
@@ -880,7 +912,15 @@
     touchStarted(event);
     stopPanelFling();
     touchOrigin = event.pointerType === 'touch';
-    if (event.pointerType !== 'touch') { cancelPress(); clearTextSelection(true); suppressTouchClick = false; return; }
+    if (!touchOrigin) {
+      cancelPress(); clearTextSelection(true); suppressTouchClick = false;
+      // Match desktop's modified left press. Unmodified mouse gestures stay with xterm.
+      if (event.button === 0 && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && showLink(event)) {
+        suppressTouchClick = true;
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+      return;
+    }
     if (event.isPrimary === false || touch || picking) { cancelTouchScroll(); return; }
     touchHold = event.pointerId;
     suppressTouchClick = false;
@@ -895,7 +935,7 @@
       press = gesture;
     }
     if (gestureBlocked() || snapshotUpdating || draggingBoundary) return;
-    touch = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY,
+    touch = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY, link: tapLink(cell),
       remainder: 0, dragging: false, selected: pane === active, target: inputTarget, panel: panelRange() > 0, offset: panelOffset, samples: [] };
     samplePanel(touch, event);
   }, true);
@@ -971,6 +1011,15 @@
     const previous = touch; touch = null; panelDragging = false;
     if (previous.dragging && previous.panel && previous.selected) flingPanel(previous, event);
     if (host.hasPointerCapture?.(previous.id)) host.releasePointerCapture(previous.id);
+    if (!previous.dragging && previous.link) {
+      // Consume the whole gesture even if a redraw replaced the link. Never
+      // send the synthetic press/release to the program behind the menu.
+      suppressTouchClick = true;
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (previous.target !== inputTarget ||
+          Math.max(Math.abs(event.clientX - previous.x), Math.abs(event.clientY - previous.y)) >= 8) return;
+      showLink(event, previous.link);
+    }
   }, true);
   for (const name of ['pointercancel', 'lostpointercapture']) host.addEventListener(name, event => {
     // Taking capture from xterm's implicitly captured cell bubbles a loss from
@@ -999,7 +1048,9 @@
   // Chrome's long press moves the mouse to the finger first. A reporting app would get that
   // motion as remote input, and xterm clears its selection on any such input.
   host.addEventListener('mousemove', event => {
-    if (touchHold !== null || picking) { event.preventDefault(); event.stopImmediatePropagation(); }
+    if (touchHold !== null || picking || (suppressTouchClick && event.sourceCapabilities?.firesTouchEvents)) {
+      event.preventDefault(); event.stopImmediatePropagation();
+    }
   }, true);
   host.addEventListener('wheel', event => {
     if (panelDragging || panelFling) { event.preventDefault(); event.stopImmediatePropagation(); }

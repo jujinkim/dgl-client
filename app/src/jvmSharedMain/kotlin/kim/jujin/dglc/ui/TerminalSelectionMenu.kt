@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
@@ -33,14 +35,14 @@ import androidx.compose.ui.unit.dp
 import kim.jujin.dglc.core.t
 
 /**
- * A finished long-press selection in one pane. [target] is the bridge's input target when that
+ * A finished long-press selection or a tapped link. [target] is the bridge's input target when that
  * pane was the input pane, [url] a validated leading http(s) link, [bounds] the selection's
  * visible rows in terminal-view pixels, and [lineBreaks] whether its copied text has line breaks.
  * [start] and [end] attach the drag handles; null while that end's row is off screen.
  */
 data class TerminalSelection(val pane: String, val target: String?, val url: String?, val bounds: Rect,
     val lineBreaks: Boolean = false, val start: TerminalSelectionHandle? = null, val end: TerminalSelectionHandle? = null,
-    val fileCandidate: String? = null, val previewTarget: String? = null)
+    val fileCandidate: String? = null, val previewTarget: String? = null, val linkTap: Boolean = false)
 
 /** Where a handle attaches in terminal-view pixels: the selection edge [x] and that row's [top] and [bottom]. */
 data class TerminalSelectionHandle(val x: Float, val top: Float, val bottom: Float)
@@ -64,28 +66,38 @@ internal val SelectionHandleTouch = 44.dp
 /**
  * Copy, paste and link actions for a terminal selection. It never takes focus, so the terminal
  * keeps the IME. A null [paste] hides paste for panes other than the input pane, and a null
- * [copyWithoutLineBreaks] hides that copy for a selection without line breaks.
+ * [copyWithoutLineBreaks] hides that copy for a selection without line breaks. A link tap
+ * has no selected text and shows the entire destination for review.
  */
-@Composable internal fun TerminalSelectionMenu(url: String?, paste: (() -> Unit)?, pasteEnabled: Boolean,
+@Composable internal fun TerminalSelectionMenu(url: String?, linkTap: Boolean, paste: (() -> Unit)?, pasteEnabled: Boolean,
     copy: () -> Unit, copyWithoutLineBreaks: (() -> Unit)?, openLink: () -> Unit, copyLink: () -> Unit,
     file: String? = null, preview: (() -> Unit)? = null) {
-    Surface(modifier = Modifier.semantics { paneTitle = t("terminal.selection_menu") }, shadowElevation = 8.dp,
+    val title = t(when {
+        !linkTap -> "terminal.selection_menu"
+        url != null -> "terminal.open_link"
+        else -> "preview.open"
+    })
+    Surface(modifier = Modifier.semantics { paneTitle = title }, shadowElevation = 8.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.widthIn(min = 160.dp, max = 320.dp).width(IntrinsicSize.Max).focusProperties { canFocus = false }) {
             val destination = url ?: file
             if (destination != null) {
+                val address = if (linkTap) Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState()) else Modifier
                 Text(destination, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    maxLines = if (linkTap) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+                    modifier = address.padding(horizontal = 12.dp, vertical = 8.dp))
                 HorizontalDivider()
             }
-            if (copyWithoutLineBreaks == null) SelectionAction(t("terminal.copy"), copy)
-            else CopyActions(copy, copyWithoutLineBreaks)
+            if (!linkTap) {
+                if (copyWithoutLineBreaks == null) SelectionAction(t("terminal.copy"), copy)
+                else CopyActions(copy, copyWithoutLineBreaks)
+            }
             if (preview != null) SelectionAction(t("preview.open"), preview)
-            if (paste != null) SelectionAction(t("common.paste"), paste, pasteEnabled)
+            if (!linkTap && paste != null) SelectionAction(t("common.paste"), paste, pasteEnabled)
             if (url != null) {
                 SelectionAction(t("terminal.open_link"), openLink)
                 SelectionAction(t("terminal.copy_link"), copyLink)
-            }
+            } else if (linkTap && file != null) SelectionAction(t("preview.copy"), copyLink)
         }
     }
 }
