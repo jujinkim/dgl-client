@@ -494,8 +494,17 @@ impl Desktop {
             "question" => "vibe.question",
             "plan" => "vibe.plan",
             "limit" => "vibe.limit",
-            _ => "vibe.permission",
+            "permission" => "vibe.permission",
+            _ => return column().child(t("vibe.protocol")),
         };
+        let agent = self
+            .vibe
+            .state()
+            .tasks
+            .iter()
+            .find(|task| task.id == a.task)
+            .map(|task| text(&task.profile["agent"]))
+            .unwrap_or_default();
         buttons = buttons.child(
             if a.kind == "question" {
                 self.ask(
@@ -529,7 +538,7 @@ impl Desktop {
             .child(
                 div()
                     .text_color(rgb(p.caution))
-                    .child(format!("◆  {}", t(label))),
+                    .child(format!("◆  {}  {agent}", t(label))),
             )
             .child(
                 div()
@@ -575,13 +584,27 @@ impl Desktop {
                         s.vibe.go(Settings)
                     }))
             }
-            ChatRow::Restart => item.child(self.ask(
-                "v-restart",
-                t("vibe.restart"),
-                "",
-                json!({"op":"restart"}),
-                cx,
-            )),
+            ChatRow::Restart => {
+                let mut buttons = row().flex_wrap();
+                if state.status == "failed" {
+                    buttons = buttons.child(self.vbtn(
+                        "v-failure-setup",
+                        t("vibe.setup"),
+                        cx,
+                        |s, _, _| s.vibe.go(Settings),
+                    ));
+                }
+                if state.connected && !state.busy && !state.run.is_empty() {
+                    buttons = buttons.child(self.ask(
+                        "v-restart",
+                        t("vibe.restart"),
+                        "",
+                        json!({"op":"restart","run":state.run,"context":t("vibe.restart_hint")}),
+                        cx,
+                    ));
+                }
+                item.child(buttons)
+            }
             ChatRow::Approval(id) => {
                 if let Some(a) = state.approvals.iter().find(|a| a.id == *id) {
                     item.child(self.approval(a, cx))
@@ -592,7 +615,20 @@ impl Desktop {
             ChatRow::Message { seq, index } => {
                 let seq = *seq;
                 let m = &state.messages[*index];
-                if m.role == "tool" {
+                if m.role == "failed" {
+                    item.child(
+                        div()
+                            .debug_selector(move || format!("v-failed-{seq}"))
+                            .text_color(rgb(p.danger))
+                            .child(format!(
+                                "{}  {}  {}",
+                                t("vibe.failed"),
+                                m.agent,
+                                stamp(m.time)
+                            )),
+                    )
+                    .child(m.body.clone())
+                } else if m.role == "tool" {
                     let opened = chat.expanded.contains(&seq);
                     let summary: String = m
                         .body

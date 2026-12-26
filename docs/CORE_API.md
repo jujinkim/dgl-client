@@ -76,6 +76,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 - `tasks[].id`는 상세 조회·재배정·이벤트의 작업 ID입니다. `kind=work`인 작업의 `spec.id`와 `spec.depends`는 같은 `run`과 `round` 안에서만 대조합니다. `stage`는 선행 작업이 없으면 0, 있으면 가장 늦은 선행 단계에 1을 더한 값입니다. 같은 단계여도 권한이나 동시 실행 한도에 따라 시작 시각이 다를 수 있습니다.
 - `spec`은 역할·목표·경로·완료 조건과 요청한 권한을 담습니다. 작업의 `access`는 실제 실행 시 적용할 읽기·쓰기 구분입니다. `wait`는 선행 작업(`depends`), 변경 검토(`review`), 쓰기 순서(`writer`), 동시 실행 한도(`slots`), 계획 승인(`approval`), 도구 권한(`permission`) 또는 질문(`question`) 대기를 나타냅니다.
 - `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
+- 실행 실패는 `messages[].role=failed`로 표시합니다. 코어는 조회할 때만 실행기의 오류 코드를 번역해 `body`에 담습니다. Markdown과 파일 링크는 만들지 않습니다. `events`·`homeEvents`의 `kind=failed`, `tasks[].error`, `agents[].error`도 같은 번역을 사용합니다.
 - `detail`은 요청에 따라 폴더 목록, `document`, Git 변경량·하위 모듈 또는 diff 행을 담습니다. 파일 리비전과 패치 지문은 별개입니다. 줄 번호가 없는 diff 행은 해당 쪽의 번호가 null입니다.
 
 `Connection::vibe_request(version, input)`과 `NativeConnection.vibeRequest(version, command)`는 이름이 있는 요청 하나를 접수하고 ID를 반환합니다. Android의 두 메서드는 JSON 문자열을 주고받습니다.
@@ -89,6 +90,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `homeBody` | 해당 호스트의 잘린 미리보기 번호 `seqs` 1~120개를 받아 본문 반환. 첫 항목을 포함한 뒤 본문 합계가 512,000바이트를 넘기 전에 끊고 남은 번호는 다음 조회에서 처리 |
 | `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
 | `send` · `stop` | 메시지와 첫 전송용 선택값 `initial` 또는 중지할 실행 ID |
+| `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용 |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델 변경과 협업 전환 |
 | `model` · `picker=task:<id>` | 제안된 작업의 ID, `profile`, 모델 선택을 열 때 본 계획·한도 승인 `approval`과 `revision`을 확인하고 `assign`으로 변환 |
 | `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
@@ -99,6 +101,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 코어가 활성 모델과 추론 수준을 확인합니다. 호스트는 프로젝트 리비전을 검사하고 대화 생성·설정·첫 실행 등록을 한 트랜잭션으로 처리합니다. 검사에 실패하면 빈 대화가 남지 않습니다.
 
 재배정할 때마다 해당 승인의 리비전이 올라갑니다. 이전 리비전으로 배정·승인·수정할 수 없습니다. `revise`는 이전 승인을 종료하고 같은 요청의 설정과 완료 작업 수를 이어받은 새 실행을 생성합니다. 새 계획에 승인이 필요하면 별도 ID가 발급됩니다. 두 클라이언트는 새 실행에서 사라진 작업의 선택과 연동된 로그 필터를 해제합니다.
+
+실행기는 CLI 요청 ID와 응답 ID를 방향별로 구분합니다. 같은 요청의 반복은 무시하고 같은 ID로 다른 요청이 오면 중단합니다. 식별자가 있는 스트림 이벤트와 도구 시작은 한 번만 반영합니다. ID가 없는 텍스트 조각은 같은 내용이 연속될 수 있어 수신 순서를 유지합니다.
+작업 프로세스는 기동 토큰을 한 번만 교체합니다. 진행 상태·도구 기록·승인·세션·완료 결과를 쓸 때마다 같은 트랜잭션에서 작업 토큰과 실행 상태를 확인합니다. 관리자가 바뀌어도 살아 있는 작업은 유지되며, 마지막 상태 갱신 이후 90초가 지난 작업은 다음 스케줄링에서 중단으로 처리합니다.
 
 파일 참조 조회는 `references.id`가 접수 ID와 같은 경우에만 `loading`, `failed`, `paths`, `truncated`를 사용합니다. 실행기는 폴더와 파일을 합해 최대 20,000개, 파일 경로 합계 UTF-8 1 MiB까지 탐색하며 한도에 도달하거나 폴더를 읽지 못하면 부분 목록임을 알립니다. 대화의 `busy`, `ack`, 파일 탐색기의 `detail`은 유지합니다. 프로젝트·대화 전환, 홈 이동과 연결 세대 변경 시 기존 결과를 버립니다.
 

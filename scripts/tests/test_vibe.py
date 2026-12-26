@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[1] / 'crates/dgl-core/agent'
 sys.path.insert(0, str(SOURCE))
 sys.path.insert(0, str(SOURCE / 'vibe'))
+import adapters
 import jobs
 import runner
 import store
@@ -26,6 +28,8 @@ from store import Problem
 
 CODEX = dict(agent='Codex', model='gpt-test', effort='high')
 CLAUDE = dict(agent='Claude', model='sonnet')
+PROFILES = (CODEX, dict(CLAUDE, effort='high'), dict(agent='Agy', model='acp-test', effort=''),
+            dict(agent='Grok', model='acp-test', effort=''))
 SETTINGS = dict(main=CODEX, roles={'implementation': CLAUDE}, orchestrate=True,
                 autoPlan=False, autoApply=False, isolate=True)
 
@@ -54,7 +58,7 @@ class HostTest(unittest.TestCase):
         self.path = self.home / 'project with spaces'
         self.path.mkdir()
         self.root = self.home / '.local/share/dgl-vibe/v1'
-        for module in (store, workspace, runner):
+        for module in (store, workspace, runner, adapters):
             switch = patch.object(module, 'ROOT', self.root)
             switch.start()
             self.addCleanup(switch.stop)
@@ -666,6 +670,138 @@ class HostTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT status FROM run WHERE id='0'").fetchone()[0], 'failed')
         self.assertEqual(db.execute("SELECT count(*) FROM task WHERE run='0'").fetchone()[0], 1)
 
+    def test_worker_claim_is_single_use_and_late_callbacks_cannot_cross_stop(self):
+        scope = self.start_plan()
+        _, claim = jobs.schedule(self.db, scope['project'], '')
+        with patch.object(jobs.Worker, 'execute', autospec=True) as execute:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                list(pool.map(lambda _: jobs.worker(*claim), range(2)))
+            execute.assert_called_once()
+            job = execute.call_args.args[0].job
+        self.assertNotEqual(job['token'], claim[1])
+        worker = jobs.Worker(self.db, job)
+        stale = jobs.Worker(self.db, dict(job, token=claim[1]))
+        with self.assertRaisesRegex(Problem, 'stale'):
+            stale.emit('tool', 'wrong token')
+        worker.emit('delta', 'partial')
+        with self.db:
+            jobs.stop(self.db, job['run'])
+        for callback in (lambda: worker.emit('tool', 'late'),
+                         lambda: worker.ask('permission', {}, lambda: None),
+                         lambda: worker.save_session('late', {}, True, 'key')):
+            with self.assertRaisesRegex(Problem, 'stale'):
+                callback()
+        with self.db:
+            jobs.fail(self.db, job['id'], 'interrupted')
+        state = runner.snapshot(self.db, scope)
+        self.assertEqual(state['status'], 'stopped')
+        self.assertEqual([e['kind'] for e in state['events']], ['user'])
+        self.assertFalse(self.db.execute('SELECT 1 FROM approval').fetchone())
+        self.assertEqual(store.one(self.db, 'SELECT sessions FROM conversation')['sessions'], '{}')
+
+    def test_replacement_manager_expires_orphans_without_reissuing_claim_or_answer(self):
+        scope = self.start_plan()
+        db, key = self.db, scope['project']
+        _, (task, token) = jobs.schedule(db, key, '')
+        with db:
+            run = store.one(db, 'SELECT run FROM task')['run']
+            ticket = store.approval(db, run, task, 'question', dict(question='File?'))
+            db.execute("UPDATE project SET generation='replacement'")
+        with self.assertRaisesRegex(Problem, 'stale'):
+            jobs.schedule(db, key, '')
+        self.assertEqual(jobs.schedule(db, key, 'replacement'), (True, None))
+        with db:
+            db.execute('UPDATE task SET heartbeat=0')
+        with self.assertRaisesRegex(Problem, 'stale'):
+            runner.mutation(db, dict(scope, id=store.uid(), op='decide', approval=ticket,
+                                     revision=0, answer='late'), self.mux)
+        self.assertEqual(jobs.schedule(db, key, 'replacement'), (False, None))
+        with patch.object(jobs.Worker, 'execute') as execute:
+            jobs.worker(task, token)
+            execute.assert_not_called()
+        self.assertEqual(jobs.schedule(db, key, 'replacement'), (False, None))
+        state = runner.snapshot(db, scope)
+        self.assertEqual(state['status'], 'failed')
+        self.assertFalse(state['approvals'])
+        self.assertEqual([(t['id'], t['error']) for t in state['tasks']], [(task, 'interrupted')])
+        self.assertEqual([e['kind'] for e in state['events']], ['user', 'failed'])
+
+    def test_provider_mismatches_and_ambiguous_permissions_never_grant_access(self):
+        scope = dict(threadId='thread', turnId='turn', itemId='write')
+        codex = adapters.Protocol('Codex', self.path, session='thread')
+        codex.turn = 'turn'
+        claude = adapters.Protocol('Claude', self.path, session='thread')
+        acp = adapters.Protocol('Grok', self.path, session='thread')
+        for client in (codex, claude, acp):
+            client.events = lambda *_: None
+            client.answer = lambda *_: self.fail('unexpected card')
+        with patch.object(codex, 'send') as send:
+            for i, params in enumerate([scope, dict(scope, command='write', availableDecisions=['acceptForSession'])]):
+                codex.handle(dict(id=i, method='item/commandExecution/requestApproval', params=params))
+                send.assert_called_with(id=i, result=dict(decision='decline'))
+            codex.handle(dict(id=3, method='item/fileChange/requestApproval', params=scope))
+            send.assert_called_with(id=3, result=dict(decision='decline'))
+            for permissions in ({}, dict(network=dict(enabled=1)), dict(fileSystem=dict(write='root')),
+                                dict(network=None, fileSystem=None), dict(fileSystem=dict(entries=[{}]))):
+                codex.handle(dict(id=4, method='item/permissions/requestApproval', params=dict(scope, permissions=permissions)))
+                send.assert_called_with(id=4, result=dict(permissions={}, scope='turn'))
+            with self.assertRaisesRegex(Problem, 'protocol'):
+                codex.handle(dict(id=5, method='item/commandExecution/requestApproval',
+                                  params=dict(scope, turnId='old', command='write')))
+            codex.handle(dict(id=6, method='session/request_permission', params=scope))
+            self.assertEqual(send.call_args.kwargs['error']['code'], -32601)
+            codex.readonly = True
+            codex.handle(dict(id=7, method='item/commandExecution/requestApproval', params=dict(scope, command='write')))
+            send.assert_called_with(id=7, result=dict(decision='decline'))
+        with patch.object(claude, 'send') as send:
+            for tool in ('Agent', 'Task', 'TeamCreate', 'EnterWorktree', ''):
+                claude.handle(dict(type='control_request', request_id='id-' + tool, request=dict(
+                    subtype='can_use_tool', tool_name=tool, input=dict(command='write'))))
+                self.assertEqual(send.call_args.kwargs['response']['response']['behavior'], 'deny')
+            with self.assertRaisesRegex(Problem, 'protocol'):
+                claude.handle(dict(type='control_request', request_id='question', request=dict(
+                    subtype='can_use_tool', tool_name='AskUserQuestion', input=dict(questions=[]))))
+        with patch.object(acp, 'send') as send:
+            for options in ([], [dict(kind='allow_always', optionId='all')],
+                            [dict(kind='allow_once', optionId='same'), dict(kind='reject_once', optionId='same')]):
+                acp.handle(dict(id=1, method='session/request_permission', params=dict(sessionId='thread',
+                    options=options, toolCall=dict(toolCallId='call', title='write'))))
+                send.assert_called_with(id=1, result=dict(outcome=dict(outcome='cancelled')))
+            acp.handle(dict(id=2, method='elicitation/create', params=dict(sessionId='thread', mode='url')))
+            send.assert_called_with(id=2, result=dict(action='decline'))
+            with self.assertRaisesRegex(Problem, 'protocol'):
+                acp.handle(dict(id=3, method='session/request_permission', params=dict(sessionId='other')))
+
+    def test_codex_grants_only_the_reviewed_change_and_turn_permissions(self):
+        client = adapters.Protocol('Codex', self.path, session='session')
+        client.turn = 'turn'
+        client.events = lambda *_: None
+        cards = []
+        client.answer = lambda kind, detail: cards.append((kind, detail)) is None
+        scope = dict(threadId='session', turnId='turn')
+        changes = [dict(path='new.txt', diff='+line')]
+        item = dict(type='fileChange', id='file', changes=changes)
+        with patch.object(client, 'send') as send:
+            client.handle(dict(method='item/started', params=dict(scope, item=item)))
+            client.handle(dict(id=1, method='item/fileChange/requestApproval', params=dict(scope, itemId='file')))
+            self.assertEqual(cards[0][1]['changes'], changes)
+            send.assert_called_with(id=1, result=dict(decision='accept'))
+            permissions = dict(network=dict(enabled=True), fileSystem=None)
+            client.handle(dict(id=2, method='item/permissions/requestApproval',
+                               params=dict(scope, itemId='network', permissions=permissions)))
+            send.assert_called_with(id=2, result=dict(permissions=permissions, scope='turn'))
+            files = dict(network=None, fileSystem=dict(read=None, write=None, entries=[
+                dict(path=dict(type='path', path='/project/new.txt'), access='write')]))
+            client.handle(dict(id=3, method='item/permissions/requestApproval',
+                               params=dict(scope, itemId='files', permissions=files)))
+            send.assert_called_with(id=3, result=dict(permissions=files, scope='turn'))
+            self.assertEqual(len(cards), 3)
+        client.messages.put(dict(id=1, method='first'))
+        client.messages.put(dict(id=1, method='changed'))
+        self.assertEqual(client.receive()['method'], 'first')
+        with self.assertRaisesRegex(Problem, 'protocol'):
+            client.receive()
+
     def test_checkout_nested_modules_and_clean_changes(self):
         root, child, leaf = self.path, self.home / 'child', self.home / 'leaf'
         for folder in [root, child, leaf]:
@@ -951,6 +1087,162 @@ class LiveRunner(unittest.TestCase):
         self.assertNotIn('error', check)
         info = next(a for a in check['agents'] if a['agent'] == agent)
         self.assertTrue(info['active'], info)
+        return info
+
+    def scenario(self, value):
+        (self.home / 'scenario').write_text(value)
+
+    def records(self, name):
+        path = self.home / name
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_each_provider_streams_answers_and_resumes_without_duplicate_effects(self):
+        self.call('register', text=str(self.path))
+        self.scenario('contract')
+        for index, profile in enumerate(PROFILES):
+            agent, exe = profile['agent'], profile['agent'].lower()
+            with self.subTest(agent=agent):
+                info = self.install(agent)
+                self.assertTrue(info['installed'] and info['login'])
+                self.assertEqual(info['models'], {profile['model']: ['high'] if profile['effort'] else []})
+                self.assertEqual(self.records('prompts').count(exe), 0)
+                for turn in range(2):
+                    if turn:
+                        sent = self.call('send', conversationRevision=1, text='continue')
+                    else:
+                        sent = self.call('send', conversation='', projectRevision=index, text='begin',
+                                         initial=dict(profile=profile))
+                    self.assertNotIn('error', sent)
+                    state = self.wait(lambda s: s['approvals'])
+                    question, = state['approvals']
+                    task, = state['tasks']
+                    self.assertEqual((question['kind'], task['wait']), ('question', 'question'))
+                    self.assertIn('Which file?', question['body'])
+                    stream = {'codex': 'direct answer', 'claude': 'working'}.get(exe, 'ACP answer')
+                    self.assertEqual(task['result'], stream)
+                    answer = dict(id=store.uid(), approval=question['id'], revision=0, answer='new.txt')
+                    self.assertNotIn('error', self.call('decide', **answer))
+                    self.assertNotIn('error', self.call('decide', **answer))
+                    state = self.wait(lambda s: s['approvals'])
+                    permission, = state['approvals']
+                    self.assertEqual(permission['kind'], 'permission')
+                    self.assertIn('new.txt', permission['body'])
+                    self.assertEqual(self.records('writes').count(exe), turn)
+                    self.call('decide', approval=permission['id'], revision=0, answer=not turn)
+                    state = self.wait(lambda s: s['status'] == 'done')
+                    self.assertEqual(state['tasks'][0]['result'], 'implemented, checked' if exe == 'claude' else stream)
+                    self.assertFalse(state['approvals'])
+                    kinds = [e['kind'] for e in state['events']]
+                    for kind in ('user', 'tool', 'question', 'answer', 'permission', 'assistant'):
+                        self.assertEqual(kinds.count(kind), turn + 1, kinds)
+                    self.assertEqual((kinds.count('approved'), kinds.count('declined')), (1, turn))
+                    self.assertEqual(self.records('writes').count(exe), 1)
+                    self.assertEqual(self.records('prompts').count(exe), turn + 1)
+                    for label in ('question', 'approval'):
+                        self.assertEqual(self.records('answers').count(exe + ' ' + label), turn + 1)
+                self.assertEqual(self.records('sessions').count(exe + ' resume'), 1)
+                self.assertEqual(self.records('sessions').count(exe + ' new'), 2)  # probe and first turn
+
+    def test_expired_login_and_inactive_hook_prevent_prompts_for_every_provider(self):
+        self.call('register', text=str(self.path))
+        for index, profile in enumerate(PROFILES):
+            agent = profile['agent']
+            with self.subTest(agent=agent):
+                self.install(agent)
+                self.scenario('expired')
+                sent = self.call('send', conversation='', projectRevision=index, text='private',
+                                 initial=dict(profile=profile))
+                self.assertNotIn('error', sent)
+                state = self.wait(lambda s: s['status'] == 'failed')
+                self.assertEqual(state['tasks'][0]['error'], 'login')
+                info = next(a for a in state['agents'] if a['agent'] == agent)
+                self.assertFalse(info['login'] or info['active'] or info['models'])
+                self.assertEqual(self.call('send', text='again', conversationRevision=1)['error'], 'login')
+                self.scenario('')
+                (self.home / 'disabled').touch()
+                check = self.call('probe', agent=agent)
+                (self.home / 'disabled').unlink()
+                info = next(a for a in check['agents'] if a['agent'] == agent)
+                self.assertEqual(info['error'], 'inactive')
+                self.assertFalse(info['active'])
+                self.assertFalse(self.records('prompts'))
+
+    def test_stop_at_first_question_then_expiry_on_explicit_resume_does_not_replay(self):
+        self.call('register', text=str(self.path))
+        for index, profile in enumerate(PROFILES):
+            with self.subTest(agent=profile['agent']):
+                self.install(profile['agent'])
+                self.scenario('contract')
+                self.call('send', conversation='', projectRevision=index, text='private', initial=dict(profile=profile))
+                state = self.wait(lambda s: s['approvals'])
+                ticket, = state['approvals']
+                self.assertEqual(ticket['kind'], 'question')
+                self.call('stop', run=state['run'], conversationRevision=1)
+                state = self.wait(lambda s: s['status'] == 'stopped')
+                self.assertFalse(state['approvals'])
+                self.scenario('expired-turn')
+                self.call('restart', run=state['run'], conversationRevision=2, confirmed=True)
+                state = self.wait(lambda s: s['status'] == 'failed')
+                self.assertEqual(state['tasks'][0]['error'], 'login')
+                self.assertEqual([e['kind'] for e in state['events']], ['user', 'question', 'user', 'failed'])
+                exe = profile['agent'].lower()
+                self.assertEqual(self.records('prompts').count(exe), 2)
+                self.assertEqual(self.records('sessions').count(exe + ' resume'), 1)
+                self.assertFalse(self.records('answers') or self.records('writes'))
+
+    def test_malformed_message_exit_and_failed_resume_require_a_new_decision(self):
+        self.call('register', text=str(self.path))
+        self.install('Agy')
+        self.scenario('damaged')
+        self.call('send', projectRevision=0, initial=dict(profile=PROFILES[2]), text='run once')
+        state = self.wait(lambda s: s['status'] == 'failed')
+        self.assertEqual(state['tasks'][0]['error'], 'protocol')
+        self.assertEqual(self.records('prompts'), ['agy'])
+        self.assertEqual(self.call('restart', run='wrong', conversationRevision=1, confirmed=True)['error'], 'stale')
+        for revision, (scenario, error) in enumerate([('resume-error', 'resume'), ('exit', 'interrupted')], 1):
+            self.scenario(scenario)
+            restart = dict(id=store.uid(), run=state['run'], conversationRevision=revision, confirmed=True)
+            self.assertNotIn('error', self.call('restart', **restart))
+            self.close(self.proc)
+            self.connect()
+            self.assertNotIn('error', self.call('restart', **restart))
+            state = self.wait(lambda s: s['status'] == 'failed')
+            self.assertEqual(state['tasks'][0]['error'], error)
+            self.assertEqual(self.records('prompts'), ['agy'] * revision)
+            self.assertFalse(state['approvals'])
+        self.assertEqual(self.records('sessions').count('agy new'), 2)
+        self.assertFalse(self.records('writes'))
+
+    def test_provider_exit_dismisses_permission_and_stop_never_answers_a_question(self):
+        self.call('register', text=str(self.path))
+        self.install('Grok')
+        self.scenario('exit-waiting')
+        self.call('send', projectRevision=0, initial=dict(profile=PROFILES[3]), text='write')
+        state = self.wait(lambda s: s['approvals'] and (self.home / 'waiting').exists())
+        ticket, = state['approvals']
+        os.kill(int((self.home / 'waiting').read_text()), signal.SIGTERM)
+        state = self.wait(lambda s: s['status'] == 'failed')
+        self.assertFalse(state['approvals'])
+        self.assertEqual(state['tasks'][0]['error'], 'interrupted')
+        self.assertEqual(self.call('decide', approval=ticket['id'], revision=0, answer=True)['error'], 'stale')
+        self.scenario('contract')
+        self.call('restart', run=state['run'], conversationRevision=1, confirmed=True)
+        state = self.wait(lambda s: s['approvals'])
+        question, = state['approvals']
+        self.assertEqual(question['kind'], 'question')
+        self.call('stop', run=state['run'], conversationRevision=2)
+        state = self.wait(lambda s: s['status'] == 'stopped')
+        self.assertFalse(state['approvals'])
+        self.assertEqual(self.call('decide', approval=question['id'], revision=0, answer='new.txt')['error'], 'stale')
+        self.assertEqual(self.records('prompts'), ['grok', 'grok'])
+        self.assertFalse(self.records('answers') or self.records('writes'))
+        self.scenario('ambiguous')
+        self.call('restart', run=state['run'], conversationRevision=3, confirmed=True)
+        state = self.wait(lambda s: s['status'] == 'done' or s['approvals'])
+        self.assertFalse(state['approvals'])
+        self.assertEqual(self.records('answers'), ['grok approval'])
+        self.assertFalse(self.records('writes'))
+        self.assertEqual(self.call('restart', run=state['run'], conversationRevision=4, confirmed=True)['error'], 'stale')
 
     def test_two_clients_plan_permission_disconnect_recover_review_apply(self):
         initialize(self.path)
@@ -965,6 +1257,13 @@ class LiveRunner(unittest.TestCase):
         state = self.wait(lambda s: s['approvals'])
         ticket = state['approvals'][0]
         self.assertEqual(ticket['kind'], 'plan')
+        # A durable plan has no running CLI. Its new manager must keep the
+        # original ticket and launch only the newly approved job.
+        subprocess.run([*self.mux, 'kill-session', '-t', runner.session_name(self.key)], check=True, env=self.env)
+        restored = self.call()
+        self.assertEqual(restored['approvals'], [ticket])
+        self.assertEqual(self.records('prompts'), ['codex'])
+        self.assertIn(runner.session_name(self.key), runner.inventory(self.mux))
         self.call('decide', approval=ticket['id'], revision=0, answer=True)
         self.close(self.proc)
         time.sleep(2)

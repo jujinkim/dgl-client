@@ -6,6 +6,10 @@ import kotlinx.serialization.json.*
 // Native snapshots are intentionally separate from the persistent settings schema.
 internal val vibeJson = Json { ignoreUnknownKeys = true; classDiscriminator = "kind" }
 
+internal fun VibeHostOverview.restartRequest(): JsonObject? =
+    if (connected && !busy && run.isNotEmpty() && status in listOf("failed", "stopped"))
+        command("restart", "run" to run) else null
+
 @Serializable internal data class VibeHostOverview(
     val version: Long = 0,
     val connected: Boolean = false,

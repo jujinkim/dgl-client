@@ -6,20 +6,50 @@ import shlex
 import subprocess
 import sys
 
+exe = Path(sys.argv[0]).name
+home = Path.home()
+args = sys.argv[1:]
+scenario = (home / 'scenario').read_text() if (home / 'scenario').exists() else ''
+session = exe + '-fixture'
+scope = dict(threadId=session, turnId='turn')
+acp = exe in ('agy', 'grok')
+
 
 def send(**data):
+    if acp:
+        data.update(jsonrpc='2.0')
     print(json.dumps(data), flush=True)
 
 
-exe = Path(sys.argv[0]).name
-home = Path.home()
-if '--version' in sys.argv:
+def log(name, value):
+    with (home / name).open('a') as output:
+        output.write(value + '\n')
+
+
+if '--version' in args:
     print('2.1.350' if exe == 'claude' else '0.180.0')
     sys.exit()
-if 'auth' in sys.argv:
-    send(loggedIn=True)
+if 'auth' in args:
+    assert exe == 'claude' and args == ['auth', 'status', '--json']
+    send(loggedIn=scenario != 'expired')
     sys.exit()
-assert not {'--always-approve', '--dangerously-skip-permissions', '--yolo', '--worktree'} & set(sys.argv)
+assert not {'--always-approve', '--dangerously-skip-permissions', '--yolo', '--worktree'} & set(args)
+assert not {'TMUX', 'TMUX_PANE', 'CLAUDECODE'} & os.environ.keys()
+assert os.environ['DISABLE_AUTOUPDATER'] == '1'
+if exe == 'claude':
+    assert args[args.index('--permission-mode') + 1] == 'manual'
+    assert args[args.index('--permission-prompts') + 1] == 'host'
+    if '--resume' in args:
+        assert args[args.index('--resume') + 1] == session
+    if '--model' in args:
+        assert args[args.index('--model') + 1] == 'sonnet'
+elif exe == 'codex':
+    assert args[0] == 'app-server' and 'multi_agent' in args
+elif exe == 'agy':
+    assert args == ['acp', '--sandbox']
+else:
+    assert args == ['--no-auto-update', 'agent', 'stdio']
+
 settings = {'codex': '.codex/hooks.json', 'claude': '.claude/settings.json',
             'grok': '.grok/hooks/dgl-observer-v1.json', 'agy': '.gemini/config/hooks.json'}
 data = json.loads((home / settings[exe]).read_text())
@@ -27,56 +57,113 @@ hook = (data['dgl-observer-v1']['SessionStart'][0] if exe == 'agy'
         else data['hooks']['SessionStart'][0]['hooks'][0])['command']
 
 
-def start():
+def start(resume):
+    log('sessions', exe + (' resume' if resume else ' new'))
     if not (home / 'disabled').exists():
         subprocess.run(shlex.split(hook), input=b'{"hook_event_name":"SessionStart"}', check=True,
                        stdout=subprocess.DEVNULL)
 
 
-def prompt():
-    with (home / 'prompts').open('a') as output:
-        output.write(exe + '\n')
+def repeat(**message):
+    send(**message)
+    if scenario == 'contract':
+        send(**message)
 
 
-for line in sys.stdin:
-    m = json.loads(line)
-    method = m.get('method')
-    ident = m.get('id')
-    params = m.get('params', {})
+def finish():
     if exe == 'claude':
-        if m['type'] == 'control_request':
-            start()
-            send(type='control_response', response=dict(request_id='init', response=dict(models=[dict(value='sonnet')])))
-        if m['type'] == 'user':
-            prompt()
-            send(type='system', session_id='claude-fixture')
-            send(type='stream_event', event=dict(delta=dict(text='working')))
-            send(type='control_request', request_id='approval', request=dict(subtype='can_use_tool', tool_name='Write',
-                 input=dict(file_path='new.txt')))
-        if m['type'] == 'control_response':
-            if m['response']['response']['behavior'] == 'allow':
-                Path('new.txt').write_text('from worker\n')
-            send(type='result', subtype='success', result='implemented, checked', session_id='claude-fixture')
-        continue
-    result = {}
-    if method == 'initialize':
-        result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True))
-    elif method == 'initialized':
-        continue
-    elif method == 'account/read':
-        result = dict(account=dict(type='chatgpt'))
-    elif method == 'hooks/list':
-        result = dict(data=[dict(hooks=[dict(eventName='sessionStart', enabled=True, command=hook,
-            trustStatus='untrusted' if (home / 'untrusted').exists() else 'trusted')])])
-    elif method == 'model/list':
-        result = dict(data=[dict(model='gpt-test', supportedReasoningEfforts=[dict(reasoningEffort='high')])])
-    elif method in ('thread/start', 'thread/resume'):
-        start()
-        result = dict(thread=dict(id='codex-fixture'))
-    elif method == 'turn/start':
-        prompt()
-        query = params['input'][0]['text']
-        send(id=ident, result={})
+        send(type='result', subtype='success', result='implemented, checked', session_id=session)
+    elif exe == 'codex':
+        send(method='turn/completed', params=dict(threadId=session, turn=dict(id='turn', status='completed')))
+    else:
+        send(id=prompt_id, result=dict(stopReason='end_turn'))
+
+
+def question():
+    q = dict(question='Which file?')
+    if exe == 'claude':
+        repeat(type='control_request', request_id='question', request=dict(subtype='can_use_tool',
+               tool_name='AskUserQuestion', tool_use_id='ask', input=dict(questions=[q])))
+    elif exe == 'codex':
+        repeat(id='question', method='item/tool/requestUserInput',
+               params=dict(scope, itemId='ask', questions=[dict(q, id='file')]))
+    else:
+        schema = dict(type='object', properties=dict(file=dict(type='string')), required=['file'])
+        repeat(id='question', method='elicitation/create',
+               params=dict(sessionId=session, mode='form', message=q['question'], requestedSchema=schema))
+
+
+def permission():
+    if exe == 'claude':
+        item = dict(type='tool_use', id='write', name='Write')
+        repeat(type='assistant', message=dict(content=[item]))
+        repeat(type='control_request', request_id='approval', request=dict(subtype='can_use_tool',
+               tool_name='Write', tool_use_id='write', input=dict(file_path='new.txt')))
+    elif exe == 'codex':
+        item = dict(id='write', type='commandExecution', command='write new.txt')
+        repeat(method='item/started', params=dict(scope, item=item))
+        repeat(id='approval', method='item/commandExecution/requestApproval',
+               params=dict(scope, itemId='write', command=item['command'], availableDecisions=['accept', 'decline']))
+    else:
+        item = dict(toolCallId='write', title='write new.txt', rawInput=dict(path='new.txt'))
+        repeat(method='session/update', params=dict(sessionId=session, update=dict(item, sessionUpdate='tool_call')))
+        options = [dict(kind='allow_always', optionId='always'), dict(kind='allow_once', optionId='once')]
+        if scenario == 'ambiguous':
+            options.append(dict(kind='allow_once', optionId='other'))
+        repeat(id='approval', method='session/request_permission',
+               params=dict(sessionId=session, options=options, toolCall=item))
+    if scenario == 'exit-waiting':
+        (home / 'waiting').write_text(str(os.getpid()))
+
+
+def answer(key, result):
+    log('answers', exe + ' ' + key)
+    if key == 'question':
+        if exe == 'claude':
+            assert result['behavior'] == 'allow'
+            assert result['updatedInput']['answers'] == {'Which file?': 'new.txt'}
+        elif exe == 'codex':
+            assert result == dict(answers=dict(file=dict(answers=['new.txt'])))
+        else:
+            assert result == dict(action='accept', content=dict(file='new.txt'))
+        permission()
+    else:
+        assert key == 'approval'
+        if exe == 'claude':
+            allowed = result['behavior'] == 'allow'
+            if allowed:
+                assert result['updatedInput'] == dict(file_path='new.txt')
+        elif exe == 'codex':
+            allowed = result['decision'] == 'accept'
+        else:
+            allowed = result['outcome'] == dict(outcome='selected', optionId='once')
+            assert allowed or result['outcome'] == dict(outcome='cancelled')
+        if allowed:
+            log('writes', exe)
+            Path('new.txt').write_text('from worker\n')
+        finish()
+
+
+def prompt(query):
+    log('prompts', exe)
+    if scenario == 'damaged':
+        print('{"id":"once","id":"twice"}', flush=True)
+        return
+    if scenario == 'exit':
+        sys.exit(2)
+    if scenario == 'expired-turn':
+        if exe == 'claude':
+            send(type='assistant', error='authentication_failed', session_id=session)
+        elif exe == 'codex':
+            send(method='turn/completed', params=dict(threadId=session, turn=dict(
+                id='turn', status='failed', error=dict(codexErrorInfo='unauthorized'))))
+        else:
+            send(id=prompt_id, error=dict(code=-32000, message='redacted'))
+        return
+    if exe == 'claude':
+        send(type='system', session_id=session)
+        repeat(type='stream_event', uuid='first', event=dict(delta=dict(text='working')))
+    elif exe == 'codex':
         if '"phase":"plan"' in query:
             text = json.dumps(dict(tasks=[dict(id='a', goal='write', role='implementation', access='write',
                                                paths=['new.txt'], depends=[], done='file added')]))
@@ -85,16 +172,110 @@ for line in sys.stdin:
             text = '{"complete":"reviewed"}'
         else:
             text = 'direct answer'
-        send(method='item/agentMessage/delta', params=dict(delta=text))
-        send(method='turn/completed', params=dict(turn=dict(status='completed')))
+        repeat(method='item/agentMessage/delta', eventId='first', params=dict(scope, delta=text))
+    else:
+        chunk('ACP answer')
+    if scenario == 'contract':
+        question()
+    elif exe == 'claude' or scenario in ('ambiguous', 'exit-waiting', 'permission'):
+        permission()
+    else:
+        finish()
+
+
+def chunk(text):
+    repeat(method='session/update', eventId='chunk-' + text, params=dict(sessionId=session,
+           update=dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text=text))))
+
+
+model_set = False
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get('method')
+    ident = m.get('id')
+    params = m.get('params', {})
+    if exe == 'claude':
+        if m['type'] == 'control_request':
+            assert m['request'] == dict(subtype='initialize', hooks={})
+            start('--resume' in args)
+            send(type='control_response', response=dict(subtype='success', request_id='init',
+                 response=dict(current_permission_mode='manual', models=[dict(value='sonnet', supportedEffortLevels=['high'])])))
+        elif m['type'] == 'user':
+            assert '--model' in args
+            prompt(m['message']['content'])
+        else:
+            assert m['type'] == 'control_response' and m['response']['subtype'] == 'success'
+            answer(m['response']['request_id'], m['response']['response'])
+        continue
+    if acp:
+        assert m['jsonrpc'] == '2.0'
+    result = {}
+    if 'result' in m:
+        answer(ident, m['result'])
+        continue
+    if method == 'initialize':
+        if acp:
+            assert params == dict(protocolVersion=1, clientCapabilities=dict(elicitation=dict(form={})))
+            result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True))
+        else:
+            assert params['capabilities']['experimentalApi']
+    elif method == 'initialized':
+        continue
+    elif method == 'account/read':
+        result = dict(account=None if scenario == 'expired' else dict(type='chatgpt'))
+    elif method == 'hooks/list':
+        result = dict(data=[dict(hooks=[dict(eventName='sessionStart', enabled=True, command=hook,
+            trustStatus='untrusted' if (home / 'untrusted').exists() else 'trusted')])])
+    elif method == 'model/list':
+        if not params.get('cursor'):
+            result = dict(data=[dict(model='hidden', hidden=True)], nextCursor='next')
+        else:
+            assert params['cursor'] == 'next'
+            result = dict(data=[dict(model='gpt-test', supportedReasoningEfforts=[dict(reasoningEffort='high')])])
+    elif method in ('thread/start', 'thread/resume'):
+        assert params['approvalPolicy'] == 'on-request'
+        assert params['sandbox'] in ('read-only', 'workspace-write')
+        if method == 'thread/resume':
+            assert params['threadId'] == session
+        if not params.get('ephemeral'):
+            assert params['model'] == 'gpt-test'
+        start(method == 'thread/resume')
+        result = dict(thread=dict(id=session))
+    elif method == 'turn/start':
+        assert params['threadId'] == session and params['effort'] == 'high'
+        send(id=ident, result=dict(turn=dict(id='turn')))
+        prompt(params['input'][0]['text'])
         continue
     elif method in ('session/new', 'session/load'):
-        start()
-        result = dict(sessionId='acp-fixture', configOptions=[
-            dict(id='model', category='model', options=[dict(value='acp-test')])])
+        assert params['mcpServers'] == [] and params['cwd'] == str(Path.cwd())
+        if scenario == 'expired':
+            send(id=ident, error=dict(code=-32000, message='redacted'))
+            continue
+        if method == 'session/load':
+            assert params['sessionId'] == session
+            if scenario == 'resume-error':
+                send(id=ident, error=dict(code=-32001, message='redacted'))
+                continue
+            chunk('prior history')
+        start(method == 'session/load')
+        if method == 'session/new':
+            result['sessionId'] = session
+        if exe == 'agy':
+            result['configOptions'] = [dict(id='model', category='model', options=[dict(options=[dict(value='acp-test')])])]
+        else:
+            result['models'] = dict(availableModels=[dict(modelId='acp-test')])
+    elif method in ('session/set_model', 'session/set_config_option'):
+        assert params['sessionId'] == session
+        if exe == 'agy':
+            assert params['configId'] == 'model' and params['value'] == 'acp-test'
+        else:
+            assert params['modelId'] == 'acp-test'
+        model_set = True
     elif method == 'session/prompt':
-        prompt()
-        send(method='session/update', params=dict(update=dict(sessionUpdate='agent_message_chunk',
-                                                            content=dict(text='ACP answer'))))
-        result = dict(stopReason='end_turn')
+        assert model_set and params['sessionId'] == session
+        prompt_id = ident
+        prompt(params['prompt'][0]['text'])
+        continue
+    else:
+        raise AssertionError(method)
     send(id=ident, result=result)

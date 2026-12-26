@@ -67,7 +67,12 @@ fn error(value: &str) -> &str {
         "conflict" | "git" => t("vibe.conflict"),
         "busy" => t("vibe.busy"),
         "duplicate" | "stale" => t("vibe.stale"),
-        "interrupted" | "uncertain" => t("vibe.uncertain"),
+        "interrupted" => t("vibe.interrupted"),
+        "uncertain" => t("vibe.uncertain"),
+        "protocol" => t("vibe.protocol"),
+        "provider" => t("vibe.provider_error"),
+        "resume" => t("vibe.resume_error"),
+        "timeout" => t("vibe.timeout"),
         "transport" => t("vibe.transport"),
         "plan" => t("vibe.plan_error"),
         "changed" => t("vibe.changed"),
@@ -502,6 +507,18 @@ impl Client {
         for task in &mut state.tasks {
             task.error = error(&task.error).into();
         }
+        // Keep the stored codes language independent. These rows contain only
+        // runner errors, never provider output or Markdown.
+        for event in state.events.iter_mut().chain(&mut state.home_events) {
+            if event.kind == "failed" {
+                event.body = error(&event.body).into();
+            }
+        }
+        for message in &mut state.messages {
+            if message.role == "failed" {
+                message.body = error(&message.body).into();
+            }
+        }
         Some(state)
     }
 
@@ -697,6 +714,78 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_are_localized_in_chat_tasks_and_logs_and_only_the_confirmed_run_can_restart() {
+        let client = Client::default();
+        let mut board = client.board.lock().unwrap();
+        let reply = json!({"installed":true,"project":"p","projects":[{"id":"p"}],
+            "conversation":"c","conversations":[{"id":"c","revision":3}],"status":"failed","run":"last",
+            "agents":[{"agent":"Grok","error":"login"}],
+            "tasks":[{"id":"t","status":"failed","error":"protocol"}],
+            "events":[{"seq":1,"kind":"failed","body":"protocol","agent":"Grok"}],
+            "approvals":[{"id":"a","kind":"unknown","revision":1}]});
+        board.accept(reply, &json!({"op":"snapshot"}), 5).unwrap();
+        board.snapshot.home_events = board.snapshot.events.clone();
+        let decision = json!({"op":"decide","approval":"a","revision":1,"answer":true});
+        assert_eq!(board.prepare(&decision), Err(Error::InvalidArgument));
+        let mut restart = json!({"op":"restart","run":"last"});
+        assert_eq!(board.prepare(&restart), Err(Error::InvalidArgument));
+        restart["confirmed"] = true.into();
+        let request = board.prepare(&restart).unwrap();
+        assert_eq!(request["run"], "last");
+        assert_eq!(request["conversationRevision"], 3);
+        board.snapshot.run = "newer".into();
+        assert_eq!(board.prepare(&restart), Err(Error::InvalidArgument));
+        board.snapshot.run = "last".into();
+        board.snapshot.status = "done".into();
+        assert_eq!(board.prepare(&restart), Err(Error::InvalidArgument));
+        drop(board);
+        let view = client.overview(0, false).unwrap();
+        assert_eq!(view.agents[0].error.as_deref(), Some(t("vibe.login")));
+        assert_eq!(view.tasks[0].error, t("vibe.protocol"));
+        assert_eq!(view.messages[0].role, "failed");
+        assert!(view.messages[0].blocks.is_empty() && view.messages[0].links.is_empty());
+        assert_eq!(view.messages[0].body, view.tasks[0].error);
+        assert_eq!(view.home_events[0].body, view.messages[0].body);
+        assert_eq!(view.events[0].body, view.messages[0].body);
+        assert_eq!(
+            client.board.lock().unwrap().snapshot.events[0].body,
+            "protocol"
+        );
+        for code in [
+            "interrupted",
+            "timeout",
+            "resume",
+            "provider",
+            "login",
+            "inactive",
+            "protocol",
+        ] {
+            assert_ne!(error(code), t("vibe.error"));
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_or_restart_is_never_sent_again_after_reconnect() {
+        for op in ["decide", "restart"] {
+            let mut b = Board::default();
+            let state = json!({"installed":true,"project":"p","conversation":"c"});
+            b.receive(state.clone(), &b.scope(), 8).unwrap();
+            let request = json!({"op":op,"id":"action","answer":"once"});
+            b.pending = Some(request.clone());
+            b.busy = true;
+            b.invalidate();
+            assert_eq!(b.scope()["op"], "snapshot");
+            b.receive(state, &b.scope(), 9).unwrap();
+            assert_eq!(
+                b.receive(json!({"installed":true,"requestId":"action"}), &request, 8),
+                Err(Error::StaleGeneration)
+            );
+            assert_eq!(b.error, "uncertain");
+            assert!(b.pending.is_none() && !b.busy && b.snapshot.ack.is_empty());
+        }
+    }
 
     #[test]
     fn a_reconnected_home_summary_cannot_authorize_cached_chat_actions() {

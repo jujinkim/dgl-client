@@ -8,6 +8,8 @@ import workspace as git
 from store import (Problem, approval, busy, encode, event, label, now, one, open_store,
                    require, rows, uid)
 
+WORKER_TIMEOUT = 90
+
 PLAN = """You are the main agent. Never invoke a subagent or start another CLI. Return ONLY a JSON object.
 Decide to handle the goal yourself with {"direct":true} or delegate using
 {"parallel":3,"tasks":[{"id":"a","role":"implementation","goal":"...", "depends":[],
@@ -28,7 +30,7 @@ def validate_profile(db, project, profile):
     row = db.execute('SELECT details FROM agent_profile WHERE project=? AND agent=?', (project, agent)).fetchone()
     require(row, 'hook')
     details = json.loads(row[0])
-    require(details['active'] and details['login'], 'inactive')
+    require(details['active'] and details['login'], details.get('error') or 'inactive')
     require(not db.execute('SELECT 1 FROM maintenance WHERE agent=?', (agent,)).fetchone(), 'busy')
     adapters.matching(profile, details['models'])
 
@@ -164,7 +166,7 @@ def fail(db, task, code):
     if job['status'] != 'running':
         return
     run = one(db, 'SELECT * FROM run WHERE id=?', job['run'])
-    stopped = run['status'] == 'stopping'
+    stopped = run['status'] in ('stopping', 'failed')
     db.execute('UPDATE task SET status=?,error=? WHERE id=?',
                ('stopped' if stopped else 'failed', '' if stopped else code, task))
     if not stopped:
@@ -175,6 +177,11 @@ def fail(db, task, code):
 def decide(db, request):
     item = one(db, 'SELECT * FROM approval WHERE id=? AND answer IS NULL AND revision=?',
                request['approval'], request['revision'])
+    require(item['kind'] in ('permission', 'question', 'plan', 'limit'), 'stale')
+    if item['kind'] in ('permission', 'question'):
+        one(db, """SELECT t.id FROM task t JOIN run r ON r.id=t.run WHERE t.id=? AND t.run=?
+                AND t.status='running' AND r.status='running' AND t.heartbeat>=?""",
+            item['task'], item['run'], now() - WORKER_TIMEOUT)
     answer = request['answer']
     if item['kind'] == 'question' and answer is not False:
         answer = label(answer, 8192)
@@ -264,7 +271,7 @@ def schedule(db, project_id, generation):
         db.execute('UPDATE project SET heartbeat=? WHERE id=?', (now(), project_id))
         for job in rows(db, """SELECT t.id FROM task t JOIN run r ON t.run=r.id
             JOIN conversation c ON c.id=r.conversation WHERE c.project=? AND t.status='running'
-            AND t.heartbeat<?""", project_id, now() - 90):
+            AND t.heartbeat<?""", project_id, now() - WORKER_TIMEOUT):
             fail(db, job['id'], 'interrupted')
         active = rows(db, """SELECT r.* FROM run r JOIN conversation c ON c.id=r.conversation
             WHERE c.project=? AND r.status IN ('running','waiting','stopping') ORDER BY r.rowid""", project_id)
@@ -305,24 +312,28 @@ def instruction(db, job):
 class Worker:
     def __init__(self, db, job):
         self.db, self.job = db, job
+        self.agent = None
         self.last = 0
         self.buffer = ''
 
-    def check(self, force=False):
-        if not force and now() - self.last < .25:
-            return
+    def checkpoint(self):
+        """Take the writer lock and verify ownership in the same transaction as the effect."""
         self.last = now()
-        with self.db:
-            row = self.db.execute("""UPDATE task SET heartbeat=? WHERE id=? AND token=? AND status='running'
-                AND run IN (SELECT id FROM run WHERE status='running')""",
-                                  (now(), self.job['id'], self.job['token']))
-            require(row.rowcount, 'stale')
-            if self.buffer:
-                self.db.execute("UPDATE task SET result=substr(result || ?,1,131072) WHERE id=?",
-                                (self.buffer, self.job['id']))
-                self.buffer = ''
-                self.db.execute("INSERT INTO event(conversation,task,kind,body) VALUES(?,?,'stream','')",
-                                (self.job['conversation'], self.job['id']))
+        row = self.db.execute("""UPDATE task SET heartbeat=? WHERE id=? AND token=? AND status='running'
+            AND run IN (SELECT id FROM run WHERE status='running')""",
+                              (self.last, self.job['id'], self.job['token']))
+        require(row.rowcount, 'stale')
+        if self.buffer:
+            self.db.execute("UPDATE task SET result=substr(result || ?,1,131072) WHERE id=?",
+                            (self.buffer, self.job['id']))
+            self.buffer = ''
+            self.db.execute("INSERT INTO event(conversation,task,kind,body) VALUES(?,?,'stream','')",
+                            (self.job['conversation'], self.job['id']))
+
+    def check(self, force=False):
+        if force or now() - self.last >= .25:
+            with self.db:
+                self.checkpoint()
 
     def emit(self, kind, value):
         if kind == 'delta':
@@ -330,19 +341,23 @@ class Worker:
             self.check()
         else:
             with self.db:
+                self.checkpoint()
                 event(self.db, self.job['conversation'], self.job['id'], kind, value)
 
-    def ask(self, kind, body):
-        self.check(True)
+    def ask(self, kind, body, check_open):
+        check_open()
         require(len(encode(body).encode()) < 65536, 'large')
         with self.db:
+            self.checkpoint()
             key = approval(self.db, self.job['run'], self.job['id'], kind, body)
             event(self.db, self.job['conversation'], self.job['id'], kind, encode(body))
         while True:
+            check_open()
             self.check()
             answer = one(self.db, 'SELECT answer FROM approval WHERE id=?', key)['answer']
             if answer is not None:
                 self.check(True)
+                check_open()
                 return json.loads(answer)
             time.sleep(.25)
 
@@ -356,17 +371,21 @@ class Worker:
         if job['kind'] == 'plan':
             # No goal leaves the host until every configured provider has passed a live handshake.
             for other in {p['agent'] for p in settings['roles'].values()} - {agent}:
+                self.agent = other
                 adapters.config(other, mux)
                 with adapters.Protocol(other, job['path'], tick=self.check) as probe:
                     models = probe.start()
                     for p in settings['roles'].values():
                         if p['agent'] == other:
                             adapters.matching(p, models)
+        self.agent = agent
         adapters.config(agent, mux)
         work = db.execute('SELECT * FROM workspace WHERE task=?', (job['id'],)).fetchone()
         if work:
+            self.check(True)
             admin = git.create(dict(work))
             with db:
+                self.checkpoint()
                 db.execute("UPDATE workspace SET admin=?,status='working' WHERE task=?", (admin, job['id']))
         path = Path(job['cwd'])
         before = git.changed_files(path) if job['writer'] else {}
@@ -382,16 +401,15 @@ class Worker:
                     if p['agent'] == agent:
                         adapters.matching(p, models)
             self.check(True)
-            if client.session:
-                self.save_session(client.session, sessions, main, session_key)
-            result = client.prompt(prompt, self.emit, self.ask)
-            self.save_session(client.session, sessions, main, session_key)
+            result = client.prompt(prompt, self.emit,
+                                   lambda kind, body: self.ask(kind, body, client.check_open),
+                                   lambda value: self.save_session(value, sessions, main, session_key))
         self.check(True)
         after = git.changed_files(path) if job['writer'] else {}
         files = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
         with db:
             db.execute('BEGIN IMMEDIATE')
-            one(db, "SELECT id FROM run WHERE id=? AND status='running'", job['run'])
+            self.checkpoint()
             if work:
                 git.review(db, one(db, 'SELECT * FROM workspace WHERE task=?', job['id']))
             db.execute("UPDATE task SET status='done',result=?,files=? WHERE id=? AND token=?",
@@ -402,39 +420,55 @@ class Worker:
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 work = one(db, 'SELECT * FROM workspace WHERE task=?', job['id'])
-                if work['status'] == 'review':
+                if work['status'] == 'review' and db.execute(
+                        "SELECT 1 FROM run WHERE id=? AND status='running'", (job['run'],)).fetchone():
                     try:
                         git.apply(db, work, work['digest'])
                     except Problem:
                         event(db, job['conversation'], job['id'], 'conflict', work['path'])
 
     def save_session(self, session, sessions, main, key):
-        require(isinstance(session, str) and 0 < len(session) <= 256 and not session.startswith('-'), 'protocol')
+        adapters.identifier(session)
         with self.db:
+            self.checkpoint()
             self.db.execute('UPDATE task SET provider=? WHERE id=?', (session, self.job['id']))
             if main:
                 sessions[key] = session
                 self.db.execute('UPDATE conversation SET sessions=? WHERE id=?',
                                 (encode(sessions), self.job['conversation']))
 
+    def invalidate_profile(self, code):
+        # A planning probe may have failed for a role other than the main agent.
+        key = self.job['project'], self.agent
+        row = self.db.execute('SELECT details FROM agent_profile WHERE project=? AND agent=?', key).fetchone()
+        if row:
+            details = dict(json.loads(row[0]), active=False, login=False, error=code, models={})
+            self.db.execute('UPDATE agent_profile SET details=? WHERE project=? AND agent=?', (encode(details), *key))
+
 
 def worker(task, token):
     db = open_store()
     # Consume the launch token once. A second invocation cannot start another provider.
     claim = uid()
+    owner = None
     try:
         with db:
-            if not db.execute("UPDATE task SET token=? WHERE id=? AND token=? AND status='running'",
-                              (claim, task, token)).rowcount:
+            if not token or not db.execute(
+                    "UPDATE task SET token=? WHERE id=? AND token=? AND status='running'",
+                    (claim, task, token)).rowcount:
                 return
-        job = one(db, """SELECT t.*,r.conversation,r.goal,r.settings,c.sessions,p.path,p.mux
+        job = one(db, """SELECT t.*,r.conversation,r.goal,r.settings,c.sessions,c.project,p.path,p.mux
             FROM task t JOIN run r ON r.id=t.run JOIN conversation c ON c.id=r.conversation
             JOIN project p ON p.id=c.project WHERE t.id=? AND t.token=? AND t.status='running'""", task, claim)
-        Worker(db, job).execute()
+        owner = Worker(db, job)
+        owner.execute()
     except Exception as exc:
         with db:
             db.execute('BEGIN IMMEDIATE')
-            if db.execute('SELECT 1 FROM task WHERE id=? AND token=?', (task, claim)).fetchone():
-                fail(db, task, str(exc) if isinstance(exc, Problem) else 'protocol')
+            if db.execute("SELECT 1 FROM task WHERE id=? AND token=? AND status='running'", (task, claim)).fetchone():
+                code = str(exc) if isinstance(exc, Problem) else 'protocol'
+                if owner and code in ('login', 'inactive', 'hook', 'missing', 'old', 'model'):
+                    owner.invalidate_profile(code)
+                fail(db, task, code)
     finally:
         db.close()

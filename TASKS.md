@@ -6,14 +6,14 @@
 
 ### 다음 작업 인계
 
-**V08 · CLI 계약과 장애 복구** — 새 Codex 세션에서 Ultra 사용을 권장한다. 네 공급자의 서로 다른 스트림과 권한 응답을 작업 토큰, 중지·재시작 시점과 함께 추적해야 한다.
+**V09 · 화면 및 조작 최종 인수** — 새 Codex 세션에서 Ultra는 끄는 것을 권장한다. 화면별 샘플과 검사 절차가 준비돼 있어 크기별 조작과 재현된 결함 수정에 집중할 수 있다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
 [사용 안내](docs/VIBE.md), [공통 계약](docs/CORE_API.md#바이브-채널), [검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트), [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 기준으로 아래 첫 미완료 작업을 진행한다.
 
-1. [공급자 어댑터](crates/dgl-core/agent/vibe/adapters.py)의 `discovery`와 `Protocol`을 [모의 CLI](scripts/tests/vibe_cli_fixture.py)와 대조한다. Codex·Claude Code·AGY·Grok Build별로 초기화·인증·모델·활성 훅 확인부터 스트리밍, 권한·질문 응답과 세션 복원까지 검사한다.
-2. [작업 실행과 중지](crates/dgl-core/agent/vibe/jobs.py)의 `Worker`·`worker`와 [관리자](crates/dgl-core/agent/vibe/runner.py)의 `ensure`·`manage`를 [실행기 검사](scripts/tests/test_vibe.py)에서 검증한다. 인증 만료, 비활성 훅, 손상·중복 메시지, 프로세스 종료와 관리자 재시작을 주입한다. 모호한 권한 요청을 허용하지 않고 작업·답변·도구 동작이 중복되지 않아야 한다.
-3. [코어의 오류 처리](crates/dgl-core/src/vibe.rs)와 양쪽 클라이언트에서 실패 원인과 복구 동작을 확인한다. 결과가 불확실한 요청은 자동 재전송하지 않는다. 임시 HOME·모의 CLI·격리 tmux만 사용하며 실계정 로그인·유료 호출과 Windows 실기 검증은 V10에 남긴다.
+1. [공통 화면 데이터](androidApp/src/androidTest/assets/vibe.json), [GPUI 샘플](desktop/src/vibe/sample.rs), [Android 화면 검사](androidApp/src/androidTest/kotlin/kim/jujin/dglc/AndroidVibeTest.kt)와 [격리 SSH 검사](scripts/vibe_android_smoke.py)를 확인한다. 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 샘플과 격리 호스트를 비교한다.
+2. 최초 등록·빈 상태·오프라인·복구·저장 충돌·승인·질문·실패 안내와 재실행 확인·diff·터미널을 확인한다. 한·영·일, 라이트·다크, 긴 이름, IME·회전·멀티윈도우에서 주요 동작에 접근할 수 있어야 한다. 키보드 순서·포커스 복원·스크린리더·터치 영역도 본다. 재현된 문제는 [데스크톱](desktop/src/vibe.rs)과 [Android](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeWorkspace.kt)에서 고치고 해당 화면만 다시 검사한다.
+3. 자동 검사와 로그를 먼저 사용하고 화면 조작은 확인 대상과 종료 조건을 정한 뒤 최소화한다. 캡처는 `artifacts/vibe-ux/`에 두고 실제 계정·대화는 사용하지 않는다. Android는 전용 API 36만 사용한다. 실계정 로그인·유료 호출과 Windows 실기 검증은 V10에 남긴다.
 
 ### 작업을 마칠 때
 
@@ -27,9 +27,6 @@
 
 세션 권고는 직전 작업과의 연관성을 기준으로 한다. 계약 변경과 동시성 위험이 커지면 인계 시 Ultra 사용 여부를 다시 판단한다.
 
-- [ ] **V08 · CLI 계약과 장애 복구** (새 세션, Ultra 권장)
-  - `adapters.py`, `jobs.py`, `scripts/tests/vibe_cli_fixture.py`에서 Codex·Claude Code·AGY·Grok Build의 초기화·모델·훅·스트리밍·도구 권한·질문·중지·복원을 공급자별로 검사한다.
-  - 인증 만료, 비활성 훅, 잘못된 메시지, 프로세스 종료, 중복 이벤트와 관리자 재시작을 모의한다. 불명확한 권한은 승인하지 않고 원인과 복구 동작을 표시한다. 실계정 검증은 V10에 남긴다.
 - [ ] **V09 · 화면 및 조작 최종 인수** (새 세션, Ultra 끔)
   - [화면 검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트)의 크기별로 샘플과 격리 SSH 화면을 비교한다. 최초 등록·빈 상태·오프라인·복구·저장 충돌·승인·diff·터미널을 포함한다.
   - 한·영·일, 라이트·다크, 긴 이름, 작은 창, IME·회전·멀티윈도우, 키보드·스크린리더·터치 영역을 확인한다. 주요 동작 잘림과 포커스 이동을 수정하고 해당 화면만 재확인한다. 캡처는 `artifacts/vibe-ux/`에 둔다.

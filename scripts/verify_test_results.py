@@ -6,6 +6,7 @@ from evidence import ROOT, context, write_report
 
 TESTS = {
     'VibeWorkspaceTest': ['chatAndTaskResultsDecodeTheSameNativeBlocks',
+                          'failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun',
                           'historyUpdatesKeepTheReaderDraftAndExpandedToolsScoped',
                           'homeLogsUseHostScopedSequencesAndOpenTheRecordedChat',
                           'taskGraphMapsPlanNamesWithinOneRoundAndFiltersByJobId',

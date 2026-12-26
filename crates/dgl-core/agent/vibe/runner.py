@@ -263,7 +263,8 @@ def change(db, q, mux):
             goal, target = q.get('text'), q.get('target', '.')
             if op == 'restart':
                 require(q.get('confirmed') is True, 'approval')
-                previous = one(db, 'SELECT goal,settings FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1', cid)
+                previous = one(db, 'SELECT id,goal,settings,status FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1', cid)
+                require(previous['status'] in ('failed', 'stopped') and q.get('run') == previous['id'], 'stale')
                 goal, target = previous['goal'], json.loads(previous['settings']).get('target', '.')
             jobs.submit(db, project, conv, goal, target)
         elif op == 'stop':

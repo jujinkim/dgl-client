@@ -134,6 +134,7 @@ impl VibeHostOverview {
                     "assistant"
                         | "user"
                         | "tool"
+                        | "failed"
                         | "conflict"
                         | "plan"
                         | "answer"
@@ -151,7 +152,7 @@ impl VibeHostOverview {
                 {
                     return old.clone();
                 }
-                let (blocks, links) = if e.kind == "tool" {
+                let (blocks, links) = if matches!(e.kind.as_str(), "tool" | "failed") {
                     Default::default()
                 } else {
                     super::markdown::parse(&e.body)

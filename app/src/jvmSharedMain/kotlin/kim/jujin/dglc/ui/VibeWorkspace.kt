@@ -234,7 +234,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                 placeholder = { Text(t("vibe.search")) })
             if (s.busy || openingLog != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (openingLog != null) return@Column
-            val error = m.warning.ifEmpty { if (m.onHome || !s.connected) "" else s.error }
+            val error = m.warning.ifEmpty { if (m.onHome || s.error == t("vibe.offline")) "" else s.error }
             if (projectMode && !s.connected) VAction(t("vibe.offline"),true) { m.go(Projects) }
             if (error.isNotEmpty()) Text(error,Modifier.padding(horizontal = 8.dp),fontSize = 13.sp,color = MaterialTheme.colorScheme.error)
             Row(Modifier.weight(1f).fillMaxWidth()) {

@@ -23,9 +23,16 @@ private val VibeMemory.running get() = overview.status in listOf("running","wait
 private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
 
 @Composable internal fun VibeMemory.ApprovalRequest(a: VibeApproval) {
-    val label = when (a.kind) { "question" -> "vibe.question"; "plan" -> "vibe.plan"; "limit" -> "vibe.limit"; else -> "vibe.permission" }
+    val label = when (a.kind) {
+        "question" -> "vibe.question"
+        "plan" -> "vibe.plan"
+        "limit" -> "vibe.limit"
+        "permission" -> "vibe.permission"
+        else -> { Text(t("vibe.protocol")); return }
+    }
+    val agent = overview.tasks.find { it.id == a.task }?.profile?.str("agent").orEmpty()
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal=10.dp,vertical=5.dp)) {
-        VLabel("◆  ${t(label)}",accent=true)
+        VLabel("◆  ${t(label)}  $agent",accent=true)
         SelectionContainer { Text(a.body, fontSize=13.sp, fontFamily=FontFamily.Monospace) }
         VStrip {
             fun choice(answer: Boolean) = command("decide", "approval" to a.id,"revision" to a.revision,"answer" to answer)
@@ -72,7 +79,13 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                 VAction(t("vibe.setup")) { go(Settings) }
             }
             items(messages, key={ it.seq }) { msg ->
-                if (msg.role=="tool") {
+                if (msg.role == "failed") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Text("${t("vibe.failed")}  ${msg.agent}  ${timeOf(msg.time)}",
+                            fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                        Text(msg.body, fontSize = 14.sp)
+                    }
+                } else if (msg.role=="tool") {
                     val expanded = toolExpanded(msg.seq)
                     val summary = msg.body.lineSequence().first().take(180)
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -92,7 +105,10 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             items(s.approvals,key={it.id}) { ApprovalRequest(it) }
             if (actions) item {
                 VStrip {
-                    if (s.status in listOf("failed","stopped")) VAction(t("vibe.restart")) { confirm("vibe.restart",command("restart")) }
+                    if (s.status == "failed") VAction(t("vibe.setup")) { go(Settings) }
+                    s.restartRequest()?.let { request ->
+                        VAction(t("vibe.restart")) { confirm("vibe.restart", request, t("vibe.restart_hint")) }
+                    }
                     VAction(t("vibe.rename")) { confirm("vibe.rename",command("rename"),hint=t("vibe.name")) }
                     VAction(t(if(chat?.archived==1) "vibe.resume" else "vibe.archive")) { submit(command("archive")) }
                     VAction(t("vibe.delete")) { confirm("vibe.delete",command("delete"),chat?.name.orEmpty()) }

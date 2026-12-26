@@ -8,6 +8,31 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun() {
+        val state = vibeJson.decodeFromString<VibeHostOverview>("""{
+            "connected":true,"installed":true,"project":"p","conversation":"c","status":"failed","run":"first",
+            "messages":[{"seq":9,"role":"failed","agent":"Grok","body":"Check the CLI."}],
+            "tasks":[{"id":"job","status":"failed","error":"Check the CLI."}]
+        }""")
+        val view = VibeMemory()
+        view.host = "lab"
+        view.accept(view.host, state)
+        val failure = view.overview.messages.single()
+        assertEquals("failed", failure.role)
+        assertEquals(view.overview.tasks.single().error, failure.body)
+        val restart = assertNotNull(view.overview.restartRequest())
+        assertEquals(command("restart", "run" to "first"), restart)
+        for (unavailable in listOf(state.copy(connected = false), state.copy(busy = true), state.copy(run = ""),
+            state.copy(status = "running"), state.copy(status = "done"))) {
+            view.accept(view.host, unavailable)
+            assertNull(view.overview.restartRequest())
+            assertNull(view.pending)
+        }
+        view.accept(view.host, state.copy(status = "stopped", run = "second"))
+        assertEquals("second", view.overview.restartRequest().str("run"))
+        assertEquals("first", restart.str("run"))
+    }
+
     @Test fun chatAndTaskResultsDecodeTheSameNativeBlocks() {
         val raw = checkNotNull(javaClass.getResourceAsStream("/vibe-message.json")).bufferedReader().use { it.readText() }
         val message = vibeJson.decodeFromString<VibeMessage>(raw)

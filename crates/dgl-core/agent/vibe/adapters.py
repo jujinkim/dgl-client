@@ -1,4 +1,5 @@
 """Headless provider protocols. No CLI prompt, account or token goes in argv or stderr."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,67 @@ from store import ROOT, Problem, encode, require, uid
 
 AGENTS = tuple(observer.EVENTS)
 MODEL = re.compile(r'[\w][\w./:+@-]{0,159}')
+CODEX_REQUESTS = ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
+                  'item/permissions/requestApproval', 'item/tool/requestUserInput')
+ACP_REQUESTS = ('session/request_permission', 'elicitation/create')
+
+
+def nonempty(value):
+    return isinstance(value, str) and bool(value.strip()) and '\0' not in value
+
+
+def identifier(value):
+    require(nonempty(value) and len(value) <= 256 and not value.startswith('-'), 'protocol')
+    return value
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), 'protocol')
+    return obj
+
+
+def invalid_number(_):
+    raise Problem('protocol')
+
+
+def questions(items, key):
+    require(isinstance(items, list) and 1 <= len(items) <= 16 and
+            all(isinstance(q, dict) and nonempty(q.get(key)) and nonempty(q.get('question'))
+                and not q.get('isSecret') for q in items) and
+            len({q[key] for q in items}) == len(items), 'protocol')
+    return items
+
+
+def explicit_permissions(profile):
+    """Only grant a concrete network or file scope visible in the request."""
+    if not isinstance(profile, dict) or set(profile) - {'network', 'fileSystem'}:
+        return False
+    network, files = profile.get('network'), profile.get('fileSystem')
+    if network is not None and not (isinstance(network, dict) and set(network) == {'enabled'}
+                                    and network['enabled'] is True):
+        return False
+    if files is None:
+        return network is not None
+    if not isinstance(files, dict) or set(files) - {'read', 'write', 'entries'}:
+        return False
+    paths = False
+    for mode in ('read', 'write'):
+        values = files.get(mode)
+        if values is not None:
+            if not isinstance(values, list) or not all(map(nonempty, values)):
+                return False
+            paths |= bool(values)
+    entries = files.get('entries', [])
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get('access') not in ('read', 'write'):
+            return False
+        path = entry.get('path')
+        if not isinstance(path, dict) or path.get('type') != 'path' or not nonempty(path.get('path')):
+            return False
+    return paths or bool(entries)
 
 
 def installation(agent):
@@ -114,6 +176,12 @@ class Protocol:
         self.answer = None
         self.text = ''
         self.done = False
+        self.failure = None
+        self.seen = {}
+        self.items = {}
+        self.turn = ''
+        if session:
+            identifier(session)
 
     def __enter__(self):
         exe = shutil.which(self.agent.lower())
@@ -154,15 +222,21 @@ class Protocol:
         return self
 
     def read(self):
+        failure = 'protocol'
         try:
             while True:
                 line = self.proc.stdout.readline(4 * 1024 * 1024)
-                if not line or not line.endswith(b'\n'):
+                if not line:
+                    failure = 'interrupted'
                     break
-                self.messages.put(json.loads(line))
-        except (ValueError, OSError):
+                require(line.endswith(b'\n'), 'protocol')
+                message = json.loads(line, object_pairs_hook=unique_object, parse_constant=invalid_number)
+                require(isinstance(message, dict), 'protocol')
+                self.messages.put(message)
+        except (Problem, ValueError, OSError, RecursionError):
             pass
         finally:
+            self.failure = failure
             self.messages.put(None)
 
     def __exit__(self, *exc):
@@ -187,8 +261,27 @@ class Protocol:
     def send(self, **message):
         if self.agent in ('Agy', 'Grok'):
             message.update(jsonrpc='2.0')
-        self.proc.stdin.write((encode(message) + '\n').encode())
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write((encode(message) + '\n').encode())
+            self.proc.stdin.flush()
+        except OSError:
+            raise Problem('interrupted') from None
+
+    def check_open(self):
+        require(not self.failure, self.failure)
+        require(self.proc.poll() is None, 'interrupted')
+
+    def first(self, channel, key, message):
+        """One effect per provider ID. Equal text alone is not an event ID."""
+        require(type(key) is int or nonempty(key), 'protocol')
+        token = channel, key
+        digest = hashlib.sha256(json.dumps(message, sort_keys=True).encode()).digest()
+        if token in self.seen:
+            require(self.seen[token] == digest, 'protocol')
+            return False
+        require(len(self.seen) < 32768, 'large')
+        self.seen[token] = digest
+        return True
 
     def receive(self):
         while True:
@@ -196,7 +289,16 @@ class Protocol:
             require(not self.deadline or time.monotonic() < self.deadline, 'timeout')
             try:
                 message = self.messages.get(timeout=.2)
-                require(isinstance(message, dict), 'protocol')
+                require(message is not None, self.failure or 'protocol')
+                if self.agent in ('Agy', 'Grok'):
+                    require(message.get('jsonrpc') == '2.0', 'protocol')
+                if self.agent != 'Claude' and 'id' in message:
+                    channel = 'request' if 'method' in message else 'response'
+                    if not self.first(channel, message['id'], message):
+                        continue
+                elif 'uuid' in message or 'eventId' in message:
+                    if not self.first('event', message.get('uuid', message.get('eventId')), message):
+                        continue
                 return message
             except queue.Empty:
                 continue
@@ -206,8 +308,17 @@ class Protocol:
         self.send(id=self.serial, method=method, params=params)
         while True:
             m = self.receive()
-            if m.get('id') == self.serial and 'method' not in m:
-                require('result' in m, 'login' if method in ('account/read', 'session/new') else 'protocol')
+            if 'method' not in m:
+                require(m.get('id') == self.serial and ('result' in m) != ('error' in m), 'protocol')
+                if 'error' in m:
+                    error = m['error']
+                    if (error.get('code') == 401 or method == 'account/read' or
+                            (self.agent in ('Agy', 'Grok') and error.get('code') == -32000)):
+                        raise Problem('login')
+                    if method in ('session/load', 'thread/resume'):
+                        raise Problem('resume')
+                    raise Problem('provider')
+                require(isinstance(m['result'], dict), 'protocol')
                 return m['result']
             self.handle(m)
 
@@ -220,6 +331,7 @@ class Protocol:
             models = self.acp_start()
         end = time.monotonic() + 5
         while self.proof.read_text() != self.agent + ':active':
+            self.check_open()
             require(time.monotonic() < end, 'inactive')
             self.tick()
             time.sleep(.05)
@@ -235,12 +347,13 @@ class Protocol:
         self.rpc('initialize', clientInfo=dict(name='dgl', title='DGL', version='1'),
                  capabilities=dict(experimentalApi=True))
         self.send(method='initialized')
-        require(self.rpc('account/read', refreshToken=False).get('account'), 'login')
+        account = self.rpc('account/read', refreshToken=False).get('account')
+        require(isinstance(account, dict) and account.get('type'), 'login')
         entries = self.rpc('hooks/list', cwds=[self.cwd])['data']
         hooks = [h for item in entries for h in item['hooks'] if observer.owned(
             {'type': 'command', 'command': h.get('command', '')})]
         require(any(h['eventName'] == 'sessionStart' for h in hooks) and
-                all(h['enabled'] and h['trustStatus'] in ('trusted', 'managed') for h in hooks), 'inactive')
+                all(h.get('enabled') is True and h.get('trustStatus') in ('trusted', 'managed') for h in hooks), 'inactive')
         models, cursor = {}, None
         for _ in range(32):
             page = self.rpc('model/list', **({'cursor': cursor} if cursor else {}))
@@ -258,33 +371,40 @@ class Protocol:
             thread = self.rpc('thread/resume', threadId=self.session, **options)
         else:
             thread = self.rpc('thread/start', ephemeral=not self.profile, **options)
-        self.session = thread['thread']['id']
+        session = identifier(thread['thread']['id'])
+        require(not self.session or self.session == session, 'resume')
+        self.session = session
         return models
 
     def claude_start(self):
-        auth = subprocess.run([shutil.which('claude'), 'auth', 'status', '--json'], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.cwd, timeout=8)
-        require(auth.returncode == 0 and json.loads(auth.stdout).get('loggedIn'), 'login')
+        try:
+            auth = subprocess.run([shutil.which('claude'), 'auth', 'status', '--json'], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.cwd, timeout=8)
+        except subprocess.TimeoutExpired:
+            raise Problem('timeout') from None
+        require(auth.returncode == 0 and json.loads(auth.stdout).get('loggedIn') is True, 'login')
         self.send(type='control_request', request_id='init', request=dict(subtype='initialize', hooks={}))
         while True:
             m = self.receive()
             if m.get('type') == 'control_response' and m['response'].get('request_id') == 'init':
+                require(m['response'].get('subtype') == 'success', 'protocol')
                 data = m['response']['response']
                 require(data.get('current_permission_mode', 'manual') in ('manual', 'default'), 'inactive')
                 return {x['value']: x.get('supportedEffortLevels', []) for x in data['models']}
             self.handle(m)
 
     def acp_start(self):
-        hello = self.rpc('initialize', protocolVersion=1, clientCapabilities={})
-        require(hello.get('protocolVersion') == 1, 'protocol')
+        hello = self.rpc('initialize', protocolVersion=1, clientCapabilities=dict(elicitation=dict(form={})))
+        require(type(hello.get('protocolVersion')) is int and hello['protocolVersion'] == 1, 'protocol')
         caps = hello['agentCapabilities']
-        require(caps.get('loadSession'), 'protocol')
+        require(caps.get('loadSession') is True, 'protocol')
         opts = dict(cwd=self.cwd, mcpServers=[])
         if self.session:
             data = self.rpc('session/load', sessionId=self.session, **opts)
+            require(data.get('sessionId', self.session) == self.session, 'resume')
         else:
             data = self.rpc('session/new', **opts)
-            self.session = data['sessionId']
+            self.session = identifier(data['sessionId'])
         config = next((x for x in data.get('configOptions', []) if x.get('category') == 'model'), None)
         if config:
             models = {v['value']: [] for x in config['options'] for v in x.get('options', [x])}
@@ -299,101 +419,226 @@ class Protocol:
                 self.rpc('session/set_model', sessionId=self.session, modelId=self.profile['model'])
         return models
 
-    def prompt(self, prompt, events, answer):
+    def prompt(self, prompt, events, answer, save_session):
+        require(self.events is None, 'stale')
         self.events, self.answer, self.deadline = events, answer, None
+        self.save_session = save_session
+        if self.session:
+            save_session(self.session)
         if self.agent == 'Claude':
             self.send(type='user', message=dict(role='user', content=prompt))
         elif self.agent == 'Codex':
-            self.rpc('turn/start', threadId=self.session, input=[dict(type='text', text=prompt, text_elements=[])],
-                     effort=self.profile.get('effort') or None)
+            result = self.rpc('turn/start', threadId=self.session,
+                              input=[dict(type='text', text=prompt, text_elements=[])],
+                              effort=self.profile.get('effort') or None)
+            self.turn = identifier(result['turn']['id'])
         else:
             result = self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text=prompt)])
             require(result.get('stopReason') == 'end_turn', 'provider')
             self.done = True
         while not self.done:
             self.handle(self.receive())
-        require(self.text.strip() and self.session, 'provider')
+        require(nonempty(self.text) and self.session, 'provider')
+        require(len(self.text) <= 131072, 'large')
         return self.text
 
     def delta(self, text):
-        if self.events and text:
+        require(isinstance(text, str), 'protocol')
+        if text:
             self.text += text
             require(len(self.text) <= 131072, 'large')
             self.events('delta', text)
 
-    def tool(self, name):
-        if self.events and name:
-            self.events('tool', str(name)[:512])
+    def tool(self, key, name):
+        if self.first('tool', identifier(key), name):
+            require(nonempty(name), 'protocol')
+            self.events('tool', name[:512])
 
     def ask(self, kind, details):
         require(self.answer is not None, 'inactive')
         if self.readonly and kind == 'permission':
-            return None
-        return self.answer(kind, details)
+            return False
+        value = self.answer(kind, details)
+        if kind == 'permission':
+            return value is True
+        return value if nonempty(value) else None
 
     def handle(self, m):
-        method, p = m.get('method'), m.get('params', {})
         if self.agent == 'Claude':
-            self.claude_event(m)
-        elif 'id' in m:
-            if method == 'session/request_permission':
-                option = next((o for o in p['options'] if o['kind'] == 'allow_once'), None)
-                allow = option and self.ask('permission', p['toolCall'])
-                outcome = dict(outcome='selected', optionId=option['optionId']) if allow else dict(outcome='cancelled')
-                self.send(id=m['id'], result=dict(outcome=outcome))
-            elif method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval'):
-                choice = 'accept' if self.ask('permission', p) else 'decline'
-                self.send(id=m['id'], result=dict(decision=choice))
-            elif method == 'item/permissions/requestApproval':
-                permissions = p['permissions'] if self.ask('permission', p) else {}
-                self.send(id=m['id'], result=dict(permissions=permissions, scope='turn'))
-            elif method == 'item/tool/requestUserInput':
-                answers = {q['id']: dict(answers=[self.ask('question', q) or '']) for q in p['questions']}
-                self.send(id=m['id'], result=dict(answers=answers))
+            return self.claude_event(m)
+        method, p = m.get('method'), m.get('params', {})
+        require(nonempty(method) and isinstance(p, dict) and 'result' not in m and 'error' not in m, 'protocol')
+        if method in CODEX_REQUESTS or method in ACP_REQUESTS:
+            require('id' in m, 'protocol')
+        if 'id' in m:
+            require(self.events is not None, 'inactive')
+            if self.agent == 'Codex' and method in CODEX_REQUESTS:
+                self.codex_scope(p)
+                result = self.codex_request(method, p)
+            elif self.agent in ('Agy', 'Grok') and method in ACP_REQUESTS:
+                require(p.get('sessionId') == self.session, 'protocol')
+                result = self.acp_request(method, p)
             else:
                 self.send(id=m['id'], error=dict(code=-32601, message='Unsupported'))
+                return
+            self.send(id=m['id'], result=result)
+        elif self.events is None:
+            # Loading a session can replay its entire history before the RPC returns.
+            return
+        elif self.agent == 'Codex':
+            self.codex_event(method, p)
         elif method == 'session/update':
+            require(p.get('sessionId') == self.session, 'protocol')
             update = p['update']
             if update['sessionUpdate'] == 'agent_message_chunk':
-                self.delta(update['content'].get('text'))
+                if update['content']['type'] == 'text':
+                    self.delta(update['content']['text'])
             elif update['sessionUpdate'] == 'tool_call':
-                self.tool(update.get('title'))
-        elif method == 'item/agentMessage/delta':
+                self.tool(update['toolCallId'], update['title'])
+
+    def acp_request(self, method, p):
+        if method == 'elicitation/create':
+            # Only the single plain-text field that the question card can display and validate.
+            schema = p.get('requestedSchema', {})
+            fields = schema.get('properties', {})
+            if (p.get('mode') != 'form' or not nonempty(p.get('message')) or 'requestId' in p or
+                    schema.get('type') != 'object' or not isinstance(fields, dict) or len(fields) != 1):
+                return dict(action='decline')
+            name, field = next(iter(fields.items()))
+            if (not nonempty(name) or field.get('type') != 'string' or
+                    set(field) - {'type', 'title', 'description', 'enum'} or
+                    schema.get('required', [name]) != [name]):
+                return dict(action='decline')
+            choices = field.get('enum')
+            if choices is not None and not (isinstance(choices, list) and choices and all(map(nonempty, choices))):
+                return dict(action='decline')
+            value = self.ask('question', dict(question=p['message'], field=name, schema=field))
+            if value and (choices is None or value in choices):
+                return dict(action='accept', content={name: value})
+            return dict(action='decline')
+
+        options, call = p['options'], p['toolCall']
+        require(isinstance(options, list) and isinstance(call, dict), 'protocol')
+        matches = [o for o in options if o.get('kind') == 'allow_once']
+        ids = [o.get('optionId') for o in options]
+        if (len(matches) == 1 and all(map(nonempty, ids)) and len(set(ids)) == len(ids)
+                and all(o.get('kind') in ('allow_once', 'allow_always', 'reject_once', 'reject_always') for o in options)
+                and nonempty(call.get('title')) and nonempty(call.get('toolCallId'))
+                and self.first('permission', call['toolCallId'], call) and self.ask('permission', call)):
+            return dict(outcome=dict(outcome='selected', optionId=matches[0]['optionId']))
+        return dict(outcome=dict(outcome='cancelled'))
+
+    def codex_scope(self, p, completed=False):
+        turn = p['turn']['id'] if completed else p.get('turnId')
+        require(self.turn and p.get('threadId') == self.session and turn == self.turn, 'protocol')
+
+    def codex_request(self, method, p):
+        key = identifier(p['itemId'])
+        if method == 'item/tool/requestUserInput':
+            items = questions(p['questions'], 'id')
+            require(self.first('question', key, items), 'protocol')
+            answers = {}
+            for q in items:
+                value = self.ask('question', q)
+                answers[q['id']] = dict(answers=[value] if value else [])
+            return dict(answers=answers)
+        if method == 'item/permissions/requestApproval':
+            permissions = p.get('permissions')
+            allow = explicit_permissions(permissions) and self.first(method, key, p) and self.ask('permission', p)
+            return dict(permissions=permissions if allow else {}, scope='turn')
+        item = self.items.get(key, {})
+        if method == 'item/fileChange/requestApproval':
+            changes = item.get('changes')
+            valid = (item.get('type') == 'fileChange' and isinstance(changes, list) and changes and
+                     all(nonempty(c.get('path')) for c in changes))
+            details = dict(p, changes=changes)
+        else:
+            command = p.get('command') or item.get('command')
+            network = p.get('networkApprovalContext')
+            if network is not None:
+                valid = isinstance(network, dict) and nonempty(network.get('host')) and nonempty(network.get('protocol'))
+            else:
+                valid = nonempty(command) and item.get('command', command) == command
+            valid = (valid and item.get('type', 'commandExecution') == 'commandExecution'
+                     and p.get('kind', 'command') == 'command')
+            if p.get('additionalPermissions') is not None:
+                valid = valid and explicit_permissions(p['additionalPermissions'])
+            details = dict(p, command=command)
+        decisions = p.get('availableDecisions')
+        if decisions is not None:
+            valid = valid and isinstance(decisions, list) and 'accept' in decisions
+        allow = valid and self.first(method, p.get('approvalId') or key, p) and self.ask('permission', details)
+        return dict(decision='accept' if allow else 'decline')
+
+    def codex_event(self, method, p):
+        if method not in ('item/agentMessage/delta', 'item/started', 'item/completed', 'turn/completed', 'error'):
+            return
+        self.codex_scope(p, method == 'turn/completed')
+        if method == 'item/agentMessage/delta':
             self.delta(p['delta'])
         elif method == 'item/started':
-            if p['item']['type'] not in ('agentMessage', 'userMessage', 'reasoning'):
-                self.tool(p['item'].get('command', p['item']['type']))
+            item = p['item']
+            if item['type'] not in ('agentMessage', 'userMessage', 'reasoning'):
+                key = identifier(item['id'])
+                if item['type'] in ('fileChange', 'commandExecution'):
+                    require(key not in self.items or self.items[key] == item, 'protocol')
+                    self.items[key] = item
+                self.tool(key, item.get('command', item['type']))
         elif method == 'item/completed' and p['item']['type'] == 'agentMessage':
             if p['item'].get('phase') == 'final_answer' or not self.text:
                 self.text = p['item']['text']
+        elif method == 'error':
+            if p['error'].get('codexErrorInfo') == 'unauthorized':
+                raise Problem('login')
         elif method == 'turn/completed':
-            require(p['turn']['status'] == 'completed', 'provider')
+            turn = p['turn']
+            if (turn.get('error') or {}).get('codexErrorInfo') == 'unauthorized':
+                raise Problem('login')
+            require(turn['status'] == 'completed', 'provider')
             self.done = True
 
     def claude_event(self, m):
-        kind = m.get('type')
-        if m.get('session_id'):
-            self.session = m['session_id']
+        kind = m['type']
+        if m.get('error') == 'authentication_failed':
+            raise Problem('login')
+        if 'session_id' in m:
+            session = identifier(m['session_id'])
+            require(not self.session or self.session == session, 'resume')
+            # The first session ID may arrive after the user message.
+            if not self.session and self.events is not None:
+                self.save_session(session)
+            self.session = session
         if kind == 'control_request':
             req = m['request']
+            key = identifier(m['request_id'])
+            if not self.first('request', key, req):
+                return
+            require(self.answer is not None and self.session, 'inactive')
             allowed = False
-            values = req.get('input', {})
-            if req.get('subtype') == 'can_use_tool':
+            values = req.get('input')
+            if req.get('subtype') == 'can_use_tool' and isinstance(values, dict):
                 tool = req['tool_name']
+                if 'tool_use_id' in req:
+                    require(self.first('control', identifier(req['tool_use_id']), req), 'protocol')
                 if tool == 'AskUserQuestion':
-                    replies = {q['question']: self.ask('question', q) for q in values['questions']}
+                    items = questions(values['questions'], 'question')
+                    replies = {q['question']: self.ask('question', q) for q in items}
                     allowed = all(replies.values())
                     values = dict(values, answers=replies)
-                elif tool not in ('Agent', 'Task', 'TeamCreate', 'EnterWorktree'):
+                elif nonempty(tool) and values and tool not in ('Agent', 'Task', 'TeamCreate', 'EnterWorktree'):
                     allowed = self.ask('permission', dict(tool=tool, input=values))
             result = dict(behavior='allow', updatedInput=values) if allowed else dict(behavior='deny', message='Declined')
-            self.send(type='control_response', response=dict(subtype='success', request_id=m['request_id'], response=result))
+            self.send(type='control_response', response=dict(subtype='success', request_id=key, response=result))
+        elif self.events is None:
+            return
         elif kind == 'stream_event':
-            self.delta(m['event'].get('delta', {}).get('text'))
+            delta = m['event'].get('delta', {})
+            if 'text' in delta:
+                self.delta(delta['text'])
         elif kind == 'assistant':
             for item in m['message']['content']:
                 if item.get('type') == 'tool_use':
-                    self.tool(item['name'])
+                    self.tool(item['id'], item['name'])
         elif kind == 'result':
             require(not m.get('is_error') and m.get('subtype') == 'success', 'provider')
             self.text = m.get('result') or self.text

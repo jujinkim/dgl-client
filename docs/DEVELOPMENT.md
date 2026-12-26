@@ -86,6 +86,10 @@ python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux
 ```
 
 첫 명령은 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
+`scripts/tests/vibe_cli_fixture.py`는 [Codex App Server](https://developers.openai.com/codex/app-server/), [Claude Code의 질문과 권한](https://code.claude.com/docs/en/agent-sdk/user-input), ACP의 [도구 권한](https://agentclientprotocol.com/protocol/v1/tool-calls)과 [질문 양식](https://agentclientprotocol.com/protocol/v1/elicitation)을 모의합니다.
+`LiveRunner`는 네 실행 파일의 초기화·모델 선택·SessionStart, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
+`HostTest`에서는 동시에 같은 작업 토큰을 소비하는 경우와 이전 토큰의 쓰기, 잘못된 턴·권한 범위, 중단된 작업의 늦은 답변을 검사합니다. 장시간 대기 없이 임시 DB의 상태 갱신 시각을 옮겨 관리자 복구를 확인합니다.
+
 계획 검사는 제공자 응답을 주입해 분기·합류와 실패, 차수별 이름 재사용, 순환·누락 참조, 재배정·계획 수정 후 이전 승인 거절을 확인합니다. 동시 3개와 누적 16개의 경계 및 각 한도 초과를 따로 검사합니다.
 경합 검사는 독립 SQLite 연결 두 개에서 같은 계획의 승인·재배정, 같은 파일의 저장, 같은 worktree 적용을 동시에 시작합니다. 파일 교체 직전에 스케줄러가 쓰기 잠금을 기다리는지, AI 쓰기가 시작된 뒤 저장이 거절되는지 확인합니다. 외부 파일 교체, worktree 이동, 서브모듈 참조 변경과 Git 적용 직후 DB 기록 중단도 재현합니다.
 외부 쓰기의 한계는 `test_save_detects_external_replace_before_and_after_rename`의 임시 파일로 재현할 수 있습니다. 별도 실험에서 `moment`를 `'gap'`으로 두어 교체 전후의 두 분기를 모두 건너뜁니다. `race_replace`의 실제 `replace(*args, **kwargs)` 호출 바로 앞에서 `file.write_text('external')`을 실행하고 호출 직후 파일을 읽어 보세요. 최종 검사 이후에 쓴 `external`이 `mine`으로 바뀔 수 있습니다. [저장 범위와 권한](SECURITY.md#바이브의-저장-범위와-권한)을 참고하세요.

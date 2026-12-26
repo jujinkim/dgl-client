@@ -16,6 +16,52 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn failed_provider_shows_recovery_and_pins_the_retry_confirmation(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(880.), px(740.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        let mut state = s.vibe.state().clone();
+        state.approvals.clear();
+        state.run = "interrupted-run".into();
+        state.status = "failed".into();
+        state.messages = vec![super::VibeMessage {
+            seq: 41,
+            agent: "Grok".into(),
+            role: "failed".into(),
+            body: super::t("vibe.interrupted").into(),
+            ..Default::default()
+        }];
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-failed-41").is_some());
+    assert!(ui.debug_bounds("v-failure-setup").is_some());
+    let retry = ui.debug_bounds("v-restart").unwrap().center();
+    click(ui, "v-restart");
+    view.read_with(ui, |s, _| {
+        let prompt = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(prompt.command["run"], "interrupted-run");
+        assert_eq!(prompt.command["context"], super::t("vibe.restart_hint"));
+        assert_eq!(s.vibe.state().status, "failed");
+    });
+    click(ui, "v-no");
+    view.update(ui, |s, cx| {
+        s.vibe.disconnect_host("Mac Studio", cx);
+        assert!(!s.vibe.state().connected && s.vibe.prompt.is_none());
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-offline").is_some());
+    // GPUI can retain old debug bounds. The former target must no longer be interactive.
+    ui.simulate_click(retry, Modifiers::default());
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.is_none() && s.vibe.requested.is_none());
+        assert_eq!(s.vibe.state().messages[0].role, "failed");
+    });
+}
+
+#[gpui::test]
 fn chat_and_selected_result_share_table_scrolling_copy_and_file_actions(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(450.), px(920.)));

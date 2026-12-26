@@ -132,7 +132,16 @@ impl VibeHostOverview {
                 q["task"] = id.into();
             }
             "register" | "new" | "renameProject" | "terminal" => (),
-            "rename" | "archive" | "delete" | "orchestrate" | "restart" => require(chat.is_some())?,
+            "rename" | "archive" | "delete" | "orchestrate" => require(chat.is_some())?,
+            "restart" => {
+                require(
+                    chat.is_some()
+                        && matches!(self.status.as_str(), "failed" | "stopped")
+                        && !self.run.is_empty()
+                        && input["run"] == self.run,
+                )?;
+                q["run"] = self.run.clone().into();
+            }
             "send" => require(!self.running() && (self.conversation.is_empty() || chat.is_some()))?,
             "stop" => {
                 require(self.running() && input["run"] == self.run)?;
@@ -158,6 +167,10 @@ impl VibeHostOverview {
             }
             "decide" | "revise" => {
                 let a = self.checked_approval(input)?;
+                require(matches!(
+                    a.kind.as_str(),
+                    "plan" | "limit" | "permission" | "question"
+                ))?;
                 q["approval"] = a.id.clone().into();
                 q["revision"] = a.revision.into();
                 if op == "revise" {
