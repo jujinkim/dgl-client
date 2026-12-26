@@ -73,6 +73,21 @@ class TabFilesTest {
             assertFalse(second in model.connections.value)
             assertTrue(pending in files.closed)
 
+            // Home checks list projects without a tab. SFTP needs a real tab whose
+            // session is independent of the profile's last attached terminal.
+            val remote = host.copy(id = "vibe", lastSession = "$9")
+            model.modify { it.copy(hosts = it.hosts + remote) }
+            model.foreground = true
+            model.expandHost(remote)
+            val probe = created.last()
+            assertTrue(model.showProjectFiles(probe))
+            val tab = assertNotNull(model.selected.value)
+            assertNotSame(probe, tab)
+            assertNull(tab.host.lastSession)
+            assertEquals(FileTabKey("vibe", null), files.opened.last())
+            assertTrue(tab in model.connections.value)
+            model.collapseHost(remote.id)
+            assertFalse(model.showProjectFiles(probe))
         } finally { model.close(); directory.deleteRecursively() }
     }
     @Test fun closingAsksOnlyWhileTransfersRunAndTabsShowTheirState() {

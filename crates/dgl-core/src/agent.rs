@@ -772,7 +772,7 @@ async fn ssh_helper(ssh: &Ssh, args: &[&str]) -> Result<crate::transport::Stream
     Ok(ssh.process(&command).await?.into())
 }
 
-async fn helper(
+pub(crate) async fn helper(
     transport: &crate::transport::Transport,
     args: &[&str],
 ) -> Result<crate::transport::Stream> {
@@ -932,7 +932,7 @@ impl Observer {
     pub(crate) async fn for_transport(transport: &crate::transport::Transport) -> Result<Self> {
         Self::bootstrap(helper(transport, &["serve"]).await?).await
     }
-    async fn bootstrap(stream: crate::transport::Stream) -> Result<Self> {
+    pub(crate) async fn bootstrap(stream: crate::transport::Stream) -> Result<Self> {
         let mut observer = Self {
             stream,
             buffer: Vec::new(),
@@ -952,13 +952,19 @@ impl Observer {
     /// the tmux server is observed, so the sidebar shows CLIs outside the attached one.
     pub async fn poll(&mut self, after: u64, epoch: &str) -> Result<serde_json::Value> {
         let request = serde_json::json!({"session": "", "after": after, "epoch": epoch});
+        self.exchange(&request).await
+    }
+    pub(crate) async fn exchange(
+        &mut self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
         self.stream
             .write(format!("{request}\n").as_bytes())
             .await
             .map_err(|_| Error::NotReady)?;
         self.reply().await
     }
-    async fn reply(&mut self) -> Result<serde_json::Value> {
+    pub(crate) async fn reply(&mut self) -> Result<serde_json::Value> {
         loop {
             while let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = self.buffer.drain(..=end).collect();

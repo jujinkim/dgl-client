@@ -77,6 +77,12 @@ impl std::fmt::Debug for Credential {
         f.write_str("Credential([redacted])")
     }
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentProject {
+    pub id: String,
+    pub name: String,
+}
+
 /// Device-local preference for the frame drawn by the Linux desktop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +107,12 @@ fn history_limit<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vibe_mode: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub vibe_recent: BTreeMap<String, Vec<RecentProject>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub vibe_auto: Vec<String>,
     pub language: String,
     pub theme: String,
     pub accent: crate::accent::AccentSettings,
@@ -148,6 +160,9 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            vibe_mode: false,
+            vibe_recent: Default::default(),
+            vibe_auto: vec![],
             language: "system".into(),
             theme: "system".into(),
             accent: Default::default(),
@@ -280,6 +295,26 @@ impl LocalState {
             if !ids.insert(h.id.as_str()) {
                 return Err(Error::InvalidArgument);
             }
+        }
+        // Per-device Vibe state contains display names and opaque IDs only.
+        let preferences = &self.preferences;
+        if preferences
+            .vibe_auto
+            .iter()
+            .chain(preferences.vibe_recent.keys())
+            .any(|id| id != ":local" && !valid_id(id))
+            || preferences.vibe_recent.values().any(|items| {
+                items.len() > 12
+                    || items.iter().any(|p| {
+                        p.id.len() != 32
+                            || !p.id.bytes().all(|b| b.is_ascii_hexdigit())
+                            || p.name.trim().is_empty()
+                            || p.name.chars().count() > 120
+                            || p.name.contains('\0')
+                    })
+            })
+        {
+            return Err(Error::InvalidArgument);
         }
         for (host, entries) in &self.session_presets {
             if host != ":local" && !ids.contains(host.as_str()) {

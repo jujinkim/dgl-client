@@ -18,6 +18,7 @@ use tokio::{
 mod edit;
 mod text;
 pub use edit::{EditSnapshot, OpenedFile};
+pub(crate) use text::validate_vibe_text;
 pub use text::{TEXT_LIMIT, TextDocument};
 
 /// IDs are opaque. Android supplies document URIs, the desktop supplies absolute paths.

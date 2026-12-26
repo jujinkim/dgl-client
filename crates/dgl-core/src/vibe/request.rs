@@ -1,0 +1,246 @@
+//! Only named intents and identifiers cross the UI boundary. Always derive the
+//! project, approval scope, settings and terminal working directory from this host.
+use super::*;
+fn require(ok: bool) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument)
+    }
+}
+fn string(v: &Value) -> Result<&str> {
+    v.as_str().ok_or(Error::InvalidArgument)
+}
+
+impl VibeHostOverview {
+    pub(super) fn prepare(&self, input: &Value) -> Result<Value> {
+        let op = string(&input["op"])?;
+        let confirmed = input["confirmed"] == true;
+        require(self.installed || op == "install")?;
+        let mut q = json!({"op":op,"project":self.project,"conversation":self.conversation});
+        if matches!(
+            op,
+            "install"
+                | "hook"
+                | "update"
+                | "delete"
+                | "restart"
+                | "apply"
+                | "module"
+                | "toggle"
+                | "removeRole"
+        ) {
+            require(confirmed)?;
+            q["confirmed"] = true.into();
+        }
+        let project = self.selected();
+        let chat = self.chat();
+        if let Some(project) = project {
+            q["projectRevision"] = project.revision.into();
+        }
+        if let Some(chat) = chat {
+            q["conversationRevision"] = chat.revision.into();
+        }
+        if matches!(
+            op,
+            "new" | "rename" | "renameProject" | "register" | "revise" | "send"
+        ) {
+            let value = string(&input["text"])?;
+            require(!value.trim().is_empty() && value.len() <= 131072 && !value.contains('\0'))?;
+            q["text"] = value.into();
+        }
+        if !matches!(op, "snapshot" | "install" | "register") {
+            require(project.is_some())?;
+        }
+        if let Some(target) = input["target"].as_str().filter(|v| !v.is_empty()) {
+            require(matches!(op, "git" | "diff" | "module" | "send") && model::valid_path(target))?;
+            q["target"] = target.into();
+        }
+        match op {
+            "install" => require(!self.installed)?,
+            "snapshot" => {
+                let project = input["project"].as_str().unwrap_or(&self.project);
+                require(project.is_empty() || self.projects.iter().any(|p| p.id == project))?;
+                q["project"] = project.into();
+                q["conversation"] = input["conversation"].as_str().unwrap_or_default().into();
+                q["latest"] = (input["latest"] == true).into();
+            }
+            "older" => {
+                q["op"] = "snapshot".into();
+                q["before"] = self
+                    .events
+                    .first()
+                    .ok_or(Error::InvalidArgument)?
+                    .seq
+                    .into();
+            }
+            "task" => {
+                let id = string(&input["task"])?;
+                require(id.is_empty() || self.tasks.iter().any(|t| t.id == id))?;
+                q["op"] = "snapshot".into();
+                q["task"] = id.into();
+            }
+            "register" | "new" | "renameProject" | "terminal" => (),
+            "rename" | "archive" | "delete" | "orchestrate" | "restart" => require(chat.is_some())?,
+            "send" => require(!self.running())?,
+            "stop" => {
+                require(self.running() && input["run"] == self.run)?;
+                q["run"] = self.run.clone().into();
+            }
+            "probe" | "hook" | "update" => {
+                let agent = string(&input["agent"])?;
+                require(agent::Agent::ALL.iter().any(|a| a.key() == agent))?;
+                q["agent"] = agent.into();
+                if op == "hook" {
+                    let info = self
+                        .agents
+                        .iter()
+                        .find(|a| a.agent == agent)
+                        .ok_or(Error::NotReady)?;
+                    require(
+                        info.token.as_deref() == Some(string(&input["token"])?)
+                            && input["install"].is_boolean(),
+                    )?;
+                    q["token"] = input["token"].clone();
+                    q["install"] = input["install"].clone();
+                }
+            }
+            "decide" | "revise" => {
+                let a = self
+                    .approvals
+                    .iter()
+                    .find(|a| a.id == input["approval"] && a.revision == input["revision"])
+                    .ok_or(Error::StaleGeneration)?;
+                q["approval"] = a.id.clone().into();
+                q["revision"] = a.revision.into();
+                if op == "revise" {
+                    require(matches!(a.kind.as_str(), "plan" | "limit"))?;
+                } else if a.kind == "question" && input["answer"] != false {
+                    let answer = string(&input["text"])?;
+                    require(!answer.trim().is_empty() && answer.chars().count() <= 8192)?;
+                    q["answer"] = answer.into();
+                } else {
+                    require(input["answer"].is_boolean())?;
+                    q["answer"] = input["answer"].clone();
+                }
+            }
+            "toggle" | "removeRole" | "model" => {
+                let mut config = project.ok_or(Error::NotReady)?.settings.clone();
+                require(config.is_object())?;
+                q["op"] = "settings".into();
+                match op {
+                    "toggle" => {
+                        let field = string(&input["field"])?;
+                        require(matches!(
+                            field,
+                            "orchestrate" | "isolate" | "autoPlan" | "autoApply"
+                        ))?;
+                        config[field] = (!config[field].as_bool().ok_or(Error::Protocol)?).into();
+                    }
+                    "removeRole" => {
+                        config["roles"]
+                            .as_object_mut()
+                            .ok_or(Error::Protocol)?
+                            .remove(string(&input["role"])?);
+                    }
+                    _ => {
+                        let profile = &input["profile"];
+                        let picker = string(&input["picker"])?;
+                        let agent = string(&profile["agent"])?;
+                        let model = string(&profile["model"])?;
+                        let effort = string(&profile["effort"])?;
+                        require(
+                            self.agents
+                                .iter()
+                                .filter(|a| a.active && a.agent == agent)
+                                .any(|a| {
+                                    a.models.get(model).is_some_and(|levels| {
+                                        effort.is_empty() || levels.iter().any(|s| s == effort)
+                                    })
+                                }),
+                        )?;
+                        if let Some(id) = picker.strip_prefix("task:") {
+                            let approval = self
+                                .approvals
+                                .iter()
+                                .find(|a| matches!(a.kind.as_str(), "plan" | "limit"))
+                                .ok_or(Error::NotReady)?;
+                            require(
+                                self.tasks
+                                    .iter()
+                                    .any(|t| t.id == id && t.status == "proposed"),
+                            )?;
+                            q["op"] = "assign".into();
+                            q["profile"] = profile.clone();
+                            q["task"] = id.into();
+                            q["approval"] = approval.id.clone().into();
+                            q["revision"] = approval.revision.into();
+                        } else if picker == "chat" && chat.is_some() {
+                            q["op"] = "profile".into();
+                            q["profile"] = profile.clone();
+                        } else if matches!(picker, "main" | "chat") {
+                            config["main"] = profile.clone();
+                        } else {
+                            let role = if picker == "add" {
+                                string(&input["text"])?.trim()
+                            } else {
+                                picker.strip_prefix("role:").ok_or(Error::InvalidArgument)?
+                            };
+                            require(
+                                !role.is_empty()
+                                    && role.chars().count() <= 48
+                                    && config["roles"].is_object(),
+                            )?;
+                            config["roles"][role] = profile.clone();
+                        }
+                    }
+                }
+                if q["op"] == "settings" {
+                    q["settings"] = config;
+                }
+            }
+            "file" | "save" | "diff" | "git" | "apply" => {
+                if matches!(op, "file" | "save" | "diff") {
+                    let name = string(&input["name"])?;
+                    require(model::valid_path(name))?;
+                    q["name"] = name.into();
+                }
+                if let Some(id) = input["workspace"].as_str().filter(|s| !s.is_empty()) {
+                    require(matches!(op, "diff" | "git" | "apply") && q.get("target").is_none())?;
+                    let work = self
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == id)
+                        .ok_or(Error::StaleGeneration)?;
+                    q["workspace"] = work.id.clone().into();
+                    if op == "apply" {
+                        require(work.status == "review" && input["digest"] == work.digest)?;
+                        q["digest"] = work.digest.clone().into();
+                    }
+                } else {
+                    require(op != "apply")?;
+                }
+                if op == "save" {
+                    let rev = string(&input["revision"])?;
+                    require(rev.len() == 64 && rev.bytes().all(|b| b.is_ascii_hexdigit()))?;
+                    let body = string(&input["text"])?;
+                    crate::sftp::validate_vibe_text(
+                        body,
+                        input["bom"] == true,
+                        string(&input["newline"])?,
+                    )
+                    .map_err(|_| Error::InvalidArgument)?;
+                    q["revision"] = rev.into();
+                    q["text"] = body.into();
+                }
+            }
+            "module" => {
+                for field in ["commit", "current"] {
+                    q[field] = string(&input[field])?.into();
+                }
+            }
+            _ => return Err(Error::InvalidArgument),
+        }
+        Ok(q)
+    }
+}

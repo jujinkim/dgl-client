@@ -160,7 +160,12 @@ impl Desktop {
         target: EditorClose,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut dirty = false;
+        if matches!(target, EditorClose::Quit) && self.vibe.saving() {
+            self.snackbar.show_snackbar(t("editor.saving"));
+            cx.notify();
+            return false;
+        }
+        let mut dirty = matches!(target, EditorClose::Quit) && self.vibe.dirty(cx);
         for (&id, tab) in &self.files {
             let Some(editor) = &tab.editor else { continue };
             match target {

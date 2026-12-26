@@ -11,6 +11,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     private val agentInbox: AgentInbox = NoAgentInbox,
     private val connectionFactory: ConnectionFactory,
 ) {
+    internal val vibe = kim.jujin.dglc.ui.VibeMemory()
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile var foreground = false
         set(value) { synchronized(this) {
@@ -148,6 +149,19 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
             filesShown.value += FileTabKey(client.host.id, session)
             selectConnection(client)
         }
+    }
+    /** A home probe has no workspace tab. Reuse or create a tab before showing SFTP. */
+    @Synchronized internal fun showProjectFiles(source: ClientConnection): Boolean {
+        if (fileTabs == null) return false
+        val target = if (source in connections.value) source else {
+            val probe = hostProbes.value[source.host.id] ?: return false
+            if (!probe.live || probe.client !== source) return false
+            val saved = local.value.hosts.firstOrNull { sameHost(it, source.host) } ?: return false
+            connections.value.firstOrNull { sameHost(it.host, saved) && it.session.value == null }
+                ?: createConnection(saved.copy(lastSession = null, lastPane = null))
+        }
+        showFiles(target)
+        return true
     }
     /** Selects or opens the tab of [session] and shows its SFTP browser there. */
     fun openFiles(host: HostProfile, session: String, pane: String?, name: String?) {

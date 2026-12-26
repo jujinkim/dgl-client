@@ -51,6 +51,7 @@ mod ui_glyph;
 mod ui_icons;
 #[cfg(test)]
 mod ui_tests;
+mod vibe;
 mod window_size;
 #[cfg(target_os = "windows")]
 mod windows_ime;
@@ -203,6 +204,7 @@ type DesktopRuntime = tokio::runtime::Handle;
 type DesktopRuntime = Arc<tokio::runtime::Runtime>;
 
 struct Desktop {
+    vibe: vibe::Panel,
     runtime: DesktopRuntime,
     path: PathBuf,
     local: LocalState,
@@ -330,6 +332,7 @@ impl Desktop {
         }
         Self {
             runtime,
+            vibe: Default::default(),
             path,
             composer_history: composer::History::new(local.preferences.composer_history_limit),
             local,
@@ -447,6 +450,7 @@ impl Desktop {
     }
     /// Returns (activity that keeps the frame rate, whether a window is active).
     fn tick(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
+        self.poll_vibe(cx);
         let foreground = cx.windows().into_iter().any(|h| {
             cx.update_window(h, |_, w, _| w.is_window_active())
                 .unwrap_or(false)
@@ -541,6 +545,7 @@ impl Desktop {
         self.tick_cloud_sync(cx);
         let mut changed = self.tick_files(cx);
         let mut created = Vec::new();
+        let mut project_terminals = vec![];
         let mut listings = Vec::new();
         // Drags autoscroll and snackbar gauges animate from this loop.
         let mut active = resumed || cx.has_active_drag() || self.snackbar.is_timed();
@@ -660,6 +665,26 @@ impl Desktop {
                     }
                     changed = true;
                 }
+                if let Some((scope, generation)) = self
+                    .vibe
+                    .creating
+                    .remove(&(state.handle, result.request_id))
+                {
+                    if generation == state.generation.connection
+                        && let Some(session) = result.value
+                    {
+                        project_terminals.push((
+                            tab.connection.clone(),
+                            generation,
+                            session,
+                            scope,
+                        ));
+                    } else {
+                        self.snackbar.show_snackbar(t("vibe.stale"));
+                    }
+                    changed = true;
+                    continue;
+                }
                 if session_presets::directory_result(&mut self.dialog, &state, &result, cx) {
                     changed = true;
                     continue;
@@ -741,6 +766,14 @@ impl Desktop {
                     }
                     changed = true;
                 }
+            }
+        }
+        for (connection, generation, session, scope) in project_terminals {
+            if let Some(id) =
+                self.select_session_tab(&connection, generation, &session, None, None, cx)
+            {
+                self.vibe.attached(scope, id);
+                changed = true;
             }
         }
         for (connection, generation, session) in created {
@@ -1327,14 +1360,17 @@ impl Render for Desktop {
             }
         }
         let shortcut_target = Some((self.workspace.active, self.workspace.selected()));
-        let clear_modifiers = self.shortcut_target != shortcut_target
+        let showing_vibe = self.showing_vibe();
+        let clear_modifiers = showing_vibe
+            || self.shortcut_target != shortcut_target
             || self.dialog.is_some()
             || self.launcher.opened.is_some()
             || !window.is_window_active();
         self.shortcut_target = shortcut_target;
         for tab in &self.tabs {
+            let terminal = self.vibe.terminal_visible(tab.id);
             tab.terminal.update(cx, |t, cx| {
-                t.enabled = self.dialog.is_none();
+                t.enabled = self.dialog.is_none() && (!showing_vibe || terminal);
                 if clear_modifiers {
                     t.clear_modifiers(cx);
                 }
@@ -1344,6 +1380,7 @@ impl Render for Desktop {
             self.snackbar.mark_read();
         }
         self.agents.next_age_update = None;
+        self.launch_access.begin_frame();
         let mut root = self.render_workspace(window, cx);
         if let Some(dialog) = self.dialog.clone() {
             let (kind, inputs) = match &dialog {
@@ -1726,9 +1763,12 @@ impl Render for Desktop {
             }
             self.modal.finish(window);
         }
-        let root =
-            self.launch_access
-                .finish(root, self.launcher.opened.is_some(), self.dialog.is_none());
+        let root = self.launch_access.finish(
+            root,
+            self.launcher.opened.is_some(),
+            self.dialog.is_none(),
+            showing_vibe && self.dialog.is_none(),
+        );
         #[cfg(target_os = "linux")]
         let root = linux_titlebar::frame(
             root,
@@ -1752,6 +1792,52 @@ fn main() {
     let ui_runtime = runtime.handle().clone();
     #[cfg(not(windows))]
     let ui_runtime = Arc::new(runtime);
+    #[cfg(debug_assertions)]
+    if let Ok(screen) = std::env::var("DGL_VIBE_SAMPLE") {
+        let folder = tempfile::tempdir().unwrap();
+        let mut state = LocalState::default();
+        state.preferences.theme = std::env::var("DGL_VIBE_THEME").unwrap_or_else(|_| "dark".into());
+        dgl_core::i18n::configure(
+            &std::env::var("DGL_VIBE_LANG").unwrap_or_else(|_| "en".into()),
+            "en",
+        );
+        let width = std::env::var("DGL_VIBE_WIDTH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1240.);
+        let height = std::env::var("DGL_VIBE_HEIGHT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(800.);
+        Application::new()
+            .with_assets(launcher::Assets)
+            .run(move |cx| {
+                text_input::bind_keys(cx);
+                let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: None,
+                        ..Default::default()
+                    },
+                    move |_, cx| {
+                        cx.new(|cx| {
+                            let mut desktop = Desktop::new(
+                                ui_runtime,
+                                folder.path().join("settings.json"),
+                                Ok(state),
+                                cx,
+                            );
+                            desktop.preview_vibe(&screen, cx);
+                            desktop
+                        })
+                    },
+                )
+                .unwrap();
+                cx.activate(true);
+            });
+        return;
+    }
     let path = platform::data_dir()
         .expect("application data directory unavailable")
         .join("settings.json");

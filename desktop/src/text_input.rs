@@ -43,6 +43,7 @@ pub struct TextInput {
     code: Option<code::Code>,
     strict_single_line: bool,
     pub read_only: bool,
+    pub compact: bool,
     secret: bool,
     secret_visible: bool,
     pub palette: crate::theme::Palette,
@@ -64,6 +65,7 @@ impl TextInput {
             code: None,
             strict_single_line: false,
             read_only: false,
+            compact: false,
             secret,
             secret_visible: false,
             palette: crate::theme::Palette::new(true),
@@ -92,6 +94,15 @@ impl TextInput {
         input
     }
 
+    pub fn vibe(cx: &mut Context<Self>) -> Self {
+        let mut i = Self::multiline(cx);
+        i.placeholder = "vibe.message".into();
+        i.with_tab_stop()
+    }
+    pub fn with_tab_stop(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_index(0).tab_stop(true);
+        self
+    }
     pub fn multiline(cx: &mut Context<Self>) -> Self {
         let mut input = Self::new("", "input.text_send", false, cx);
         input.multiline = Some(Multiline::default());
@@ -797,6 +808,9 @@ impl Render for TextInput {
                     } else {
                         30. + 4. * 2.
                     }))
+                    .when(self.compact, |d| {
+                        d.h(px(if multiline { 60. } else { 29. })).py_0()
+                    })
                     .when(self.code.is_some(), |d| d.h_full())
                     .w_full()
                     .p(px(4.))

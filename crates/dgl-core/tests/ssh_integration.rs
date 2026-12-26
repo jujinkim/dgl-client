@@ -496,6 +496,102 @@ async fn agent_hidden_pane_case(service: dgl_core::agent::Agent, executable: &st
     inspector.close().await;
 }
 #[tokio::test]
+#[ignore = "requires scripts/integration.py --agent-home; opt-in runner on a private account fixture"]
+async fn vibe_host_consent_and_handoff() {
+    use dgl_core::vibe::VibeHostOverview;
+    use serde_json::{Value, json};
+    let root = std::path::PathBuf::from(std::env::var("DGL_TEST_ROOT").unwrap());
+    let home = root.join("home");
+    assert!(home.is_dir(), "use --agent-home");
+    let db = home.join(".local/share/dgl-vibe/v1/vibe.sqlite");
+    async fn ready(c: &Connection) -> VibeHostOverview {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let state = c.vibe().overview(0, false).unwrap();
+                if state.connected && !state.busy {
+                    return state;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    async fn submit(c: &Connection, q: Value) -> VibeHostOverview {
+        let id = c.vibe_request(ready(c).await.version, q).unwrap();
+        let state = ready(c).await;
+        assert!(state.error.is_empty(), "{}", state.error);
+        assert_eq!(state.ack, id);
+        state
+    }
+    let (host, credential, fingerprint) = fixture("DGL_TEST_KEY_FILE");
+    let c = Connection::start(host, credential, Some(fingerprint));
+    phase(&c, Phase::Selecting).await;
+    let state = ready(&c).await;
+    assert!(!state.installed && !db.exists());
+    assert!(
+        c.vibe_request(state.version, json!({"op":"install"}))
+            .is_err()
+    );
+    assert!(
+        submit(&c, json!({"op":"install","confirmed":true}))
+            .await
+            .installed
+    );
+    assert!(db.exists());
+    let folder = home.join("reconnect");
+    std::fs::create_dir(&folder).unwrap();
+    let project = submit(&c, json!({"op":"register","text":folder}))
+        .await
+        .project;
+    let state = submit(&c, json!({"op":"new","text":"private conversation"})).await;
+    assert_eq!(state.chat().unwrap().name, "private conversation");
+    let file = folder.join("editor.txt");
+    std::fs::write(&file, b"\xef\xbb\xbfold\r\n").unwrap();
+    let doc = submit(&c, json!({"op":"file","name":"editor.txt"}))
+        .await
+        .detail
+        .unwrap()
+        .document
+        .unwrap();
+    assert_eq!(doc.text, "old\n");
+    let request = json!({"op":"save","name":"editor.txt","revision":doc.revision,"text":"new\n","newline":doc.newline,"bom":doc.bom});
+    let saved = submit(&c, request.clone())
+        .await
+        .detail
+        .unwrap()
+        .document
+        .unwrap();
+    assert_ne!(saved.revision, doc.revision);
+    assert_eq!(std::fs::read(&file).unwrap(), b"\xef\xbb\xbfnew\r\n");
+    std::fs::write(&file, "external").unwrap();
+    let id = c.vibe_request(ready(&c).await.version, request).unwrap();
+    let changed = ready(&c).await;
+    assert_ne!(changed.ack, id);
+    assert!(!changed.error.is_empty());
+    assert_eq!(changed.detail.unwrap().document.unwrap().text, "external");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "external");
+    assert!(
+        !serde_json::to_string(&c.state().view())
+            .unwrap()
+            .contains("private conversation")
+    );
+    c.close();
+    c.join().await;
+    let (host, credential, fingerprint) = fixture("DGL_TEST_KEY_FILE");
+    let second = Connection::start(host, credential, Some(fingerprint));
+    phase(&second, Phase::Selecting).await;
+    let handoff = submit(
+        &second,
+        json!({"op":"snapshot","project":project,"latest":true}),
+    )
+    .await;
+    assert_eq!(handoff.chat().unwrap().name, "private conversation");
+    second.close();
+    second.join().await;
+}
+
+#[tokio::test]
 #[ignore = "requires scripts/integration.py disposable OpenSSH/tmux"]
 async fn ssh_preset_starts_in_the_literal_remote_directory() {
     let (host, credential, fingerprint) = fixture("DGL_TEST_KEY_FILE");

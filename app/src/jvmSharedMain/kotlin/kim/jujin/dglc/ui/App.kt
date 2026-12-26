@@ -162,19 +162,31 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
           BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(safeInsets)) {
             val workspaceMode = maxWidth >= 840.dp
             val mobileLayout = !workspaceMode
+            val vibe = local.preferences.vibeMode
+            val shell = vibe && model.vibe.screen == VibeScreen.Terminal && selected != null &&
+                selected === model.vibe.currentTerminal(connections)
+            val toggleMode = {
+                if (!vibe) model.vibe.go(VibeScreen.Home)
+                model.modify { it.copy(preferences = it.preferences.copy(vibeMode = !it.preferences.vibeMode)) }
+                explorer = false
+            }
+            val modeLabel = if (local.preferences.vibeMode) t("vibe.manual") else t("vibe.title")
+            WorkspaceInputBlock(model, remember { Any() }, vibe && !shell)
+            if (vibe && !shell) SideEffect { model.visibleConnections = emptySet(); model.visibleConnection = null }
             LaunchedEffect(workspaceMode) { if (workspaceMode) { explorer = false; notifications = null } }
-            if (!workspaceMode) {
-                val visible = if (!explorer && inputBlocks.isEmpty() && selectedFiles == null) setOfNotNull(selected) else emptySet()
+            if (!workspaceMode && !vibe) {
+                val visible = if (!vibe && !explorer && inputBlocks.isEmpty() && selectedFiles == null) setOfNotNull(selected) else emptySet()
                 SideEffect { model.visibleConnections = visible }
             }
             Column(Modifier.fillMaxSize().windowInsetsPadding(imeInsets)
                 .onGloballyPositioned { availableBounds = it.boundsInWindow() }) {
-                if (mobileLayout) {
+                if (mobileLayout && !vibe) {
                     MobileHeader(selected?.host?.alias, explorer || selected == null, { explorer = !explorer },
                         { selected?.let { explorer = false; tmuxNavigationClient = it } }, menu = {
                             key(selected) {
                                 val client = selected
                                 val actions = buildList<Pair<String, () -> Unit>> {
+                                    add(modeLabel to toggleMode)
                                     if (client != null) {
                                         add(t(if (local.preferences.mobilePaneToolbarVisible) "input.collapse_pane_tools" else "input.expand_pane_tools") to {
                                             model.modify { it.copy(preferences = it.preferences.copy(mobilePaneToolbarVisible = !it.preferences.mobilePaneToolbarVisible)) }
@@ -205,7 +217,13 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                 }
                 val maintenanceError by model.backgroundConnectionError.collectAsState()
                 maintenanceError?.let { Text(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                Box(Modifier.weight(1f)) {
+                if (vibe) Box(Modifier.weight(1f)) {
+                    // Even the internal TextField/scroll savers must stay out of Android's saved state.
+                    CompositionLocalProvider(androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides null) {
+                        VibeWorkspace(model, toggleMode, { settings = SettingsLaunch(null) },
+                            { host -> model.hostEditing = true; if (host == null) adding = true else edit = host })
+                    }
+                } else Box(Modifier.weight(1f)) {
                     val wide = workspaceMode
                     Row(Modifier.fillMaxSize()) {
                         if (wide || selected == null || explorer) {
@@ -302,7 +320,8 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                         }
                     }
                 }
-                if (workspaceMode) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (workspaceMode && !vibe) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BorderedButton(toggleMode) { Text(modeLabel) }
                     val status = selected?.status?.collectAsState()?.value
                     selected?.let { InfoBadge(displayTreeText(it.host.alias), Modifier.widthIn(max = 120.dp)) }
                     Spacer(Modifier.width(8.dp))

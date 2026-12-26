@@ -1,0 +1,355 @@
+"""Host-side Git inspections. Never clean up, commit, reset or push user work."""
+import hashlib
+import stat
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from store import ROOT, Problem, require, uid, busy
+
+
+def inside(root, relative, exists=True):
+    require(isinstance(relative, str) and relative and '\0' not in relative, 'path')
+    root = Path(root).resolve(strict=True)
+    name = Path(relative)
+    require(not name.anchor and '..' not in name.parts and
+            not any(p.lower() == '.git' for p in name.parts), 'path')
+    path = (root / name).resolve(strict=exists)
+    require(root == path or root in path.parents, 'path')
+    return path
+
+
+def git(path, *args, data=None, index=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_LITERAL_PATHSPECS='1')
+    if index:
+        env['GIT_INDEX_FILE'] = str(index)
+        env['GIT_OBJECT_DIRECTORY'] = str(index.parent / 'objects')
+        env['GIT_ALTERNATE_OBJECT_DIRECTORIES'] = str((index.parent / 'alternate').read_text())
+    try:
+        return subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(path), *args],
+                              input=data or b'', stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              check=True, timeout=40, env=env).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Problem('git') from None
+
+
+def text(path, *args):
+    return git(path, *args).decode('utf8').rstrip('\n')
+
+
+def repo(path):
+    try:
+        return Path(text(path, 'rev-parse', '--show-toplevel')).resolve() == Path(path).resolve()
+    except Problem:
+        return False
+
+
+def head(path):
+    try:
+        return text(path, 'rev-parse', '--verify', 'HEAD')
+    except Problem:
+        return ''
+
+
+def status(path):
+    return git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all',
+               '--no-renames', '--ignore-submodules=none')
+
+
+def names(raw):
+    return [entry[3:].decode('utf8', 'replace') for entry in raw.split(b'\0') if entry]
+
+
+def changed_files(path):
+    """Track filesystem metadata only. Avoid reporting pre-existing dirty files as worker output."""
+    path = Path(path)
+    result = {}
+    if repo(path):
+        entries = names(status(path))
+    else:
+        def ordinary():
+            for folder, dirs, files in os.walk(path):
+                dirs[:] = [d for d in dirs if d != '.git']
+                for name in files:
+                    yield str((Path(folder) / name).relative_to(path))
+        entries = ordinary()
+    for name in entries:
+        if len(result) >= 50000:
+            break
+        try:
+            st = (path / name).lstat()
+            result[name] = st.st_mtime_ns, st.st_size, st.st_mode, st.st_ino
+        except FileNotFoundError:
+            result[name] = 'deleted'
+    return result
+
+
+def in_scope(files, paths):
+    return all(any(Path(name) == Path(p) or Path(p) in Path(name).parents for p in paths)
+               for name in files)
+
+
+def modules(root, path=None, depth=0):
+    path = Path(path or root)
+    require(depth < 24, 'git')
+    if not (path / '.gitmodules').exists():
+        return []
+    result, seen = [], set()
+    for line in git(path, 'ls-files', '-s', '-z').split(b'\0'):
+        if not line.startswith(b'160000 '):
+            continue
+        meta, name = line.decode('utf8').split('\t', 1)
+        if name in seen:
+            continue
+        seen.add(name)
+        child = inside(path, name, False)
+        require(child == path / name and child != path, 'path')
+        _, commit, stage = meta.split()
+        initialized = (child / '.git').exists() and repo(child)
+        current = head(child) if initialized else ''
+        dirty = initialized and bool(status(child))
+        result.append(dict(path=child.relative_to(root).as_posix(), commit=commit, current=current,
+                           initialized=initialized, dirty=dirty, conflict=stage != '0',
+                           mismatch=bool(current and current != commit), parent=str(path), name=name))
+        if initialized:
+            result.extend(modules(root, child, depth + 1))
+    return result
+
+
+def inspect(path):
+    if not repo(path):
+        return dict(git=False, files=[], modules=[])
+    raw = status(path)
+    files = names(raw)[:500]
+    base = head(path)
+    changes = []
+    for entry, name in zip(raw.split(b'\0'), files):
+        status_code = entry[:2].strip().decode('ascii')
+        changes.append(dict(name=name, status='A' if status_code in ('??','A') else
+                            'D' if 'D' in status_code else 'M', added=0, removed=0))
+    # Use one alternate index for the entire tree, including untracked files.
+    if files:
+        counts = patch(path, base, stats=True)
+        by_name = {c['name']: c for c in changes}
+        for line in counts.split(b'\0'):
+            if not line:
+                continue
+            added, removed, name = line.split(b'\t',2)
+            change = by_name.get(name.decode('utf8','replace'))
+            if change and added.isdigit() and removed.isdigit():
+                change.update(added=int(added), removed=int(removed))
+    return dict(git=True, base=base, files=files, changes=changes, modules=modules(path))
+
+
+def submodule(path, target, commit, current=''):
+    item = next((m for m in modules(path) if m['path'] == target), None)
+    require(item and item['commit'] == commit and item['current'] == current
+            and not item['dirty'] and not item['conflict'], 'conflict')
+    git(item['parent'], 'submodule', 'update', '--init', '--checkout', '--', item['name'])
+
+
+def target(path, name):
+    if name == '.':
+        return Path(path)
+    require(any(m['path'] == name and m['initialized'] and not m['conflict']
+                for m in modules(path)), 'path')
+    return inside(path, name)
+
+
+def isolatable(path):
+    return repo(path) and head(path) and not (Path(path) / '.gitmodules').exists() and not status(path)
+
+
+def allocate(db, task, source):
+    key = uid()
+    folder = ROOT / 'trees' / key
+    require(not folder.exists() and not folder.is_symlink() and not folder.parent.is_symlink(), 'conflict')
+    db.execute("INSERT INTO workspace(id, task, source, path, base, status) VALUES(?,?,?,?,?,'creating')",
+               (key, task, str(source), str(folder), head(source)))
+    return folder
+
+
+def create(work):
+    source, path = work['source'], Path(work['path'])
+    require(isolatable(source) and head(source) == work['base'] and not path.exists()
+            and not path.is_symlink(), 'conflict')
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    git(source, 'worktree', 'add', '--detach', str(path), work['base'])
+    # The private administrative directory distinguishes a replacement at the same path.
+    return text(path, 'rev-parse', '--absolute-git-dir')
+
+
+def check_tree(work):
+    path = Path(work['path'])
+    require(path == ROOT / 'trees' / work['id'] and path.resolve() == path and
+            (path / '.git').is_file() and not (path / '.git').is_symlink() and
+            text(path, 'rev-parse', '--absolute-git-dir') == work['admin'] and
+            head(path) == work['base'] and not text(path, 'branch', '--show-current') and
+            not git(path, 'ls-files', '-u'), 'conflict')
+
+
+def patch(path, base, file=None, stats=False):
+    # An alternate index includes untracked files without touching the user's staging area.
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        index = Path(temp) / 'index'
+        (index.parent / 'objects').mkdir()
+        objects = Path(path) / text(path, 'rev-parse', '--git-path', 'objects')
+        (index.parent / 'alternate').write_text(str(objects.resolve()))
+        git(path, 'read-tree', base or '--empty', index=index)
+        paths = ['--', file] if file else ['--', '.']
+        git(path, 'add', '-A', *paths, index=index)
+        if stats:
+            return git(path, 'diff', '--cached', '--numstat', '-z', '--no-ext-diff', '--no-textconv',
+                       '--no-renames', *([base] if base else []), *paths, index=index)
+        diff = git(path, 'diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv',
+                   '--no-renames', *([base] if base else []), *paths, index=index)
+        require(len(diff) <= 16 * 1024 * 1024, 'large')
+        return diff
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def review(db, work):
+    check_tree(work)
+    data = patch(work['path'], work['base'])
+    db.execute('UPDATE workspace SET digest=?, status=? WHERE id=?',
+               (digest(data), 'review' if data else 'clean', work['id']))
+
+
+def baseline(db, source, base):
+    require(head(source) == base and not git(source, 'diff', '--cached', '--name-only'), 'conflict')
+    if status(source):
+        # A previous clean patch in this batch may already have landed. All other
+        # changes, even to unrelated paths, require manual reconciliation.
+        applied = db.execute('SELECT digest FROM applied WHERE source=? AND base=?', (source, base)).fetchone()
+        require(applied and digest(patch(source, base)) == applied[0], 'conflict')
+
+
+def apply(db, work, expected):
+    require(work['status'] == 'review' and expected == work['digest'], 'stale')
+    source = work['source']
+    require(not busy(db, source) and not busy(db, work['path']), 'busy')
+    check_tree(work)
+    data = patch(work['path'], work['base'])
+    require(data and digest(data) == expected, 'conflict')
+    baseline(db, source, work['base'])
+    require(not set(names(status(source))).intersection(names(status(work['path']))), 'conflict')
+    # No --3way, --reject or --index. Refuse external edits, including ignored new files.
+    git(source, 'apply', '--check', '--binary', '-', data=data)
+    check_tree(work)
+    baseline(db, source, work['base'])
+    require(digest(patch(work['path'], work['base'])) == expected, 'conflict')
+    git(source, 'apply', '--binary', '-', data=data)
+    db.execute("UPDATE workspace SET status='applied' WHERE id=?", (work['id'],))
+    db.execute('INSERT OR REPLACE INTO applied VALUES(?,?,?)', (source, work['base'], digest(patch(source, work['base']))))
+
+
+LIMIT = 256 * 1024
+
+
+def safe_item(root, name):
+    root = Path(root)
+    require(root.resolve(strict=True) == root and isinstance(name, str) and
+            not any(c in name for c in ('\\', ':', '\0')), 'path')
+    item = inside(root, name)
+    require(item == root / name, 'path')
+    for part in (item, *item.parents):
+        info = part.lstat()
+        require(not stat.S_ISLNK(info.st_mode) and
+                not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT, 'path')
+        if part == root:
+            break
+    require(ROOT not in (item, *item.parents), 'path')
+    return item
+
+
+@contextmanager
+def parent_handle(item):
+    # A directory swap must not redirect a relative rename to a different project.
+    fd = None
+    if os.name == 'posix':
+        fd = os.open(item.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def document(root, name, parent=None):
+    item = safe_item(root, name)
+    info = item.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'path')
+    require(info.st_size <= LIMIT, 'large')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(item.name if parent is not None else item, flags, dir_fd=parent)
+    with os.fdopen(fd, 'rb') as stream:
+        require(os.path.samestat(info, os.fstat(fd)), 'changed')
+        data = stream.read(LIMIT + 1)
+        current = os.fstat(fd)
+    require(len(data) == info.st_size and info.st_mtime_ns == current.st_mtime_ns, 'changed')
+    try:
+        raw = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise Problem('unsupported') from None
+    require(not any((ord(c) < 32 or 127 <= ord(c) <= 159) and c not in '\t\n\r' for c in raw), 'unsupported')
+    ending = '\r\n' if '\r\n' in raw else '\r' if '\r' in raw else '\n'
+    text_value = raw.replace(ending, '\n')
+    require('\r' not in text_value and text_value.replace('\n', ending) == raw, 'unsupported')
+    identity = (str(item), info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+    revision = digest(repr(identity).encode() + b'\0' + data)
+    return dict(file=name, text=text_value, revision=revision, bom=data.startswith(b'\xef\xbb\xbf'),
+                newline={'\n': 'LF', '\r': 'CR', '\r\n': 'CRLF'}[ending],
+                editable=os.access(item, os.W_OK) and os.access(item.parent, os.W_OK))
+
+
+def save_document(root, name, revision, value):
+    """Called inside BEGIN IMMEDIATE, also held by jobs.schedule and Git apply."""
+    require(isinstance(value, str) and not any((ord(c) < 32 or 127 <= ord(c) <= 159) and
+            c not in '\n\t' for c in value), 'unsupported')
+    item = safe_item(root, name)
+    with parent_handle(item) as parent:
+        original = document(root, name, parent)
+        require(original['revision'] == revision, 'changed')
+        require(original['editable'], 'path')
+        ending = {'LF': '\n', 'CR': '\r', 'CRLF': '\r\n'}[original['newline']]
+        data = value.replace('\n', ending).encode('utf-8-sig' if original['bom'] else 'utf-8')
+        require(len(data) <= LIMIT and (original['bom'] or not value.startswith('\ufeff')), 'unsupported')
+        dest = item.name if parent is not None else item
+        temp = '.dgl-edit-' + uid()
+        if parent is None:
+            temp = item.parent / temp
+        mode = stat.S_IMODE(item.lstat().st_mode) & 0o777
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_BINARY', 0), 0o600, dir_fd=parent)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(data)
+                stream.flush()
+                if parent is not None:
+                    os.fchmod(fd, mode)
+                os.fsync(fd)
+            require(document(root, name, parent)['revision'] == revision, 'changed')
+            if parent is not None:
+                require(os.path.samestat(os.fstat(parent), item.parent.lstat()), 'changed')
+            os.replace(temp, dest, src_dir_fd=parent, dst_dir_fd=parent)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+        return document(root, name, parent)['revision']
+
+
+def browse(path, name):
+    item = safe_item(path, name)
+    if item.is_dir():
+        entries = [dict(name=p.relative_to(path).as_posix(), directory=p.is_dir())
+                   for p in sorted(item.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
+                   if p.name.lower() != '.git' and not p.is_symlink()]
+        return dict(folder=name, parent=Path(name).parent.as_posix(), entries=entries[:500])
+    return dict(document=document(path, name))

@@ -72,6 +72,42 @@ GPUI 검사는 실제 OS 표시와 Windows MSVC 빌드를 대신하지 않습니
 기본은 위 기능·단위 검사이며 전체 Android API 계측과 장시간 자원 측정은 별도 선택입니다.
 검증 범위·남은 한계는 [VALIDATION.md](VALIDATION.md), 변경별 실행 요약은 [HISTORY.md](HISTORY.md)에 둡니다.
 
+### 바이브 실행기와 클라이언트
+
+호스트 패키지는 `crates/dgl-core/agent/vibe/`에 있습니다. `store.py`는 SQLite, `runner.py`는 계정별 요청과 프로젝트 관리자,
+`jobs.py`는 계획·스케줄링·작업 프로세스, `workspace.py`는 파일·Git, `adapters.py`는 제공자별 프로토콜을 담당합니다.
+소스는 Rust 코어에 포함합니다. 파일을 추가할 때 `src/vibe.rs`와 `agent/observer.py`의 설치 목록과 번들 검사를 함께 바꾸세요.
+화면 변경은 [코어 API](CORE_API.md#바이브-채널), [사용 안내](VIBE.md)와 공통 번역을 함께 확인합니다.
+
+```sh
+python3 -m unittest scripts.tests.test_vibe -v
+python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-core --test ssh_integration vibe_host_consent_and_handoff -- --ignored --exact
+python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop vibe::tests::project_editor_round_trip -- --ignored --exact
+```
+
+첫 명령은 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
+두 번째 명령은 격리 SSH 계정에서 설치 동의와 두 연결 간 대화 복원을 확인합니다.
+세 번째 명령은 GPUI에서 같은 방식으로 실행기를 설치하고 프로젝트를 등록한 뒤 다국어 파일 저장과 외부 수정 시 충돌 비교를 확인합니다.
+macOS에서 오프라인 Metal 컴파일러가 없으면 `-p dgl-desktop` 다음에 `--features gpui/runtime_shaders`를 추가합니다.
+psmux 응답 fixture, 실제 Windows 실행, 실제 로그인·유료 모델 호출, Android 실기 인계는 서로 다른 검증 범위입니다.
+
+화면 검사는 디버그 빌드와 계측용 데이터로 시작합니다. 두 화면은 `androidApp/src/androidTest/assets/vibe.json`의 같은 모델을 읽습니다.
+데스크톱은 `DGL_VIBE_SAMPLE=chat`을 지정해 디버그 실행 파일을 시작합니다. `home`, `projects`, `settings`, `models`, `tasks`, `files`, `edit`, `conflict`, `changes`도 선택할 수 있습니다.
+`DGL_VIBE_WIDTH`, `DGL_VIBE_HEIGHT`, `DGL_VIBE_LANG`, `DGL_VIBE_THEME`로 크기와 언어·테마를 지정합니다. 샘플 공급자는 릴리스에서 제외합니다.
+
+이미 빌드된 원본 Debug APK와 계측 APK, 실행 중인 전용 `Dgl_API36`에서 다음 검사를 실행합니다. 실제 에뮬레이터 일련번호로 `ANDROID_SERIAL`을 지정하세요.
+
+```sh
+ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command python3 scripts/vibe_android_smoke.py
+```
+
+첫 단계는 메모리 샘플에서 승인·변경·편집 화면과 키보드를 확인합니다. 두 번째 단계는 임시 SSH 호스트에 준비한 대화와 예제 코드를 열고 Compose 편집기로 저장한 바이트를 호스트에서 대조합니다.
+이어서 프로젝트 터미널의 시작 경로와 입력한 명령의 출력을 호스트 tmux에서 확인합니다.
+대화와 도구 결과는 검사 데이터입니다. 유료 CLI를 호출하지 않습니다. 결과는 `artifacts/vibe-ux/android/integrated/390dp-en/`에 기록합니다.
+전용 AVD의 표시 크기·밀도와 키보드 설정은 종료 시 복원합니다. Android 표본만 확인하려면 `AndroidVibeTest`를 단독 실행하고 `language`에 `ko`, `en`, `ja` 중 하나를 전달합니다.
+720dp에서는 `AndroidVibeTest`에 `-e dgl.vibe.sheet true`를 지정해 프로젝트 시트를 열고 Activity 재생성 전후의 대화 초안과 미저장 편집본을 대조할 수 있습니다.
+데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 화면을 비교합니다. 실제 계정이나 사용자 대화는 캡처하지 않습니다.
+
 ### 스낵바 API
 
 Rust 데스크톱은 `SnackbarState::show_snackbar(message)`가 기본 5초이고,

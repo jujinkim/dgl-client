@@ -1,0 +1,943 @@
+//! Project workspace. Only the selected host has a live detail subscription.
+//! Inputs and document buffers are keyed by host/project/chat, never by tab index.
+use super::*;
+use dgl_core::vibe::*;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+mod activity;
+mod code;
+mod provider;
+#[cfg(debug_assertions)]
+mod sample;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Screen {
+    #[default]
+    Home,
+    Chat,
+    Files,
+    Tasks,
+    Changes,
+    Settings,
+    Projects,
+    Models,
+}
+use Screen::*;
+#[derive(Clone, Default)]
+struct Place {
+    host: String,
+    project: String,
+    conversation: String,
+    screen: Screen,
+}
+#[derive(Clone)]
+struct Prompt {
+    host: String,
+    version: u64,
+    label: String,
+    hint: String,
+    command: Value,
+    input: Entity<TextInput>,
+}
+#[derive(Default)]
+pub(super) struct Panel {
+    here: Place,
+    back: Vec<Place>,
+    forward: Vec<Place>,
+    hosts: BTreeMap<String, VibeHostOverview>,
+    connections: HashMap<String, Arc<Connection>>,
+    requested: Option<(String, String, String)>,
+    tick: u64,
+    home_tick: u64,
+    drafts: HashMap<String, Entity<TextInput>>,
+    sent: HashMap<String, (String, String, String)>,
+    prompt: Option<Prompt>,
+    query: Option<Entity<TextInput>>,
+    search: bool,
+    sort: bool,
+    filter: usize,
+    expanded: HashSet<u64>,
+    task: String,
+    picker: String,
+    tool: usize,
+    docs: BTreeMap<(String, String), code::Buffer>,
+    files: HashMap<String, String>,
+    trees: HashMap<String, VibeDetail>,
+    changes: HashMap<String, VibeDetail>,
+    diff: HashMap<String, VibeDetail>,
+    comments: HashMap<String, Vec<VibeReviewComment>>,
+    split: bool,
+    start: Option<(usize, usize, String)>,
+    hide_left: bool,
+    hide_right: bool,
+    sizes: [f32; 3],
+    drag: Option<usize>,
+    maximized: Option<usize>,
+    pub(super) creating: HashMap<(u64, u64), (String, u64)>,
+    terminals: HashMap<String, Vec<TabId>>,
+    terminal: Option<TabId>,
+    scrolls: HashMap<String, ScrollHandle>,
+    auto: HashMap<String, u64>,
+    #[cfg(debug_assertions)]
+    sample: bool,
+}
+fn column() -> Div {
+    div().flex().flex_col().min_h_0().min_w_0()
+}
+fn row() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .flex_shrink_0()
+        .gap(px(4.))
+}
+fn title(label: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .flex_1()
+        .truncate()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.into())
+}
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn profile(v: &Value) -> String {
+    ["agent", "model", "effort"]
+        .map(|k| text(&v[k]))
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+fn field(hint: &str, cx: &mut Context<Desktop>) -> Entity<TextInput> {
+    let value = cx.new(|cx| {
+        let mut input = TextInput::new("", hint, false, cx).with_tab_stop();
+        input.compact = true;
+        input
+    });
+    cx.observe(&value, |_, _, cx| cx.notify()).detach();
+    value
+}
+fn strip(id: &'static str) -> Stateful<Div> {
+    row().id(id).w_full().h(px(32.)).px_1().overflow_x_scroll()
+}
+fn list(id: impl Into<ElementId>) -> Stateful<Div> {
+    column().id(id).flex_1().overflow_y_scroll()
+}
+fn status_style(p: theme::Palette, state: &str) -> (&'static str, &'static str, u32) {
+    match state {
+        "running" | "working" | "creating" => ("●", t("vibe.running"), p.accent),
+        "failed" => ("×", t("vibe.failed"), p.danger),
+        "waiting" => ("◆", t("vibe.waiting"), p.caution),
+        "review" => ("±", t("vibe.review"), p.caution),
+        "done" => ("✓", t("vibe.done"), p.fg),
+        "stopped" => ("■", t("vibe.stopped"), p.muted),
+        "stopping" => ("■", t("vibe.stopping"), p.muted),
+        "proposed" => ("◇", t("vibe.proposed"), p.caution),
+        "queued" => ("○", t("vibe.queued"), p.muted),
+        "applied" => ("✓", t("vibe.applied"), p.fg),
+        "clean" => ("✓", t("vibe.clean"), p.fg),
+        _ => ("○", "", p.muted),
+    }
+}
+fn badge(p: theme::Palette, state: &str) -> Div {
+    let (icon, label, color) = status_style(p, state);
+    div()
+        .text_size(px(12.))
+        .truncate()
+        .text_color(rgb(color))
+        .child(format!("{icon} {label}"))
+}
+impl Panel {
+    fn state(&self) -> &VibeHostOverview {
+        static EMPTY: std::sync::OnceLock<VibeHostOverview> = std::sync::OnceLock::new();
+        self.hosts
+            .get(&self.here.host)
+            .unwrap_or_else(|| EMPTY.get_or_init(Default::default))
+    }
+    fn scope(&self) -> String {
+        format!("{}:{}", self.here.host, self.here.project)
+    }
+    fn key(&self) -> String {
+        format!("{}:{}", self.scope(), self.here.conversation)
+    }
+    pub(super) fn attached(&mut self, scope: String, id: TabId) {
+        self.terminals.entry(scope.clone()).or_default().push(id);
+        if self.scope() == scope {
+            self.terminal = Some(id);
+        }
+    }
+    pub(super) fn terminal_visible(&self, id: TabId) -> bool {
+        self.tool == 1 && self.terminal == Some(id) && self.here.screen != Home
+    }
+    pub(super) fn saving(&self) -> bool {
+        self.docs.values().any(|d| d.saving.is_some())
+    }
+    pub(super) fn dirty(&self, cx: &App) -> bool {
+        self.docs.values().any(|d| d.dirty(cx))
+    }
+    fn go(&mut self, screen: Screen) {
+        if self.here.screen == screen {
+            self.hide_left = !self.hide_left;
+            return;
+        }
+        self.back.push(self.here.clone());
+        self.forward.clear();
+        self.here.screen = screen;
+        self.maximized = None;
+        self.prompt = None;
+        if screen == Home {
+            self.home_tick = 0;
+            self.requested = None;
+        }
+    }
+    fn query(&self, cx: &App) -> String {
+        if self.search {
+            self.query
+                .as_ref()
+                .map(|x| x.read(cx).content.to_lowercase())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        }
+    }
+    fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
+        let scope = format!("{}:{}", host, s.project);
+        let key = format!("{scope}:{}", s.conversation);
+        if let Some((id, draft, value)) = self.sent.get(host)
+            && !s.busy
+        {
+            if s.ack == *id
+                && let Some(input) = self.drafts.get(draft)
+            {
+                input.update(cx, |i, cx| {
+                    if !i.is_composing() && i.content.as_ref() == value {
+                        i.set_content("", cx)
+                    }
+                });
+            }
+            self.sent.remove(host);
+        }
+        if host == self.here.host && s.connected && !s.busy && self.requested.is_none() {
+            self.here.project = s.project.clone();
+            self.here.conversation = s.conversation.clone();
+        }
+        if !s.busy {
+            for ((project, _), doc) in &mut self.docs {
+                if project.starts_with(&format!("{host}:"))
+                    && doc.saving.as_ref().is_some_and(|id| id != &s.ack)
+                {
+                    doc.saving = None;
+                }
+            }
+        }
+        if let Some(scroll) = self.scrolls.get(&key)
+            && scroll.max_offset().height + scroll.offset().y < px(12.)
+            && self
+                .hosts
+                .get(host)
+                .is_none_or(|prev| prev.messages != s.messages)
+        {
+            scroll.scroll_to_bottom();
+        }
+        if let Some(d) = &s.detail
+            && !s.busy
+            && self
+                .hosts
+                .get(host)
+                .is_none_or(|prev| prev.detail != s.detail || prev.ack != s.ack)
+        {
+            if !d.folder.is_empty() {
+                self.trees.insert(scope.clone(), d.clone());
+            }
+            if d.git || !d.modules.is_empty() {
+                if d.file.is_empty() {
+                    self.diff.remove(&key);
+                }
+                self.changes.insert(key.clone(), d.clone());
+            }
+            if !d.file.is_empty() {
+                self.diff.insert(key, d.clone());
+            }
+            if let Some(doc) = &d.document {
+                self.receive_document(scope, doc, &s, cx);
+            }
+        }
+        self.hosts.insert(host.to_string(), s);
+    }
+}
+impl Desktop {
+    pub(super) fn showing_vibe(&self) -> bool {
+        self.local.preferences.vibe_mode
+    }
+    pub(super) fn set_vibe(&mut self, on: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.local.preferences.vibe_mode = on;
+        self.launcher.opened = None;
+        self.chrome.stale = true;
+        self.vibe.prompt = None;
+        if on {
+            self.vibe.auto.clear();
+            self.vibe.requested = None;
+            self.vibe.here.screen = Home;
+            self.vibe.home_tick = 0;
+            w.focus(&self.focus)
+        } else {
+            self.group_focus(self.workspace.active, w, cx)
+        }
+        self.save();
+        cx.notify()
+    }
+    fn vbtn(
+        &self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let id = id.into();
+        let label = label.into();
+        let spoken: SharedString = match id.as_ref() {
+            "v-back" => t("vibe.previous").into(),
+            "v-next" => t("vibe.forward").into(),
+            "v-search" => t("vibe.search").into(),
+            "v-approval" => format!("{} {label}", t("vibe.approval")).into(),
+            "v-config" => t("common.settings").into(),
+            "v-attach" => t("vibe.files").into(),
+            "v-refresh" => t("vibe.refresh").into(),
+            "v-add" => t("vibe.register").into(),
+            "v-right" => t(if self.vibe.hide_right {
+                "agent_status.show_panel"
+            } else {
+                "vibe.close_panel"
+            })
+            .into(),
+            "v-clear-range" => t("vibe.cancel").into(),
+            "v-hide-tray" => t("vibe.close_panel").into(),
+            _ if id.starts_with("v-close-doc-") => {
+                format!("{} {}", t("common.close"), &id["v-close-doc-".len()..]).into()
+            }
+            _ if id.starts_with("v-close-") => t("vibe.close_panel").into(),
+            _ if id.starts_with("v-max-") => t(if label == "❐" {
+                "vibe.restore"
+            } else {
+                "vibe.expand"
+            })
+            .into(),
+            _ => label.clone(),
+        };
+        self.vbutton(id, spoken, cx, f)
+            .child(div().min_w_0().truncate().child(label))
+    }
+    fn vbutton(
+        &self,
+        id: SharedString,
+        spoken: SharedString,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let action: launcher_accessibility::WorkspaceAction = std::rc::Rc::new(f);
+        let click = action.clone();
+        let keyboard = action.clone();
+        let button = self
+            .button_base(id.clone(), cx, move |s, w, cx| click(s, w, cx))
+            .tab_index(0)
+            .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
+                let key = &event.keystroke;
+                if !event.is_held
+                    && key.modifiers == Modifiers::default()
+                    && matches!(key.key.as_str(), "enter" | "space")
+                    && s.dialog.is_none()
+                {
+                    keyboard(s, w, cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .py_0()
+            .px(px(6.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .max_w_full()
+            .text_size(px(12.));
+        if self.launch_access.active() {
+            self.launch_access
+                .workspace_button(button, (self.vibe.key(), id, spoken), action)
+        } else {
+            button
+        }
+    }
+    fn cmd(
+        &self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        q: Value,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let host = self.vibe.here.host.clone();
+        let version = self.vibe.state().version;
+        self.vbtn(id, label, cx, move |s, _, cx| {
+            if host == s.vibe.here.host {
+                s.dispatch(version, q.clone(), cx);
+            }
+        })
+    }
+    fn ask(
+        &self,
+        id: impl Into<SharedString>,
+        label: &'static str,
+        hint: &'static str,
+        q: Value,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.vbtn(id, label, cx, move |s, w, cx| {
+            s.form(label, hint, q.clone(), w, cx)
+        })
+    }
+    fn form(
+        &mut self,
+        label: &str,
+        hint: &str,
+        command: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = field(hint, cx);
+        if !hint.is_empty() {
+            w.focus(&input.focus_handle(cx));
+        }
+        self.vibe.prompt = Some(Prompt {
+            host: self.vibe.here.host.clone(),
+            version: self.vibe.state().version,
+            label: label.into(),
+            hint: hint.into(),
+            command,
+            input,
+        });
+    }
+    fn confirm_vibe(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.vibe.prompt.clone() else {
+            return;
+        };
+        let input = f.input.read(cx);
+        if f.host != self.vibe.here.host
+            || input.is_composing()
+            || (!f.hint.is_empty() && input.content.trim().is_empty())
+        {
+            return;
+        }
+        let mut q = f.command;
+        if !f.hint.is_empty() {
+            q["text"] = input.content.to_string().into();
+        }
+        q["confirmed"] = true.into();
+        self.vibe.prompt = None;
+        match text(&q["op"]) {
+            "discard" => self.discard_vibe(&q, cx),
+            "comment" => self.add_comment(&q, cx),
+            "auto" => {
+                let host = text(&q["host"]).to_owned();
+                self.local.preferences.vibe_auto.push(host);
+                self.vibe.home_tick = 0;
+                self.save();
+            }
+            _ => {
+                self.dispatch(f.version, q, cx);
+            }
+        }
+    }
+    fn navigate(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if !matches!(screen, Home | Projects | Settings) && self.vibe.here.project.is_empty() {
+            self.vibe.go(Projects);
+            return;
+        }
+        self.vibe.go(screen);
+        let state = self.vibe.state();
+        match screen {
+            Files => {
+                self.dispatch(state.version, json!({"op":"file","name":"."}), cx);
+            }
+            Changes => {
+                self.dispatch(state.version,json!({"op":"git","workspace":state.workspaces.iter().find(|w|w.status=="review").map(|w|&w.id)}),cx);
+            }
+            _ => (),
+        }
+    }
+    fn history_vibe(&mut self, next: bool, cx: &mut Context<Self>) {
+        let v = &mut self.vibe;
+        let (from, to) = if next {
+            (&mut v.forward, &mut v.back)
+        } else {
+            (&mut v.back, &mut v.forward)
+        };
+        if let Some(place) = from.pop() {
+            to.push(v.here.clone());
+            v.here = place.clone();
+            v.prompt = None;
+            v.maximized = None;
+            if !place.project.is_empty() && place.screen != Home {
+                self.select_vibe(place.host, place.project, place.conversation, cx);
+            }
+        }
+    }
+    fn divider(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        div()
+            .flex_shrink_0()
+            .bg(rgb(p.line))
+            .hover(move |d| d.bg(rgb(p.accent)))
+            .when(i == 2, |d| d.h(px(4.)).w_full().cursor_row_resize())
+            .when(i != 2, |d| d.w(px(4.)).h_full().cursor_col_resize())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, _| s.vibe.drag = Some(i)),
+            )
+    }
+    pub(super) fn vibe_workspace(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.poll_vibe(cx);
+        let p = self.palette;
+        let width = f32::from(w.viewport_size().width);
+        let height = f32::from(w.viewport_size().height);
+        if self.vibe.sizes[0] == 0. {
+            self.vibe.sizes = [224., 320., 180.];
+            self.vibe.tool = if height >= 680. { 2 } else { 0 };
+        }
+        if self.vibe.query.is_none() {
+            self.vibe.query = Some(field(t("vibe.search"), cx));
+        }
+        let screen = self.vibe.here.screen;
+        let state = self.vibe.state();
+        let count: usize = self
+            .vibe
+            .hosts
+            .values()
+            .filter(|s| s.connected)
+            .flat_map(|s| &s.summaries)
+            .map(|s| s.approvals as usize)
+            .sum();
+        let path = if screen == Home {
+            t("vibe.home").to_string()
+        } else {
+            [
+                state.selected().map(|p| p.name.clone()),
+                state.chat().map(|c| c.name.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  /  ")
+        };
+        let mut bar = row()
+            .h(px(36.))
+            .bg(rgb(p.panel))
+            .px_1()
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .child(self.vbtn(
+                "vibe-toggle",
+                format!("DGL  ‹ {}", t("vibe.manual")),
+                cx,
+                |s, w, cx| s.set_vibe(false, w, cx),
+            ))
+            .child(
+                self.vbtn("v-back", "‹", cx, |s, _, cx| s.history_vibe(false, cx))
+                    .tooltip(|_, cx| cx.new(|_| VibeTip(t("vibe.previous"))).into()),
+            )
+            .child(
+                self.vbtn("v-next", "›", cx, |s, _, cx| s.history_vibe(true, cx))
+                    .tooltip(|_, cx| cx.new(|_| VibeTip(t("vibe.forward"))).into()),
+            )
+            .child(title(path))
+            .child(self.vbtn(
+                "v-search",
+                if width >= 650. {
+                    t("vibe.search")
+                } else {
+                    "⌕"
+                },
+                cx,
+                |s, w, cx| {
+                    s.vibe.search = !s.vibe.search;
+                    if s.vibe.search {
+                        w.focus(&s.vibe.query.as_ref().unwrap().focus_handle(cx))
+                    }
+                },
+            ))
+            .child(
+                self.vbtn("v-approval", format!("◆ {count}"), cx, |s, _, _| {
+                    s.vibe.filter = 1;
+                    s.vibe.here.screen = Home;
+                })
+                .text_color(rgb(p.caution)),
+            )
+            .child(self.vbtn("v-config", "⚙", cx, |s, _, _| {
+                s.open_settings(settings::SettingsCategory::General)
+            }));
+        if width > 800. {
+            bar = bar.child(
+                self.vbtn("v-alerts", t("vibe.notifications"), cx, |s, _, _| {
+                    s.dialog = Some(Dialog::GeneralNotifications)
+                }),
+            );
+        }
+        let mut rail = column()
+            .w(px(40.))
+            .bg(rgb(p.panel))
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .py_1();
+        for (target, icon, label) in [
+            (Home, "⌂", "vibe.home"),
+            (Chat, "◫", "vibe.chat"),
+            (Files, "‹›", "vibe.files"),
+            (Tasks, "☷", "vibe.tasks"),
+            (Changes, "±", "vibe.changes"),
+            (Settings, "⚙", "vibe.setup"),
+        ] {
+            rail = rail.child(
+                self.vbutton(
+                    format!("v-nav-{target:?}").into(),
+                    t(label).into(),
+                    cx,
+                    move |s, _, cx| s.navigate(target, cx),
+                )
+                .child(icon)
+                .w(px(36.))
+                .h(px(if height < 420. { 28. } else { 36. }))
+                .justify_center()
+                .text_size(px(18.))
+                .when(target == screen, |d| {
+                    d.bg(rgb(p.selection)).text_color(rgb(p.accent))
+                })
+                .tooltip(move |_, cx| cx.new(|_| VibeTip(t(label))).into()),
+            );
+        }
+        let max = self.vibe.maximized;
+        let left = max == Some(0)
+            || (max.is_none() && !self.vibe.hide_left && width >= 700. && screen != Projects);
+        let right = max == Some(1)
+            || (max.is_none()
+                && !self.vibe.hide_right
+                && width >= 1020.
+                && (matches!(screen, Chat | Files | Changes | Tasks)
+                    || (screen == Home && state.connected && !state.tasks.is_empty())));
+        let mut area = div().flex().flex_1().min_h_0().min_w_0();
+        if left {
+            area = area.child(
+                column()
+                    .bg(rgb(p.panel))
+                    .when(max.is_none(), |d| {
+                        d.w(px(self.vibe.sizes[0].min(width * 0.32)))
+                            .flex_shrink_0()
+                    })
+                    .when(max.is_some(), |d| d.flex_1())
+                    .child(self.pane_header(0, cx))
+                    .child(self.vibe_tree(cx)),
+            );
+            if max.is_none() {
+                area = area.child(self.divider(0, cx));
+            }
+        }
+        let mut body = column().flex_1();
+        let mut main = div().flex().flex_1().min_h_0().min_w_0();
+        if max.is_none() {
+            let mut center = column().flex_1().overflow_hidden();
+            if self.vibe.search {
+                let input = self.vibe.query.clone().unwrap();
+                input.update(cx, |i, _| i.palette = p);
+                center = center.child(input);
+            }
+            if !left && matches!(screen, Files | Changes) {
+                center = center.child(
+                    strip("v-files-menu")
+                        .child(self.vbtn(
+                            "v-show-tree",
+                            t(if screen == Files {
+                                "vibe.files"
+                            } else {
+                                "vibe.diff"
+                            }),
+                            cx,
+                            |s, _, _| s.vibe.maximized = Some(0),
+                        ))
+                        .child(
+                            self.vbtn("v-show-chat", t("vibe.chat"), cx, |s, _, _| s.vibe.go(Chat)),
+                        ),
+                );
+            }
+            center = center.child(match screen {
+                Home => self.overview(cx),
+                Projects => self.projects(cx),
+                Chat => self.chat_view(cx),
+                Files => self.code_view(cx),
+                Tasks => self.task_view(false, cx),
+                Changes => self.review_view(cx),
+                Settings | Models => self.vibe_settings(cx),
+            });
+            main = main.child(center);
+        }
+        if right {
+            if max.is_none() {
+                main = main.child(self.divider(1, cx));
+            }
+            let mut side = column()
+                .bg(rgb(p.panel))
+                .when(max.is_some(), |d| d.flex_1())
+                .when(max.is_none(), |d| {
+                    d.w(px(self.vibe.sizes[1].min(width * 0.36)))
+                        .flex_shrink_0()
+                })
+                .child(self.pane_header(1, cx));
+            side = side.child(match screen {
+                Files | Changes => self.chat_view(cx),
+                Tasks => self.event_view(2, cx),
+                _ => self.task_view(true, cx),
+            });
+            main = main.child(side)
+        }
+        if max != Some(2) {
+            body = body.child(main);
+        }
+        if max.is_none() || max == Some(2) {
+            if self.vibe.tool != 0 && max.is_none() {
+                body = body.child(self.divider(2, cx));
+            }
+            body = body.child(self.bottom_panel(height, cx));
+        }
+        if max != Some(0) {
+            area = area.child(body);
+        }
+        let state = self.vibe.state();
+        let status = format!(
+            " {}   {}   {}     {}  {}    ◆ {}    {}",
+            self.host_label(&self.vibe.here.host),
+            if state.connected { "●" } else { "○" },
+            if state.git["repo"] == false {
+                t("vibe.folder")
+            } else {
+                text(&state.git["branch"])
+            },
+            t("vibe.diff"),
+            state.git["count"].as_u64().unwrap_or(0),
+            state.approvals.len(),
+            profile(state.profile())
+        );
+        let mut content = column()
+            .flex_1()
+            .child(bar)
+            .child(div().flex().flex_1().min_h_0().child(rail).child(area));
+        if let Some(f) = &self.vibe.prompt {
+            f.input.update(cx, |i, _| i.palette = p);
+            let mut prompt = column()
+                .p_2()
+                .bg(rgb(p.session_header))
+                .flex_shrink_0()
+                .child(div().max_h(px(76.)).overflow_hidden().child(
+                    if f.command["op"] == "install" {
+                        t("vibe.consent").to_owned()
+                    } else {
+                        format!("{}  {}", f.label, text(&f.command["context"]))
+                    },
+                ));
+            if !f.hint.is_empty() {
+                prompt = prompt.child(f.input.clone());
+            }
+            content = content.child(
+                prompt.child(
+                    strip("v-prompt")
+                        .child(
+                            self.vbtn("v-no", t("vibe.cancel"), cx, |s, _, _| s.vibe.prompt = None),
+                        )
+                        .child(
+                            self.vbtn("v-yes", f.label.clone(), cx, |s, _, cx| s.confirm_vibe(cx))
+                                .bg(rgb(p.selection)),
+                        ),
+                ),
+            );
+        }
+        if !matches!(screen, Home | Projects) && !state.connected && !self.vibe.here.host.is_empty()
+        {
+            content = content.child(
+                self.vbtn("v-offline", t("vibe.offline"), cx, |s, _, _| {
+                    s.vibe.go(Projects)
+                })
+                .text_color(rgb(p.caution)),
+            );
+        }
+        if screen != Home && !state.error.is_empty() {
+            content = content.child(
+                div()
+                    .text_color(rgb(p.danger))
+                    .px_2()
+                    .child(state.error.clone()),
+            );
+        }
+        content = content.child(
+            row()
+                .px_1()
+                .h(px(22.))
+                .text_size(px(11.))
+                .bg(rgb(p.session_header))
+                .child(div().flex_1().truncate().child(status))
+                .when(state.busy, |d| d.child("…"))
+                .child(self.vbtn("v-right", "◧", cx, |s, _, _| {
+                    s.vibe.hide_right = !s.vibe.hide_right
+                })),
+        );
+        div()
+            .id("desktop")
+            .size_full()
+            .flex()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .tab_group()
+            .font_family(platform::UI_FONT)
+            .text_size(px(13.))
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.fg))
+            .capture_any_mouse_down(|_, _, _| crate::cadence::wake())
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if let Some(i) = s.vibe.drag {
+                    if !e.dragging() {
+                        s.vibe.drag = None;
+                        return;
+                    }
+                    let x = f32::from(e.position.x);
+                    s.vibe.sizes[i] = match i {
+                        0 => (x - 40.).clamp(135., width * 0.32),
+                        1 => (width - x).clamp(180., width * 0.36),
+                        _ => (height - f32::from(e.position.y) - 22.).clamp(70., height * 0.65),
+                    };
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|s, _, _, _| s.vibe.drag = None))
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if s.dialog.is_some() {
+                    if e.keystroke.key == "escape" {
+                        s.dismiss_dialog(cx);
+                    }
+                    return;
+                }
+                let key = &e.keystroke;
+                if s.tabs.iter().any(|tab| {
+                    s.vibe.terminal_visible(tab.id) && tab.terminal.focus_handle(cx).is_focused(w)
+                }) {
+                    return;
+                }
+                if key.key == "tab"
+                    && !key.modifiers.platform
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                {
+                    if key.modifiers.shift {
+                        w.focus_prev()
+                    } else {
+                        w.focus_next()
+                    }
+                } else if key.key == "escape" {
+                    s.vibe.prompt = None;
+                    s.vibe.maximized = None;
+                    s.vibe.search = false;
+                } else if key.key == "enter"
+                    && s.vibe
+                        .prompt
+                        .as_ref()
+                        .is_some_and(|p| p.input.focus_handle(cx).is_focused(w))
+                {
+                    s.confirm_vibe(cx);
+                } else if key.modifiers.platform || key.modifiers.control {
+                    match key.key.as_str() {
+                        "enter"
+                            if s.vibe.prompt.is_none()
+                                && s.vibe
+                                    .drafts
+                                    .get(&s.vibe.key())
+                                    .is_some_and(|field| field.focus_handle(cx).is_focused(w)) =>
+                        {
+                            s.send_vibe(cx)
+                        }
+                        "s" if s.vibe.here.screen == Files => s.save_vibe(cx),
+                        "f" => {
+                            s.vibe.search = true;
+                            w.focus(&s.vibe.query.as_ref().unwrap().focus_handle(cx));
+                        }
+                        _ => return,
+                    }
+                } else {
+                    return;
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(content)
+    }
+    fn pane_header(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let label = match (i, self.vibe.here.screen) {
+            (0, Files) => "vibe.files",
+            (0, Changes) => "vibe.diff",
+            (0, Tasks) => "vibe.tasks",
+            (0, _) => "vibe.projects",
+            (_, Chat | Home) => "vibe.tasks",
+            (_, Tasks) => "vibe.logs",
+            _ => "vibe.chat",
+        };
+        row()
+            .px_1()
+            .h(px(32.))
+            .child(title(t(label)))
+            .when(i == 0, |d| {
+                d.child(self.vbtn("v-add", "＋", cx, |s, _, _| {
+                    s.vibe.go(Projects);
+                    s.vibe.maximized = None;
+                }))
+            })
+            .child(self.max_btn(i, cx))
+            .child(
+                self.vbtn(format!("v-close-{i}"), "×", cx, move |s, _, _| {
+                    s.vibe.maximized = None;
+                    if i == 0 {
+                        s.vibe.hide_left = true
+                    } else {
+                        s.vibe.hide_right = true
+                    }
+                })
+                .tooltip(|_, cx| cx.new(|_| VibeTip(t("vibe.close_panel"))).into()),
+            )
+    }
+    fn max_btn(&self, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let full = self.vibe.maximized == Some(i);
+        self.vbtn(
+            format!("v-max-{i}"),
+            if full { "❐" } else { "□" },
+            cx,
+            move |s, _, _| s.vibe.maximized = (!full).then_some(i),
+        )
+        .tooltip(move |_, cx| {
+            cx.new(|_| VibeTip(t(if full { "vibe.restore" } else { "vibe.expand" })))
+                .into()
+        })
+    }
+}
+struct VibeTip(&'static str);
+impl Render for VibeTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(rgb(0x24262b))
+            .text_color(rgb(0xffffff))
+            .text_size(px(12.))
+            .p_1()
+            .child(self.0)
+    }
+}

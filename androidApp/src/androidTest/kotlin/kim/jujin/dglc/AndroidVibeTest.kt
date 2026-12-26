@@ -1,0 +1,262 @@
+package kim.jujin.dglc
+
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import kim.jujin.dglc.core.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kim.jujin.dglc.storage.MemoryCredentialStore
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Uses the product Compose hierarchy and a memory-only host on the instrumentation APK. */
+class AndroidVibeTest {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private class Sample(private val fixture: JSONObject) : AndroidMobileInputTest.Connection("studio") {
+        override val host = HostProfile("studio", "Mac Studio", "example.test", username = "test")
+        @Synchronized override fun vibeOverview(after: Long, summary: Boolean) =
+            fixture.takeIf { it.getLong("version") != after }?.toString()
+        @Synchronized override fun vibeRequest(version: Long, command: String): String {
+            val q = JSONObject(command)
+            val id = (version + 1).toString()
+            fixture.put("version",version+1).put("ack",id)
+            when (q.getString("op")) {
+                "decide" -> fixture.put("approvals",org.json.JSONArray())
+                "stop" -> fixture.put("status","stopped")
+                "save" -> fixture.getJSONObject("detail").getJSONObject("document")
+                    .put("revision",id).put("text",q.getString("text"))
+                "snapshot" -> fixture.put("project",q.getString("project")).put("conversation",q.optString("conversation","0"))
+                "send" -> fixture.getJSONArray("messages").put(JSONObject().put("seq",version + 20).put("role","user").put("body",q.getString("text")))
+            }
+            return id
+        }
+    }
+    private fun find(n: AccessibilityNodeInfo?, value: String): AccessibilityNodeInfo? {
+        n ?: return null
+        if (n.text?.toString()==value || n.contentDescription?.toString()==value) return n
+        for (i in 0 until n.childCount) find(n.getChild(i),value)?.let { return it }
+        return null
+    }
+    private fun editable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        root ?: return null
+        if (root.isEditable && root.isEnabled) return root
+        for (i in 0 until root.childCount) editable(root.getChild(i))?.let { return it }
+        return null
+    }
+    private fun typeInEditor(value: String) {
+        val automation = instrumentation.uiAutomation
+        automation.clearCache()
+        val field = checkNotNull(editable(automation.rootInActiveWindow))
+        field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val args = android.os.Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+        }
+        assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+        instrumentation.waitForIdleSync()
+    }
+    private fun checkKeyboard(scenario: ActivityScenario<MainActivity>) {
+        val ime = android.view.WindowInsets.Type.ime()
+        scenario.onActivity { it.window.insetsController?.show(ime) }
+        repeat(70) {
+            var top = 0
+            scenario.onActivity {
+                val root = it.window.decorView
+                val insets = root.rootWindowInsets
+                if (insets?.isVisible(ime) == true) top = root.height - insets.getInsets(ime).bottom
+            }
+            if (top > 0) {
+                val automation = instrumentation.uiAutomation
+                automation.clearCache()
+                val root = automation.rootInActiveWindow
+                val controls = listOf(editable(root), find(root, t("vibe.stop")))
+                if (controls.all { node ->
+                    val rect = android.graphics.Rect()
+                    node?.getBoundsInScreen(rect)
+                    !rect.isEmpty && rect.bottom <= top
+                }) {
+                    capture("ime")
+                    return
+                }
+            }
+            Thread.sleep(80)
+        }
+        error("The composer and stop action must both remain above the keyboard")
+    }
+    private fun awaitNode(label: String, click: Boolean = false) {
+        repeat(90) {
+            instrumentation.uiAutomation.clearCache()
+            var node = find(instrumentation.uiAutomation.rootInActiveWindow,label)
+            if (!click && node!=null) return
+            while (node != null && !node.isClickable) node = node.parent
+            if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true) {
+                instrumentation.waitForIdleSync()
+                Thread.sleep(220)
+                return
+            }
+            Thread.sleep(70)
+        }
+        error("Missing Vibe control $label")
+    }
+    private fun capture(name: String) {
+        instrumentation.waitForIdleSync()
+        Thread.sleep(380)
+        val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        File(instrumentation.targetContext.cacheDir, "vibe-$name.png").outputStream().use {
+            assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+        }
+        bitmap.recycle()
+    }
+    // Optional second pass against a disposable OpenSSH/tmux host prepared by the Rust
+    // handoff test. Credentials never reach the app settings or the device key store.
+    private fun connected(scenario: ActivityScenario<MainActivity>, app: AppModel) {
+        val file = File(instrumentation.targetContext.cacheDir,"integration.json")
+        val data = JSONObject(file.readText())
+        val host = HostProfile("vibe-test", "SSH fixture", "127.0.0.1", data.getInt("port"),
+            data.getString("user"), AuthKind.PrivateKey)
+        val secrets = MemoryCredentialStore()
+        secrets.write(host.credentialRef, Credential(privateKey=data.getString("key")))
+        val local = MutableStateFlow(LocalState())
+        val client = RustClientConnection(host,secrets,local) { update -> local.value = update(local.value) }
+        try {
+            client.connect()
+            val key = runBlocking { withTimeout(15_000) { client.trustRequest.first { it!=null } } }
+            assertEquals(data.getString("fingerprint"),key?.fingerprint)
+            client.trust()
+            scenario.onActivity {
+                app.connections.value = listOf(client)
+                app.selected.value = client
+            }
+            // Return through Files, Diff, Changes and Chat without relying on the
+            // width of the horizontally scrolling phone toolbar.
+            repeat(5) {
+                instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                Thread.sleep(260)
+            }
+            awaitNode("Review reconnection")
+            capture("ssh-home")
+            awaitNode("Review reconnection",true)
+            awaitNode(t("vibe.approval")+" 0")
+            capture("ssh-chat")
+            awaitNode(t("vibe.files"),true)
+            awaitNode("   connection.rs",true)
+            awaitNode(t("common.edit"))
+            capture("ssh-read")
+            awaitNode(t("common.edit"),true)
+            awaitNode(t("common.save"))
+            capture("ssh-edit")
+            typeInEditor("// Checked on API 36\nfn reconnect() {}\n")
+            awaitNode(t("common.save"),true)
+            awaitNode(t("common.edit"))
+            capture("ssh-saved")
+            awaitNode(t("vibe.shell"),true)
+            awaitNode(t("vibe.terminal"),true)
+            // The native connection can be Ready before the terminal has bound its
+            // WebView. Wait for the actual project tab and the first presentation.
+            val tab = checkNotNull(app.selected.value)
+            runBlocking {
+                withTimeout(15_000) {
+                    tab.session.first { it != null }
+                    var readySince = 0L
+                    while (true) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val ready = tab.status.value.let { it.phase == Phase.Ready && it.acceptsInput && !it.presenting }
+                        if (!ready || app.selected.value !== tab) readySince = 0L
+                        else if (readySince == 0L) readySince = now
+                        else if (now - readySince >= 1_000) break
+                        delay(50)
+                    }
+                }
+            }
+            tab.input("printf 'Vibe %s\\n' ready\r".encodeToByteArray())
+            Thread.sleep(600)
+            capture("ssh-terminal")
+        } finally { client.close() }
+    }
+
+    @Test fun overviewApprovalAndReadOnlyEditor() {
+        val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
+        val sample = Sample(data)
+        val lang = InstrumentationRegistry.getArguments().getString("language","en")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var app: AppModel
+            lateinit var previous: LocalState
+            var connections = emptyList<ClientConnection>()
+            var selected: ClientConnection? = null
+            scenario.onActivity {
+                app = (it.application as DglApplication).connections().app
+                previous=app.local.value
+                connections=app.connections.value
+                selected=app.selected.value
+                app.local.value = previous.copy(hosts=emptyList(),preferences=Preferences(vibeMode=true,language=lang,theme=if(lang=="ko") "light" else "dark"))
+                app.languageChanged(lang)
+                app.connections.value = listOf(sample)
+                app.selected.value = sample
+            }
+            try {
+                awaitNode("Reconnect after sleep")
+                capture("home")
+                awaitNode("Reconnect after sleep",true)
+                awaitNode(t("vibe.approval")+" 1")
+                capture("chat")
+                if (InstrumentationRegistry.getArguments().getString("dgl.vibe.sheet")=="true") {
+                    awaitNode(t("vibe.projects"), true)
+                    awaitNode("▾  DGL")
+                    capture("projects")
+                    instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                    awaitNode(t("vibe.approval")+" 1")
+                    typeInEditor("이어 쓰기 · 続ける")
+                    scenario.recreate()
+                    awaitNode("이어 쓰기 · 続ける")
+                    capture("recreated")
+                }
+                if (InstrumentationRegistry.getArguments().getString("dgl.vibe.ime")=="true") {
+                    typeInEditor("연결 복구 · セッション")
+                    awaitNode("연결 복구 · セッション")
+                    checkKeyboard(scenario)
+                    instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                    Thread.sleep(500)
+                }
+                awaitNode(t("vibe.approval")+" 1",true)
+                awaitNode(t("vibe.approve"))
+                capture("approval")
+                instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                Thread.sleep(500)
+                awaitNode(t("vibe.diff")+" 2",true)
+                awaitNode("M  src/connection.rs",true)
+                capture("diff")
+                awaitNode(t("vibe.files"),true)
+                awaitNode("   connection.rs",true)
+                awaitNode(t("common.edit"))
+                capture("read")
+                awaitNode(t("common.edit"),true)
+                awaitNode(t("common.save"))
+                capture("edit")
+                if (InstrumentationRegistry.getArguments().getString("dgl.vibe.sheet")=="true") {
+                    typeInEditor("// unsaved buffer")
+                    scenario.recreate()
+                    awaitNode("// unsaved buffer")
+                    awaitNode(t("common.save"))
+                    capture("unsaved")
+                }
+                assertTrue(sample.writes.isEmpty())
+                if (InstrumentationRegistry.getArguments().getString("dgl.vibe.fixture")=="true") {
+                    connected(scenario,app)
+                }
+            } catch (e: Throwable) {
+                capture("failure")
+                throw e
+            } finally {
+                scenario.onActivity {
+                    app.local.value=previous
+                    app.languageChanged(previous.preferences.language)
+                    app.selected.value=selected
+                    app.connections.value=connections
+                }
+            }
+        }
+    }
+}

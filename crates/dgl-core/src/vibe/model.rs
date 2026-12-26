@@ -1,0 +1,203 @@
+//! The runner, native clients and isolated fixtures share this data contract.
+//! UI state (including unsent content) never enters the connection state stream.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+macro_rules! record {
+    ($name:ident { $($key:ident : $ty:ty),* $(,)? }) => {
+        #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+        #[serde(default, rename_all="camelCase")]
+        pub struct $name { $(pub $key: $ty,)* }
+    };
+}
+record!(VibeHostOverview {
+    version:u64, connected:bool, installed:bool, busy:bool, error:String, ack:String,
+    projects:Vec<VibeProject>, project:String, summaries:Vec<VibeSummary>,
+    conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>,
+    home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
+    workspaces:Vec<VibeChanges>, run:String, status:String, target:String, seq:u64,
+    git:Value, detail:Option<VibeDetail>, older:bool
+});
+record!(VibeProject {
+    id: String,
+    name: String,
+    path: String,
+    revision: u64,
+    settings: Value
+});
+record!(VibeSummary { project:String, conversation:String, name:String, agent:String,
+    status:String, approvals:u32, reviews:u32, total:u32, done:u32, time:Option<f64>, started:Option<f64> });
+record!(VibeConversation { id:String, name:String, archived:u8, revision:u64, orchestrate:u8,
+    status:Option<String>, profile:Value });
+record!(VibeAgent { agent:String, active:bool, version:String, path:String, installed:bool,
+    token:Option<String>, installer:Option<String>, error:Option<String>, models:BTreeMap<String,Vec<String>> });
+record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
+    access:String, target:String, done:String });
+record!(VibeTask { id:String, kind:String, spec:VibePlan, profile:Value, status:String, error:String,
+    files:Vec<String>, cwd:String, result:String, wait:String });
+record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String });
+record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, links:Vec<String> });
+record!(VibeApproval {
+    id: String,
+    task: String,
+    kind: String,
+    body: String,
+    revision: u64
+});
+record!(VibeChanges {
+    id: String,
+    task: String,
+    path: String,
+    status: String,
+    digest: String,
+    source: String,
+    base: String
+});
+record!(VibeEntry {
+    name: String,
+    directory: bool
+});
+record!(VibeDocument {
+    file: String,
+    text: String,
+    revision: String,
+    newline: String,
+    bom: bool,
+    editable: bool
+});
+record!(VibeFileChange {
+    name: String,
+    status: String,
+    added: u32,
+    removed: u32
+});
+record!(VibeDiffLine { old:Option<u32>, new:Option<u32>, text:String, kind:String });
+record!(VibeDetail { folder:String, parent:String, entries:Vec<VibeEntry>, document:Option<VibeDocument>,
+    git:bool, base:String, files:Vec<String>, changes:Vec<VibeFileChange>, modules:Vec<Value>,
+    workspace:String, target:String, file:String, digest:String, lines:Vec<VibeDiffLine>, text:String });
+record!(VibeReviewComment {
+    workspace: String,
+    task: String,
+    file: String,
+    digest: String,
+    side: String,
+    start: u32,
+    end: u32,
+    context: String,
+    body: String
+});
+
+impl VibeHostOverview {
+    pub fn selected(&self) -> Option<&VibeProject> {
+        self.projects.iter().find(|p| p.id == self.project)
+    }
+    pub fn chat(&self) -> Option<&VibeConversation> {
+        self.conversations
+            .iter()
+            .find(|c| c.id == self.conversation)
+    }
+    pub fn running(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "waiting" | "stopping")
+    }
+    pub fn profile(&self) -> &Value {
+        self.chat()
+            .map(|c| &c.profile)
+            .filter(|p| p.is_object())
+            .or_else(|| self.selected().map(|p| &p.settings["main"]))
+            .unwrap_or(&Value::Null)
+    }
+    pub fn build_messages(&mut self) {
+        self.messages = self
+            .events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "assistant"
+                        | "user"
+                        | "tool"
+                        | "conflict"
+                        | "plan"
+                        | "answer"
+                        | "approved"
+                        | "declined"
+                )
+            })
+            .map(|e| VibeMessage {
+                role: e.kind.clone(),
+                body: e.body.clone(),
+                agent: e.agent.clone(),
+                seq: e.seq,
+                time: e.time,
+                links: links(&e.body),
+                streaming: false,
+            })
+            .collect();
+        for task in &self.tasks {
+            if task.kind == "main" && task.status == "running" && !task.result.is_empty() {
+                self.messages.push(VibeMessage {
+                    role: "assistant".into(),
+                    streaming: true,
+                    agent: task.profile["agent"].as_str().unwrap_or_default().into(),
+                    body: task.result.clone(),
+                    links: links(&task.result),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+}
+pub(super) fn valid_path(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 4096
+        && !name.starts_with('/')
+        && !name.contains(['\\', ':', '\0'])
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != ".." && !part.eq_ignore_ascii_case(".git"))
+}
+fn links(text: &str) -> Vec<String> {
+    text.split("](")
+        .skip(1)
+        .filter_map(|s| s.split_once(')').map(|x| x.0.trim_start_matches("./")))
+        .filter(|name| valid_path(name))
+        .take(16)
+        .map(str::to_owned)
+        .collect()
+}
+pub fn diff_lines(text: &str) -> Vec<VibeDiffLine> {
+    let (mut old, mut new) = (0, 0);
+    let mut in_hunk = false;
+    text.lines()
+        .map(|line| {
+            let mut row = VibeDiffLine {
+                text: line.into(),
+                kind: "meta".into(),
+                ..Default::default()
+            };
+            if line.starts_with("@@ ") {
+                let mut fields = line
+                    .split_whitespace()
+                    .skip(1)
+                    .filter_map(|f| f.get(1..)?.split(',').next()?.parse().ok());
+                if let (Some(a), Some(b)) = (fields.next(), fields.next()) {
+                    old = a;
+                    new = b;
+                    in_hunk = true;
+                }
+            } else if in_hunk && line.starts_with(['+', '-', ' ']) {
+                if !line.starts_with('+') {
+                    row.old = Some(old);
+                    old = old.saturating_add(1);
+                }
+                if !line.starts_with('-') {
+                    row.new = Some(new);
+                    new = new.saturating_add(1);
+                }
+                row.kind = line[..1].into();
+            }
+            row
+        })
+        .collect()
+}

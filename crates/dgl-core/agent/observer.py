@@ -865,6 +865,15 @@ def record(agent, tmux, explicit_event=None):
         event = next((e for e in EVENTS[agent] if re.sub(r'(?<!^)(?=[A-Z])', '_', e).lower() == payload.get('hookEventName')), None)
     if explicit_event and payload.get('hook_event_name', explicit_event) != explicit_event:
         return explicit_event
+    # A Vibe CLI inherits a single-use challenge. Only acknowledge SessionStart.
+    # Never put managed traffic or prompts in the manual observation database.
+    challenge = os.environ.get('DGL_VIBE_CHALLENGE', '')
+    if re.fullmatch('[a-f0-9]{32}', challenge):
+        if event == 'SessionStart':
+            path = Path.home() / '.local/share/dgl-vibe/v1/probes' / challenge
+            if path.is_file() and not path.is_symlink() and path.read_text() == agent:
+                write_private(path, (agent + ':active').encode())
+        return event
     try:
         record_payload(agent, tmux, event, payload)
     except Exception:
@@ -2766,10 +2775,40 @@ def serve(tmux):
         sys.stdout.flush()
 
 
+def start_vibe(args):
+    """Install only on an explicit client request. Never import code from the project."""
+    if sys.version_info < (3, 9) or not re.fullmatch('[0-9a-f]{64}', args.token):
+        raise Problem('python', 'Unsupported runner')
+    root = Path.home() / '.local/share/dgl-vibe/v1'
+    target = root / args.token
+    files = {'adapters.py', 'jobs.py', 'workspace.py', 'runner.py', 'store.py', 'observer.py'}
+    if root.is_symlink() or target.is_symlink():
+        raise Problem('storage', 'Invalid runner folder')
+    if args.action == 'vibe-install':
+        raw = sys.stdin.buffer.readline(1024 * 1024).rstrip(b'\r\n')
+        bundle = json.loads(raw)
+        if hashlib.sha256(raw).hexdigest() != args.token or set(bundle) != files:
+            raise Problem('storage', 'Incomplete runner')
+        for name in sorted(files):
+            write_private(target / name, bundle[name].encode('utf8'))
+    if any((target / f).is_symlink() or not (target / f).is_file() for f in files):
+        print('\x1e{"installed":false}', flush=True)
+        return
+    checked = {f: (target / f).read_bytes().decode('utf8') for f in sorted(files)}
+    if hashlib.sha256(json.dumps(checked, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest() != args.token:
+        raise Problem('storage', 'Changed runner')
+    mux = [args.tmux, *TMUX_ARGS]
+    if not WINDOWS and not TMUX_ARGS:
+        mux.extend(['-L', 'dgl-vibe-v1', '-f', '/dev/null'])
+    os.execv(sys.executable, [sys.executable, '-I', '-X', 'utf8', '-u', str(target / 'runner.py'),
+                              'serve', json.dumps(mux)])
+
+
 def main(source=''):
     umask = os.umask(0o077)
     p = argparse.ArgumentParser()
-    p.add_argument('action', choices=['serve', 'record', 'statusline', 'inspect', 'install', 'remove'])
+    p.add_argument('action', choices=['serve', 'record', 'statusline', 'inspect', 'install', 'remove',
+                                      'vibe', 'vibe-install'])
     p.add_argument('--tmux', required=True)
     p.add_argument('--tmux-args', default='[]')
     p.add_argument('--framed', action='store_true')
@@ -2797,6 +2836,9 @@ def main(source=''):
             return
         # Not for hooks and the statusline: a user's command there keeps its own PATH.
         extend_path()
+        if args.action in ('vibe', 'vibe-install'):
+            start_vibe(args)
+            return
         if args.action == 'serve':
             serve(args.tmux)
             return

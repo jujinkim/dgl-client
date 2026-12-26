@@ -56,6 +56,7 @@ JVM·Android 테스트를 추가/삭제하면 `verify_test_results.py` / `verify
 | `build_test_tmux.py` | 3.3a/3.7c를 `.tools/`에 빌드; 사용자 tmux는 변경하지 않음 |
 | `integration.py` | 임시 OpenSSH·키·독립 tmux socket 생성/정리. 기본은 Rust `ssh_integration` 전체(`--agent-home` 필요), `--command`로 개별 Rust·JVM 참조·Android 지정 |
 | `android_integration.py` | fixture 안에서 APK 빌드·설치·전체 기본 runner 실행·이름별 결과 검증 |
+| `vibe_android_smoke.py` | [바이브 화면 검사](../docs/DEVELOPMENT.md#바이브-실행기와-클라이언트). 전용 API 36 AVD에서 샘플·격리 SSH 화면 캡처, 파일 저장과 프로젝트 터미널 확인 |
 | `rust_android_integration.py` | 빌드된 APK의 API36 후보 검사·화면 수집. 명시적 이름 목록과 대조하며 fixture 안에서 실행 |
 | `workspace_android.py` | 전용 API36 작업 공간·모바일 입력·볼륨키·계층 검사. 기본 구간은 `workspace`, `mobile-input`, `compact`. `--section mobile-capture`는 모바일 입력·플랫폼 검사를 실행하고 생성된 화면을 `artifacts/android-workspace/`에 수집 |
 | `android_device.py` | 위 Android 계측 도구가 공유하는 adb 경로·APK 설치 목록·fixture 전달·설정 원복·화면 수집 함수 |

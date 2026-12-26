@@ -1,4 +1,4 @@
-//! GPUI 0.2 has no semantic controls. Publish the launcher through the OS accessibility tree.
+//! GPUI 0.2 has no semantic controls. Publish launcher and Vibe buttons through AccessKit.
 use super::*;
 use accesskit::{Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 use accesskit_xplat::{Adapter, EventHandler, WindowEvent};
@@ -31,6 +31,8 @@ struct Bridge {
     tree: Option<TreeUpdate>,
     // Keep node identities stable while toggling, and retire them when the menu closes.
     ids: HashMap<Control, NodeId>,
+    workspace: HashMap<WorkspaceKey, NodeId>,
+    actions: HashMap<NodeId, WorkspaceAction>,
     next_id: u64,
     nodes: Vec<(NodeId, Node)>,
     trigger: Option<Node>,
@@ -39,6 +41,15 @@ struct Bridge {
 
 const ROOT: NodeId = NodeId(0);
 const MENU: NodeId = NodeId(1);
+
+pub(super) type WorkspaceAction = Rc<dyn Fn(&mut Desktop, &mut Window, &mut Context<Desktop>)>;
+// Keep the same focused node across refreshes, but never reuse it for a different
+// conversation, control or label.
+type WorkspaceKey = (String, SharedString, SharedString);
+enum Target {
+    Launcher(Control),
+    Workspace(WorkspaceKey, WorkspaceAction),
+}
 
 impl LauncherAccessibility {
     pub(super) fn install(window: &mut Window, cx: &mut Context<Desktop>) -> Self {
@@ -64,10 +75,23 @@ impl LauncherAccessibility {
                             WindowEvent::AccessibilityDeactivated => {
                                 bridge.active = false;
                                 bridge.tree = None;
+                                bridge.workspace.clear();
+                                bridge.actions.clear();
+                                bridge.nodes.clear();
                             }
                             WindowEvent::ActionRequested(request) => {
                                 if request.action != accesskit::Action::Click || s.dialog.is_some()
                                 {
+                                    return;
+                                }
+                                if s.showing_vibe() {
+                                    let action = bridge.actions.get(&request.target_node).cloned();
+                                    bridge.focus = request.target_node;
+                                    drop(bridge);
+                                    if let Some(action) = action {
+                                        action(s, window, cx);
+                                        cx.notify();
+                                    }
                                     return;
                                 }
                                 let control = if request.target_node == MENU {
@@ -102,6 +126,8 @@ impl LauncherAccessibility {
             adapter,
             tree: None,
             ids: HashMap::new(),
+            workspace: HashMap::new(),
+            actions: HashMap::new(),
             next_id: 2,
             nodes: Vec::new(),
             trigger: None,
@@ -113,6 +139,46 @@ impl LauncherAccessibility {
         &self,
         element: Stateful<Div>,
         key: Control,
+        label: &str,
+        description: &str,
+        checked: Option<bool>,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        self.publish(
+            element,
+            Target::Launcher(key),
+            label,
+            description,
+            checked,
+            enabled,
+        )
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.0.as_ref().is_some_and(|b| b.borrow().active)
+    }
+
+    pub(super) fn workspace_button(
+        &self,
+        element: Stateful<Div>,
+        key: WorkspaceKey,
+        action: WorkspaceAction,
+    ) -> Stateful<Div> {
+        let label = key.2.clone();
+        self.publish(
+            element,
+            Target::Workspace(key, action),
+            &label,
+            "",
+            None,
+            true,
+        )
+    }
+
+    fn publish(
+        &self,
+        element: Stateful<Div>,
+        target: Target,
         label: &str,
         description: &str,
         checked: Option<bool>,
@@ -160,19 +226,34 @@ impl LauncherAccessibility {
                             coord(clipped.bottom()),
                         ));
                     }
-                    if key == Control::Menu {
-                        bridge.trigger = Some(node);
-                    } else {
-                        let id = match bridge.ids.get(&key) {
-                            Some(&id) => id,
-                            None => {
-                                let id = NodeId(bridge.next_id);
-                                bridge.next_id += 1;
-                                bridge.ids.insert(key, id);
-                                id
+                    match target {
+                        Target::Launcher(Control::Menu) => bridge.trigger = Some(node),
+                        Target::Launcher(key) => {
+                            let id = match bridge.ids.get(&key) {
+                                Some(&id) => id,
+                                None => {
+                                    let id = NodeId(bridge.next_id);
+                                    bridge.next_id += 1;
+                                    bridge.ids.insert(key, id);
+                                    id
+                                }
+                            };
+                            bridge.nodes.push((id, node));
+                        }
+                        Target::Workspace(key, action) => {
+                            let id = match bridge.workspace.get(&key) {
+                                Some(&id) => id,
+                                None => {
+                                    let id = NodeId(bridge.next_id);
+                                    bridge.next_id += 1;
+                                    bridge.workspace.insert(key, id);
+                                    id
+                                }
+                            };
+                            if bridge.actions.insert(id, action).is_none() {
+                                bridge.nodes.push((id, node));
                             }
-                        };
-                        bridge.nodes.push((id, node));
+                        }
                     }
                 },
                 |_, _, _, _| {},
@@ -182,7 +263,21 @@ impl LauncherAccessibility {
         )
     }
 
-    pub(super) fn finish(&self, root: Stateful<Div>, open: bool, available: bool) -> Stateful<Div> {
+    pub(super) fn begin_frame(&self) {
+        if let Some(bridge) = &self.0 {
+            let mut bridge = bridge.borrow_mut();
+            bridge.actions.clear();
+            bridge.nodes.clear();
+        }
+    }
+
+    pub(super) fn finish(
+        &self,
+        root: Stateful<Div>,
+        open: bool,
+        available: bool,
+        workspace: bool,
+    ) -> Stateful<Div> {
         let Some(bridge) = &self.0 else { return root };
         if !bridge.borrow().active {
             return root;
@@ -197,11 +292,25 @@ impl LauncherAccessibility {
                         return;
                     }
                     let mut nodes = std::mem::take(&mut bridge.nodes);
-                    if !open {
+                    if !open && !workspace {
                         nodes.clear();
+                    }
+                    if !open || workspace {
                         bridge.ids.clear();
                     }
-                    if available && let Some(mut trigger) = bridge.trigger.clone() {
+                    if !workspace {
+                        bridge.actions.clear();
+                    }
+                    let Bridge {
+                        workspace: ids,
+                        actions,
+                        ..
+                    } = &mut *bridge;
+                    ids.retain(|_, id| actions.contains_key(id));
+                    if available
+                        && !workspace
+                        && let Some(mut trigger) = bridge.trigger.clone()
+                    {
                         trigger.set_expanded(open);
                         nodes.insert(0, (MENU, trigger));
                     }
@@ -247,6 +356,42 @@ impl LauncherAccessibility {
 mod tests {
     use super::{Agent, Control, LauncherAccessibility, Role};
     use gpui::{Modifiers, TestAppContext};
+
+    #[gpui::test]
+    fn vibe_buttons_publish_names_and_retire_actions_on_mode_change(cx: &mut TestAppContext) {
+        let (view, cx) = crate::ui_tests::setup(cx);
+        let access = LauncherAccessibility::new(None);
+        view.update(cx, |s, cx| {
+            s.launch_access = access.clone();
+            s.preview_vibe("home", cx);
+        });
+        crate::ui_tests::redraw(cx);
+        let action = {
+            let state = access.0.as_ref().unwrap().borrow();
+            let tree = state.tree.as_ref().unwrap();
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(super::t("vibe.files")))
+                .unwrap();
+            assert_eq!(node.role(), Role::Button);
+            assert!(node.bounds().is_some());
+            assert!(tree.nodes.iter().any(|(_, n)| {
+                n.label()
+                    .is_some_and(|s| s.contains("Reconnect after sleep"))
+            }));
+            state.actions[id].clone()
+        };
+        cx.update(|w, cx| view.update(cx, |s, cx| action(s, w, cx)));
+        crate::ui_tests::redraw(cx);
+        assert!(
+            cx.debug_bounds("v-show-tree").is_some() || cx.debug_bounds("v-doc-edit").is_some()
+        );
+        cx.update(|w, cx| view.update(cx, |s, cx| s.set_vibe(false, w, cx)));
+        crate::ui_tests::redraw(cx);
+        let state = access.0.as_ref().unwrap().borrow();
+        assert!(state.workspace.is_empty() && state.actions.is_empty());
+    }
 
     #[gpui::test]
     fn launcher_tree_exposes_full_option_label_description_and_checked_state(

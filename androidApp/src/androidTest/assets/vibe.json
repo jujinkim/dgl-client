@@ -1,0 +1,552 @@
+{
+  "version": 1,
+  "connected": true,
+  "installed": true,
+  "project": "0",
+  "conversation": "0",
+  "projects": [
+    {
+      "id": "0",
+      "path": "/work/DGL",
+      "name": "DGL",
+      "settings": {
+        "main": {
+          "agent": "Codex",
+          "model": "gpt-5",
+          "effort": "high"
+        },
+        "roles": {
+          "UX": {
+            "agent": "Claude",
+            "model": "Sonnet",
+            "effort": "high"
+          }
+        },
+        "isolate": true,
+        "orchestrate": true
+      }
+    },
+    {
+      "id": "1",
+      "path": "/work/Dashboard",
+      "name": "Dashboard",
+      "settings": {
+        "main": {
+          "agent": "Codex",
+          "model": "gpt-5",
+          "effort": "high"
+        },
+        "roles": {
+          "UX": {
+            "agent": "Claude",
+            "model": "Sonnet",
+            "effort": "high"
+          }
+        },
+        "isolate": true,
+        "orchestrate": true
+      }
+    },
+    {
+      "id": "2",
+      "path": "/work/API Server",
+      "name": "API Server",
+      "settings": {
+        "main": {
+          "agent": "Codex",
+          "model": "gpt-5",
+          "effort": "high"
+        },
+        "roles": {
+          "UX": {
+            "agent": "Claude",
+            "model": "Sonnet",
+            "effort": "high"
+          }
+        },
+        "isolate": true,
+        "orchestrate": true
+      }
+    },
+    {
+      "id": "3",
+      "path": "/work/Test Lab",
+      "name": "Test Lab",
+      "settings": {
+        "main": {
+          "agent": "Codex",
+          "model": "gpt-5",
+          "effort": "high"
+        },
+        "roles": {
+          "UX": {
+            "agent": "Claude",
+            "model": "Sonnet",
+            "effort": "high"
+          }
+        },
+        "isolate": true,
+        "orchestrate": true
+      }
+    }
+  ],
+  "summaries": [
+    {
+      "project": "0",
+      "conversation": "0",
+      "name": "Reconnect after sleep",
+      "status": "running",
+      "agent": "Codex",
+      "done": 1,
+      "total": 4,
+      "reviews": 0,
+      "approvals": 1
+    },
+    {
+      "project": "0",
+      "conversation": "1",
+      "name": "Improve login errors",
+      "status": "done",
+      "agent": "Claude",
+      "done": 3,
+      "total": 3,
+      "reviews": 0,
+      "approvals": 0
+    },
+    {
+      "project": "0",
+      "conversation": "2",
+      "name": "Session history",
+      "status": "running",
+      "agent": "AGY",
+      "done": 1,
+      "total": 3,
+      "reviews": 0,
+      "approvals": 0
+    },
+    {
+      "project": "1",
+      "conversation": "3",
+      "name": "Release checks",
+      "status": "waiting",
+      "agent": "Codex",
+      "done": 0,
+      "total": 2,
+      "reviews": 1,
+      "approvals": 0
+    },
+    {
+      "project": "2",
+      "conversation": "4",
+      "name": "Connection test",
+      "status": "failed",
+      "agent": "Claude",
+      "done": 1,
+      "total": 2,
+      "reviews": 0,
+      "approvals": 0
+    },
+    {
+      "project": "3",
+      "conversation": "5",
+      "name": "Device handoff",
+      "status": "done",
+      "agent": "AGY",
+      "done": 2,
+      "total": 2,
+      "reviews": 0,
+      "approvals": 0
+    }
+  ],
+  "conversations": [
+    {
+      "id": "0",
+      "name": "Reconnect after sleep",
+      "status": "running",
+      "orchestrate": 1
+    },
+    {
+      "id": "1",
+      "name": "Improve login errors",
+      "status": "done",
+      "orchestrate": 1
+    },
+    {
+      "id": "2",
+      "name": "Session history",
+      "status": "running",
+      "orchestrate": 1
+    }
+  ],
+  "agents": [
+    {
+      "agent": "Codex",
+      "active": true,
+      "version": "1.0",
+      "models": {
+        "gpt-5": [
+          "high",
+          "low"
+        ]
+      }
+    },
+    {
+      "agent": "Claude",
+      "active": true,
+      "version": "1.0",
+      "models": {
+        "Sonnet": [
+          "high",
+          "low"
+        ]
+      }
+    },
+    {
+      "agent": "AGY",
+      "active": true,
+      "version": "1.0",
+      "models": {
+        "Gemini Pro": [
+          "high",
+          "low"
+        ]
+      }
+    }
+  ],
+  "events": [
+    {
+      "seq": 1,
+      "kind": "user",
+      "body": "Fix reconnection after sleep and test the recovery path.",
+      "task": "0",
+      "agent": "Codex"
+    },
+    {
+      "seq": 2,
+      "kind": "assistant",
+      "body": "## Recovery plan\nThe client can reuse a **stale session** after sleep. I will check the generation before restoring input.",
+      "task": "1",
+      "agent": "Claude"
+    },
+    {
+      "seq": 3,
+      "kind": "tool",
+      "body": "Read    src/connection.rs",
+      "task": "2",
+      "agent": "AGY"
+    },
+    {
+      "seq": 4,
+      "kind": "tool",
+      "body": "Search    reconnect",
+      "task": "0",
+      "agent": "Codex"
+    },
+    {
+      "seq": 5,
+      "kind": "tool",
+      "body": "Edit    src/model.rs",
+      "task": "1",
+      "agent": "Claude"
+    },
+    {
+      "seq": 6,
+      "kind": "assistant",
+      "body": "The fix is in [connection.rs](src/connection.rs). I am checking the UI and the retry tests in parallel.",
+      "task": "2",
+      "agent": "AGY"
+    }
+  ],
+  "messages": [
+    {
+      "seq": 1,
+      "kind": "user",
+      "body": "Fix reconnection after sleep and test the recovery path.",
+      "task": "0",
+      "agent": "Codex",
+      "role": "user",
+      "links": []
+    },
+    {
+      "seq": 2,
+      "kind": "assistant",
+      "body": "## Recovery plan\nThe client can reuse a **stale session** after sleep. I will check the generation before restoring input.",
+      "task": "1",
+      "agent": "Claude",
+      "role": "assistant",
+      "links": []
+    },
+    {
+      "seq": 3,
+      "kind": "tool",
+      "body": "Read    src/connection.rs",
+      "task": "2",
+      "agent": "AGY",
+      "role": "tool",
+      "links": []
+    },
+    {
+      "seq": 4,
+      "kind": "tool",
+      "body": "Search    reconnect",
+      "task": "0",
+      "agent": "Codex",
+      "role": "tool",
+      "links": []
+    },
+    {
+      "seq": 5,
+      "kind": "tool",
+      "body": "Edit    src/model.rs",
+      "task": "1",
+      "agent": "Claude",
+      "role": "tool",
+      "links": []
+    },
+    {
+      "seq": 6,
+      "kind": "assistant",
+      "body": "The fix is in [connection.rs](src/connection.rs). I am checking the UI and the retry tests in parallel.",
+      "task": "2",
+      "agent": "AGY",
+      "role": "assistant",
+      "links": [
+        "src/connection.rs"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "0",
+      "kind": "work",
+      "spec": {
+        "id": "1",
+        "goal": "Trace connection loss",
+        "role": "Analysis",
+        "target": ".",
+        "access": "read",
+        "depends": [],
+        "paths": [
+          "src/session.rs"
+        ],
+        "done": "All recovery checks pass"
+      },
+      "profile": {
+        "agent": "Claude",
+        "model": "Sonnet",
+        "effort": "high"
+      },
+      "status": "done",
+      "result": "Checked the connection generation.",
+      "files": [
+        "src/session.rs"
+      ]
+    },
+    {
+      "id": "1",
+      "kind": "work",
+      "spec": {
+        "id": "2",
+        "goal": "Repair retry logic",
+        "role": "Core",
+        "target": ".",
+        "access": "write",
+        "depends": [
+          "1"
+        ],
+        "paths": [
+          "src/connection.rs"
+        ],
+        "done": "All recovery checks pass"
+      },
+      "profile": {
+        "agent": "Codex",
+        "model": "gpt-5",
+        "effort": "high"
+      },
+      "status": "running",
+      "result": "",
+      "files": [
+        "src/connection.rs"
+      ]
+    },
+    {
+      "id": "2",
+      "kind": "work",
+      "spec": {
+        "id": "3",
+        "goal": "Update status indicators",
+        "role": "UI",
+        "target": ".",
+        "access": "write",
+        "depends": [
+          "1"
+        ],
+        "paths": [
+          "src/model.rs"
+        ],
+        "done": "All recovery checks pass"
+      },
+      "profile": {
+        "agent": "AGY",
+        "model": "Gemini Pro",
+        "effort": "high"
+      },
+      "status": "running",
+      "result": "",
+      "files": [
+        "src/model.rs"
+      ]
+    },
+    {
+      "id": "3",
+      "kind": "work",
+      "spec": {
+        "id": "4",
+        "goal": "Run regression tests",
+        "role": "Tests",
+        "target": ".",
+        "access": "write",
+        "depends": [
+          "2",
+          "3"
+        ],
+        "paths": [
+          "tests/retry.rs"
+        ],
+        "done": "All recovery checks pass"
+      },
+      "profile": {
+        "agent": "Claude",
+        "model": "Sonnet",
+        "effort": "high"
+      },
+      "status": "queued",
+      "result": "",
+      "files": [
+        "tests/retry.rs"
+      ]
+    }
+  ],
+  "status": "running",
+  "git": {
+    "count": 2,
+    "branch": "main"
+  },
+  "approvals": [
+    {
+      "id": "qa",
+      "task": "1",
+      "kind": "permission",
+      "body": "cargo test --locked -p dgl-core",
+      "revision": 1
+    }
+  ],
+  "workspaces": [
+    {
+      "id": "w",
+      "task": "1",
+      "path": "trees/core",
+      "status": "review",
+      "digest": "abc42",
+      "base": "a1b2c3d"
+    }
+  ],
+  "detail": {
+    "folder": "src",
+    "parent": ".",
+    "entries": [
+      {
+        "name": "src/connection.rs"
+      },
+      {
+        "name": "src/input.rs"
+      },
+      {
+        "name": "src/model.rs"
+      },
+      {
+        "name": "src/session.rs"
+      },
+      {
+        "name": "src/transport.rs"
+      }
+    ],
+    "document": {
+      "file": "src/connection.rs",
+      "text": "use crate::session::Session;\n\n// Restore only the current generation.\npub async fn reconnect(client: &mut Client) {\n    let generation = client.generation();\n    let session = Session::open().await;\n    if client.generation() == generation {\n        client.attach(session);\n        client.resume();\n    }\n}\n",
+      "editable": true,
+      "newline": "LF",
+      "revision": "r1"
+    },
+    "git": true,
+    "base": "a1b2c3d",
+    "workspace": "w",
+    "file": "src/connection.rs",
+    "text": "@@ -4,4 +4,7 @@\n pub async fn reconnect(client: &mut Client) {\n+    let generation = client.generation();\n     let session = Session::open().await;\n-    client.attach(session);\n+    if client.generation() == generation {\n+        client.attach(session);\n+    }\n }",
+    "digest": "abc42",
+    "changes": [
+      {
+        "name": "src/connection.rs",
+        "status": "M",
+        "added": 4,
+        "removed": 1
+      },
+      {
+        "name": "src/model.rs",
+        "status": "M",
+        "added": 12,
+        "removed": 2
+      }
+    ],
+    "lines": [
+      {
+        "kind": "meta",
+        "text": "@@ -4,4 +4,7 @@"
+      },
+      {
+        "kind": " ",
+        "text": " pub async fn reconnect(client: &mut Client) {",
+        "old": 4,
+        "new": 4
+      },
+      {
+        "kind": "+",
+        "text": "+    let generation = client.generation();",
+        "new": 5
+      },
+      {
+        "kind": " ",
+        "text": "     let session = Session::open().await;",
+        "old": 5,
+        "new": 6
+      },
+      {
+        "kind": "-",
+        "text": "-    client.attach(session);",
+        "old": 6
+      },
+      {
+        "kind": "+",
+        "text": "+    if client.generation() == generation {",
+        "new": 7
+      },
+      {
+        "kind": "+",
+        "text": "+        client.attach(session);",
+        "new": 8
+      },
+      {
+        "kind": "+",
+        "text": "+    }",
+        "new": 9
+      },
+      {
+        "kind": " ",
+        "text": " }",
+        "old": 7,
+        "new": 10
+      }
+    ]
+  }
+}

@@ -1,0 +1,197 @@
+package kim.jujin.dglc.ui
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+
+// Native snapshots are intentionally separate from the persistent settings schema.
+internal val vibeJson = Json { ignoreUnknownKeys = true }
+
+@Serializable internal data class VibeHostOverview(
+    val version: Long = 0,
+    val connected: Boolean = false,
+    val installed: Boolean = false,
+    val busy: Boolean = false,
+    val error: String = "",
+    val ack: String = "",
+    val projects: List<VibeProject> = emptyList(),
+    val project: String = "",
+    val summaries: List<VibeSummary> = emptyList(),
+    val conversations: List<VibeConversation> = emptyList(),
+    val conversation: String = "",
+    val agents: List<VibeAgent> = emptyList(),
+    val events: List<VibeEvent> = emptyList(),
+    val messages: List<VibeMessage> = emptyList(),
+    val tasks: List<VibeTask> = emptyList(),
+    val approvals: List<VibeApproval> = emptyList(),
+    val workspaces: List<VibeChanges> = emptyList(),
+    val run: String = "",
+    val status: String = "",
+    val target: String = "",
+    val seq: Long = 0,
+    val git: JsonElement = JsonNull,
+    val detail: VibeDetail? = null,
+    val older: Boolean = false,
+)
+
+@Serializable internal data class VibeProject(
+    val id: String = "",
+    val name: String = "",
+    val path: String = "",
+    val revision: Long = 0,
+    val settings: JsonElement = JsonNull,
+)
+
+@Serializable internal data class VibeSummary(
+    val project: String = "",
+    val conversation: String = "",
+    val name: String = "",
+    val agent: String = "",
+    val status: String = "",
+    val approvals: Int = 0,
+    val reviews: Int = 0,
+    val total: Int = 0,
+    val done: Int = 0,
+    val time: Double? = null,
+    val started: Double? = null,
+)
+
+@Serializable internal data class VibeConversation(
+    val id: String = "",
+    val name: String = "",
+    val archived: Int = 0,
+    val revision: Long = 0,
+    val orchestrate: Int = 0,
+    val status: String? = null,
+    val profile: JsonElement = JsonNull,
+)
+
+@Serializable internal data class VibeAgent(
+    val agent: String = "",
+    val active: Boolean = false,
+    val version: String = "",
+    val path: String = "",
+    val installed: Boolean = false,
+    val token: String? = null,
+    val installer: String? = null,
+    val error: String? = null,
+    val models: Map<String, List<String>> = emptyMap(),
+)
+
+@Serializable internal data class VibePlan(
+    val id: String = "",
+    val role: String = "",
+    val goal: String = "",
+    val depends: List<String> = emptyList(),
+    val paths: List<String> = emptyList(),
+    val access: String = "",
+    val target: String = "",
+    val done: String = "",
+)
+
+@Serializable internal data class VibeTask(
+    val id: String = "",
+    val kind: String = "",
+    val spec: VibePlan = VibePlan(),
+    val profile: JsonElement = JsonNull,
+    val status: String = "",
+    val error: String = "",
+    val files: List<String> = emptyList(),
+    val cwd: String = "",
+    val result: String = "",
+    val wait: String = "",
+)
+
+@Serializable internal data class VibeEvent(
+    val seq: Long = 0,
+    val task: String = "",
+    val kind: String = "",
+    val body: String = "",
+    val time: Double? = null,
+    val agent: String = "",
+)
+
+@Serializable internal data class VibeMessage(
+    val seq: Long = 0,
+    val role: String = "",
+    val body: String = "",
+    val agent: String = "",
+    val time: Double? = null,
+    val streaming: Boolean = false,
+    val links: List<String> = emptyList(),
+)
+
+@Serializable internal data class VibeApproval(
+    val id: String = "",
+    val task: String = "",
+    val kind: String = "",
+    val body: String = "",
+    val revision: Long = 0,
+)
+
+@Serializable internal data class VibeChanges(
+    val id: String = "",
+    val task: String = "",
+    val path: String = "",
+    val status: String = "",
+    val digest: String = "",
+    val source: String = "",
+    val base: String = "",
+)
+
+@Serializable internal data class VibeEntry(
+    val name: String = "",
+    val directory: Boolean = false,
+)
+
+@Serializable internal data class VibeDocument(
+    val file: String = "",
+    val text: String = "",
+    val revision: String = "",
+    val newline: String = "",
+    val bom: Boolean = false,
+    val editable: Boolean = false,
+)
+
+@Serializable internal data class VibeFileChange(
+    val name: String = "",
+    val status: String = "",
+    val added: Int = 0,
+    val removed: Int = 0,
+)
+
+@Serializable internal data class VibeDiffLine(
+    val old: Int? = null,
+    val new: Int? = null,
+    val text: String = "",
+    val kind: String = "",
+)
+
+@Serializable internal data class VibeDetail(
+    val folder: String = "",
+    val parent: String = "",
+    val entries: List<VibeEntry> = emptyList(),
+    val document: VibeDocument? = null,
+    val git: Boolean = false,
+    val base: String = "",
+    val files: List<String> = emptyList(),
+    val changes: List<VibeFileChange> = emptyList(),
+    val modules: List<JsonElement> = emptyList(),
+    val workspace: String = "",
+    val target: String = "",
+    val file: String = "",
+    val digest: String = "",
+    val lines: List<VibeDiffLine> = emptyList(),
+    val text: String = "",
+)
+
+@Serializable internal data class VibeReviewComment(
+    val workspace: String = "",
+    val task: String = "",
+    val file: String = "",
+    val digest: String = "",
+    val side: String = "",
+    val start: Int = 0,
+    val end: Int = 0,
+    val context: String = "",
+    val body: String = "",
+)

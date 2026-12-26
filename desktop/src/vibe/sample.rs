@@ -1,0 +1,116 @@
+//! Debug-only in-memory provider. No connection, installation or filesystem actions.
+use super::*;
+impl Desktop {
+    pub(crate) fn preview_vibe(&mut self, screen: &str, cx: &mut Context<Self>) {
+        self.vibe.sample = true;
+        self.local.preferences.vibe_mode = true;
+        self.vibe.here.host = "Mac Studio".into();
+        let mut state: VibeHostOverview = serde_json::from_str(include_str!(
+            "../../../androidApp/src/androidTest/assets/vibe.json"
+        ))
+        .unwrap();
+        if let Some(d) = &mut state.detail {
+            d.lines = diff_lines(&d.text);
+        }
+        self.vibe.here.screen = match screen {
+            "chat" => Chat,
+            "files" | "edit" | "conflict" => Files,
+            "settings" => Settings,
+            "models" => Models,
+            "projects" => Projects,
+            "tasks" => Tasks,
+            "changes" => Changes,
+            _ => Home,
+        };
+        self.vibe.accept("Mac Studio", state, cx);
+        if matches!(screen, "edit" | "conflict")
+            && let Some(b) = self.vibe.docs.values_mut().next()
+        {
+            b.editing = true;
+            b.input.update(cx, |i, cx| {
+                i.set_content(&i.content.replace("resume();", "restore();"), cx)
+            });
+            if screen == "conflict" {
+                let mut latest = b.base.clone();
+                latest.text.push_str("// Changed on host\n");
+                b.latest = Some(latest);
+            }
+        }
+    }
+    pub(super) fn simulate(&mut self, q: Value, cx: &mut Context<Self>) -> Option<String> {
+        let mut state = self.vibe.state().clone();
+        state.version += 1;
+        let id = state.version.to_string();
+        state.ack = id.clone();
+        let host = self.vibe.here.host.clone();
+        match text(&q["op"]) {
+            "snapshot" => {
+                if q.get("project").is_some() {
+                    state.project = text(&q["project"]).into();
+                }
+                state.conversation = text(&q["conversation"]).into();
+                if q["latest"] == true
+                    && let Some(r) = state.summaries.iter().find(|r| r.project == state.project)
+                {
+                    state.conversation = r.conversation.clone();
+                }
+            }
+            "decide" => state.approvals.retain(|a| a.id != q["approval"]),
+            "stop" => state.status = "stopped".into(),
+            "send" => {
+                state.events.push(VibeEvent {
+                    kind: "user".into(),
+                    body: text(&q["text"]).into(),
+                    seq: state.version + 10,
+                    ..Default::default()
+                });
+                state.build_messages();
+            }
+            "save" | "file" => {
+                if let Some(d) = state.detail.as_mut().and_then(|d| d.document.as_mut()) {
+                    if q["name"] != "." {
+                        d.file = text(&q["name"]).into();
+                    }
+                    if q["op"] == "save" {
+                        d.text = text(&q["text"]).into();
+                        d.revision = id.clone();
+                    }
+                }
+            }
+            "orchestrate" => {
+                if let Some(c) = state
+                    .conversations
+                    .iter_mut()
+                    .find(|c| c.id == state.conversation)
+                {
+                    c.orchestrate ^= 1;
+                }
+            }
+            "model" => {
+                if let Some(c) = state
+                    .conversations
+                    .iter_mut()
+                    .find(|c| c.id == state.conversation)
+                {
+                    c.profile = q["profile"].clone();
+                    self.vibe.go(Chat);
+                }
+            }
+            "apply" => state.workspaces.clear(),
+            "register" => state.projects.push(VibeProject {
+                name: text(&q["text"]).into(),
+                id: id.clone(),
+                ..Default::default()
+            }),
+            _ => (),
+        }
+        let entity = cx.entity();
+        cx.defer(move |cx| {
+            entity.update(cx, |s, cx| {
+                s.vibe.accept(&host, state, cx);
+                cx.notify()
+            })
+        });
+        Some(id)
+    }
+}

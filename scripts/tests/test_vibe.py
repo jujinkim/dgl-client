@@ -1,0 +1,468 @@
+"""No user tmux server, repositories, HOME, API credentials or live CLI requests."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+SOURCE = HERE.parents[1] / 'crates/dgl-core/agent'
+sys.path.insert(0, str(SOURCE))
+sys.path.insert(0, str(SOURCE / 'vibe'))
+import jobs
+import runner
+import store
+import workspace
+from store import Problem
+
+CODEX = dict(agent='Codex', model='gpt-test', effort='high')
+CLAUDE = dict(agent='Claude', model='sonnet')
+SETTINGS = dict(main=CODEX, roles={'implementation': CLAUDE}, orchestrate=True,
+                autoPlan=False, autoApply=False, isolate=True)
+
+
+def git(path, *args):
+    return subprocess.check_output(['git', '-C', str(path), *args], stderr=subprocess.PIPE)
+
+
+def initialize(path):
+    git(path, 'init', '-q')
+    (path / 'base').write_text('old\n')
+    git(path, 'add', 'base')
+    git(path, '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'base')
+
+
+def bundle():
+    files = {p.name: p.read_text() for p in [*sorted((SOURCE / 'vibe').glob('*.py')), SOURCE / 'observer.py']}
+    return json.dumps(files, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode()
+
+
+class HostTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name).resolve()
+        self.path = self.home / 'project with spaces'
+        self.path.mkdir()
+        self.root = self.home / '.local/share/dgl-vibe/v1'
+        for module in (store, workspace, runner):
+            switch = patch.object(module, 'ROOT', self.root)
+            switch.start()
+            self.addCleanup(switch.stop)
+        self.db = store.open_store()
+        self.addCleanup(self.db.close)
+        self.mux = [shutil.which('tmux') or 'tmux', '-L', 'fixture-' + store.uid(), '-f', '/dev/null']
+
+    def register(self):
+        result = runner.mutation(self.db, dict(op='register', text=str(self.path), id=store.uid()), self.mux)
+        return result['project']
+
+    def test_project_editor_preserves_encoding_and_refuses_stale_and_busy_writes(self):
+        key = self.register()
+        file = self.path / 'notes.txt'
+        file.write_bytes(b'\xef\xbb\xbfhello\r\n')
+        file.chmod(0o750)
+        read = dict(op='file', project=key, name=file.name)
+        doc = runner.handle(self.db, read, self.mux)['detail']['document']
+        self.assertEqual((doc['text'], doc['newline'], doc['bom']), ('hello\n', 'CRLF', True))
+        save = dict(read, op='save', text='안녕\n', id=store.uid(), revision=doc['revision'])
+        with patch.object(runner, 'busy', return_value=True), self.assertRaisesRegex(Problem, 'busy'):
+            runner.handle(self.db, save.copy(), self.mux)
+        self.assertEqual(file.read_bytes(), b'\xef\xbb\xbfhello\r\n')
+        result = runner.handle(self.db, save.copy(), self.mux)
+        updated = result['detail']['document']
+        self.assertNotEqual(doc['revision'], updated['revision'])
+        self.assertEqual(file.read_bytes(), b'\xef\xbb\xbf' + '안녕\r\n'.encode())
+        if os.name == 'posix':
+            self.assertEqual(file.stat().st_mode & 0o777, 0o750)
+        # Repeated receipt is idempotent, and a different writer wins over an old revision.
+        self.assertEqual(runner.handle(self.db, save.copy(), self.mux)['detail']['document'], updated)
+        file.write_text('external')
+        conflict = runner.handle(self.db, dict(save, id=store.uid()), self.mux)
+        self.assertEqual(conflict['error'], 'changed')
+        self.assertEqual(conflict['detail']['document']['text'], 'external')
+        self.assertEqual(file.read_text(), 'external')
+
+    def test_editor_rejects_unsafe_paths_formats_and_failed_replacements(self):
+        file = self.path / 'safe'
+        file.write_bytes(b'safe')
+        for name, data in [('binary', b'\x00'), ('latin', b'\xff'), ('mixed', b'a\r\nb\n'),
+                           ('large', b'x' * (workspace.LIMIT + 1))]:
+            (self.path / name).write_bytes(data)
+            with self.assertRaises(Problem):
+                workspace.document(self.path, name)
+        rev = workspace.document(self.path, 'safe')['revision']
+        with patch.object(workspace.os, 'replace', side_effect=OSError), self.assertRaises(OSError):
+            workspace.save_document(self.path, 'safe', rev, 'edited')
+        self.assertFalse(list(self.path.glob('.dgl-edit-*')))
+        self.assertEqual(file.read_text(), 'safe')
+        (self.path / 'alias').symlink_to(file)
+        (self.path / 'sub').symlink_to(self.home)
+        for name in ('alias', 'sub/project with spaces/safe', '../project with spaces/safe', '.git/config', str(file)):
+            with self.assertRaises(Problem):
+                workspace.save_document(self.path, name, rev, 'edited')
+        # Registration of an ancestor never authorizes edits to managed trees or the runner.
+        with self.assertRaises(Problem):
+            workspace.document(self.home, '.local/share/dgl-vibe/v1/vibe.sqlite')
+        self.assertEqual(file.read_text(), 'safe')
+
+    def test_first_message_summary_paging_and_legacy_migration(self):
+        db = self.db
+        key = self.register()
+        with db:
+            db.execute("INSERT INTO agent_profile VALUES(?,?,?)",
+                       (key, 'Codex', store.encode(dict(active=True, login=True, models={'gpt-test':['high']}))))
+        runner.mutation(db, dict(op='settings', project=key, projectRevision=0, id=store.uid(),
+                                 settings=dict(runner.DEFAULTS, main=CODEX)), self.mux)
+        request = dict(op='send', project=key, projectRevision=1, id=store.uid(), text='Fix\n  login')
+        chat = runner.mutation(db, request, self.mux)
+        state = runner.snapshot(db, chat)
+        self.assertEqual(state['conversations'][0]['name'], 'Fix login')
+        self.assertEqual(state['summaries'][0]['agent'], 'Codex')
+        self.assertGreater(state['events'][0]['time'], 0)
+        with db:
+            for i in range(304):
+                store.event(db, chat['conversation'], '', 'tool', str(i))
+        page = runner.snapshot(db, chat)
+        self.assertTrue(page['older'])
+        older = runner.snapshot(db, dict(chat, before=page['events'][0]['seq']))
+        self.assertEqual(len(older['events']), 5)
+        self.assertEqual(len(runner.snapshot(db, dict(chat, summary=True))['events']), 120)
+        # Re-open the original v1 schema without synthetic timestamps for legacy messages.
+        legacy = self.home / 'legacy'
+        legacy.mkdir()
+        import sqlite3
+        old = sqlite3.connect(legacy / 'vibe.sqlite')
+        old.executescript("""
+            CREATE TABLE conversation(id TEXT PRIMARY KEY, name TEXT);
+            CREATE TABLE event(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT, body TEXT);
+            INSERT INTO conversation VALUES('c','existing');
+            INSERT INTO event(conversation,body) VALUES('c','history');
+        """)
+        old.close()
+        with patch.object(store, 'ROOT', legacy):
+            upgraded = store.open_store()
+            self.addCleanup(upgraded.close)
+            self.assertEqual(store.one(upgraded, 'SELECT name,profile FROM conversation'), dict(name='existing',profile=None))
+            self.assertEqual(store.one(upgraded, 'SELECT body,time FROM event'), dict(body='history',time=None))
+
+    def test_cyclic_escape_and_unconfirmed_roles_are_rejected(self):
+        spec = dict(id='a', depends=[], access='write', paths=['src'], role='implementation', done='x', goal='x')
+        for bad in (dict(depends=['a']), dict(depends=['b']), dict(role='unknown'),
+                    dict(paths=['../escape']), dict(paths=['.git/config']), dict(access='root')):
+            with self.assertRaises(Problem):
+                jobs.validate_plan(dict(tasks=[dict(spec, **bad)]), SETTINGS, self.path)
+        (self.path / 'link').symlink_to(self.home)
+        with self.assertRaises(Problem):
+            jobs.validate_plan(dict(tasks=[dict(spec, paths=['link/escape'])]), SETTINGS, self.path)
+        self.assertEqual(jobs.validate_plan(dict(tasks=[spec]), SETTINGS, self.path)[1], 3)
+        with self.assertRaises(Problem):
+            jobs.validate_settings(self.db, self.register(), SETTINGS)
+
+    def test_request_generation_and_one_writer_across_conversations(self):
+        db = self.db
+        key = self.register()
+        project = store.one(db, 'SELECT * FROM project WHERE id=?', key)
+        with db:
+            for i in range(2):
+                req = dict(id=store.uid(), op='new', project=key, projectRevision=i, text='test')
+                result = runner.mutation(db, req, self.mux)
+                self.assertEqual(result, runner.mutation(db, req, self.mux))
+                with self.assertRaises(Problem):
+                    runner.mutation(db, dict(req, text='other'), self.mux)
+                db.execute("INSERT INTO run(id,conversation,status,settings) VALUES(?,?,'running',?)",
+                           (str(i), result['conversation'], store.encode(SETTINGS)))
+                jobs.add(db, str(i), 0, 'main', {}, CODEX)
+                db.commit()
+        runs = store.rows(db, 'SELECT * FROM run ORDER BY id')
+        self.assertTrue(jobs.admit(db, project, runs[0]))
+        self.assertIsNone(jobs.admit(db, project, runs[1]))
+        self.assertFalse(jobs.readonly('work', dict(access='read'), dict(agent='Grok')))
+        self.assertTrue(jobs.readonly('work', dict(access='read'), CODEX))
+        with db:
+            db.execute('UPDATE task SET heartbeat=0')
+        jobs.schedule(db, key, '')
+        self.assertEqual(db.execute("SELECT status FROM run WHERE id='0'").fetchone()[0], 'failed')
+        self.assertEqual(db.execute("SELECT count(*) FROM task WHERE run='0'").fetchone()[0], 1)
+
+    def test_checkout_nested_modules_and_clean_changes(self):
+        root, child, leaf = self.path, self.home / 'child', self.home / 'leaf'
+        for folder in [root, child, leaf]:
+            folder.mkdir(exist_ok=True)
+            initialize(folder)
+        for base, module in [(child, leaf), (root, child)]:
+            git(base, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(module), 'sub')
+            git(base, '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'module')
+        self.assertFalse(workspace.isolatable(root))
+        self.assertFalse(workspace.modules(root)[1]['initialized'])
+        git(root, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--recursive')
+        self.assertTrue(workspace.isolatable(root / 'sub/sub'))
+        (root / 'sub/sub/base').write_text('changed')
+        nested = workspace.modules(root)
+        self.assertTrue(nested[1]['dirty'])
+        with self.assertRaises(Problem):
+            workspace.submodule(root, 'sub/sub', nested[1]['commit'])
+        self.assertEqual((root / 'sub/sub/base').read_text(), 'changed')
+
+    def test_limit_review_reassign_and_stop_do_not_grant_tool_permissions(self):
+        db = self.db
+        key = self.register()
+        cid = runner.mutation(db, dict(id=store.uid(), op='new', project=key, projectRevision=0, text='test'), self.mux)['conversation']
+        settings = dict(SETTINGS, autoPlan=True, isolate=False)
+        spec = dict(goal='goal', role='implementation', access='write', done='done', paths=['src'], depends=[])
+        tasks = [dict(spec, id=str(n)) for n in range(17)]
+        with db:
+            db.execute("INSERT INTO run(id,conversation,settings,status) VALUES('r',?,?,'running')",
+                       (cid, store.encode(settings)))
+            db.execute("INSERT INTO agent_profile VALUES(?,?,?)",
+                       (key,'Codex',store.encode(dict(active=True,login=True,models={'gpt-test':['high']}))))
+            jobs.finish_main(db, dict(run='r', conversation=cid, id='a', kind='plan', path=str(self.path),
+                                      settings=store.encode(settings), round=0), store.encode(dict(tasks=tasks, parallel=5)))
+            ticket = store.one(db, "SELECT * FROM approval WHERE kind='limit'")
+            task = store.one(db, "SELECT * FROM task WHERE status='proposed'")
+            req = dict(approval=ticket['id'], task=task['id'], revision=0, profile=CODEX)
+            jobs.assign(db, req, key)
+            with self.assertRaisesRegex(Problem, 'stale'):
+                jobs.decide(db, dict(req, answer=True))
+            jobs.decide(db, dict(req, revision=1, answer=True))
+            self.assertEqual(db.execute("SELECT count(*) FROM task WHERE status='queued'").fetchone()[0], 17)
+            key = store.approval(db, 'r', task['id'], 'permission', dict(tool='Write'))
+            self.assertIsNone(store.one(db, 'SELECT answer FROM approval WHERE id=?', key)['answer'])
+            jobs.stop(db, 'r')
+            self.assertEqual(store.one(db, 'SELECT answer FROM approval WHERE id=?', key)['answer'], 'false')
+            self.assertFalse(db.execute("SELECT 1 FROM task WHERE status='queued'").fetchone())
+
+    def test_separate_patches_apply_in_sequence_but_external_edit_blocks_next(self):
+        initialize(self.path)
+        items = []
+        for name in ['a', 'b', 'c']:
+            item = dict(id=store.uid(), source=str(self.path), base=workspace.head(self.path), status='review')
+            item['path'] = str(self.root / 'trees' / item['id'])
+            item['admin'] = workspace.create(item)
+            (Path(item['path']) / name).write_text(name)
+            item['digest'] = workspace.digest(workspace.patch(item['path'], item['base']))
+            items.append(item)
+        for item in items[:2]:
+            workspace.apply(self.db, item, item['digest'])
+        self.assertEqual((self.path / 'b').read_text(), 'b')
+        (self.path / 'a').write_text('outside')
+        with self.assertRaisesRegex(Problem, 'conflict'):
+            workspace.apply(self.db, items[-1], items[-1]['digest'])
+        self.assertFalse((self.path / 'c').exists())
+
+    def test_external_worktree_and_replaced_patch_preserved(self):
+        initialize(self.path)
+        (self.path / 'untracked').write_text('value')
+        self.assertFalse(workspace.isolatable(self.path))
+        (self.path / 'untracked').unlink()
+        ext = self.home / 'external'
+        git(self.path, 'worktree', 'add', '--detach', str(ext), 'HEAD')
+        with self.assertRaises(Problem):
+            workspace.check_tree(dict(id=store.uid(), path=str(ext)))
+        self.assertTrue((ext / 'base').exists())
+        item = dict(id=store.uid(), source=str(self.path), base=workspace.head(self.path), status='review')
+        item['path'] = str(self.root / 'trees' / item['id'])
+        item['admin'] = workspace.create(item)
+        changed = Path(item['path']) / 'base'
+        changed.write_text('reviewed')
+        item['digest'] = workspace.digest(workspace.patch(item['path'], item['base']))
+        changed.write_text('replaced')
+        with self.assertRaises(Problem):
+            workspace.apply(self.db, item, item['digest'])
+        changed.write_text('reviewed')
+        (self.path / 'base').write_text('external')
+        with self.assertRaises(Problem):
+            workspace.apply(self.db, item, item['digest'])
+        self.assertEqual((self.path / 'base').read_text(), 'external')
+        self.assertTrue(changed.exists())
+
+    def test_psmux_fixture_preserves_unknown_session(self):
+        key = self.register()
+        existing = '$17|' + runner.session_name(key) + '|0\r\n'
+        with patch.object(runner.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, existing.encode())) as cmd:
+            with self.assertRaisesRegex(Problem, 'owner'):
+                runner.ensure(self.db, key, ['psmux.exe'])
+            self.assertEqual(cmd.call_count, 1)
+            self.assertIn('list-sessions', cmd.call_args.args[0])
+
+    def test_psmux_creation_generation_and_idle_exit_only_own_pane(self):
+        key = self.register()
+        mux = ['psmux.exe']
+        with self.db:
+            self.db.execute('UPDATE project SET mux=?', (json.dumps(mux),))
+        calls = []
+        name = runner.session_name(key)
+
+        def psmux(args, **kwargs):
+            calls.append(args)
+            self.assertEqual(args[0], mux[0])
+            if args[1] == 'new-session':
+                self.assertEqual(args[args.index('-s') + 1], name)
+                self.assertTrue(args[-1].startswith(runner.observer.PS_PREFIX))
+                return subprocess.CompletedProcess(args, 0, b'')
+            self.assertEqual(args[1], 'list-sessions')
+            if len(calls) == 1:
+                return subprocess.CompletedProcess(args, 1, b'', b'psmux: no server running on fixture')
+            return subprocess.CompletedProcess(args, 0, ('$12|' + name + '|1\r\n').encode())
+
+        with patch.object(runner.observer, 'WINDOWS', True), patch.object(runner.subprocess, 'run', psmux):
+            runner.ensure(self.db, key, mux)
+            runner.ensure(self.db, key, mux)
+            self.assertEqual(sum(cmd[1] == 'new-session' for cmd in calls), 1)
+            generation = store.one(self.db, 'SELECT generation FROM project')['generation']
+            with self.assertRaises(Problem):
+                runner.manage(key, 'previous-generation')
+            self.assertEqual(runner.IDLE, 900)
+            with patch.object(runner.time, 'monotonic', side_effect=[0, 901]):
+                runner.manage(key, generation)
+            self.assertEqual(store.one(self.db, 'SELECT generation FROM project')['generation'], '')
+            self.assertNotIn('kill-session', [cmd[1] for cmd in calls])
+
+
+@unittest.skipUnless(shutil.which('tmux'), 'requires an isolated tmux executable')
+class LiveRunner(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.path = self.home / 'fixture project'
+        self.path.mkdir()
+        self.env = dict(HOME=str(self.home), PATH=str(self.home) + os.pathsep + os.environ['PATH'],
+                        LANG='en_US.UTF-8', LC_ALL='C', PYTHONUTF8='1')
+        self.mux = [shutil.which('tmux'), '-L', 'vibe-' + secrets.token_hex(12), '-f', '/dev/null']
+        self.addCleanup(subprocess.run, self.mux + ['kill-server'], env=self.env, stderr=subprocess.DEVNULL)
+        for name in ('codex', 'claude', 'agy', 'grok'):
+            script = self.home / name
+            script.write_text('#!' + sys.executable + '\n' + (HERE / 'vibe_cli_fixture.py').read_text())
+            script.chmod(0o700)
+        self.key = self.cid = ''
+        self.connect(False)
+        self.assertFalse(self.hello['installed'])
+        self.connect(True)
+        self.assertTrue(self.hello['installed'])
+
+    def connect(self, install=False):
+        files = bundle()
+        cmd = [sys.executable, '-u', str(SOURCE / 'observer.py'), 'vibe-install' if install else 'vibe',
+               '--tmux', self.mux[0], '--tmux-args', json.dumps(self.mux[1:]), '--token', hashlib.sha256(files).hexdigest()]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=self.env)
+        self.addCleanup(self.close, self.proc)
+        if install:
+            self.proc.stdin.write(files + b'\n')
+            self.proc.stdin.flush()
+        self.hello = self.receive()
+
+    def close(self, proc):
+        proc.stdin.close()
+        proc.wait(timeout=10)
+        proc.stdout.close()
+
+    def receive(self):
+        line = self.proc.stdout.readline()
+        self.assertTrue(line.startswith(b'\x1e'), line[:80])
+        return json.loads(line[1:])
+
+    def call(self, op='snapshot', **args):
+        request = dict(dict(project=self.key, conversation=self.cid, op=op, id=store.uid()), **args)
+        self.proc.stdin.write(json.dumps(request).encode() + b'\n')
+        self.proc.stdin.flush()
+        result = self.receive()
+        if result.get('project'):
+            self.key, self.cid = result['project'], result['conversation']
+        return result
+
+    def wait(self, check):
+        end = time.monotonic() + 30
+        while True:
+            state = self.call()
+            if check(state):
+                return state
+            if time.monotonic() > end or state.get('status') == 'failed':
+                self.fail(str(state)[:4500])
+            time.sleep(.25)
+
+    def install(self, agent):
+        check = self.call('probe', agent=agent)
+        info = next(a for a in check['agents'] if a['agent'] == agent)
+        self.assertFalse(info['active'])
+        check = self.call('hook', confirmed=True, agent=agent, install=True, token=info['token'])
+        self.assertNotIn('error', check)
+        info = next(a for a in check['agents'] if a['agent'] == agent)
+        self.assertTrue(info['active'], info)
+
+    def test_two_clients_plan_permission_disconnect_recover_review_apply(self):
+        initialize(self.path)
+        self.assertNotIn('error', self.call('register', text=str(self.path)))
+        for agent in ('Codex', 'Claude'):
+            self.install(agent)
+        self.call('settings', projectRevision=0, settings=SETTINGS)
+        self.call('new', text='test', projectRevision=1)
+        reqid = store.uid()
+        for _ in range(2):
+            self.assertNotIn('error', self.call('send', text='start', id=reqid, conversationRevision=0))
+        state = self.wait(lambda s: s['approvals'])
+        ticket = state['approvals'][0]
+        self.assertEqual(ticket['kind'], 'plan')
+        self.call('decide', approval=ticket['id'], revision=0, answer=True)
+        self.close(self.proc)
+        time.sleep(2)
+        self.connect()
+        state = self.wait(lambda s: s['approvals'])
+        ticket = state['approvals'][0]
+        self.assertEqual(ticket['kind'], 'permission')
+        self.assertFalse((self.path / 'new.txt').exists())
+        self.call('decide', approval=ticket['id'], revision=0, answer=True)
+        self.assertEqual(self.call('decide', approval=ticket['id'], revision=0, answer=True)['error'], 'stale')
+        state = self.wait(lambda s: s.get('status') == 'done')
+        self.assertEqual(state['events'][-1]['body'], 'reviewed')
+        self.assertEqual((self.home / 'prompts').read_text().splitlines(), ['codex', 'claude', 'codex'])
+        work = state['workspaces'][0]
+        patch = self.call('diff', workspace=work['id'], name='new.txt')
+        self.assertIn('from worker', patch['detail']['text'])
+        self.call('apply', workspace=work['id'], digest=work['digest'], confirmed=True)
+        self.assertEqual((self.path / 'new.txt').read_text(), 'from worker\n')
+        self.assertTrue(Path(work['path']).is_dir())
+
+    def test_trust_and_disabled_hooks_gate_execution(self):
+        self.call('register', text=str(self.path))
+        self.install('Codex')
+        (self.home / 'untrusted').touch()
+        self.assertEqual(self.call('probe', agent='Codex')['agents'][0]['error'], 'inactive')
+        (self.home / 'untrusted').unlink()
+        (self.home / 'disabled').touch()
+        self.assertEqual(self.call('probe', agent='Codex')['agents'][0]['error'], 'inactive')
+        self.assertFalse((self.home / 'prompts').exists())
+
+    def test_acp_and_ordinary_folder(self):
+        self.call('register', text=str(self.path))
+        for agent in ('Agy', 'Grok'):
+            self.install(agent)
+        settings = dict(runner.DEFAULTS, main=dict(agent='Agy', model='acp-test'))
+        self.call('settings', projectRevision=0, settings=settings)
+        self.call('new', text='test', projectRevision=1)
+        self.call('send', text='chat', conversationRevision=0)
+        state = self.wait(lambda s: s.get('status') == 'done')
+        self.assertEqual(state['events'][-1]['body'], 'ACP answer')
+
+    def test_lost_manager_restores_from_pending_approval_without_replay(self):
+        self.call('register', text=str(self.path))
+        self.install('Claude')
+        self.call('settings', projectRevision=0, settings=dict(runner.DEFAULTS, main=CLAUDE))
+        self.call('new', text='test', projectRevision=1)
+        self.call('send', text='chat', conversationRevision=0)
+        state = self.wait(lambda s: s['approvals'])
+        ticket = state['approvals'][0]
+        subprocess.run([*self.mux, 'kill-session', '-t', runner.session_name(self.key)], check=True)
+        self.assertNotIn('error', self.call())
+        self.assertIn(runner.session_name(self.key), runner.inventory(self.mux))
+        self.assertEqual((self.home / 'prompts').read_text().splitlines(), ['claude'])
+        self.call('stop', run=state['run'], conversationRevision=1)
+        self.assertEqual(self.call('decide', approval=ticket['id'], revision=0, answer=True)['error'], 'stale')
+        self.assertFalse((self.path / 'new.txt').exists())

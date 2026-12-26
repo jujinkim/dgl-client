@@ -5,6 +5,10 @@ import xml.etree.ElementTree as ET
 from evidence import ROOT, context, write_report
 
 TESTS = {
+    'VibeWorkspaceTest': ['acknowledgedSavePreservesTheViewportAndDoesNotStealTheActiveTab',
+                          'legacySettingsStayManualAndOptInRoundTrips', 'semanticSnapshotsPreserveApprovalRevisions',
+                          'navigationKeepsTheConversationAndProtectsImeComposition', 'onlyMatchingAcknowledgementClearsUnchangedDraft',
+                          'conflictPreservesBufferAcrossProjectsAndDoesNotPersistContent'],
     'core.TerminalKeyboardVisibilityTest': ['entryDismissalAndFocusLossRequestOnceAfterAnimations',
                                            'settingsBackgroundInactiveTargetsAndDisposalCancelDelayedRequests'],
     'core.TerminalPresentationTest': ['freshWindowWaitsForEveryVisiblePaneAndSnapshotCompletion',

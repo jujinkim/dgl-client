@@ -69,6 +69,18 @@ impl Format {
     }
 }
 
+/// The Vibe pipe transports normalized text. Apply the same byte limit, control
+/// character, BOM and line-ending rules before sending a save to either runner.
+pub(crate) fn validate_vibe_text(text: &str, bom: bool, ending: &str) -> Result<()> {
+    let newline = match ending {
+        "CRLF" => "\r\n",
+        "CR" => "\r",
+        "LF" => "\n",
+        _ => return Err(FilesError::UnsupportedText),
+    };
+    Format { bom, newline }.encode(text).map(|_| ())
+}
+
 impl Browser {
     pub async fn open_text(self: &Arc<Self>, path: &str, size: u64) -> Result<TextDocument> {
         removable(path)?;

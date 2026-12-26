@@ -59,6 +59,32 @@ Rust·Android 어댑터는 같은 계약을 사용한다. 제목·프로세스 �
 선택 패널의 크기·모드가 그대로이면 출력 Reset과 세대 변경을 발생시키지 않는다.
 표시 문구·폴백은 데스크톱/Kotlin 표시 모델에서 결정한다. [계층 표시](TMUX_WINDOW_SYNC.md#세션과-창-탐색)를 참고한다.
 
+## 바이브 채널
+
+Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConnection.vibeOverview(after, summary)`는 버전이 달라진 경우에만 `VibeHostOverview`를 반환합니다.
+처음에는 `after = 0`을 사용합니다. 버전은 연결 인스턴스별 값이므로 서로 다른 연결 사이에서 크기를 비교하지 않습니다.
+홈은 `summary = true`로 호스트별 프로젝트·요약·최근 이벤트를 약 5초마다 조회합니다. 선택한 호스트의 상세 구독은 약 900ms 간격입니다.
+조회가 멈추면 전용 SSH exec 또는 Local 프로세스의 표준 입출력 채널을 정리합니다. 관리자와 진행 중인 작업은 호스트에 남습니다.
+
+- `projects`, `conversations`, `agents`는 설정과 모델 선택에 사용합니다. `messages`는 `events`와 진행 중인 메인 작업 결과를 조합합니다. 시각을 모르면 `time`은 null입니다. `older`가 참이면 더 앞선 이벤트를 요청할 수 있습니다.
+- `tasks[].spec`에 역할·목표·의존 관계와 경로가 있습니다. `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
+- `detail`은 요청에 따라 폴더 목록, `document`, Git 변경량·하위 모듈 또는 diff 행을 담습니다. 파일 리비전과 패치 지문은 별개입니다. 줄 번호가 없는 diff 행은 해당 쪽의 번호가 null입니다.
+
+`Connection::vibe_request(version, input)`과 `NativeConnection.vibeRequest(version, command)`는 이름이 있는 요청 하나를 접수하고 ID를 반환합니다. Android의 두 메서드는 JSON 문자열을 주고받습니다.
+현재 스냅샷의 연결 세대, 버전과 실행 가능 상태를 검사합니다. `snapshot`으로 대상을 선택하면 후속 명령의 프로젝트와 대화, 설정 리비전은 코어가 정합니다.
+
+| 요청 | 주요 입력과 동작 |
+|---|---|
+| `snapshot` · `older` · `task` | 프로젝트 ID와 대화 ID 또는 `latest`, 이전 이벤트 묶음, 작업 ID로 상세 결과 조회 |
+| `send` · `stop` | 메시지 또는 실행 ID. 첫 전송은 대화 생성과 같은 트랜잭션에서 처리 |
+| `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
+| `file` · `save` | 프로젝트 상대 경로 `name`, 저장 시 `revision`, `text`, `bom`, `newline` |
+| `git` · `diff` · `apply` | 원본이나 격리 작업 조회, 파일별 비교, 적용 시 `workspace`·`digest`·`confirmed` |
+
+호스트는 요청 ID와 본문 지문을 기록해 중복 실행을 막습니다. 접수한 ID가 이후 스냅샷의 `ack`와 일치할 때만 전송을 확정합니다.
+오류·연결 종료로 결과를 확인할 수 없으면 자동 재전송하지 않습니다. 미전송 내용과 미저장 코드는 화면의 메모리에 유지합니다.
+대화와 입력 내용은 일반 상태 JSON, 완료 큐, 설정 내보내기에 포함되지 않습니다. 프로젝트 터미널은 기존 세션 생성·선택 경로를 사용합니다.
+
 ## 제목 갱신 표시 상태
 
 `Connection::set_title_updates_enabled(bool)`와 UniFFI의 같은 메서드는 제목 빠른 조회를 켜고 끈다.

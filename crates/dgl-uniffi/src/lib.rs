@@ -134,6 +134,16 @@ impl NativeConnection {
     pub fn state_sequence(&self) -> u64 {
         self.inner.sequence()
     }
+    pub fn vibe_overview(&self, after: u64, summary: bool) -> Option<String> {
+        self.inner
+            .vibe()
+            .overview(after, summary)
+            .map(|v| serde_json::to_string(&v).unwrap())
+    }
+    pub fn vibe_request(&self, version: u64, command: String) -> Result<String, CoreError> {
+        let q = serde_json::from_str(&command).map_err(|_| dgl_core::Error::InvalidArgument)?;
+        Ok(self.inner.vibe_request(version, q)?)
+    }
     pub fn target_json(&self) -> Option<String> {
         self.inner
             .target()
@@ -287,6 +297,40 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&local).unwrap()
         );
         assert!(import_settings(local, "invalid".into()).is_err());
+    }
+    #[test]
+    fn vibe_disconnect_and_device_mode_do_not_export_or_replay() {
+        let mut local = dgl_core::model::LocalState::default();
+        local.preferences.vibe_mode = true;
+        let saved = serde_json::to_string(&local).unwrap();
+        assert!(saved.contains("vibeMode"));
+        local.preferences.vibe_recent.insert(
+            "demo".into(),
+            vec![dgl_core::model::RecentProject {
+                id: "a".repeat(32),
+                name: "Private project".into(),
+            }],
+        );
+        local.preferences.vibe_auto.push("demo".into());
+        let saved = serde_json::to_string(&local).unwrap();
+        let shared = export_settings(saved).unwrap();
+        for token in ["vibeMode", "Private project", "vibeAuto", "vibeRecent"] {
+            assert!(!shared.contains(token));
+        }
+        let c = NativeConnection::new(
+            r#"{"id":"vibe-test","alias":"test","hostname":"127.0.0.1","port":1,"username":"test","credentialRef":"test"}"#.into(),
+            r#"{"password":"","privateKey":"","passphrase":""}"#.into(), None).unwrap();
+        let page: serde_json::Value =
+            serde_json::from_str(&c.vibe_overview(0, true).unwrap()).unwrap();
+        assert_eq!(page["connected"], false);
+        assert!(page["projects"].as_array().unwrap().is_empty());
+        assert!(
+            c.vibe_request(0, r#"{"op":"send","text":"private goal"}"#.into())
+                .is_err()
+        );
+        assert!(!c.state_json().contains("private goal"));
+        assert_eq!(c.completions_json(), "[]");
+        c.stop();
     }
     #[test]
     fn keyboard_encoder_matches_core_and_rejects_unsupported_compositions() {

@@ -83,11 +83,21 @@ internal fun SftpEditor(editor: TextFileEditor, save: () -> Unit, close: () -> U
         dismissButton = { TextButton({ confirm = false }) { Text(t("common.cancel")) } })
 }
 
+@Composable internal actual fun rememberVibeExit(): () -> Unit {
+    val activity = androidx.activity.compose.LocalActivity.current
+    return { activity?.finish() }
+}
+
 @Composable
-private fun CodeField(editor: TextFileEditor, modifier: Modifier) {
+internal actual fun VibeBack(enabled: Boolean, back: () -> Unit) = androidx.activity.compose.BackHandler(enabled, back)
+
+@Composable internal actual fun VibeCodeField(buffer: VibeBuffer, modifier: Modifier, readOnly: Boolean) =
+    CodeField(buffer.editor, modifier, readOnly, buffer)
+
+@Composable private fun CodeField(editor: TextFileEditor, modifier: Modifier, readOnly: Boolean = false, buffer: VibeBuffer? = null) {
     val colors = MaterialTheme.colorScheme
-    val vertical = rememberScrollState()
-    val horizontal = rememberScrollState()
+    val vertical = buffer?.vertical ?: rememberScrollState()
+    val horizontal = buffer?.horizontal ?: rememberScrollState()
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val syntax = remember(colors) {
         VisualTransformation { text ->
@@ -113,6 +123,8 @@ private fun CodeField(editor: TextFileEditor, modifier: Modifier) {
     }
     LaunchedEffect(editor.value.selection, layout, vertical.viewportSize, editor.wrap) {
         val measured = layout ?: return@LaunchedEffect
+        // Returning to a document must not jump from the reading position to its old caret.
+        if (vertical.viewportSize == 0 || buffer?.lastCursor == editor.value.selection) return@LaunchedEffect
         val cursor = measured.getCursorRect(editor.value.selection.end.coerceAtMost(measured.layoutInput.text.length))
         if (cursor.top < vertical.value) vertical.scrollTo(cursor.top.toInt())
         else if (cursor.bottom > vertical.value + vertical.viewportSize)
@@ -122,6 +134,7 @@ private fun CodeField(editor: TextFileEditor, modifier: Modifier) {
             else if (cursor.right > horizontal.value + horizontal.viewportSize)
                 horizontal.scrollTo(cursor.right.toInt() - horizontal.viewportSize)
         }
+        buffer?.lastCursor = editor.value.selection
     }
     Row(modifier.padding(vertical = 4.dp)) {
         Canvas(Modifier.width(46.dp).fillMaxHeight().background(colors.surfaceContainer)) {
@@ -141,10 +154,10 @@ private fun CodeField(editor: TextFileEditor, modifier: Modifier) {
                 if (y >= 0) drawContext.canvas.nativeCanvas.drawText((i + 1).toString(), size.width - 5.dp.toPx(), y, paint)
             }
         }
-        BasicTextField(editor.value, editor::change,
+        BasicTextField(editor.value, { if (!readOnly || it.text == editor.value.text) editor.change(it) },
             modifier = Modifier.weight(1f).fillMaxHeight().padding(start = 6.dp).verticalScroll(vertical)
                 .then(if (editor.wrap) Modifier else Modifier.horizontalScroll(horizontal)),
-            readOnly = editor.saving, onTextLayout = { layout = it }, visualTransformation = syntax,
+            readOnly = readOnly || editor.saving, onTextLayout = { layout = it }, visualTransformation = syntax,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
             cursorBrush = SolidColor(colors.primary),
             textStyle = TextStyle(color = colors.onSurface, fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 21.sp))

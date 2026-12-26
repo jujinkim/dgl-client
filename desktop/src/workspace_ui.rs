@@ -209,6 +209,9 @@ impl Desktop {
         let p = self.palette;
         self.chrome.retain_groups(&self.workspace.groups);
         let viewport_width = f32::from(window.viewport_size().width);
+        if self.showing_vibe() {
+            return self.vibe_workspace(window, cx);
+        }
         let agent_sidebar_width = self.agent_sidebar_width(viewport_width - SIDEBAR_WIDTH);
         // The host list's cached view draws the status panel only without the right sidebar.
         let right = agent_sidebar_width.is_some();
@@ -345,6 +348,9 @@ impl Desktop {
                         _ => {}
                     }
                     cx.notify();
+                    return;
+                }
+                if s.showing_vibe() {
                     return;
                 }
                 if s.editor_shortcut(&e.keystroke, w, cx) {
@@ -539,7 +545,20 @@ impl Desktop {
                     .text_sm()
                     .text_color(rgb(p.muted))
                     .truncate()
-                    .child(t("workspace.explorer_title")),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(t("workspace.explorer_title"))
+                    .child(self.button(
+                        "vibe-toggle",
+                        if self.local.preferences.vibe_mode {
+                            t("vibe.manual")
+                        } else {
+                            t("vibe.title")
+                        },
+                        cx,
+                        |s, w, cx| s.set_vibe(!s.local.preferences.vibe_mode, w, cx),
+                    )),
             );
         let hosts_header = self.sidebar_section_header(
             "hosts-header",

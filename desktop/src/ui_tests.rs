@@ -59,6 +59,60 @@ pub(super) fn redraw(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn vibe_starts_without_a_terminal_and_keeps_dirty_code_across_mode_switches(
+    cx: &mut TestAppContext,
+) {
+    let (view, ui) = setup(cx);
+    redraw(ui);
+    click_id(ui, "vibe-toggle");
+    view.read_with(ui, |app, _| {
+        assert!(app.showing_vibe());
+        assert!(app.active_tab().is_none());
+    });
+    view.update(ui, |app, cx| app.preview_vibe("edit", cx));
+    redraw(ui);
+    click_id(ui, "v-doc-cancel");
+    click_id(ui, "v-no");
+    click_id(ui, "vibe-toggle");
+    view.read_with(ui, |app, cx| {
+        assert!(!app.showing_vibe());
+        assert!(app.vibe.dirty(cx));
+        let saved = std::fs::read_to_string(&app.path).unwrap();
+        assert!(!saved.contains("connection.rs") && !saved.contains("restore();"));
+    });
+    click_id(ui, "vibe-toggle");
+    view.read_with(ui, |app, cx| assert!(app.vibe.dirty(cx)));
+}
+
+#[gpui::test]
+fn vibe_keyboard_navigation_activates_the_focused_button(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    redraw(ui);
+    click_id(ui, "vibe-toggle");
+    view.read_with(ui, |s, _| assert!(s.showing_vibe()));
+    ui.simulate_keystrokes("tab tab shift-tab enter");
+    redraw(ui);
+    view.read_with(ui, |s, _| assert!(!s.showing_vibe()));
+}
+
+#[gpui::test]
+fn vibe_toggle_keeps_terminal_identity_and_device_preference(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    let terminal = add_terminal(&view, ui);
+    redraw(ui);
+    for expected in [true, false] {
+        click_id(ui, "vibe-toggle");
+        view.read_with(ui, |app, _| {
+            assert_eq!(app.active_tab().unwrap().terminal, terminal);
+            assert_eq!(app.local.preferences.vibe_mode, expected);
+            let bytes = std::fs::read(&app.path).unwrap();
+            let saved = dgl_core::model::LocalState::decode(&bytes).unwrap();
+            assert_eq!(saved.preferences.vibe_mode, expected);
+        });
+    }
+}
+
+#[gpui::test]
 fn app_title_tracks_selected_tab_group_remote_metadata_and_last_close(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     redraw(ui);

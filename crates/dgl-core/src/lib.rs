@@ -14,6 +14,7 @@ pub mod sftp;
 pub mod ssh;
 pub mod sync;
 mod transport;
+pub mod vibe;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error,

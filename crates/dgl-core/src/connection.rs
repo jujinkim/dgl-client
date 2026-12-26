@@ -288,6 +288,11 @@ pub enum Action {
         directory: String,
         generation: u64,
     },
+    ProjectTerminal {
+        name: String,
+        directory: String,
+        generation: u64,
+    },
     SelectTarget {
         session: String,
         window: Option<String>,
@@ -397,6 +402,7 @@ struct PasteLane<'a> {
     busy: bool,
 }
 struct Shared {
+    vibe: crate::vibe::Client,
     /// Copy-on-write snapshot: readers clone the `Arc`; an update copies only while a reader holds one.
     state: Mutex<Arc<State>>,
     output: Arc<OutputQueue>,
@@ -630,6 +636,7 @@ impl Connection {
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |x| x.checked_add(1))
             .expect("connection handles exhausted");
         let shared = Arc::new(Shared {
+            vibe: Default::default(),
             state: Mutex::new(Arc::new(State {
                 sequence: 0,
                 handle,
@@ -695,6 +702,7 @@ impl Connection {
                 drop(check_rx);
             }
             shared.output.close();
+            shared.vibe.disconnect();
             // Close cancels outstanding work without losing its completion record.
             // Release permits now; data and reserved control results remain drainable.
             {
@@ -737,6 +745,9 @@ impl Connection {
         result
     }
     /// A shared snapshot; cloning it is a reference-count increment.
+    pub fn vibe(&self) -> &crate::vibe::Client {
+        &self.shared.vibe
+    }
     pub fn state(&self) -> Arc<State> {
         self.shared.state.lock().unwrap().clone()
     }
@@ -982,7 +993,10 @@ impl Connection {
             Action::StopRetrying if !self.state().can_stop_retrying() => {
                 return Err(Error::NotReady);
             }
-            Action::OpenPreset {
+            Action::ProjectTerminal {
+                name, directory, ..
+            }
+            | Action::OpenPreset {
                 name, directory, ..
             } => crate::command::validate_preset(name, directory)?,
             Action::PresetDirectory { session: id, .. } => {
@@ -2262,6 +2276,7 @@ async fn run(
                 _ = fetch_paste_buffers(&ssh, paste_rx, pasted_tx) => unreachable!(),
                 result = check_connections(&ssh, shared.clone(), &mut check_rx, checked_tx) => result,
                 _ = observe_agents(&ssh, shared.clone(), tmux) => unreachable!(),
+                _ = shared.vibe.serve(&ssh, || shared.state.lock().unwrap().clone()), if tmux => unreachable!(),
                 _ = end_orphans(&ssh, tmux) => unreachable!(),
             };
             if result == Err(Error::Network) {
@@ -2275,6 +2290,7 @@ async fn run(
             request = next_retry_control(&shared, &mut retry_rx) => Err(request),
             result = connection => Ok(result),
         };
+        shared.vibe.disconnect();
         while let Ok(r) = rx.try_recv() {
             shared.complete(r, Some(Error::Cancelled));
         }
@@ -3088,7 +3104,12 @@ impl Actor<'_> {
                 crate::command::validate_preset("cwd", path)?;
                 return Ok(Some(path.into()));
             }
-            Action::OpenPreset {
+            Action::ProjectTerminal {
+                name,
+                directory,
+                generation,
+            }
+            | Action::OpenPreset {
                 name,
                 directory,
                 generation,
@@ -3114,6 +3135,10 @@ impl Actor<'_> {
                     find(&listing).ok_or(Error::InvalidArgument)?
                 };
                 self.shared.update(|s| listing.publish(s));
+                if matches!(action, Action::ProjectTerminal { .. }) {
+                    self.check_preset_generation(*generation)?;
+                    return self.attach_session(id, None).await.map(|()| None);
+                }
                 return Ok(Some(id));
             }
             Action::Manage { operation } => self.manage(operation).await,

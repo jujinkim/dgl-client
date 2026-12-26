@@ -18,7 +18,7 @@ import java.io.File
 /** Real Compose/WebView/IME; deterministic connection so failures and pending sends are reproducible. */
 class AndroidMobileInputTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
-    private class Connection(id: String) : ClientConnection {
+    internal open class Connection(id: String) : ClientConnection {
         override val host = HostProfile(id, "$id · 아주 긴 서버 이름 · 한글과 emoji 😀 production", "example.test", username = "test")
         override val refreshing = MutableStateFlow(false)
         override val status = MutableStateFlow(ConnectionStatus(Phase.Ready, "연결됨 · tmux"))

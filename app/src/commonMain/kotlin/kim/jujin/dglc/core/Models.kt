@@ -39,6 +39,8 @@ private object ComposerHistoryLimitSerializer : KSerializer<Int> {
     override fun serialize(encoder: Encoder, value: Int) = encoder.encodeInt(value.coerceIn(composerHistoryRange))
 }
 
+@Serializable data class RecentProject(val id: String, val name: String)
+
 @Serializable data class Preferences(
     val language: String = "system",
     val theme: String = "system", val fontSize: Int = 12, val scrollback: Int = 5000,
@@ -75,6 +77,15 @@ private object ComposerHistoryLimitSerializer : KSerializer<Int> {
     val smoothTerminalTransitions: Boolean = false,
     val keepConnectionsInBackground: Boolean = true,
     val showAllHierarchy: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val vibeMode: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val vibeRecent: Map<String, List<RecentProject>> = emptyMap(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val vibeAuto: List<String> = emptyList(),
     val accent: AccentSettings = AccentSettings(),
 ) {
     val effectiveAndroidInputCorrection: String get() = when (androidInputCorrection) {

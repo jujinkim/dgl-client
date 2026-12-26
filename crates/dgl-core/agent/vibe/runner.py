@@ -1,0 +1,493 @@
+"""Installed Vibe entry point. The client pipe is expendable, the project manager is not."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+
+# Installed through python -I. Only load siblings from this private, versioned bundle.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import adapters
+import jobs
+import observer
+import workspace as git
+from store import (ROOT, Problem, busy, encode, label, now, one, open_store, require, rows, uid)
+
+IDLE = 15 * 60
+DEFAULTS = dict(main=None, roles={}, orchestrate=False, isolate=False, autoPlan=False, autoApply=False)
+PYTHON = [sys.executable, '-I', '-X', 'utf8', '-u', str(Path(__file__).resolve())]
+
+
+def inventory(mux):
+    result = subprocess.run([*mux, 'list-sessions', '-F', '#{session_id}|#{session_name}|#{session_created}'],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+    if result.returncode:
+        why = result.stderr.decode('utf8', 'replace')
+        require(result.returncode == 1 and any(s in why for s in
+                ('no server running', 'no sessions', 'No such file or directory', 'no current target')), 'mux')
+        return {}
+    sessions = {}
+    for line in result.stdout.decode('utf8', 'replace').splitlines():
+        fields = line.split('|')
+        if len(fields) == 3 and re.fullmatch(r'\$\d+', fields[0]):
+            sessions[fields[1]] = fields[0] + ':' + fields[2]
+    return sessions
+
+
+def session_name(key):
+    return 'dgl-vibe-' + key
+
+
+def ensure(db, key, mux):
+    """Only create an absent session, never kill or rename an existing one."""
+    name = session_name(key)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        project = one(db, 'SELECT * FROM project WHERE id=?', key)
+        old = json.loads(project['mux'])
+        current = inventory(old).get(name)
+        if current:
+            require(project['generation'] and current == project['server'] and
+                    now() - project['heartbeat'] < 90, 'owner')
+            return
+        if old != mux:
+            require(name not in inventory(mux), 'owner')
+        generation = uid()
+        command = observer.config_command([*PYTHON, 'manage', key, generation])
+        subprocess.run([*mux, 'new-session', '-d', '-s', name, '-c', str(ROOT), command],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        server = inventory(mux).get(name)
+        require(server, 'mux')
+        db.execute('UPDATE project SET generation=?,server=?,heartbeat=?,mux=? WHERE id=?',
+                   (generation, server, now(), encode(mux), key))
+
+
+def manage(key, generation):
+    db = open_store()
+    idle = time.monotonic()
+    children = {}
+    try:
+        # new-session can start the child before the creating transaction commits.
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            project = one(db, 'SELECT * FROM project WHERE id=? AND generation=?', key, generation)
+        mux = json.loads(project['mux'])
+        require(inventory(mux).get(session_name(key)) == project['server'], 'owner')
+        while True:
+            for task, child in list(children.items()):
+                if child.poll() is not None:
+                    del children[task]
+                    with db:
+                        db.execute('BEGIN IMMEDIATE')
+                        if db.execute('SELECT 1 FROM task WHERE id=?', (task,)).fetchone():
+                            jobs.fail(db, task, 'interrupted')
+            active, claim = jobs.schedule(db, key, generation)
+            if active or children:
+                idle = time.monotonic()
+            if claim:
+                try:
+                    children[claim[0]] = subprocess.Popen([*PYTHON, 'worker', *claim],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError:
+                    with db:
+                        jobs.fail(db, claim[0], 'interrupted')
+                continue
+            if time.monotonic() - idle >= IDLE:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if not pending(db, key):
+                        # Exiting our own process closes only its pane. No kill-session, even at idle.
+                        db.execute("UPDATE project SET generation='',server='' WHERE id=? AND generation=?",
+                                   (key, generation))
+                        return
+            time.sleep(.3 if active else 1)
+    finally:
+        db.close()
+
+
+def pending(db, key):
+    return db.execute("""SELECT 1 FROM run r JOIN conversation c ON c.id=r.conversation
+                         WHERE c.project=? AND r.status IN ('running','waiting','stopping')""", (key,)).fetchone()
+
+
+def active_projects(db):
+    return rows(db, """SELECT DISTINCT c.project FROM conversation c JOIN run r ON c.id=r.conversation
+                       WHERE r.status IN ('running','waiting','stopping')""")
+
+
+def maintain(db, key, q, mux):
+    agent = q['agent']
+    require(agent in adapters.AGENTS)
+    project = one(db, 'SELECT * FROM project WHERE id=?', key)
+    op = q['op']
+    if op != 'probe':
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            require(q.get('confirmed') is True, 'approval')
+            for item in rows(db, """SELECT DISTINCT r.settings FROM run r
+                WHERE r.status IN ('running','waiting','stopping')"""):
+                settings = json.loads(item['settings'])
+                require(all(p['agent'] != agent for p in [settings['main'], *settings['roles'].values()]), 'busy')
+            db.execute('DELETE FROM maintenance WHERE started<?', (now() - 300,))
+            db.execute('INSERT INTO maintenance VALUES(?,?,?)', (agent, q['id'], now()))
+            db.execute('DELETE FROM agent_profile WHERE agent=?', (agent,))
+    try:
+        if op == 'hook':
+            current = observer.inspect(mux[0])
+            require(current['token'] == q['token'], 'stale')
+            config = next(c for c in current['configs'] if c['agent'] == agent)
+            # Repairing the mandatory hook must preserve optional manual HUD settings.
+            status = [agent] if config['status_collection']['installed'] and q['install'] else []
+            observer.configure(mux[0], q['token'], q['install'] is True,
+                               Path(observer.__file__).read_text(encoding='utf8'),
+                               change_agents=[agent], status_agents=status)
+        elif op == 'update':
+            adapters.update(agent)
+        details = adapters.discovery(agent, project['path'], mux[0])
+        with db:
+            db.execute('INSERT OR REPLACE INTO agent_profile VALUES(?,?,?)', (key, agent, encode(details)))
+    finally:
+        with db:
+            db.execute('DELETE FROM maintenance WHERE token=?', (q['id'],))
+
+
+def context(db, q):
+    project = one(db, 'SELECT * FROM project WHERE id=?', q['project'])
+    conversation = None
+    if q.get('conversation'):
+        conversation = one(db, 'SELECT * FROM conversation WHERE project=? AND id=?',
+                           project['id'], q['conversation'])
+    return project, conversation
+
+
+def change(db, q, mux):
+    op, key, cid = q['op'], q.get('project', ''), q.get('conversation', '')
+    if op == 'register':
+        folder = Path(label(q['text'], 4096)).expanduser()
+        require(folder.is_absolute() and folder.is_dir(), 'path')
+        folder = folder.resolve(strict=True)
+        key, cid = uid(), ''
+        db.execute('INSERT INTO project(id,name,path,settings,mux) VALUES(?,?,?,?,?)',
+                   (key, label(q.get('name') or folder.name or str(folder)), str(folder),
+                    encode(DEFAULTS), encode(mux)))
+        return dict(project=key, conversation=cid)
+    project, conv = context(db, q)
+    path = project['path']
+    if op == 'save':
+        require(not q.get('workspace') and not q.get('target'), 'path')
+        require(not busy(db, path), 'busy')
+        revision = git.save_document(path, q['name'], q['revision'], q['text'])
+        return dict(project=key, conversation=cid, saved=revision)
+    if op == 'send' and not conv:
+        # Creation and first send commit together. An invalid model must not leave an empty chat.
+        require(q['projectRevision'] == project['revision'], 'stale')
+        title = ' '.join(label(q['text'], 32768).split())[:80]
+        result = change(db, dict(q, op='new', text=title), mux)
+        return change(db, dict(q, conversation=result['conversation'], conversationRevision=0), mux)
+    if op in ('settings', 'renameProject', 'new', 'module'):
+        require(q['projectRevision'] == project['revision'], 'stale')
+        db.execute('UPDATE project SET revision=revision+1 WHERE id=?', (key,))
+        if op == 'settings':
+            settings = q['settings']
+            require(set(settings) == set(DEFAULTS))
+            jobs.validate_settings(db, key, settings)
+            db.execute('UPDATE project SET settings=? WHERE id=?', (encode(settings), key))
+        if op == 'renameProject':
+            db.execute('UPDATE project SET name=? WHERE id=?', (label(q['text']), key))
+        if op == 'new':
+            cid = uid()
+            db.execute('INSERT INTO conversation(id,project,name,orchestrate) VALUES(?,?,?,?)',
+                       (cid, key, label(q['text']), json.loads(project['settings'])['orchestrate']))
+        if op == 'module':
+            require(q.get('confirmed') is True and not busy(db, path), 'busy')
+            git.submodule(path, q['target'], q['commit'], q['current'])
+    elif op == 'apply':
+        require(q.get('confirmed') is True, 'approval')
+        work = one(db, """SELECT w.* FROM workspace w JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run
+                          WHERE w.id=? AND r.conversation=?""", q['workspace'], cid)
+        git.apply(db, work, q['digest'])
+    elif op in ('decide', 'assign', 'revise'):
+        one(db, """SELECT a.id FROM approval a JOIN run r ON r.id=a.run
+                  WHERE a.id=? AND r.conversation=? AND r.status IN ('running','waiting')""", q['approval'], cid)
+        if op == 'revise':
+            ticket = one(db, """SELECT r.goal,r.settings FROM approval a JOIN run r ON r.id=a.run
+                    WHERE a.id=? AND a.kind IN ('plan','limit') AND r.status='waiting'""", q['approval'])
+            jobs.decide(db, dict(q, answer=False))
+            goal = ticket['goal'] + '\nPlan revision requested: ' + label(q['text'], 8192)
+            jobs.submit(db, project, conv, goal, json.loads(ticket['settings']).get('target', '.'))
+        elif op == 'decide':
+            jobs.decide(db, q)
+        else:
+            jobs.assign(db, q, key)
+    else:
+        require(conv and q['conversationRevision'] == conv['revision'], 'stale')
+        db.execute('UPDATE conversation SET revision=revision+1 WHERE id=?', (cid,))
+        active = db.execute("""SELECT id FROM run WHERE conversation=?
+                               AND status IN ('running','waiting','stopping')""", (cid,)).fetchone()
+        if op == 'rename':
+            db.execute('UPDATE conversation SET name=? WHERE id=?', (label(q['text']), cid))
+        elif op == 'profile':
+            jobs.validate_profile(db, key, q['profile'])
+            db.execute('UPDATE conversation SET profile=? WHERE id=?', (encode(q['profile']), cid))
+        elif op == 'orchestrate':
+            db.execute('UPDATE conversation SET orchestrate=1-orchestrate WHERE id=?', (cid,))
+        elif op == 'archive':
+            require(not active, 'busy')
+            db.execute('UPDATE conversation SET archived=1-archived WHERE id=?', (cid,))
+        elif op == 'delete':
+            require(q.get('confirmed') is True and not active, 'busy')
+            require(not db.execute("""SELECT 1 FROM workspace w JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run
+                WHERE r.conversation=? AND w.status NOT IN ('clean','applied')""", (cid,)).fetchone(), 'conflict')
+            db.execute('DELETE FROM conversation WHERE id=?', (cid,))
+            cid = ''
+        elif op in ('send', 'restart'):
+            require(not active, 'busy')
+            goal, target = q.get('text'), q.get('target', '.')
+            if op == 'restart':
+                require(q.get('confirmed') is True, 'approval')
+                previous = one(db, 'SELECT goal,settings FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1', cid)
+                goal, target = previous['goal'], json.loads(previous['settings']).get('target', '.')
+            jobs.submit(db, project, conv, goal, target)
+        elif op == 'stop':
+            require(active and active[0] == q['run'], 'stale')
+            jobs.stop(db, active[0])
+        else:
+            raise Problem('invalid')
+    return dict(project=key, conversation=cid)
+
+
+def mutation(db, q, mux):
+    reqid = q['id']
+    require(re.fullmatch('[a-f0-9]{32}', reqid))
+    fingerprint = hashlib.sha256(json.dumps(q, sort_keys=True).encode()).hexdigest()
+    external = q['op'] in ('probe', 'hook', 'update')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        seen = db.execute('SELECT * FROM request WHERE id=?', (reqid,)).fetchone()
+        if seen:
+            require(seen['fingerprint'] == fingerprint and seen['result'], 'stale')
+            return json.loads(seen['result'])
+        db.execute('INSERT INTO request(id,fingerprint) VALUES(?,?)', (reqid, fingerprint))
+        if not external:
+            result = change(db, q, mux)
+            db.execute('UPDATE request SET result=? WHERE id=?', (encode(result), reqid))
+    if external:
+        maintain(db, q['project'], q, mux)
+        result = dict(project=q['project'], conversation=q.get('conversation', ''))
+        with db:
+            db.execute('UPDATE request SET result=? WHERE id=?', (encode(result), reqid))
+    return result
+
+
+def summaries(db):
+    result = rows(db, """SELECT c.project, c.id AS conversation, c.name, r.status, r.settings,
+        (SELECT count(*) FROM approval WHERE run=r.id AND answer IS NULL) approvals,
+        (SELECT count(*) FROM workspace w JOIN task t ON t.id=w.task JOIN run u ON u.id=t.run
+            WHERE u.conversation=c.id AND w.status='review') reviews,
+        (SELECT count(*) FROM task WHERE run=r.id) total,
+        (SELECT count(*) FROM task WHERE run=r.id AND status='done') done,
+        (SELECT time FROM event WHERE conversation=c.id AND kind!='stream' ORDER BY seq DESC LIMIT 1) time,
+        (SELECT time FROM event WHERE conversation=c.id AND kind='user' ORDER BY seq DESC LIMIT 1) started
+        FROM conversation c LEFT JOIN run r ON r.rowid=(SELECT rowid FROM run WHERE conversation=c.id ORDER BY rowid DESC LIMIT 1)
+        WHERE c.archived=0 ORDER BY approvals DESC, reviews DESC, r.status IN ('running','waiting','stopping') DESC,
+        time DESC LIMIT 500""")
+    for item in result:
+        item['status'] = item['status'] or ''
+        item['agent'] = (json.loads(item.pop('settings') or '{}').get('main') or {}).get('agent', '')
+    return result
+
+
+def snapshot(db, q):
+    key, cid = q.get('project', ''), q.get('conversation', '')
+    projects = rows(db, 'SELECT id,name,path,settings,revision FROM project ORDER BY name')
+    for p in projects:
+        p['settings'] = json.loads(p['settings'])
+    selected = next((p for p in projects if p['id'] == key), None)
+    if not selected:
+        key, cid = '', ''
+    state = dict(installed=True, projects=projects, project=key, conversation=cid, summaries=summaries(db),
+                 conversations=[], agents=[], tasks=[], approvals=[], events=[], workspaces=[],
+                 seq=one(db, "SELECT coalesce(max(seq),0) AS seq FROM sqlite_sequence WHERE name='event'")['seq'])
+    if q.get('summary'):
+        state['events'] = rows(db, """SELECT e.seq,e.time,e.kind,e.task,substr(e.body,1,240) body,t.profile
+            FROM event e LEFT JOIN task t ON e.task=t.id WHERE e.kind!='stream' ORDER BY e.seq DESC LIMIT 120""")
+        for e in state['events']:
+            e['agent'] = json.loads(e.pop('profile') or '{}').get('agent', '')
+        state['events'].reverse()
+        return state
+    if not key:
+        return state
+    state['agents'] = [json.loads(r[0]) for r in db.execute('SELECT details FROM agent_profile WHERE project=?', (key,))]
+    state['conversations'] = rows(db, """SELECT c.id,c.name,c.archived,c.revision,c.orchestrate,c.profile,
+        (SELECT status FROM run WHERE conversation=c.id ORDER BY rowid DESC LIMIT 1) AS status
+        FROM conversation c WHERE c.project=? ORDER BY c.archived,
+        (SELECT max(seq) FROM event WHERE conversation=c.id) DESC,c.rowid DESC""", key)
+    for c in state['conversations']:
+        c['profile'] = json.loads(c['profile'] or 'null')
+    if q.get('latest'):
+        cid = next((c['id'] for c in state['conversations'] if not c['archived']), '')
+        state['conversation'] = cid
+    if not any(c['id'] == cid for c in state['conversations']):
+        state['conversation'] = ''
+        return state
+    run = db.execute('SELECT id,status,settings FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1', (cid,)).fetchone()
+    if not run:
+        return state
+    state.update(run=run['id'], status=run['status'], target=json.loads(run['settings']).get('target', '.'))
+    state['tasks'] = rows(db, """SELECT id,kind,spec,profile,status,error,files,cwd,substr(result,-8192) AS result
+                            FROM task WHERE run=? ORDER BY rowid""", run['id'])
+    for t in state['tasks']:
+        for field in ('spec', 'profile', 'files'):
+            t[field] = json.loads(t[field])
+        if t['id'] == q.get('task'):
+            t['result'] = one(db, 'SELECT result FROM task WHERE id=?', t['id'])['result']
+    state['approvals'] = rows(db, """SELECT id,task,kind,body,revision FROM approval
+        WHERE run=? AND answer IS NULL""", run['id'])
+    state['workspaces'] = rows(db, """SELECT w.id,w.task,w.path,w.status,w.digest,w.source,w.base FROM workspace w
+        JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run WHERE r.conversation=?
+        AND (r.id=? OR w.status IN ('review','working','creating'))""", cid, run['id'])
+    finished = {t['spec']['id']: t['id'] for t in state['tasks'] if t['kind']=='work' and t['status']=='done'}
+    waiting = {w['task'] for w in state['workspaces'] if w['status']=='review'}
+    for t in state['tasks']:
+        if t['status'] == 'queued':
+            deps = t['spec'].get('depends', [])
+            if any(dep not in finished for dep in deps):
+                t['wait'] = 'depends'
+            elif any(finished[dep] in waiting for dep in deps):
+                t['wait'] = 'review'
+            elif not jobs.readonly(t['kind'], t['spec'], t['profile']) and busy(db, selected['path']):
+                t['wait'] = 'writer'
+            else:
+                t['wait'] = 'slots'
+    limit = 0
+    before = q.get('before') or state['seq'] + 1
+    for e in db.execute("""SELECT e.seq,e.task,e.kind,e.body,e.time,t.profile FROM event e
+                         LEFT JOIN task t ON t.id=e.task WHERE e.conversation=? AND e.kind!='stream'
+                         AND e.seq<? ORDER BY e.seq DESC LIMIT 301""", (cid,before)):
+        limit += len(e['body'].encode())
+        if (limit > 512000 and state['events']) or len(state['events']) == 300:
+            state['older'] = True
+            break
+        entry = dict(e)
+        entry['agent'] = json.loads(entry.pop('profile') or '{}').get('agent', '')
+        state['events'].append(entry)
+    state['events'].reverse()
+    return state
+
+
+def detail(db, q):
+    project, conv = context(db, q)
+    path = project['path']
+    work = None
+    if q.get('workspace'):
+        work = one(db, """SELECT w.* FROM workspace w JOIN task t ON w.task=t.id JOIN run r ON t.run=r.id
+                          WHERE w.id=? AND r.conversation=?""", q['workspace'], conv['id'])
+        git.check_tree(work)
+        path = work['path']
+    elif q.get('target'):
+        path = git.target(path, q['target'])
+    if q['op'] == 'file':
+        require(not work and not q.get('target'), 'path')
+        return git.browse(path, q['name'])
+    scope = dict(workspace=q.get('workspace') or '', target=q.get('target') or '')
+    if q['op'] == 'diff':
+        name = q['name']
+        git.inside(path, name, False)
+        require(name in git.names(git.status(path)), 'stale')
+        if work:
+            require(git.digest(git.patch(path, work['base'])) == work['digest'], 'conflict')
+        data = git.patch(path, git.head(path), name)
+        require(len(data) <= 262144, 'large')
+        return dict(file=name, text=data.decode('utf8','replace'), digest=git.digest(data), **scope)
+    return dict(git.inspect(path), **scope)
+
+
+def handle(db, q, mux, cache=None):
+    op = q['op']
+    extra = {}
+    if op in ('file', 'diff', 'git'):
+        extra = dict(detail=detail(db, q))
+    elif op != 'snapshot':
+        try:
+            q.update(mutation(db, q, mux))
+        except Problem as exc:
+            if op != 'save' or str(exc) != 'changed':
+                raise
+            extra.update(error='changed')
+        if op in ('apply', 'module'):
+            # The inspected tree may have changed. Drop the old diff and inspect
+            # the original project instead of presenting a now-applied patch.
+            project, _ = context(db, q)
+            extra['detail'] = git.inspect(project['path'])
+        if op == 'save':
+            project, _ = context(db, q)
+            latest = git.document(project['path'], q['name'])
+            if q.get('saved') != latest['revision']:
+                extra.update(error='changed')
+            extra['detail'] = dict(git.browse(project['path'], Path(q['name']).parent.as_posix()), document=latest)
+    recover = {r['project'] for r in active_projects(db)}
+    if op == 'register':
+        recover.add(q['project'])
+    for key in recover:
+        try:
+            ensure(db, key, mux)
+        except (Problem, subprocess.SubprocessError, OSError):
+            if key == q.get('project'):
+                extra.update(error='owner')
+    with db:
+        db.execute('BEGIN')
+        state = dict(snapshot(db, q), **extra)
+    project = next((p for p in state['projects'] if p['id'] == state['project']), None)
+    if project and not q.get('summary'):
+        cache = cache if cache is not None else {}
+        if cache.get('path') != project['path'] or cache.get('expires', 0) < now() or op in ('module','apply','git','save'):
+            path = project['path']
+            info = dict(repo=git.repo(path))
+            if info['repo']:
+                try:
+                    info.update(count=len(git.names(git.status(path))), branch=git.text(path, 'branch', '--show-current'))
+                except Problem:
+                    pass
+            cache.update(path=path, expires=now()+5, info=info)
+        state['git'] = cache['info']
+    return state
+
+
+def serve(mux):
+    db = open_store()
+    cache = {}
+    print('\x1e' + encode(dict(installed=True)), flush=True)
+    for raw in sys.stdin.buffer:
+        try:
+            require(len(raw) <= 1024 * 1024, 'large')
+            result = handle(db, json.loads(raw), mux, cache)
+            out = encode(result)
+            require(len(out.encode()) < 4 * 1024 * 1024 - 32, 'large')
+        except Exception as error:
+            db.rollback()
+            code = str(error) if isinstance(error, Problem) else 'invalid'
+            if isinstance(error, observer.Problem):
+                code = 'stale'
+            if isinstance(error, sqlite3.IntegrityError):
+                code = 'duplicate'
+            out = encode(dict(installed=True, error=code))
+        print('\x1e' + out, flush=True)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    observer.extend_path()
+    try:
+        if sys.argv[1] == 'manage':
+            manage(*sys.argv[2:])
+        elif sys.argv[1] == 'worker':
+            jobs.worker(*sys.argv[2:])
+        elif sys.argv[1] == 'serve':
+            serve(json.loads(sys.argv[2]))
+    except Exception:
+        # No tracebacks containing paths, tool parameters or chat in pane history.
+        sys.exit(1)

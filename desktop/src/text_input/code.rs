@@ -20,6 +20,29 @@ impl TextInput {
         input
     }
 
+    pub fn selection(&self) -> (&str, usize, usize) {
+        let prefix = &self.content[..self.selected_range.start];
+        (
+            &self.content[self.selected_range.clone()],
+            prefix.matches('\n').count() + 1,
+            prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1,
+        )
+    }
+
+    pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let start = self
+            .content
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1))
+            .map(str::len)
+            .sum::<usize>();
+        self.selected_range =
+            start..start + self.content[start..].split('\n').next().unwrap_or("").len();
+        self.selection_reversed = false;
+        self.reveal_cursor();
+        cx.notify();
+    }
+
     pub fn rejected_size(&self) -> bool {
         self.code.as_ref().is_some_and(|code| code.too_large)
     }
