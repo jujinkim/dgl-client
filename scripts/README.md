@@ -59,7 +59,7 @@ JVM·Android 테스트를 추가/삭제하면 `verify_test_results.py` / `verify
 | `vibe_android_smoke.py` | [바이브 화면 검사](../docs/DEVELOPMENT.md#바이브-실행기와-클라이언트). 전용 API 36 AVD에서 `--width`로 320·390(기본)·720·900·1240dp 중 하나를 골라 샘플·격리 SSH, IME·터치 영역, 파일 저장과 프로젝트 터미널 확인. `--handoff`는 390dp에서 GPUI 종료 뒤 모의 CLI의 질문·권한·결과가 한 번씩 반영되는지 확인 |
 | `rust_android_integration.py` | 빌드된 APK의 API36 후보 검사·화면 수집. 명시적 이름 목록과 대조하며 fixture 안에서 실행 |
 | `workspace_android.py` | 전용 API36 작업 공간·모바일 입력·볼륨키·계층 검사. 기본 구간은 `workspace`, `mobile-input`, `compact`. `--section mobile-capture`는 모바일 입력·플랫폼 검사를 실행하고 생성된 화면을 `artifacts/android-workspace/`에 수집 |
-| `android_device.py` | 위 Android 계측 도구가 공유하는 adb 경로·APK 설치 목록·fixture 전달·설정 원복·화면 수집 함수 |
+| `android_device.py` | Android 계측 도구의 adb 경로·APK 목록·fixture 전달·설정 복원·화면 수집과 [알림 권한 검사 분리](../docs/DEVELOPMENT.md#android-계측) |
 | `verify_android_matrix.py` | API 35·36 전용 AVD에서 전체 계측 실행. `--apis 36`처럼 지정한 API만 실행 가능 |
 | `verify_agent_cli.py` | 격리된 환경에서 실제 Claude/Codex 훅 검사; 설치·인증·호출 범위 확인 필요 |
 

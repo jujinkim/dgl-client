@@ -4,8 +4,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from android_device import APKS, REMOVE_FIXTURE, RUNNER, WRITE_FIXTURE, adb_base, pull_cache_png, restore_setting, ssh_fixture
-from verify_android_results import expected_for_selection, verify
+from android_device import APKS, REMOVE_FIXTURE, WRITE_FIXTURE, adb_base, instrument, pull_cache_png, restore_setting, ssh_fixture
+from verify_android_results import expected_for_selection, verify_runs
 
 ROOT = Path(__file__).resolve().parents[1]
 base = adb_base(os.environ.get("ANDROID_SERIAL", "emulator-5554"))
@@ -33,15 +33,15 @@ def main():
         run(WRITE_FIXTURE, input=json.dumps(fixture).encode())
         classes = os.environ.get("DGL_ANDROID_TEST_CLASSES", "kim.jujin.dglc.AndroidPlatformTest,kim.jujin.dglc.AndroidAppFlowTest,kim.jujin.dglc.AndroidVolumeKeyTest,kim.jujin.dglc.AndroidHierarchyTest,kim.jujin.dglc.AndroidMobileInputTest")
         expected = expected_for_selection(classes)
-        result = run(["shell", "am", "instrument", "-w", "-r", "-e", "dgl.fixture", "true", "-e", "class", classes, RUNNER], timeout=240)
-        output = result.stdout.decode()
+        runs = instrument(run, classes)
+        output = "\n".join(text for text, _ in runs)
         (out / "api36-instrumentation.txt").write_text(output)
         print(output)
         for name in ["rust-light", "rust-dark", "rust-editor", "rust-tree", "resize-cache", "ui-failure", "volume-ui-failure"]:
             image = pull_cache_png(base, name)
             if image is not None:
                 (out / f"{name}.png").write_bytes(image)
-        verify(output, expected)
+        verify_runs(runs, expected)
     finally:
         run(REMOVE_FIXTURE)
         run(["reverse", "--remove", f"tcp:{port}"])

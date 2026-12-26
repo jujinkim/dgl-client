@@ -398,6 +398,12 @@ API36 후보 검사는 SSH fixture 안에서 실행합니다. 기본 선택은 `
 `AndroidAppFlowTest`·`AndroidConnectionLifetimeTest`·`AndroidOutputRecoveryTest`는 `dgl.fixture` 인수가 없으면 skip되며
 검증기는 이를 실패로 판정하므로 이 경로로만 실행합니다. 결과는 `artifacts/rust-candidate/android/`에 남습니다.
 
+알림 권한 회수는 전용 에뮬레이터에서 `DGL_ANDROID_TEST_CLASSES=kim.jujin.dglc.AgentNotificationTest`로 선택합니다.
+`android_integration.py`와 `rust_android_integration.py`는 해당 검사가 포함되면 앱 실행 전에 adb로 알림 권한을
+회수하고 알림 검사를 별도 프로세스에서 먼저 실행합니다. 실제 거부 상태와 재허용 후 알림 클릭을 확인하고,
+선택한 검사들이 끝나면 시작 시 허용 여부를 복원합니다. 각 프로세스와 전체 선택 목록에서 누락·중복·skip을 검사합니다.
+IDE나 `am instrument`로 직접 시작할 때 이미 권한이 있으면 앱의 거부 분기만 모의하므로 실제 권한 회수 확인에는 위 스크립트를 사용합니다.
+
 ```sh
 ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest
 ANDROID_SERIAL=emulator-5554 python3 scripts/integration.py --command python3 scripts/rust_android_integration.py

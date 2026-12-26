@@ -4,9 +4,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from android_device import APKS, REMOVE_FIXTURE, RUNNER, WRITE_FIXTURE, adb_base, pull_cache_png, restore_setting, ssh_fixture
+from android_device import APKS, REMOVE_FIXTURE, WRITE_FIXTURE, adb_base, instrument, pull_cache_png, restore_setting, ssh_fixture
 from evidence import context, write_report
-from verify_android_results import verify
+from verify_android_results import verify_runs
 
 serial = os.environ.get('ANDROID_SERIAL', 'emulator-5554')
 base = adb_base(serial)
@@ -32,14 +32,16 @@ command(['shell', 'settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1
 fixture = ssh_fixture()
 try:
     command(WRITE_FIXTURE, input=json.dumps(fixture).encode())
-    result = command(['shell', 'am', 'instrument', '-w', '-r', '-e', 'dgl.fixture', 'true', RUNNER], text=True, encoding="utf-8", timeout=240)
-    print(result.stdout)
-    if 'FAILURES' in result.stdout or 'INSTRUMENTATION_FAILED' in result.stdout or 'OK (' not in result.stdout:
+    runs = instrument(command)
+    for output, _ in runs:
+        print(output)
+    try:
+        report.update(verify_runs(runs))
+    except ValueError:
         diagnostic = pull_cache_png(base, 'ui-failure')
         if diagnostic is not None:
             Path('.tools/p403-ui-failure.png').write_bytes(diagnostic)
-        raise SystemExit(1)
-    report.update(verify(result.stdout))
+        raise
 finally:
     command(REMOVE_FIXTURE)
     command(['shell', 'run-as', 'kim.jujin.dglc', 'rm', '-f', 'cache/ui-failure.png'])

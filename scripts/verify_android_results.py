@@ -75,3 +75,15 @@ def verify(output, expected=EXPECTED_ANDROID):
             token in output for token in ('FAILURES', 'INSTRUMENTATION_FAILED', 'shortMsg=')):
         raise ValueError('Incomplete or failed Android instrumentation')
     return {'tests': count, 'passed': count, 'failed': 0, 'skipped': 0, 'cases': cases}
+
+
+def verify_runs(runs, expected=EXPECTED_ANDROID):
+    """Check the runner's own count for each process and the exact case inventory across them."""
+    cases = {}
+    for output, names in runs:
+        if cases.keys() & names:
+            raise ValueError('Duplicate Android test across processes')
+        cases.update(verify(output, names)['cases'])
+    if cases.keys() != set(expected):
+        raise ValueError('Incomplete Android instrumentation selection')
+    return {'tests': len(cases), 'passed': len(cases), 'failed': 0, 'skipped': 0, 'cases': cases}

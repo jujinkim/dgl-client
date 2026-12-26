@@ -2,6 +2,8 @@ package kim.jujin.dglc
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.core.app.ActivityScenario
@@ -53,10 +55,21 @@ class AgentNotificationTest {
         }
         assertNotNull(manager.getNotificationChannel(AgentNotifications.CHANNEL))
         manager.cancelAll()
-        instrumentation.uiAutomation.revokeRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
-        notifications.show(notice, emptyList())
+        // The adb harness revokes before instrumentation. Revoking our own process here kills
+        // the runner. An IDE run with a prior grant can still exercise the app's admission check.
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        val denied = context.checkSelfPermission(permission) == PackageManager.PERMISSION_DENIED
+        if (InstrumentationRegistry.getArguments().getString("dgl.notificationDenied") == "true") {
+            assertTrue("The device must actually deny notifications before this test", denied)
+        }
+        val blocked = if (denied) notifications else AgentNotifications(object : ContextWrapper(context) {
+            override fun checkSelfPermission(name: String) =
+                if (name == permission) PackageManager.PERMISSION_DENIED else super.checkSelfPermission(name)
+        })
+        blocked.show(notice, emptyList())
         assertTrue(manager.activeNotifications.isEmpty())
-        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        if (denied) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
+        assertEquals(PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(permission))
         try {
             notifications.show(notice, emptyList())
             val deadline = System.currentTimeMillis() + 5000

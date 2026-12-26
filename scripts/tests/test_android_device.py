@@ -9,11 +9,66 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import android_device as device
+from verify_android_results import EXPECTED_ANDROID, expected_for_selection, verify_runs
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class AndroidDeviceTest(unittest.TestCase):
+    def test_permission_revocation_is_external_and_restores_the_previous_grant(self):
+        method = device.NOTIFICATION_TEST.replace("Test.", "Test#")
+        other = device.PACKAGE + ".AndroidMobileInputTest#landscapeInputStaysAboveImeWithExpandedPaneTools"
+        for original in (False, True):
+            for selection in (method, device.NOTIFICATION_CLASS + "," + other, None):
+                with self.subTest(granted=original, selection=selection):
+                    granted = original
+                    calls = []
+                    def run(args, **kwargs):
+                        nonlocal granted
+                        calls.append(args)
+                        if args[1] == "dumpsys":
+                            value = f"{device.POST_NOTIFICATIONS}: granted={str(granted).lower()}, flags=[]"
+                        elif args[1] == "pm":
+                            granted = args[2] == "grant"
+                            value = ""
+                        else:
+                            self.assertEqual(args[1:3], ["am", "instrument"])
+                            if "dgl.notificationDenied" in args:
+                                self.assertFalse(granted)
+                                self.assertEqual(calls[-3][2], "revoke")
+                                granted = True
+                            if "notClass" in args:
+                                self.assertEqual(args[-2], device.NOTIFICATION_CLASS)
+                                names = EXPECTED_ANDROID - expected_for_selection(device.NOTIFICATION_CLASS)
+                            else:
+                                names = expected_for_selection(args[args.index("class") + 1])
+                            value = ""
+                            for name in names:
+                                cls, test = name.rsplit(".", 1)
+                                value += f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={test}\nINSTRUMENTATION_STATUS_CODE: 0\n"
+                            value += f"OK ({len(names)} tests)"
+                        return subprocess.CompletedProcess(args, 0, value.encode())
+                    expected = expected_for_selection(selection) if selection else EXPECTED_ANDROID
+                    runs = device.instrument(run, selection)
+                    self.assertEqual(granted, original)
+                    self.assertEqual(len(expected), verify_runs(runs, expected)["passed"])
+                    with self.assertRaises(ValueError):
+                        verify_runs(runs[:-1], expected)
+                    with self.assertRaises(ValueError):
+                        verify_runs(runs + runs, expected)
+
+    def test_notification_restore_runs_after_failure_and_unrelated_tests_leave_permissions_alone(self):
+        with patch.object(device, "notification_granted", side_effect=[True, False, True]), \
+                patch("subprocess.run") as run:
+            run.side_effect = [None, subprocess.TimeoutExpired("instrument", 1), None]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                device.instrument(run, device.NOTIFICATION_CLASS)
+            self.assertEqual(run.call_args.args[0], ["shell", "pm", "grant", device.PACKAGE, device.POST_NOTIFICATIONS])
+        with patch("subprocess.run") as run:
+            device.instrument(run, device.NOTIFICATION_CLASS + "#nativeInboxDeduplicatesVisibleReadAndDoesNotResolveObservation")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][1], "am")
+
     def test_adb_base_uses_sdk_platform_tools_and_serial(self):
         self.assertEqual(device.adb_base("emulator-5554", sdk="/sdk"), [str(Path("/sdk/platform-tools/adb")), "-s", "emulator-5554"])
         with patch.dict(os.environ, {"ANDROID_HOME": "/home-sdk"}):

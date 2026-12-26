@@ -102,7 +102,5 @@
 ## 검사 보완
 
 - [ ] 2027-01-10까지 [Android lint 검토](security/lint-reviews.json)를 갱신한다. targetSdk 37 전환 시 LAN 권한 허용·거부와 SSH 재연결·SFTP를 확인한다. Compose 플러그인·런타임과 coroutines·serialization은 앱 및 테스트 모듈의 버전을 함께 검증한다.
-- [ ] `AgentNotificationTest#channelPermissionAndClickIntentRetainOnlyEventId`는 시작 시 알림 권한이 허용돼 있으면
-  권한 회수로 앱 프로세스가 종료되어 실패한다. 시작 상태와 무관하게 회수 경로를 검사하도록 고친다.
 
 Android 선택 검사는 API 35·36을 사용합니다. API 34는 앱의 최소 지원 버전으로 유지합니다.
