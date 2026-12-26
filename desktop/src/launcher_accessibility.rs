@@ -48,7 +48,7 @@ pub(super) type WorkspaceAction = Rc<dyn Fn(&mut Desktop, &mut Window, &mut Cont
 type WorkspaceKey = (String, SharedString, SharedString);
 enum Target {
     Launcher(Control),
-    Workspace(WorkspaceKey, WorkspaceAction),
+    Workspace(WorkspaceKey, WorkspaceAction, FocusHandle),
 }
 
 impl LauncherAccessibility {
@@ -163,11 +163,12 @@ impl LauncherAccessibility {
         element: Stateful<Div>,
         key: WorkspaceKey,
         action: WorkspaceAction,
+        focus: FocusHandle,
     ) -> Stateful<Div> {
         let label = key.2.clone();
         self.publish(
             element,
-            Target::Workspace(key, action),
+            Target::Workspace(key, action, focus),
             &label,
             "",
             None,
@@ -240,7 +241,7 @@ impl LauncherAccessibility {
                             };
                             bridge.nodes.push((id, node));
                         }
-                        Target::Workspace(key, action) => {
+                        Target::Workspace(key, action, focus) => {
                             let id = match bridge.workspace.get(&key) {
                                 Some(&id) => id,
                                 None => {
@@ -250,6 +251,9 @@ impl LauncherAccessibility {
                                     id
                                 }
                             };
+                            if focus.is_focused(window) {
+                                bridge.focus = id;
+                            }
                             if bridge.actions.insert(id, action).is_none() {
                                 bridge.nodes.push((id, node));
                             }
@@ -387,10 +391,55 @@ mod tests {
         assert!(
             cx.debug_bounds("v-show-tree").is_some() || cx.debug_bounds("v-doc-edit").is_some()
         );
+        view.update(cx, |s, cx| s.preview_vibe("chat", cx));
+        crate::ui_tests::redraw(cx);
+        {
+            let state = access.0.as_ref().unwrap().borrow();
+            for key in ["v-approve-qa", "v-deny-qa"] {
+                assert!(state.workspace.keys().any(|(_, id, spoken)| {
+                    id == key && spoken.contains("cargo test --locked -p dgl-core")
+                }));
+            }
+        }
         cx.update(|w, cx| view.update(cx, |s, cx| s.set_vibe(false, w, cx)));
         crate::ui_tests::redraw(cx);
         let state = access.0.as_ref().unwrap().borrow();
         assert!(state.workspace.is_empty() && state.actions.is_empty());
+    }
+
+    #[gpui::test]
+    fn vibe_confirmation_exposes_only_its_actions_and_follows_keyboard_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, ui) = crate::ui_tests::setup(cx);
+        let access = LauncherAccessibility::new(None);
+        view.update(ui, |s, cx| {
+            s.launch_access = access.clone();
+            s.preview_vibe("edit", cx);
+        });
+        crate::ui_tests::redraw(ui);
+        let center = ui.debug_bounds("v-doc-cancel").unwrap().center();
+        ui.simulate_click(center, Modifiers::default());
+        let focused = || {
+            let state = access.0.as_ref().unwrap().borrow();
+            let tree = state.tree.as_ref().unwrap();
+            assert_eq!(state.actions.len(), 2);
+            assert_eq!(tree.nodes.len(), 3); // Window and two buttons.
+            let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+            assert_eq!(node.role(), Role::Button);
+            assert!(node.bounds().is_some());
+            node.label().unwrap().to_owned()
+        };
+        crate::ui_tests::redraw(ui);
+        assert_eq!(focused(), super::t("vibe.cancel"));
+        ui.simulate_keystrokes("tab");
+        crate::ui_tests::redraw(ui);
+        assert!(focused().contains(super::t("editor.discard_note")));
+        ui.simulate_keystrokes("escape");
+        crate::ui_tests::redraw(ui);
+        let state = access.0.as_ref().unwrap().borrow();
+        assert!(state.actions.len() > 2);
+        assert!(!state.workspace.keys().any(|(_, key, _)| key == "v-yes"));
     }
 
     #[gpui::test]

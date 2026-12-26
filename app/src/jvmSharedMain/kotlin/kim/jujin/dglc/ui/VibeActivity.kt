@@ -37,7 +37,9 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
         VStrip {
             fun choice(answer: Boolean) = command("decide", "approval" to a.id,"revision" to a.revision,"answer" to answer)
             VAction(t("vibe.decline")) { submit(choice(false)) }
-            if (a.kind == "question") VAction(t("vibe.answer"),true) { confirm("vibe.answer",choice(true),hint=t("vibe.answer")) }
+            if (a.kind == "question") VAction(t("vibe.answer"),true) {
+                confirm("vibe.answer", choice(true), context = a.body, hint = t("vibe.answer"))
+            }
             else VAction(t("vibe.approve"),true) { submit(choice(true)) }
             if (a.kind in listOf("plan","limit")) VAction(t("vibe.revise")) {
                 confirm("vibe.revise",command("revise","approval" to a.id,"revision" to a.revision),hint=t("vibe.message"))
@@ -47,11 +49,20 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
 }
 
 @Composable internal fun VibeMemory.Conversation() {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Insets, the log dock and split windows can leave less than two rows above the IME.
+        val height = maxHeight
+        Column(Modifier.fillMaxSize()) { ConversationContent(height) }
+    }
+}
+
+@Composable private fun VibeMemory.ConversationContent(height: Dp) {
     val s = overview
     val list = lists.getOrPut(key) { LazyListState() }
     val pending = s.approvals.size
     LaunchedEffect(pending, screen) { if (pending == 0 && screen == Approval) back() }
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+    val inline = height < 180.dp || (reference?.key == key && height < 240.dp)
+    if (!inline) Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         VAction("${t("vibe.tasks")} ${s.tasks.count { it.status=="done" }}/${s.tasks.size}",modifier=Modifier.weight(1f)) { go(Tasks) }
         VAction("${t("vibe.approval")} $pending",pending>0,Modifier.weight(1f)) { if (pending>0) go(Approval) else go(Tasks) }
         VAction("${t("vibe.diff")} ${maxOf(s.git.str("count").toIntOrNull() ?: 0, s.workspaces.count { it.status=="review" })}",modifier=Modifier.weight(1f)) { showScreen(Changes) }
@@ -117,8 +128,13 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             item { Spacer(Modifier.height(1.dp)) }
         }
         val focus = remember(key) { FocusRequester() }
-        key(key) { DraftField(focus) }
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        val primary: @Composable () -> Unit = {
+            if (running) VAction(t("vibe.stop"),true) { submit(command("stop","run" to s.run)) }
+            else VAction(t("vibe.send"),true) { send() }
+        }
+        // Keep the field in the same composition slot across rotations and inset animations.
+        key(key) { DraftField(focus, inline, height < 280.dp, primary) }
+        if (!inline) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                 if (startReference()) focus.requestFocus()
             }
@@ -126,8 +142,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             val mode = t(if (orchestrating) "vibe.on" else "vibe.off")
             VAction("${t("vibe.team")} $mode", orchestrating,
                 Modifier.semantics { contentDescription=t("vibe.orchestrate") }) { toggleOrchestration() }
-            if (running) VAction(t("vibe.stop"),true) { submit(command("stop","run" to s.run)) }
-            else VAction(t("vibe.send"),true) { send() }
+            primary()
         }
     }
 }

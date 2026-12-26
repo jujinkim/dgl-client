@@ -202,6 +202,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
         val projectMode = openingLog == null && !m.onHome && m.screen !in listOf(Projects,Settings) && m.project != null
         val code = m.screen in listOf(Code,Diff)
         val compact = maxHeight < 420.dp
+        val showNavigation = !compact || (projectMode && maxHeight >= 240.dp)
         val dock = triple && maxHeight >= 620.dp && projectMode && m.screen !in listOf(Terminal, Logs)
         val sideChat = wide && code
         val sideProjects = wide && (!code || triple) && m.screen !in listOf(Terminal,Logs,HomeLogs,Settings,Projects)
@@ -292,9 +293,15 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                     m.LogView(docked = true)
                 }
             }
-            if (!compact && m.screen !in listOf(Terminal,HomeLogs)) {
+            // A short landscape or split window still needs a route out of the project.
+            // Reserve the last few rows for editing when the keyboard covers most of it.
+            if (showNavigation && m.screen !in listOf(Terminal,HomeLogs)) {
                 HorizontalDivider()
                 if (projectMode) VStrip {
+                    if (compact) VAction("‹", modifier = Modifier.semantics { contentDescription = t("vibe.previous") }) {
+                        focus.clearFocus()
+                        m.back()
+                    }
                     for ((page,label) in listOf(Chat to "vibe.chat",Files to "vibe.files",Changes to "vibe.diff",
                         Logs to "vibe.logs", Terminal to "vibe.shell",Projects to "vibe.projects",Settings to "common.settings",Home to "vibe.home")) {
                         VAction(t(label), m.screen == page || (page == Logs && dock && m.logPanel)) {
@@ -305,6 +312,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                             }
                         }
                     }
+                    if (compact) VAction(t("vibe.manual")) { manual() }
                 } else Row(Modifier.fillMaxWidth()) {
                     for ((page,label) in listOf(Home to "vibe.home",Projects to "vibe.projects",Tasks to "vibe.tasks",Settings to "common.settings")) {
                         VAction(t(label),m.screen==page,Modifier.weight(1f)) { m.go(page) }
@@ -389,7 +397,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                 }
                 host.isEmpty() -> Text(t("vibe.connect"),Modifier.padding(8.dp))
                 !state.connected -> Column {
-                    Text(status?.message ?: t("vibe.offline"))
+                    Text(status?.message?.ifBlank { null } ?: t("vibe.offline"))
                     VAction(t("workspace.retry_refresh")) {
                         if (client != null) client.retryNow() else refresh++
                     }

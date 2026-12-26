@@ -219,7 +219,7 @@ impl Desktop {
         tree
     }
     pub(super) fn vibe_tree(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut tree = list("v-tree");
+        let mut tree = self.vibe.list("v-tree");
         match self.vibe.here.screen {
             Files | Changes => tree = tree.child(self.file_tree(cx)),
             Tasks => {
@@ -254,7 +254,9 @@ impl Desktop {
     pub(super) fn projects(&self, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
-        let mut panel = list("v-hosts")
+        let mut panel = self
+            .vibe
+            .list("v-hosts")
             .child(section(p, t("vibe.projects")))
             .child(self.projects_list(cx))
             .child(section(p, t("common.hosts")));
@@ -332,7 +334,7 @@ impl Desktop {
         let v = &self.vibe;
         let p = self.palette;
         let filter = v.query(cx);
-        let mut panel = list("v-summary");
+        let mut panel = self.vibe.list("v-summary");
         if v.search {
             panel = panel.child(
                 div()
@@ -379,7 +381,9 @@ impl Desktop {
             .iter()
             .filter(|(_, r, _)| r.status == "waiting")
             .count();
-        let bar = strip("v-overview-actions")
+        let bar = self
+            .vibe
+            .strip("v-overview-actions")
             .child(title(t("vibe.home")))
             .child(div().text_size(px(12.)).child(format!(
                 "{} {running}   {} {waiting}",
@@ -546,12 +550,12 @@ impl Desktop {
                     .text_size(px(12.))
                     .child(a.body.clone()),
             )
-            .child(buttons)
+            .when(self.vibe.state().connected, |card| card.child(buttons))
     }
     pub(super) fn send_vibe(&mut self, cx: &mut Context<Self>) {
         let key = self.vibe.key();
         let s = self.vibe.state();
-        if s.running() || s.busy {
+        if !s.connected || s.running() || s.busy {
             return;
         }
         let Some(i) = self.vibe.drafts.get(&key).map(|v| v.read(cx)) else {
@@ -715,7 +719,9 @@ impl Desktop {
         {
             return self.projects(cx);
         }
-        let mut bar = strip("v-chat-bar")
+        let mut bar = self
+            .vibe
+            .strip("v-chat-bar")
             .child(
                 title(
                     state
@@ -734,7 +740,7 @@ impl Desktop {
             .child(self.vbtn("v-tasks", t("vibe.tasks"), cx, |s, _, cx| {
                 s.navigate(Tasks, cx)
             }));
-        if let Some(c) = state.chat() {
+        if let Some(c) = state.chat().filter(|_| state.connected) {
             bar = bar
                 .child(self.ask(
                     "v-rename",
@@ -784,7 +790,9 @@ impl Desktop {
         if matches!(state.status.as_str(), "failed" | "stopped") {
             rows.push(ChatRow::Restart);
         }
-        let controls = strip("v-compose-controls")
+        let controls = self
+            .vibe
+            .strip("v-compose-controls")
             .child(self.vbtn("v-attach", "@", cx, Self::start_reference))
             .child(
                 self.vbtn(
@@ -826,6 +834,7 @@ impl Desktop {
         } else {
             self.vbtn("v-send", t("vibe.send"), cx, |s, _, cx| s.send_vibe(cx))
         };
+        let connected = state.connected;
         let chat = self.vibe.chats.entry(key.clone()).or_default();
         chat.sync(rows);
         let chat = div()
@@ -844,17 +853,26 @@ impl Desktop {
                 .flex_shrink_0()
                 .px_1()
                 .child(self.reference_view(draft, cx))
-                .child(
-                    row()
-                        .child(div().flex_1().min_w_0().child(controls))
-                        .child(send.bg(rgb(p.accent_fill)).text_color(rgb(p.on_accent))),
-                ),
+                .when(connected, |composer| {
+                    composer.child(
+                        row()
+                            .child(div().flex_1().min_w_0().child(controls))
+                            .child(send.bg(rgb(p.accent_fill)).text_color(rgb(p.on_accent))),
+                    )
+                }),
         )
     }
     pub(super) fn bottom_panel(&self, height: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
-        let mut bar = strip("v-bottom-nav");
+        let mut bar = self.vibe.strip("v-bottom-nav");
+        let compact = height < COMPACT_HEIGHT;
+        let close = |cx: &mut Context<Self>| {
+            self.vbtn("v-hide-tray", "×", cx, |s, w, _| s.vibe.close_tool(w))
+        };
+        if compact && v.tool != 0 {
+            bar = bar.child(close(cx));
+        }
         let logs = if v.here.screen == Home {
             "vibe.home_logs"
         } else {
@@ -866,12 +884,15 @@ impl Desktop {
         {
             let n = i + 1;
             bar = bar.child(
-                self.vbtn(format!("v-tray-{n}"), t(label), cx, move |s, _, _| {
-                    s.vibe.tool = if s.vibe.tool == n { 0 } else { n };
+                self.vbtn(format!("v-tray-{n}"), t(label), cx, move |s, w, cx| {
+                    if s.vibe.tool == n {
+                        s.vibe.close_tool(w);
+                        return;
+                    }
+                    s.vibe.open_tool(n, w, cx);
                     if n >= 2 {
                         s.vibe.log_mut(false).mode = n;
                     }
-                    s.vibe.maximized = None;
                 })
                 .when(n == v.tool, |d| {
                     d.text_color(rgb(p.accent))
@@ -880,16 +901,8 @@ impl Desktop {
                 }),
             );
         }
-        if v.tool > 0 {
-            bar = bar.child(self.max_btn(2, cx)).child(self.vbtn(
-                "v-hide-tray",
-                "×",
-                cx,
-                |s, _, _| {
-                    s.vibe.tool = 0;
-                    s.vibe.maximized = None;
-                },
-            ));
+        if !compact && v.tool > 0 {
+            bar = bar.child(self.max_btn(2, cx)).child(close(cx));
         }
         let mut bottom = column().bg(rgb(p.panel)).child(bar);
         if v.tool == 0 {
@@ -901,7 +914,7 @@ impl Desktop {
                 d.h(px(v.sizes[2].min(height * 0.48))).flex_shrink_0()
             });
         if v.tool == 1 {
-            let mut tabs = strip("v-term-tabs");
+            let mut tabs = self.vibe.strip("v-term-tabs");
             if v.here.screen != Home && v.state().selected().is_some() {
                 tabs = tabs.child(self.cmd(
                     "v-shell",

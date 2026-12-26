@@ -8,6 +8,7 @@ mod activity;
 mod code;
 mod logs;
 mod markdown;
+mod navigation;
 mod provider;
 mod references;
 #[cfg(debug_assertions)]
@@ -42,8 +43,11 @@ struct Prompt {
     version: u64,
     label: String,
     hint: String,
+    context: String,
     command: Value,
     input: Entity<TextInput>,
+    cancel: FocusHandle,
+    confirm: FocusHandle,
 }
 struct PendingDraft {
     id: String,
@@ -66,6 +70,8 @@ pub(super) struct Panel {
     initial: HashMap<String, Value>,
     sent: HashMap<String, PendingDraft>,
     prompt: Option<Prompt>,
+    confirmation: modal::Modal,
+    navigation: navigation::Navigation,
     query: Option<Entity<TextInput>>,
     search: bool,
     sort: bool,
@@ -75,6 +81,7 @@ pub(super) struct Panel {
     assignment: Option<VibeApproval>,
     picker: String,
     tool: usize,
+    tray_focus: Option<FocusHandle>,
     logs: HashMap<String, logs::LogState>,
     docs: BTreeMap<(String, String), code::Buffer>,
     files: HashMap<String, String>,
@@ -136,12 +143,10 @@ fn field(hint: &str, cx: &mut Context<Desktop>) -> Entity<TextInput> {
     cx.observe(&value, |_, _, cx| cx.notify()).detach();
     value
 }
-fn strip(id: &'static str) -> Stateful<Div> {
-    row().id(id).w_full().h(px(32.)).px_1().overflow_x_scroll()
-}
 fn list(id: impl Into<ElementId>) -> Stateful<Div> {
     column().id(id).flex_1().overflow_y_scroll()
 }
+const COMPACT_HEIGHT: f32 = 420.;
 fn status_style(p: theme::Palette, state: &str) -> (&'static str, &'static str, u32) {
     match state {
         "running" | "working" | "creating" => ("●", t("vibe.running"), p.accent),
@@ -213,7 +218,25 @@ impl Panel {
         }
     }
     pub(super) fn terminal_visible(&self, id: TabId) -> bool {
-        self.tool == 1 && self.terminal == Some(id) && self.here.screen != Home
+        self.tool == 1
+            && self.terminal == Some(id)
+            && self.here.screen != Home
+            && self.maximized.is_none_or(|i| i == 2)
+            && self.prompt.is_none()
+    }
+    fn open_tool(&mut self, tool: usize, window: &Window, cx: &App) {
+        self.tool = tool;
+        self.maximized = (f32::from(window.viewport_size().height) < COMPACT_HEIGHT).then_some(2);
+        if self.maximized.is_some() && self.tray_focus.is_none() {
+            self.tray_focus = window.focused(cx);
+        }
+    }
+    fn close_tool(&mut self, window: &mut Window) {
+        self.tool = 0;
+        self.maximized = None;
+        if let Some(previous) = self.tray_focus.take() {
+            window.focus(&previous);
+        }
     }
     pub(super) fn saving(&self) -> bool {
         self.docs.values().any(|d| d.saving.is_some())
@@ -407,6 +430,15 @@ impl Desktop {
             "v-ref-next" => t("vibe.forward").into(),
             "v-refresh" => t("vibe.refresh").into(),
             "v-add" => t("vibe.register").into(),
+            "v-yes" => self
+                .vibe
+                .prompt
+                .as_ref()
+                .filter(|f| !f.context.is_empty())
+                .map_or_else(
+                    || label.clone(),
+                    |f| format!("{label}  {}", f.context).into(),
+                ),
             "v-right" => t(if self.vibe.hide_right {
                 "agent_status.show_panel"
             } else {
@@ -440,9 +472,26 @@ impl Desktop {
         let action: launcher_accessibility::WorkspaceAction = std::rc::Rc::new(f);
         let click = action.clone();
         let keyboard = action.clone();
+        let focus = match (&self.vibe.prompt, id.as_ref()) {
+            (Some(prompt), "v-no") => prompt.cancel.clone(),
+            (Some(prompt), "v-yes") => prompt.confirm.clone(),
+            _ => self.vibe.navigation.button(&id, cx),
+        };
+        let reveal = self.vibe.navigation.take_reveal(&focus);
         let button = self
             .button_base(id.clone(), cx, move |s, w, cx| click(s, w, cx))
-            .tab_index(0)
+            .track_focus(&focus)
+            .when(reveal, |d| {
+                d.child(
+                    canvas(
+                        // The inset canvas doesn't include the focus border.
+                        |bounds, window, _| window.request_autoscroll(bounds.dilate(px(1.))),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
                 let key = &event.keystroke;
                 if !event.is_held
@@ -463,9 +512,24 @@ impl Desktop {
             .items_center()
             .max_w_full()
             .text_size(px(12.));
-        if self.launch_access.active() {
-            self.launch_access
-                .workspace_button(button, (self.vibe.key(), id, spoken), action)
+        if self.launch_access.active()
+            && (self.vibe.prompt.is_none() || matches!(id.as_ref(), "v-no" | "v-yes"))
+        {
+            // Two approval cards can have the same action label.
+            let approval = ["v-deny-", "v-approve-", "v-answer-", "v-revise-"]
+                .into_iter()
+                .find_map(|prefix| id.strip_prefix(prefix))
+                .and_then(|key| self.vibe.state().approvals.iter().find(|a| a.id == key));
+            let spoken = match approval {
+                Some(a) => format!("{spoken}  {}", a.body).into(),
+                None => spoken,
+            };
+            self.launch_access.workspace_button(
+                button,
+                (self.vibe.key(), id, spoken),
+                action,
+                focus,
+            )
         } else {
             button
         }
@@ -506,16 +570,39 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let input = field(hint, cx);
-        if !hint.is_empty() {
-            w.focus(&input.focus_handle(cx));
-        }
+        let inputs = (!hint.is_empty())
+            .then(|| input.focus_handle(cx))
+            .into_iter()
+            .collect();
+        let modal = &mut self.vibe.confirmation;
+        modal.begin("vibe", inputs, w, cx);
+        let cancel = modal.button("v-no", cx);
+        let confirm = modal.button("v-yes", cx);
+        modal.finish(w);
+        // Pin the visible question to the approval that opened the dialog.
+        // The display text isn't part of the reply sent to the host.
+        let context = match text(&command["op"]) {
+            "install" => t("vibe.consent").to_owned(),
+            "decide" => self
+                .vibe
+                .state()
+                .approvals
+                .iter()
+                .find(|a| a.id == command["approval"] && a.revision == command["revision"])
+                .map(|a| a.body.clone())
+                .unwrap_or_default(),
+            _ => text(&command["context"]).to_owned(),
+        };
         self.vibe.prompt = Some(Prompt {
             host: self.vibe.here.host.clone(),
             version: self.vibe.state().version,
             label: label.into(),
             hint: hint.into(),
+            context,
             command,
             input,
+            cancel,
+            confirm,
         });
     }
     fn confirm_vibe(&mut self, cx: &mut Context<Self>) {
@@ -602,6 +689,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.vibe.navigation.begin_frame();
         self.poll_vibe(cx);
         let p = self.palette;
         let width = f32::from(w.viewport_size().width);
@@ -609,6 +697,15 @@ impl Desktop {
         if self.vibe.sizes[0] == 0. {
             self.vibe.sizes = [224., 320., 180.];
             self.vibe.tool = if height >= 680. { 2 } else { 0 };
+        }
+        // Collapse a dock on resize. Explicitly opening it in a short window
+        // uses the whole pane so it cannot cover Send, Stop or the editor.
+        if height < COMPACT_HEIGHT && self.vibe.maximized.is_none() {
+            self.vibe.tool = 0;
+            self.vibe.tray_focus = None;
+        }
+        if self.vibe.prompt.is_none() {
+            self.vibe.confirmation.restore(w);
         }
         if self.vibe.query.is_none() {
             self.vibe.query = Some(field(t("vibe.search"), cx));
@@ -713,7 +810,7 @@ impl Desktop {
                 )
                 .child(icon)
                 .w(px(36.))
-                .h(px(if height < 420. { 28. } else { 36. }))
+                .h(px(if height < COMPACT_HEIGHT { 28. } else { 36. }))
                 .justify_center()
                 .text_size(px(18.))
                 .when(target == screen, |d| {
@@ -759,7 +856,8 @@ impl Desktop {
             }
             if !left && matches!(screen, Files | Changes) {
                 center = center.child(
-                    strip("v-files-menu")
+                    self.vibe
+                        .strip("v-files-menu")
                         .child(self.vbtn(
                             "v-show-tree",
                             t(if screen == Files {
@@ -848,37 +946,66 @@ impl Desktop {
             .flex_1()
             .child(bar)
             .child(div().flex().flex_1().min_h_0().child(rail).child(area));
-        if let Some(f) = &self.vibe.prompt {
-            f.input.update(cx, |i, _| i.palette = p);
-            let mut prompt = column()
-                .p_2()
-                .bg(rgb(p.session_header))
-                .flex_shrink_0()
-                .child(div().max_h(px(76.)).overflow_hidden().child(
-                    if f.command["op"] == "install" {
-                        t("vibe.consent").to_owned()
-                    } else {
-                        format!("{}  {}", f.label, text(&f.command["context"]))
-                    },
-                ));
-            if !f.hint.is_empty() {
-                prompt = prompt.child(f.input.clone());
-            }
-            content = content.child(
-                prompt.child(
-                    strip("v-prompt")
-                        .child(
-                            self.vbtn("v-no", t("vibe.cancel"), cx, |s, _, _| s.vibe.prompt = None),
-                        )
-                        .child(
-                            self.vbtn("v-yes", f.label.clone(), cx, |s, _, cx| s.confirm_vibe(cx))
-                                .bg(rgb(p.selection)),
+        let overlay =
+            self.vibe.prompt.as_ref().map(|f| {
+                f.input.update(cx, |i, _| i.palette = p);
+                let mut prompt = column()
+                    .w(px(480.))
+                    .max_w_full()
+                    .p_3()
+                    .gap_2()
+                    .rounded_md()
+                    .bg(rgb(p.session_header))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(f.label.clone()),
+                    );
+                if !f.context.is_empty() {
+                    prompt = prompt.child(
+                        div()
+                            .id("v-prompt-context")
+                            .max_h(px((height - 165.).clamp(60., 320.)))
+                            .overflow_y_scroll()
+                            .child(f.context.clone()),
+                    );
+                }
+                if !f.hint.is_empty() {
+                    prompt = prompt.child(f.input.clone());
+                }
+                div()
+                    .id("v-prompt-overlay")
+                    .occlude()
+                    .absolute()
+                    .inset_0()
+                    .p_3()
+                    .bg(rgba(0x00000099))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        prompt.child(
+                            row()
+                                .flex_wrap()
+                                .justify_end()
+                                .child(self.vbtn("v-no", t("vibe.cancel"), cx, |s, _, _| {
+                                    s.vibe.prompt = None
+                                }))
+                                .child(
+                                    self.vbtn("v-yes", f.label.clone(), cx, |s, _, cx| {
+                                        s.confirm_vibe(cx)
+                                    })
+                                    .bg(rgb(p.selection)),
+                                ),
                         ),
-                ),
-            );
-        }
-        if !matches!(screen, Home | Projects) && !state.connected && !self.vibe.here.host.is_empty()
-        {
+                    )
+            });
+        let offline = !matches!(screen, Home | Projects)
+            && !state.connected
+            && !self.vibe.here.host.is_empty();
+        if offline {
             content = content.child(
                 self.vbtn("v-offline", t("vibe.offline"), cx, |s, _, _| {
                     s.vibe.go(Projects)
@@ -886,7 +1013,10 @@ impl Desktop {
                 .text_color(rgb(p.caution)),
             );
         }
-        if screen != Home && !state.error.is_empty() {
+        if screen != Home
+            && !state.error.is_empty()
+            && !(offline && state.error == t("vibe.offline"))
+        {
             content = content.child(
                 div()
                     .text_color(rgb(p.danger))
@@ -942,6 +1072,20 @@ impl Desktop {
                     return;
                 }
                 let key = &e.keystroke;
+                if let Some(prompt) = &s.vibe.prompt {
+                    match key.key.as_str() {
+                        "tab" => s.vibe.confirmation.cycle(key.modifiers.shift, w),
+                        "escape" => s.vibe.prompt = None,
+                        "enter" if prompt.input.focus_handle(cx).is_focused(w) && !e.is_held => {
+                            s.confirm_vibe(cx)
+                        }
+                        _ => return,
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.tabs.iter().any(|tab| {
                     s.vibe.terminal_visible(tab.id) && tab.terminal.focus_handle(cx).is_focused(w)
                 }) {
@@ -966,17 +1110,13 @@ impl Desktop {
                     } else {
                         w.focus_next()
                     }
+                    s.vibe.navigation.reveal(w.focused(cx));
                 } else if key.key == "escape" {
-                    s.vibe.prompt = None;
+                    if s.vibe.maximized == Some(2) && s.vibe.tray_focus.is_some() {
+                        s.vibe.close_tool(w);
+                    }
                     s.vibe.maximized = None;
                     s.vibe.search = false;
-                } else if key.key == "enter"
-                    && s.vibe
-                        .prompt
-                        .as_ref()
-                        .is_some_and(|p| p.input.focus_handle(cx).is_focused(w))
-                {
-                    s.confirm_vibe(cx);
                 } else if key.modifiers.platform || key.modifiers.control {
                     match key.key.as_str() {
                         "enter"
@@ -1003,6 +1143,7 @@ impl Desktop {
                 cx.notify();
             }))
             .child(content)
+            .children(overlay)
     }
     fn pane_header(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let label = match (i, self.vibe.here.screen) {

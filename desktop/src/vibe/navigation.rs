@@ -1,0 +1,104 @@
+//! GPUI tabs can focus a control outside a clipped strip. Reveal it once on
+//! keyboard traversal, without fighting wheel scrolling or live chat updates.
+use super::*;
+use std::cell::RefCell;
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    buttons: RefCell<HashMap<SharedString, (FocusHandle, bool)>>,
+    scrolls: RefCell<HashMap<&'static str, ScrollHandle>>,
+    reveal: RefCell<Option<FocusHandle>>,
+}
+
+impl Navigation {
+    pub(super) fn reveal(&self, focus: Option<FocusHandle>) {
+        *self.reveal.borrow_mut() = focus;
+    }
+
+    pub(super) fn take_reveal(&self, focus: &FocusHandle) -> bool {
+        self.reveal
+            .borrow_mut()
+            .take_if(|target| target == focus)
+            .is_some()
+    }
+
+    pub(super) fn begin_frame(&mut self) {
+        // Drop handles for rows which have left the virtualized list.
+        self.buttons
+            .get_mut()
+            .retain(|_, (_, used)| std::mem::take(used));
+    }
+
+    pub(super) fn button(&self, id: &SharedString, cx: &App) -> FocusHandle {
+        let mut buttons = self.buttons.borrow_mut();
+        let (focus, used) = buttons
+            .entry(id.clone())
+            .or_insert_with(|| (cx.focus_handle().tab_stop(true), false));
+        *used = true;
+        focus.clone()
+    }
+
+    fn viewport(&self, view: Div, id: &'static str, horizontal: bool) -> Stateful<Div> {
+        let scroll = self.scrolls.borrow_mut().entry(id).or_default().clone();
+        let handle = scroll.clone();
+        view.on_children_prepainted(move |_, window, _| {
+            let Some(item) = window.take_autoscroll() else {
+                return;
+            };
+            let area = scroll.bounds();
+            let mut offset = scroll.offset();
+            let (pos, start, end, low, high) = if horizontal {
+                (
+                    &mut offset.x,
+                    item.left(),
+                    item.right(),
+                    area.left(),
+                    area.right(),
+                )
+            } else {
+                (
+                    &mut offset.y,
+                    item.top(),
+                    item.bottom(),
+                    area.top(),
+                    area.bottom(),
+                )
+            };
+            if start < low || end - start > high - low {
+                *pos += low - start;
+            } else if end > high {
+                *pos += high - end;
+            } else {
+                return;
+            }
+            scroll.set_offset(offset);
+            window.refresh();
+        })
+        .id(id)
+        .track_scroll(&handle)
+        // A request from a sibling must never move this viewport.
+        .child(
+            canvas(
+                |_, window, _| {
+                    window.take_autoscroll();
+                },
+                |_, _, _, _| {},
+            )
+            .absolute(),
+        )
+    }
+}
+
+impl Panel {
+    pub(super) fn strip(&self, id: &'static str) -> Stateful<Div> {
+        self.navigation
+            .viewport(row().w_full().h(px(32.)).px_1(), id, true)
+            .overflow_x_scroll()
+    }
+
+    pub(super) fn list(&self, id: &'static str) -> Stateful<Div> {
+        self.navigation
+            .viewport(column().flex_1(), id, false)
+            .overflow_y_scroll()
+    }
+}

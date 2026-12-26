@@ -442,7 +442,7 @@ impl Desktop {
         let Some(project) = s.selected() else {
             return self.projects(cx);
         };
-        let mut out = list("v-settings").px_2().gap_2();
+        let mut out = self.vibe.list("v-settings").px_2().gap_2();
         if v.here.screen == Models {
             out = out.child(title(t("vibe.choose")));
             let task = v.picker.strip_prefix("task:");

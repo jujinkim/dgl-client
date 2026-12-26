@@ -270,7 +270,7 @@ impl Desktop {
         let v = &self.vibe;
         let p = self.palette;
         let key = v.document();
-        let mut tabs = strip("v-docs");
+        let mut tabs = self.vibe.strip("v-docs");
         for ((scope, name), d) in &v.docs {
             if scope != &key.0 {
                 continue;
@@ -301,7 +301,7 @@ impl Desktop {
         let Some(d) = v.docs.get(&key) else {
             return column()
                 .flex_1()
-                .child(list("v-empty-files").child(self.file_tree(cx)));
+                .child(self.vibe.list("v-empty-files").child(self.file_tree(cx)));
         };
         let input = d.input.clone();
         input.update(cx, |i, _| {
@@ -310,7 +310,7 @@ impl Desktop {
         });
         let (selection, line, col) = input.read(cx).selection();
         let has_selection = !selection.is_empty();
-        let mut toolbar = strip("v-editor-actions").child(
+        let mut toolbar = self.vibe.strip("v-editor-actions").child(
             div().text_color(rgb(p.accent)).child(t(if d.editing {
                 "vibe.edit"
             } else {
@@ -404,7 +404,7 @@ impl Desktop {
             ));
         let mut body = column().flex_1().child(tabs).child(toolbar);
         if d.search {
-            let mut tools = strip("v-search-bar");
+            let mut tools = self.vibe.strip("v-search-bar");
             for i in [&d.find, &d.replace] {
                 i.update(cx, |i, _| i.palette = p);
             }
@@ -451,7 +451,8 @@ impl Desktop {
             body = body
                 .child(div().text_color(rgb(p.caution)).child(t("vibe.changed")))
                 .child(
-                    strip("v-conflict")
+                    self.vibe
+                        .strip("v-conflict")
                         .child(self.vbtn("v-compare", t("vibe.compare"), cx, |s, _, _| {
                             if let Some(d) = s.vibe.docs.get_mut(&s.vibe.document()) {
                                 d.compare = !d.compare
@@ -467,7 +468,7 @@ impl Desktop {
                         ),
                 );
             if d.compare {
-                let mut compare = list("v-comparison");
+                let mut compare = self.vibe.list("v-comparison");
                 for (label, body) in [
                     ("vibe.original", &d.base.text),
                     ("vibe.mine", &input.read(cx).content.to_string()),
@@ -540,7 +541,9 @@ impl Desktop {
         let Some(git) = v.changes.get(&key) else {
             return body.child(t("vibe.changes"));
         };
-        let mut bar = strip("v-review-bar")
+        let mut bar = self
+            .vibe
+            .strip("v-review-bar")
             .child(self.cmd(
                 "v-recheck",
                 t("vibe.recheck"),
@@ -576,7 +579,7 @@ impl Desktop {
             .get(&key)
             .filter(|d| d.workspace == git.workspace && d.target == git.target)
         else {
-            return body.child(list("v-choose-change").child(self.file_tree(cx)));
+            return body.child(self.vibe.list("v-choose-change").child(self.file_tree(cx)));
         };
         body = body.child(
             div()
@@ -590,7 +593,7 @@ impl Desktop {
                     git.base.chars().take(8).collect::<String>()
                 )),
         );
-        let mut diff = list("v-diff-lines");
+        let mut diff = self.vibe.list("v-diff-lines");
         for (i, line) in d.lines.iter().enumerate() {
             let color = match line.kind.as_str() {
                 "+" => p.accent,
@@ -685,7 +688,7 @@ impl Desktop {
                     context,
                     body: String::new(),
                 };
-                body=body.child(strip("v-range").child(self.ask("v-opinion",t("vibe.comment"),t("vibe.comment"),
+                body=body.child(self.vibe.strip("v-range").child(self.ask("v-opinion",t("vibe.comment"),t("vibe.comment"),
                     json!({"op":"comment","context":format!("{}:{start}–{end}",d.file),"comment":comment}),cx))
                     .child(title(format!("{start}–{end}   {}",t("vibe.range"))))
                     .child(self.vbtn("v-clear-range","×",cx,|s,_,_|s.vibe.start=None)));
@@ -712,7 +715,8 @@ impl Desktop {
                 ));
             }
             body = body.child(
-                strip("v-feedback")
+                self.vibe
+                    .strip("v-feedback")
                     .child(title(format!("{} · {}", t("vibe.comment"), notes.len())))
                     .child(self.vbtn(
                         "v-feedback-chat",

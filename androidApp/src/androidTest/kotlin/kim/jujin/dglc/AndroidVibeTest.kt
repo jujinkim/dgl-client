@@ -1,5 +1,7 @@
 package kim.jujin.dglc
 
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
@@ -33,12 +35,17 @@ class AndroidVibeTest {
         @Volatile var selectedJob: String? = null
         @Volatile var assignment: JSONObject? = null
         @Volatile var decision: JSONObject? = null
+        @Volatile var restart: JSONObject? = null
         @Volatile var detailReads = 0
         @Volatile var bodyReads = 0
         @Volatile var pages = 0
         @Volatile var edits = 0
         @Volatile var referenceReads = 0
         @Volatile var delayList = false
+        @Synchronized fun publish(change: JSONObject.() -> Unit) {
+            fixture.change()
+            fixture.put("version", fixture.getLong("version") + 1)
+        }
         @Synchronized fun publishWhileReading() {
             fixture.put("version", fixture.getLong("version") + 1)
             fixture.getJSONArray("messages").put(JSONObject().put("role", "assistant")
@@ -103,6 +110,7 @@ class AndroidVibeTest {
                     fixture.put("approvals",org.json.JSONArray())
                 }
                 "stop" -> fixture.put("status","stopped")
+                "restart" -> restart = q
                 "save" -> fixture.getJSONObject("detail").getJSONObject("document")
                     .put("revision",id).put("text",q.getString("text"))
                 "model" -> {
@@ -142,10 +150,13 @@ class AndroidVibeTest {
             return id
         }
     }
-    private fun find(n: AccessibilityNodeInfo?, value: String): AccessibilityNodeInfo? {
+    private fun find(n: AccessibilityNodeInfo?, value: String, clickable: Boolean = false): AccessibilityNodeInfo? {
         n ?: return null
-        if (n.text?.toString()==value || n.contentDescription?.toString()==value) return n
-        for (i in 0 until n.childCount) find(n.getChild(i),value)?.let { return it }
+        if (n.text?.toString()==value || n.contentDescription?.toString()==value) {
+            if (!clickable) return n
+            generateSequence(n) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }?.let { return it }
+        }
+        for (i in 0 until n.childCount) find(n.getChild(i),value,clickable)?.let { return it }
         return null
     }
     private fun editable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -165,33 +176,62 @@ class AndroidVibeTest {
         assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
         instrumentation.waitForIdleSync()
     }
-    private fun checkKeyboard(scenario: ActivityScenario<MainActivity>) {
+    private fun checkKeyboard(scenario: ActivityScenario<MainActivity>, name: String = "ime") {
         val ime = android.view.WindowInsets.Type.ime()
+        val minTouch = (48 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
         scenario.onActivity { it.window.insetsController?.show(ime) }
+        Thread.sleep(450)
         repeat(70) {
             var top = 0
             scenario.onActivity {
                 val root = it.window.decorView
                 val insets = root.rootWindowInsets
-                if (insets?.isVisible(ime) == true) top = root.height - insets.getInsets(ime).bottom
+                val origin = IntArray(2)
+                root.getLocationOnScreen(origin)
+                if (insets?.isVisible(ime) == true) top = origin[1] + root.height - insets.getInsets(ime).bottom
             }
             if (top > 0) {
                 val automation = instrumentation.uiAutomation
                 automation.clearCache()
                 val root = automation.rootInActiveWindow
-                val controls = listOf(editable(root), find(root, t("vibe.stop")))
-                if (controls.all { node ->
+                val field = editable(root)
+                val controls = listOf(field, find(root, t("vibe.stop"), clickable = true))
+                if (field?.isFocused == true && controls.all { node ->
                     val rect = android.graphics.Rect()
                     node?.getBoundsInScreen(rect)
-                    !rect.isEmpty && rect.bottom <= top
+                    node?.isVisibleToUser == true && rect.width() >= minTouch && rect.height() >= minTouch && rect.bottom <= top
                 }) {
-                    capture("ime")
+                    capture(name)
                     return
                 }
             }
             Thread.sleep(80)
         }
         error("The composer and stop action must both remain above the keyboard")
+    }
+    private fun rotateDraft(scenario: ActivityScenario<MainActivity>, draft: String) {
+        var original = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        scenario.onActivity {
+            original = it.requestedOrientation
+            it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        fun waitFor(orientation: Int) {
+            runBlocking {
+                withTimeout(5000) {
+                    while (instrumentation.targetContext.resources.configuration.orientation != orientation) delay(50)
+                }
+            }
+            instrumentation.waitForIdleSync()
+            awaitNode(draft)
+        }
+        try {
+            waitFor(Configuration.ORIENTATION_LANDSCAPE)
+            checkKeyboard(scenario, "ime-landscape")
+        } finally {
+            scenario.onActivity { it.requestedOrientation = original }
+        }
+        waitFor(Configuration.ORIENTATION_PORTRAIT)
+        checkKeyboard(scenario, "ime-return")
     }
     private fun awaitNode(label: String, click: Boolean = false, starting: Boolean = false) {
         var dismissed = false
@@ -204,9 +244,8 @@ class AndroidVibeTest {
                 dismissed = instrumentation.uiAutomation.performGlobalAction(
                     android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             }
-            var node = find(root,label)
+            val node = find(root,label,click)
             if (!click && node!=null) return
-            while (node != null && !node.isClickable) node = node.parent
             if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true) {
                 instrumentation.waitForIdleSync()
                 Thread.sleep(220)
@@ -564,14 +603,65 @@ class AndroidVibeTest {
         assertTrue(sample.writes.isEmpty())
     }
 
+    private fun checkRecovery(sample: Sample) {
+        val automation = instrumentation.uiAutomation
+        fun absent(label: String) {
+            automation.clearCache()
+            assertNull(find(checkNotNull(automation.rootInActiveWindow), label))
+        }
+        awaitNode(t("vibe.approval") + " 1", true)
+        awaitNode("Which file?")
+        awaitNode(t("vibe.answer"), true)
+        awaitNode(t("common.cancel"))
+        awaitNode("Which file?")
+        typeInEditor("연결 · 日本語")
+        capture("question")
+        awaitNode(t("vibe.answer"), true)
+        awaitNode(t("vibe.approval") + " 0")
+        val reply = checkNotNull(sample.decision)
+        assertEquals("qa", reply.getString("approval"))
+        assertEquals(1, reply.getInt("revision"))
+        assertEquals("연결 · 日本語", reply.getString("text"))
+        assertTrue(reply.getBoolean("answer"))
+
+        sample.publish {
+            put("connected", false).put("status", "failed").put("run", "failed-run")
+            put("messages", org.json.JSONArray().put(JSONObject().put("seq", 99)
+                .put("role", "failed").put("body", t("vibe.interrupted"))))
+        }
+        awaitNode(t("vibe.offline"))
+        absent(t("vibe.restart"))
+        capture("offline")
+        sample.publish { put("connected", true) }
+        awaitNode(t("vibe.interrupted"))
+        awaitNode(t("vibe.restart"), true)
+        awaitNode(t("vibe.restart_hint"))
+        capture("retry")
+        awaitNode(t("common.cancel"), true)
+        assertNull(sample.restart)
+        awaitNode(t("vibe.restart"), true)
+        awaitNode(t("vibe.restart_hint"))
+        awaitNode(t("vibe.restart"), true)
+        val request = checkNotNull(sample.restart)
+        assertEquals("failed-run", request.getString("run"))
+        assertTrue(request.getBoolean("confirmed"))
+        assertNull(sample.lastSend)
+        assertTrue(sample.writes.isEmpty())
+    }
+
+    @Test fun questionAndRetryRequireExplicitAnswersAfterRecovery() = runSample(logs = false, recovery = true)
     @Test fun messageAndTaskBlocksKeepScrollAndFocusDuringApproval() = runSample(logs = false, messages = true)
     @Test fun taskGraphAndListUseTheSameDetailsLogsAndApproval() = runSample(logs = false, tasks = true)
     @Test fun fileReferencesKeepTheDraftLocalAndRespectIme() = runSample(logs = false, references = true)
     @Test fun homeLogsOpenTheSourceChatOnTwoHosts() = runSample(logs = true)
     @Test fun overviewApprovalAndReadOnlyEditor() = runSample(logs = false)
 
-    private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false, messages: Boolean = false) {
+    private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false,
+                          messages: Boolean = false, recovery: Boolean = false) {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
+        if (recovery) {
+            data.getJSONArray("approvals").getJSONObject(0).put("kind", "question").put("body", "Which file?")
+        }
         if (tasks) {
             data.put("status", "waiting")
             data.getJSONArray("approvals").getJSONObject(0).put("id", "proposal").put("kind", "limit")
@@ -606,7 +696,9 @@ class AndroidVibeTest {
                 connections=app.connections.value
                 selected=app.selected.value
                 val saved = if (logs) listOf(HostProfile("offline","Offline","offline.test",username="test")) else emptyList()
-                app.local.value = previous.copy(hosts=saved,preferences=Preferences(vibeMode=true,language=lang,theme=if(lang=="ko") "light" else "dark"))
+                // Recreating the activity must not launch a notification permission dialog.
+                app.local.value = previous.copy(hosts=saved,preferences=Preferences(vibeMode=true,
+                    keepConnectionsInBackground=false, language=lang,theme=if(lang=="ko") "light" else "dark"))
                 app.languageChanged(lang)
                 app.connections.value = listOfNotNull(sample,build)
                 app.selected.value = sample
@@ -625,6 +717,10 @@ class AndroidVibeTest {
                     return@use
                 }
                 awaitNode(t("vibe.approval")+" 1")
+                if (recovery) {
+                    checkRecovery(sample)
+                    return@use
+                }
                 if (tasks) {
                     checkTasks(sample)
                     return@use
@@ -650,9 +746,13 @@ class AndroidVibeTest {
                     capture("recreated")
                 }
                 if (InstrumentationRegistry.getArguments().getString("dgl.vibe.ime")=="true") {
-                    typeInEditor("연결 복구 · セッション")
-                    awaitNode("연결 복구 · セッション")
+                    val draft = "연결 복구 · セッション"
+                    typeInEditor(draft)
+                    awaitNode(draft)
                     checkKeyboard(scenario)
+                    if (InstrumentationRegistry.getArguments().getString("dgl.vibe.rotate")=="true") {
+                        rotateDraft(scenario, draft)
+                    }
                     instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     Thread.sleep(500)
                 }
@@ -679,6 +779,15 @@ class AndroidVibeTest {
                     awaitNode("// unsaved buffer")
                     awaitNode(t("common.save"))
                     capture("unsaved")
+                    sample.publish {
+                        getJSONObject("detail").getJSONObject("document")
+                            .put("revision", "external").put("text", "// changed on host")
+                    }
+                    awaitNode(t("vibe.changed"))
+                    awaitNode(t("vibe.compare"), true)
+                    awaitNode("// unsaved buffer")
+                    awaitNode("// changed on host")
+                    capture("conflict")
                 }
                 assertTrue(sample.writes.isEmpty())
                 if (InstrumentationRegistry.getArguments().getString("dgl.vibe.fixture")=="true") {
@@ -688,11 +797,16 @@ class AndroidVibeTest {
                 capture("failure")
                 throw e
             } finally {
+                // Let the runtime observe the removal of the sample connections
+                // before restoring the user's background service preference.
+                scenario.onActivity {
+                    app.selected.value=selected
+                    app.connections.value=connections
+                }
+                instrumentation.waitForIdleSync()
                 scenario.onActivity {
                     app.local.value=previous
                     app.languageChanged(previous.preferences.language)
-                    app.selected.value=selected
-                    app.connections.value=connections
                 }
             }
         }

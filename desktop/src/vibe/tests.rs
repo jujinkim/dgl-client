@@ -16,6 +16,127 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn compact_tray_and_confirmation_restore_keyboard_focus(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(400.), px(300.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let button = |ui: &mut VisualTestContext, id: &'static str| {
+        ui.update(|_, cx| view.read(cx).vibe.navigation.button(&id.into(), cx))
+    };
+    let tray = button(ui, "v-tray-1");
+    ui.update(|w, _| w.focus(&tray));
+    ui.simulate_keystrokes("enter");
+    redraw(ui);
+    assert!(ui.debug_bounds("v-shell").unwrap().bottom() < px(135.));
+    assert!(ui.debug_bounds("v-hide-tray").unwrap().right() < px(100.));
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    assert!(ui.update(|w, _| tray.is_focused(w)));
+    assert!(
+        ui.debug_bounds("v-stop").unwrap().bottom() <= ui.debug_bounds("v-tray-1").unwrap().top()
+    );
+
+    let rename = button(ui, "v-rename");
+    let delete = button(ui, "v-delete");
+    ui.update(|w, _| w.focus(&rename));
+    ui.simulate_keystrokes("tab tab");
+    redraw(ui);
+    assert!(ui.update(|w, _| delete.is_focused(w)));
+    assert!(ui.debug_bounds("v-delete").unwrap().right() <= px(400.));
+    ui.simulate_keystrokes("enter");
+    redraw(ui);
+    let prompt = view.read_with(ui, |s, _| s.vibe.prompt.clone().unwrap());
+    assert!(ui.update(|w, _| prompt.cancel.is_focused(w)));
+    ui.simulate_keystrokes("shift-tab");
+    assert!(ui.update(|w, _| prompt.confirm.is_focused(w)));
+    ui.simulate_keystrokes("tab enter");
+    redraw(ui);
+    assert!(ui.update(|w, _| delete.is_focused(w)));
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.is_none());
+        assert_eq!(s.vibe.state().version, 1);
+    });
+    ui.simulate_keystrokes("shift-tab shift-tab");
+    redraw(ui);
+    assert!(ui.update(|w, _| rename.is_focused(w)));
+    assert!(ui.debug_bounds("v-rename").unwrap().left() >= px(40.));
+
+    view.update(ui, |s, cx| s.preview_vibe("edit", cx));
+    redraw(ui);
+    let wrap = button(ui, "v-doc-wrap");
+    let refresh = button(ui, "v-doc-refresh");
+    let save = button(ui, "v-doc-save");
+    assert!(ui.debug_bounds("v-doc-refresh").unwrap().right() > px(400.));
+    ui.update(|w, _| w.focus(&wrap));
+    ui.simulate_keystrokes("tab");
+    redraw(ui);
+    assert!(ui.update(|w, _| refresh.is_focused(w)));
+    assert!(ui.debug_bounds("v-doc-refresh").unwrap().right() <= px(400.));
+    for _ in 0..10 {
+        ui.simulate_keystrokes("shift-tab");
+        if ui.update(|w, _| save.is_focused(w)) {
+            break;
+        }
+    }
+    redraw(ui);
+    assert!(ui.update(|w, _| save.is_focused(w)));
+    assert!(ui.debug_bounds("v-doc-save").unwrap().left() >= px(40.));
+}
+
+#[gpui::test]
+fn compact_project_registration_and_question_keep_their_input(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(400.), px(300.)));
+    view.update(ui, |s, cx| s.preview_vibe("projects", cx));
+    redraw(ui);
+    let add_host = ui.update(|_, cx| {
+        view.read(cx)
+            .vibe
+            .navigation
+            .button(&"v-new-host".into(), cx)
+    });
+    ui.update(|w, _| w.focus(&add_host));
+    ui.simulate_keystrokes("tab");
+    redraw(ui);
+    let register = ui.debug_bounds("v-register").unwrap();
+    assert!(
+        register.top() >= px(36.) && register.bottom() <= px(246.),
+        "{register:?}"
+    );
+    ui.simulate_keystrokes("enter");
+    redraw(ui);
+    ui.simulate_input("/work/日本語");
+    view.read_with(ui, |s, cx| {
+        let f = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(f.input.read(cx).content.as_ref(), "/work/日本語");
+    });
+    ui.simulate_keystrokes("escape");
+    view.update(ui, |s, cx| {
+        let mut state = s.vibe.state().clone();
+        state.approvals[0].kind = "question".into();
+        state.approvals[0].body = "Which file?".into();
+        s.vibe.go(super::Chat);
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    click(ui, "v-answer-qa");
+    view.read_with(ui, |s, _| {
+        let prompt = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(prompt.context, "Which file?");
+        assert!(prompt.command.get("context").is_none());
+    });
+    ui.simulate_input("한글 日本語");
+    ui.simulate_keystrokes("tab shift-tab enter");
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.is_none());
+        assert!(s.vibe.state().approvals.is_empty());
+        assert_eq!(s.vibe.state().version, 2);
+    });
+}
+
+#[gpui::test]
 fn failed_provider_shows_recovery_and_pins_the_retry_confirmation(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(880.), px(740.)));

@@ -131,7 +131,9 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
 }
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-@Composable internal fun VibeMemory.DraftField(focus: FocusRequester) {
+@Composable internal fun VibeMemory.DraftField(
+    focus: FocusRequester, inline: Boolean, short: Boolean, primary: @Composable () -> Unit,
+) {
     val chatKey = key
     val draft = drafts[chatKey] ?: TextFieldValue()
     val search = reference?.takeIf { it.key == chatKey && pending == null && draft.composition == null }
@@ -162,7 +164,7 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
         event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isShiftPressed &&
             !event.isAltPressed && !event.isMetaPressed && act(event.key)
     VibeBack(search != null) { act(Key.Escape) }
-    if (search != null) {
+    if (search != null && !inline) {
         if (result?.truncated == true) VLabel(t("vibe.reference_partial"), Modifier.padding(horizontal = 8.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val path = paths.getOrNull(search.index)
@@ -188,12 +190,26 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
     }
     // A hardware Enter can be converted to commitText("\n") by the IME before
     // onPreviewKeyEvent. During composition, search is null and all keys pass through.
-    OutlinedTextField(draft, { next ->
-        // Software keyboards may submit a newline without a key event.
-        val enter = search != null && next.text.length == draft.text.length + 1 && next == draft.insertDraft("\n")
-        if (!enter || !act(Key.Enter)) editDraft(chatKey, next)
-    },
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp).focusRequester(focus)
-            .onPreInterceptKeyBeforeSoftKeyboard(::handle).onPreviewKeyEvent(::handle),
-        maxLines = 4, placeholder = { Text(t("vibe.message"), fontSize = 14.sp) })
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(draft, { next ->
+            // Software keyboards may submit a newline without a key event.
+            val enter = search != null && next.text.length == draft.text.length + 1 && next == draft.insertDraft("\n")
+            if (!enter || !act(Key.Enter)) editDraft(chatKey, next)
+        },
+            Modifier.weight(1f).padding(horizontal = 6.dp).focusRequester(focus)
+                .onPreInterceptKeyBeforeSoftKeyboard(::handle).onPreviewKeyEvent(::handle),
+            maxLines = if (short) 1 else 4, placeholder = { Text(t("vibe.message"), fontSize = 14.sp) })
+        if (inline) {
+            if (search != null) {
+                paths.getOrNull(search.index)?.let { path ->
+                    VAction(path, true, Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                        if (act(Key.Enter)) focus.requestFocus()
+                    }
+                    VAction("↓", modifier = Modifier.semantics { contentDescription = t("vibe.forward") }) { act(Key.DirectionDown) }
+                }
+                VAction(t("vibe.cancel")) { if (act(Key.Escape)) focus.requestFocus() }
+            }
+            primary()
+        }
+    }
 }

@@ -2,6 +2,7 @@
 import re
 
 EXPECTED_ANDROID = {
+    'kim.jujin.dglc.AndroidVibeTest.questionAndRetryRequireExplicitAnswersAfterRecovery',
     'kim.jujin.dglc.AndroidVibeTest.messageAndTaskBlocksKeepScrollAndFocusDuringApproval',
     'kim.jujin.dglc.AndroidVibeTest.taskGraphAndListUseTheSameDetailsLogsAndApproval',
     'kim.jujin.dglc.AndroidVibeTest.fileReferencesKeepTheDraftLocalAndRespectIme',

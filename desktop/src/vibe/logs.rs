@@ -467,12 +467,14 @@ impl Desktop {
         let query = state.search(cx);
         let search = state.query.clone().unwrap();
         search.update(cx, |i, _| i.palette = p);
-        let mut bar = strip(if side {
-            "v-side-log-tools"
-        } else {
-            "v-log-tools"
-        })
-        .child(div().w(px(185.)).flex_shrink_0().child(search));
+        let mut bar = self
+            .vibe
+            .strip(if side {
+                "v-side-log-tools"
+            } else {
+                "v-log-tools"
+            })
+            .child(div().w(px(185.)).flex_shrink_0().child(search));
         for (i, field) in FIELDS.iter().enumerate() {
             let selected = &state.filters[i];
             let label = if selected.is_empty() {

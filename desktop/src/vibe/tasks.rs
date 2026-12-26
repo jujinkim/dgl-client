@@ -396,11 +396,10 @@ impl Desktop {
                     format!("v-job-logs-{}", task.id),
                     t("vibe.logs"),
                     cx,
-                    |s, _, _| {
+                    |s, w, cx| {
                         s.vibe.select_log_task(s.vibe.task().to_owned());
-                        s.vibe.tool = 2;
+                        s.vibe.open_tool(2, w, cx);
                         s.vibe.log_mut(false).mode = 2;
-                        s.vibe.maximized = None;
                     },
                 ));
                 if task.status == "proposed"

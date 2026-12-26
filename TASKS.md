@@ -6,14 +6,14 @@
 
 ### 다음 작업 인계
 
-**V09 · 화면 및 조작 최종 인수** — 새 Codex 세션에서 Ultra는 끄는 것을 권장한다. 화면별 샘플과 검사 절차가 준비돼 있어 크기별 조작과 재현된 결함 수정에 집중할 수 있다.
+**V10 · 실환경 인수와 출시 판단** — 새 Codex 세션에서 Ultra는 끄는 것을 권장한다. 제공자별 검사 절차와 인수 기준이 준비돼 있어 허용된 환경의 실측 결과를 대조하는 것이 중심이다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
 [사용 안내](docs/VIBE.md), [공통 계약](docs/CORE_API.md#바이브-채널), [검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트), [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 기준으로 아래 첫 미완료 작업을 진행한다.
 
-1. [공통 화면 데이터](androidApp/src/androidTest/assets/vibe.json), [GPUI 샘플](desktop/src/vibe/sample.rs), [Android 화면 검사](androidApp/src/androidTest/kotlin/kim/jujin/dglc/AndroidVibeTest.kt)와 [격리 SSH 검사](scripts/vibe_android_smoke.py)를 확인한다. 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 샘플과 격리 호스트를 비교한다.
-2. 최초 등록·빈 상태·오프라인·복구·저장 충돌·승인·질문·실패 안내와 재실행 확인·diff·터미널을 확인한다. 한·영·일, 라이트·다크, 긴 이름, IME·회전·멀티윈도우에서 주요 동작에 접근할 수 있어야 한다. 키보드 순서·포커스 복원·스크린리더·터치 영역도 본다. 재현된 문제는 [데스크톱](desktop/src/vibe.rs)과 [Android](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeWorkspace.kt)에서 고치고 해당 화면만 다시 검사한다.
-3. 자동 검사와 로그를 먼저 사용하고 화면 조작은 확인 대상과 종료 조건을 정한 뒤 최소화한다. 캡처는 `artifacts/vibe-ux/`에 두고 실제 계정·대화는 사용하지 않는다. Android는 전용 API 36만 사용한다. 실계정 로그인·유료 호출과 Windows 실기 검증은 V10에 남긴다.
+1. [CLI 연동](crates/dgl-core/agent/vibe/adapters.py), [실행기](crates/dgl-core/agent/vibe/runner.py), [모의 검사](scripts/tests/test_vibe.py)와 [인수 범위](docs/VALIDATION.md)를 확인한다. Codex·Claude Code·AGY·Grok Build별로 실제 버전과 검사 가능한 환경을 구분한다. 실계정 로그인·훅 변경·유료 호출·CLI 업데이트는 별도 요청을 받은 범위에서만 진행한다.
+2. 허용된 계정에서 훅 신뢰·모델·권한 카드와 업데이트 전후 동작을 확인한다. 데스크톱 종료 후 Android 실기에서 같은 호스트 계정의 작업과 질문을 열고 답변·결과가 한 번만 반영되는지 확인한다. 계정 정보와 실제 대화는 증거에서 제외한다. 접근성 트리 검사와 VoiceOver·TalkBack 실기 낭독 결과를 구분한다.
+3. [Windows 인수 절차](docs/WINDOWS.md#localwindows-openssh와-psmux)에 따른 사용자 실기 결과와 아래 OS별 인수·배포 전 목록을 대조한다. 실측한 버전별 통과·실패, 미검증 항목, 출시를 막는 결함과 재현 절차를 구분해 출시 가능 여부를 판단한다. 환경이나 별도 요청이 필요한 검사는 미완료로 남긴다.
 
 ### 작업을 마칠 때
 
@@ -27,9 +27,6 @@
 
 세션 권고는 직전 작업과의 연관성을 기준으로 한다. 계약 변경과 동시성 위험이 커지면 인계 시 Ultra 사용 여부를 다시 판단한다.
 
-- [ ] **V09 · 화면 및 조작 최종 인수** (새 세션, Ultra 끔)
-  - [화면 검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트)의 크기별로 샘플과 격리 SSH 화면을 비교한다. 최초 등록·빈 상태·오프라인·복구·저장 충돌·승인·diff·터미널을 포함한다.
-  - 한·영·일, 라이트·다크, 긴 이름, 작은 창, IME·회전·멀티윈도우, 키보드·스크린리더·터치 영역을 확인한다. 주요 동작 잘림과 포커스 이동을 수정하고 해당 화면만 재확인한다. 캡처는 `artifacts/vibe-ux/`에 둔다.
 - [ ] **V10 · 실환경 인수와 출시 판단** (새 세션, Ultra 끔)
   - 별도 요청 범위에서 실제 CLI 버전별 로그인·훅 신뢰·모델·유료 응답·권한 카드·승인 후 업데이트를 확인한다. 데스크톱 종료 후 Android 실기에서 같은 계정의 작업·질문을 이어받고 결과가 한 번만 반영되는지 확인한다.
   - Windows Local·OpenSSH의 psmux 관리 세션 생성과 15분 유휴 정리는 사용자 실기 결과로 확인한다. 아래 OS별 인수와 배포 전 목록을 대조한다. 버전별 실측 결과, 미검증 범위와 출시를 막는 결함을 구분한다.

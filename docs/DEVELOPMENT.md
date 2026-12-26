@@ -103,6 +103,7 @@ psmux 응답 fixture, 실제 Windows 실행, 실제 로그인·유료 모델 호
 화면 검사는 디버그 빌드와 계측용 데이터로 시작합니다. 두 화면은 `androidApp/src/androidTest/assets/vibe.json`의 같은 모델을 읽습니다.
 데스크톱은 `DGL_VIBE_SAMPLE=chat`을 지정해 디버그 실행 파일을 시작합니다. `home`, `projects`, `settings`, `models`, `tasks`, `files`, `edit`, `conflict`, `changes`도 선택할 수 있습니다.
 `DGL_VIBE_WIDTH`, `DGL_VIBE_HEIGHT`, `DGL_VIBE_LANG`, `DGL_VIBE_THEME`로 크기와 언어·테마를 지정합니다. 샘플 공급자는 릴리스에서 제외합니다.
+400×300에서 터미널과 로그를 열고 닫아 전송·중지 버튼을 확인합니다. Tab과 Shift+Tab으로 도구 모음 양 끝까지 이동하고 삭제 확인창에서 초기 선택이 취소인지, Esc로 원래 버튼에 돌아오는지 확인합니다. GPUI의 `compact_` 검사와 `vibe_confirmation_exposes_only_its_actions_and_follows_keyboard_focus`는 위치·포커스와 AccessKit의 버튼 이름·동작을 확인합니다.
 
 이미 빌드된 원본 Debug APK와 계측 APK, 실행 중인 전용 `Dgl_API36`에서 다음 검사를 실행합니다. 실제 에뮬레이터 일련번호로 `ANDROID_SERIAL`을 지정하세요.
 
@@ -112,14 +113,25 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 
 첫 단계는 메모리 샘플에서 승인·변경·편집 화면과 키보드를 확인합니다. 두 번째 단계는 임시 SSH 호스트에 준비한 대화와 예제 코드를 열고 Compose 편집기로 저장한 바이트를 호스트에서 대조합니다.
 이어서 프로젝트 터미널의 시작 경로와 입력한 명령의 출력을 호스트 tmux에서 확인합니다.
-대화와 도구 결과는 검사 데이터입니다. 유료 CLI를 호출하지 않습니다. 결과는 `artifacts/vibe-ux/android/integrated/390dp-en/`에 기록합니다.
+대화와 도구 결과는 검사 데이터입니다. 유료 CLI를 호출하지 않습니다. 결과는 `artifacts/vibe-ux/android/integrated/<폭>dp-<언어>/`에 기록합니다.
+명령 끝에 `--width 320`처럼 너비 하나를 지정합니다. 기본값 390은 `AndroidVibeTest` 전체를 실행하며 다른 너비는 `overviewApprovalAndReadOnlyEditor`만 실행합니다. 각 프로필에서 캡처 크기와 IME 위의 입력 포커스, 입력란·중지 버튼의 48dp 터치 영역을 검사합니다.
+
+| 크기(dp) | 언어·테마 | 추가 검사 |
+|---|---|---|
+| 320×640 | 한국어 라이트 | 키보드를 열고 가로·세로 회전 후 초안과 포커스 유지 |
+| 390×852 | 영어 다크 | 회전, 질문 답변, 오프라인에서 재실행 차단, 복구 후 취소와 명시적 재실행 |
+| 720×900 | 영어 다크 | 프로젝트 시트, 화면 재생성, 미저장 편집본과 외부 변경 비교 |
+| 900×700 | 일본어 다크 | 코드와 대화 나란히 표시 |
+| 1240×860 | 한국어 라이트 | 프로젝트 탐색·코드·대화와 로그 패널 |
+
 전용 AVD의 표시 크기·밀도와 키보드 설정은 종료 시 복원합니다. Android 표본만 확인하려면 `AndroidVibeTest`를 단독 실행하고 `language`에 `ko`, `en`, `ja` 중 하나를 전달합니다.
+분할 화면에서는 `overviewApprovalAndReadOnlyEditor`에 `-e dgl.vibe.ime true`를 전달하고 샘플 홈에서 시스템 설정과 화면을 나눕니다. 앱이 분할 상태인 동안 대화 입력과 중지 버튼, 승인·변경·편집 화면을 확인합니다. Android 접근성 노드와 GPUI AccessKit 트리 검사는 실제 TalkBack·VoiceOver 음성 확인과 구분합니다.
 `AndroidVibeTest#homeLogsOpenTheSourceChatOnTwoHosts`는 같은 이벤트 번호를 보내는 두 모의 호스트에서 문제·기록 탭, 미리보기 이후 본문 검색, 전체 보기·복사, 조건 초기화와 이전 페이지를 검사합니다. 각 행에서 원래 대화로 이동한 뒤 뒤로 돌아옵니다. 390dp에서는 전체 목록을, 900×700dp에서는 `-e dgl.vibe.dock true`로 패널 접기와 다시 펼치기도 검사합니다.
 `AndroidVibeTest#fileReferencesKeepTheDraftLocalAndRespectIme`는 모의 호스트에 검색어가 전달되지 않는지 확인합니다. 선택 영역의 취소와 복원, 방향키와 Enter, 공백 경로, Android 입력 연결을 통한 한글·일본어 조합, 프로젝트 전환 시 늦은 응답을 검사합니다. 실제 키보드 앱별 조작은 별도 인수 대상입니다.
 `AndroidVibeTest#taskGraphAndListUseTheSameDetailsLogsAndApproval`은 모의 호스트에서 그래프와 목록을 차례로 선택하고 작업별 로그와 모델 재배정 뒤 승인 ID·리비전을 대조합니다. 390dp에서는 접힌 그래프를 펼치고 900×700dp에서는 열린 그래프에서 시작합니다. GPUI는 `task_graph_list_tree_and_both_logs_select_the_same_job`과 `reassignment_tracks_the_selected_job_and_rejects_a_superseded_plan`으로 같은 선택과 승인 변경을 검사합니다.
 `AndroidVibeTest#messageAndTaskBlocksKeepScrollAndFocusDuringApproval`은 390dp와 900×700dp에서 대화와 선택한 작업 결과의 표·코드 복사·파일 열기, 도구 출력 펼침·복사를 확인합니다. 메시지 1,500건을 넣고 과거 행을 읽을 때 새 출력과 승인이 도착해도 행의 화면 좌표와 입력 초안·포커스가 유지되는지 대조합니다.
 `androidApp/src/androidTest/assets/vibe-message.json`은 코어 파싱 결과와 GPUI·JVM·Android 표시를 대조하는 공통 표본입니다. GPUI에서는 이전 페이지를 추가할 때와 작업 결과 위에 승인 카드가 나타날 때도 읽던 위치를 검사합니다.
-720dp에서는 `AndroidVibeTest`에 `-e dgl.vibe.sheet true`를 지정해 프로젝트 시트를 열고 Activity 재생성 전후의 대화 초안과 미저장 편집본을 대조할 수 있습니다.
+샘플만 실행할 때 320·390dp에서는 `-e dgl.vibe.ime true -e dgl.vibe.rotate true`로 회전을, 720dp에서는 `-e dgl.vibe.sheet true`로 시트·Activity 재생성·저장 충돌을 검사합니다.
 900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 오케스트레이션 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 화면을 비교합니다. 실제 계정이나 사용자 대화는 캡처하지 않습니다.
 
