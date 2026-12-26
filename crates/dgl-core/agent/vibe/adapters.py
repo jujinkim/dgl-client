@@ -139,10 +139,11 @@ def update(agent):
                    stderr=subprocess.DEVNULL, check=True, timeout=100, cwd=Path.home())
 
 
-def config(agent, mux):
+def config(agent, mux, *, inspected=None):
     require(agent in AGENTS)
-    version, why = observer.cli_version(agent)
-    require(version and not why, 'missing')
+    # Discovery already queried this CLI. Jobs must still check it afresh before launch.
+    version, why = observer.cli_version(agent) if inspected is None else (inspected['version'], inspected['unsupported'])
+    require(version and not why, 'version_failed' if why == 'failed' else why or 'missing')
     require(agent not in observer.MINIMUM or observer.release_supported(agent, version), 'old')
     adapter = observer.ADAPTERS[agent]
     _, data = adapter.load(observer.config_paths()[agent])
@@ -161,16 +162,16 @@ def matching(profile, models):
     require(key in models and (not profile.get('effort') or profile['effort'] in models[key]), 'model')
 
 
-def discovery(agent, cwd, mux):
+def discovery(agent, cwd, mux, *, inspection=None):
     require(agent in AGENTS)
     detail = dict(agent=agent, version='', models={}, error='', installer=installation(agent),
                   installed=False, active=False, login=False)
     try:
-        info = observer.inspect(mux)
+        info = observer.inspect(mux) if inspection is None else inspection
         c = next(c for c in info['configs'] if c['agent'] == agent)
         detail.update(version=c['version'][:100], installed=c['installed'], token=info['token'],
                       path=c['path'])
-        config(agent, mux)
+        config(agent, mux, inspected=c)
         with Protocol(agent, cwd) as client:
             models = client.start()
             detail.update(models=models, active=True, login=True)

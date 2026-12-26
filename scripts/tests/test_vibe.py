@@ -834,6 +834,28 @@ class HostTest(unittest.TestCase):
             launcher.symlink_to(entry)
             self.assertEqual(adapters.installation('Claude'), 'native')
 
+    def test_probe_and_hook_reuse_one_inspection_but_jobs_recheck_the_cli(self):
+        key = self.register()
+        config = dict(agent='Grok', version='', unsupported='version_timeout_macos', installed=False, path='grok')
+        info = dict(token='checked', configs=[config])
+        with patch.object(adapters, 'installation', return_value=''), \
+                patch.object(adapters.observer, 'inspect', return_value=info) as inspect, \
+                patch.object(adapters.observer, 'configure', return_value=info) as configure, \
+                patch.object(adapters.observer, 'cli_version', return_value=('', 'version_timeout')) as version, \
+                patch.object(adapters, 'Protocol') as protocol:
+            details = adapters.discovery('Grok', self.path, self.mux[0])
+            self.assertEqual(details['error'], 'version_timeout_macos')
+            self.assertFalse(details['active'])
+            request = dict(op='hook', id=store.uid(), agent='Grok', install=False, token='checked', confirmed=True)
+            runner.maintain(self.db, key, request, self.mux)
+            self.assertTrue(configure.call_args.kwargs['preserve_status'])
+            inspect.assert_called_once()
+            version.assert_not_called()
+            protocol.assert_not_called()
+            with self.assertRaisesRegex(Problem, 'version_timeout'):
+                adapters.config('Grok', self.mux[0])
+            version.assert_called_once_with('Grok')
+
     def test_native_update_requires_confirmation_and_no_active_cli_before_reprobe(self):
         key = self.register()
         request = dict(op='update', id=store.uid(), agent='Claude')

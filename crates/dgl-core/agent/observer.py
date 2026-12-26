@@ -2532,7 +2532,16 @@ def cli_version(agent):
     if not executable:
         return '', 'missing'
     try:
-        return run([executable, '--version'], timeout=VERSION_SECONDS), ''
+        version = run([executable, '--version'], timeout=VERSION_SECONDS)
+        return version, '' if version else 'failed'
+    except subprocess.TimeoutExpired:
+        if sys.platform == 'darwin':
+            try:
+                if os.getxattr(executable, 'com.apple.quarantine'):
+                    return '', 'version_timeout_macos'
+            except OSError:
+                pass
+        return '', 'version_timeout'
     except (OSError, subprocess.SubprocessError):
         return '', 'failed'
 
@@ -2641,7 +2650,8 @@ def take_lock():
         raise Problem('locked', 'another setup is running') from None
 
 
-def configure(tmux, token, install, source, status=False, status_agents=(), change_agents=()):
+def configure(tmux, token, install, source, status=False, status_agents=(), change_agents=(),
+              *, preserve_status=False):
     allowed = set(change_agents)
     if not allowed or not allowed.issubset(EVENTS) or not set(status_agents).issubset(allowed):
         raise ValueError('select the CLI settings to change')
@@ -2658,6 +2668,9 @@ def configure(tmux, token, install, source, status=False, status_agents=(), chan
         changes, saved, write_mod, drop_mod = [], [], False, False
         configs = {c['agent']: c for c in targets}
         selected = (allowed if status else set(status_agents)) if install else set()
+        if install and preserve_status:
+            # Vibe repairs only the mandatory hooks. Keep the HUD choices from the validated preview.
+            selected = {c['agent'] for c in targets if c['status_collection']['installed']}
         for c in targets:
             if c['error'] or (install and not c['supported']):
                 continue

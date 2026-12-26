@@ -9,9 +9,9 @@
 **V10 · 실환경 인수와 출시 판단, 출시 보류** — 새 Codex 세션, Ultra 끔을 권장한다. 실계정·실기 인수와 최종 배포물 검증이 남아 있어 환경별 결과를 구분해야 한다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
-[직전 인수 결과](docs/HISTORY.md#바이브-출시-판단)와 [검사 범위](docs/VALIDATION.md)를 먼저 읽고, 새로 허용된 환경에서 아래 미완료 항목을 진행한다. **실계정·실기 조건이 그대로라면 1번의 Grok 버전 조회를 격리 환경에서 재현하고, 8초 안에 응답하거나 제한 원인이 확인되는지 기록한다.**
+[직전 인수 결과](docs/HISTORY.md#바이브-출시-판단)와 [검사 범위](docs/VALIDATION.md)를 먼저 읽고, 새로 허용된 환경에서 아래 미완료 항목을 진행한다. **1번은 호스트에서 Grok 실행이 허용된 뒤 재개한다.** 조건이 같으면 2·3번에서 새로 확인 가능한 환경을 우선한다.
 
-1. [CLI 연동](crates/dgl-core/agent/vibe/adapters.py)과 [실행기](crates/dgl-core/agent/vibe/runner.py)에서 실제 CLI 버전별 인수를 이어 간다. Grok Build는 격리 환경에서 `grok --version`이 [8초 제한](crates/dgl-core/agent/observer.py) 안에 응답하는지부터 확인한다. 로그인·훅 변경·유료 호출·업데이트는 각각 별도 요청을 받은 범위에서만 진행한다.
+1. [CLI 연동](crates/dgl-core/agent/vibe/adapters.py)과 [실행기](crates/dgl-core/agent/vibe/runner.py)에서 실제 CLI 버전별 인수를 이어 간다. Grok Build는 macOS 보안 정책을 유지하고 첫 실행이 허용된 환경에서 임시 HOME과 빈 작업 폴더로 `grok --version`의 [8초 이내 응답](crates/dgl-core/agent/observer.py)과 ACP 초기화를 확인한다. 로그인·훅 변경·유료 호출·업데이트는 각각 별도 요청을 받은 범위에서만 진행한다.
 2. [기기 인계 절차](docs/DEVELOPMENT.md#데스크톱에서-android로-질문-인계)와 [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 따른다. [모의 검사](scripts/tests/test_vibe.py)와 [격리 인계](scripts/vibe_android_smoke.py)는 회귀 확인용이다. 실기 결과에는 계정 정보와 대화 내용을 넣지 않는다. VoiceOver·TalkBack 낭독은 접근성 트리 검사와 구분한다.
 3. [Windows 관리자 인수](docs/WINDOWS.md#바이브-관리자-인수)의 사용자 실기 결과, [기능 인수](#기능-인수)와 [배포 전](#배포-전) 목록을 대조한다. 배포 후보에서 [배포 검사](docs/DEVELOPMENT.md#의존성배포-검사)를 다시 실행하고 출시 여부를 판단한다.
 

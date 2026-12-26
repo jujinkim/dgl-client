@@ -873,6 +873,8 @@ fn support_notice(config: &serde_json::Value) -> String {
     match config["unsupported"].as_str() {
         Some("missing") => t("agent.unsupported.missing").into(),
         Some("failed") => t("agent.unsupported.version_failed").into(),
+        Some("version_timeout") => t("agent.version_timeout").into(),
+        Some("version_timeout_macos") => t("agent.version_timeout_macos").into(),
         Some("old") => tr!(
             "agent.unsupported.old",
             config["minimum"].as_str().unwrap_or("")
@@ -1561,6 +1563,8 @@ mod tests {
             {"supported": false, "unsupported": "old", "minimum": "2.1.310", "version": "2.1.200", "error": ""},
             {"supported": false, "unsupported": "", "version": "2.1.330", "error": "symlink"},
             {"supported": false, "unsupported": "", "version": "2.1.330", "error": "json"},
+            {"supported": false, "unsupported": "version_timeout", "version": "", "error": ""},
+            {"supported": false, "unsupported": "version_timeout_macos", "version": "", "error": ""},
         ]}));
         let configs = reasons["configs"].as_array().unwrap();
         let notices: Vec<_> = configs
@@ -1576,6 +1580,8 @@ mod tests {
                 tr!("agent.unsupported.old", "2.1.310"),
                 t("agent.unsupported.config").to_owned(),
                 t("agent.unsupported.config").to_owned(),
+                t("agent.version_timeout").to_owned(),
+                t("agent.version_timeout_macos").to_owned(),
             ]
         );
         assert_eq!(configs[1]["version"], t("agent.unknown"));

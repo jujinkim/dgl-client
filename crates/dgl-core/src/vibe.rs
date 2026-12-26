@@ -59,6 +59,9 @@ fn error(value: &str) -> &str {
     match value {
         "" => "",
         "missing" | "old" => t("vibe.missing"),
+        "version_failed" => t("agent.version_failed"),
+        "version_timeout" => t("agent.version_timeout"),
+        "version_timeout_macos" => t("agent.version_timeout_macos"),
         "inactive" | "hook" => t("vibe.inactive"),
         "login" => t("vibe.login"),
         "model" => t("vibe.model_error"),
@@ -798,6 +801,9 @@ mod tests {
         for code in [
             "interrupted",
             "timeout",
+            "version_failed",
+            "version_timeout",
+            "version_timeout_macos",
             "resume",
             "provider",
             "login",

@@ -1264,23 +1264,38 @@ class AgentObserverTest(unittest.TestCase):
         def version(args, timeout=3):
             name = Path(args[0]).name
             if name == 'agy':
-                self.assertGreater(timeout, 3)
+                self.assertEqual(timeout, 8)
                 raise subprocess.TimeoutExpired(args, timeout)
             return {'codex': 'codex-cli 0.171.0', 'claude': '2.1.200 (Claude Code)'}.get(name, 'tmux 3.3a')
         target = self.root / 'dotfiles.json'
         target.write_text('{}')
         (self.root / 'Codex.json').symlink_to(target)
         (self.root / 'Grok.json').write_text('{"a": 1, // comment\n}')
-        with patch.object(observer, 'run', side_effect=version), \
+        with patch.object(observer.sys, 'platform', 'linux'), patch.object(observer, 'run', side_effect=version), \
                 patch.object(observer.shutil, 'which', side_effect=lambda s: None if s == 'grok' else '/bin/' + s):
             configs = {c['agent']: c for c in observer.inspect('tmux')['configs']}
             self.assertEqual({a: (c['unsupported'], c['error']) for a, c in configs.items()},
-                             {'Codex': ('', 'symlink'), 'Claude': ('old', ''), 'Agy': ('failed', ''), 'Grok': ('missing', 'json')})
+                             {'Codex': ('', 'symlink'), 'Claude': ('old', ''), 'Agy': ('version_timeout', ''), 'Grok': ('missing', 'json')})
             for config in configs.values():
                 self.assertFalse(config['supported'])
                 self.assertNotIn('limitations', config)
                 self.assertNotIn('detail_notice', config)
             self.assertEqual((configs['Claude']['minimum'], configs['Agy']['minimum']), ('2.1.310', ''))
+
+    def test_only_a_quarantined_macos_timeout_suggests_first_launch_approval(self):
+        with patch.object(observer.sys, 'platform', 'darwin'), \
+                patch.object(observer.shutil, 'which', return_value='/bin/grok'), \
+                patch.object(observer.os, 'getxattr', create=True, return_value=b'flag') as attr, \
+                patch.object(observer, 'run', side_effect=subprocess.TimeoutExpired('grok', 8)) as command:
+            self.assertEqual(observer.cli_version('Grok'), ('', 'version_timeout_macos'))
+            attr.assert_called_once_with('/bin/grok', 'com.apple.quarantine')
+            attr.side_effect = OSError()
+            self.assertEqual(observer.cli_version('Grok'), ('', 'version_timeout'))
+            command.side_effect = subprocess.CalledProcessError(1, 'grok')
+            self.assertEqual(observer.cli_version('Grok'), ('', 'failed'))
+            command.side_effect = None
+            command.return_value = ''
+            self.assertEqual(observer.cli_version('Grok'), ('', 'failed'))
 
     def test_hooks_of_a_cli_that_no_longer_starts_can_be_removed(self):
         run, which = self.versions()
@@ -1314,6 +1329,21 @@ class AgentObserverTest(unittest.TestCase):
             fake.reset_mock()
             observer.configure('/bin/tmux', token, True, SOURCE.read_text(), change_agents=observer.EVENTS)
             self.assertEqual(sum(c.args[0][1:] == ['--version'] for c in fake.call_args_list), len(observer.EVENTS))
+
+    def test_hook_repair_preserves_only_enabled_status_sources_and_checks_token(self):
+        run, which = self.versions()
+        with run, which:
+            token = observer.inspect('tmux')['token']
+            first = observer.configure('tmux', token, True, SOURCE.read_text(),
+                                       change_agents=observer.EVENTS, status_agents=['Agy', 'Grok'])
+            def repair(token):
+                return observer.configure('tmux', token, True, SOURCE.read_text(),
+                                          change_agents=observer.EVENTS, preserve_status=True)
+            with self.assertRaisesRegex(observer.Problem, 'changed'):
+                repair(token)
+            result = repair(first['token'])
+            self.assertEqual({c['agent'] for c in result['configs'] if c['status_collection']['installed']},
+                             {'Agy', 'Grok'})
 
     @unittest.skipIf(os.name == 'nt', 'POSIX shell fixture')
     def test_helper_finds_clis_outside_the_login_path_and_reports_codes(self):

@@ -136,18 +136,14 @@ def maintain(db, key, q, mux):
             db.execute('INSERT INTO maintenance VALUES(?,?,?)', (agent, q['id'], now()))
             db.execute('DELETE FROM agent_profile WHERE agent=?', (agent,))
     try:
+        inspection = None
         if op == 'hook':
-            current = observer.inspect(mux[0])
-            require(current['token'] == q['token'], 'stale')
-            config = next(c for c in current['configs'] if c['agent'] == agent)
-            # Repairing the mandatory hook must preserve optional manual HUD settings.
-            status = [agent] if config['status_collection']['installed'] and q['install'] else []
-            observer.configure(mux[0], q['token'], q['install'] is True,
-                               Path(observer.__file__).read_text(encoding='utf8'),
-                               change_agents=[agent], status_agents=status)
+            inspection = observer.configure(mux[0], q['token'], q['install'] is True,
+                                            Path(observer.__file__).read_text(encoding='utf8'),
+                                            change_agents=[agent], preserve_status=True)
         elif op == 'update':
             adapters.update(agent)
-        details = adapters.discovery(agent, project['path'], mux[0])
+        details = adapters.discovery(agent, project['path'], mux[0], inspection=inspection)
         with db:
             db.execute('INSERT OR REPLACE INTO agent_profile VALUES(?,?,?)', (key, agent, encode(details)))
     finally:
