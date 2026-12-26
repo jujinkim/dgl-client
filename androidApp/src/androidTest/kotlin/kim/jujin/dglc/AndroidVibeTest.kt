@@ -26,6 +26,9 @@ class AndroidVibeTest {
         override val host = HostProfile(id, alias, "example.test", username = "test")
         @Volatile var lastSend: JSONObject? = null
         @Volatile var selection: JSONObject? = null
+        @Volatile var selectedJob: String? = null
+        @Volatile var assignment: JSONObject? = null
+        @Volatile var decision: JSONObject? = null
         @Volatile var detailReads = 0
         @Volatile var bodyReads = 0
         @Volatile var pages = 0
@@ -68,11 +71,27 @@ class AndroidVibeTest {
                         .put("homeOlder",false)
                     pages++
                 }
-                "decide" -> fixture.put("approvals",org.json.JSONArray())
+                "task" -> selectedJob = q.getString("task")
+                "decide" -> {
+                    decision = q
+                    fixture.put("approvals",org.json.JSONArray())
+                }
                 "stop" -> fixture.put("status","stopped")
                 "save" -> fixture.getJSONObject("detail").getJSONObject("document")
                     .put("revision",id).put("text",q.getString("text"))
-                "model", "orchestrate" -> edits++
+                "model" -> {
+                    edits++
+                    if (q.getString("picker").startsWith("task:")) {
+                        assignment = q
+                        val id = q.getString("picker").removePrefix("task:")
+                        val jobs = fixture.getJSONArray("tasks")
+                        val job = (0 until jobs.length()).map { jobs.getJSONObject(it) }.single { it.getString("id") == id }
+                        job.put("profile", q.getJSONObject("profile"))
+                        val ticket = fixture.getJSONArray("approvals").getJSONObject(0)
+                        ticket.put("revision", ticket.getInt("revision") + 1)
+                    }
+                }
+                "orchestrate" -> edits++
                 "snapshot" -> {
                     selection = q
                     fixture.remove("references")
@@ -395,12 +414,56 @@ class AndroidVibeTest {
         assertTrue(sample.writes.isEmpty())
     }
 
+    private fun checkTasks(sample: Sample) {
+        awaitNode("${t("vibe.tasks")} 0/4", true)
+        val graph = "${t("vibe.graph")}  ·  ${t("vibe.round")} 1"
+        val first = "1  Trace connection loss"
+        awaitNode(first)
+        instrumentation.uiAutomation.clearCache()
+        if (find(instrumentation.uiAutomation.rootInActiveWindow, "▸ $graph") != null) {
+            awaitNode("▸ $graph", true)
+        }
+        awaitNode("${t("vibe.graph")} · 2  Repair retry logic", true)
+        assertEquals("1", sample.selectedJob)
+        awaitNode(t("vibe.choose"))
+        capture("tasks")
+        awaitNode(first, true)
+        assertEquals("0", sample.selectedJob)
+        awaitNode(t("vibe.logs"), true)
+        awaitNode("Search    reconnect")
+        instrumentation.uiAutomation.clearCache()
+        assertNull(find(instrumentation.uiAutomation.rootInActiveWindow, "Edit    src/model.rs"))
+        awaitNode(t("vibe.previous"), true)
+        awaitNode(t("vibe.choose"), true)
+        awaitNode("low", true)
+        awaitNode(t("vibe.choose"))
+        val request = checkNotNull(sample.assignment)
+        assertEquals("task:0", request.getString("picker"))
+        assertEquals("proposal", request.getString("approval"))
+        assertEquals(7, request.getInt("revision"))
+        assertEquals("low", request.getJSONObject("profile").getString("effort"))
+        awaitNode(t("vibe.approve"), true)
+        val decision = checkNotNull(sample.decision)
+        assertEquals("proposal", decision.getString("approval"))
+        assertEquals(8, decision.getInt("revision"))
+        assertTrue(decision.getBoolean("answer"))
+        assertTrue(sample.writes.isEmpty())
+    }
+
+    @Test fun taskGraphAndListUseTheSameDetailsLogsAndApproval() = runSample(logs = false, tasks = true)
     @Test fun fileReferencesKeepTheDraftLocalAndRespectIme() = runSample(logs = false, references = true)
     @Test fun homeLogsOpenTheSourceChatOnTwoHosts() = runSample(logs = true)
     @Test fun overviewApprovalAndReadOnlyEditor() = runSample(logs = false)
 
-    private fun runSample(logs: Boolean, references: Boolean = false) {
+    private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false) {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
+        if (tasks) {
+            data.put("status", "waiting")
+            data.getJSONArray("approvals").getJSONObject(0).put("id", "proposal").put("kind", "limit")
+                .put("revision", 7).put("body", "4 tasks").put("task", "planner")
+            val jobs = data.getJSONArray("tasks")
+            for (i in 0 until jobs.length()) jobs.getJSONObject(i).put("status", "proposed").remove("wait")
+        }
         val sample = Sample(data)
         val build = if (logs) {
             val other = JSONObject(data.toString())
@@ -441,6 +504,10 @@ class AndroidVibeTest {
                 capture("home")
                 awaitNode("Reconnect after sleep",true)
                 awaitNode(t("vibe.approval")+" 1")
+                if (tasks) {
+                    checkTasks(sample)
+                    return@use
+                }
                 if (references) {
                     checkReferences(scenario, sample)
                     return@use

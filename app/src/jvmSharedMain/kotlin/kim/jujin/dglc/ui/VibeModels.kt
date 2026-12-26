@@ -103,6 +103,9 @@ internal val vibeJson = Json { ignoreUnknownKeys = true }
 
 @Serializable internal data class VibeTask(
     val id: String = "",
+    val round: Int = 0,
+    val stage: Int = 0,
+    val access: String = "",
     val kind: String = "",
     val spec: VibePlan = VibePlan(),
     val profile: JsonElement = JsonNull,

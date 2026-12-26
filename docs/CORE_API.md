@@ -70,7 +70,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 - `summary = true`일 때 실행기는 호스트 전체에서 `stream`을 제외한 최근 이벤트를 최대 120건, 본문은 앞 240자까지 반환합니다. 긴 본문은 `truncated = true`로 표시합니다. 코어는 `homeEvents`에 이전 페이지와 이미 읽은 전체 본문을 유지하며 최신 범위를 갱신합니다. 비어 있어도 선택한 대화의 `events`나 `messages`를 홈에 표시하지 않습니다.
 - 홈과 대화는 각각 `homeOlder`, `older`로 추가 조회 가능 여부를 알립니다. 코어는 같은 호스트 안에서 번호순으로 중복을 제거하고, 새 묶음과 이전 묶음 사이에 빈 구간이 생기면 그 경계부터 다시 읽습니다. 화면은 직접 페이지 번호를 지정하지 않습니다.
 - 홈 이벤트의 `project`, `conversation`, `conversationName`은 해당 대화에서 가져옵니다. 보관 등으로 `summaries`에 없는 대화도 포함됩니다. `seq`는 호스트 안에서만 고유하므로 행의 키는 호스트 ID와 `seq`의 쌍입니다. 이동할 때는 그 호스트로 `snapshot`에 두 ID와 `latest = false`를 보냅니다.
-- `tasks[].spec`에 역할·목표·의존 관계와 경로가 있습니다. `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
+- `tasks[].id`는 상세 조회·재배정·이벤트의 작업 ID입니다. `kind=work`인 작업의 `spec.id`와 `spec.depends`는 같은 `run`과 `round` 안에서만 대조합니다. `stage`는 선행 작업이 없으면 0, 있으면 가장 늦은 선행 단계에 1을 더한 값입니다. 같은 단계여도 권한이나 동시 실행 한도에 따라 시작 시각이 다를 수 있습니다.
+- `spec`은 역할·목표·경로·완료 조건과 요청한 권한을 담습니다. 작업의 `access`는 실제 실행 시 적용할 읽기·쓰기 구분입니다. `wait`는 선행 작업(`depends`), 변경 검토(`review`), 쓰기 순서(`writer`), 동시 실행 한도(`slots`), 계획 승인(`approval`), 도구 권한(`permission`) 또는 질문(`question`) 대기를 나타냅니다.
+- `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
 - `detail`은 요청에 따라 폴더 목록, `document`, Git 변경량·하위 모듈 또는 diff 행을 담습니다. 파일 리비전과 패치 지문은 별개입니다. 줄 번호가 없는 diff 행은 해당 쪽의 번호가 null입니다.
 
 `Connection::vibe_request(version, input)`과 `NativeConnection.vibeRequest(version, command)`는 이름이 있는 요청 하나를 접수하고 ID를 반환합니다. Android의 두 메서드는 JSON 문자열을 주고받습니다.
@@ -84,12 +86,15 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
 | `send` · `stop` | 메시지와 첫 전송용 선택값 `initial` 또는 중지할 실행 ID |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델 변경과 협업 전환 |
+| `model` · `picker=task:<id>` | 제안된 작업의 ID, `profile`, 모델 선택을 열 때 본 계획·한도 승인 `approval`과 `revision`을 확인하고 `assign`으로 변환 |
 | `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
 | `file` · `save` | 프로젝트 상대 경로 `name`, 저장 시 `revision`, `text`, `bom`, `newline` |
 | `git` · `diff` · `apply` | 원본이나 격리 작업 조회, 파일별 비교, 적용 시 `workspace`·`digest`·`confirmed` |
 
 대화 ID가 비어 있는 `send`에만 `initial`을 보낼 수 있습니다. 사용자가 직접 선택한 `profile`(문자열 `agent`, `model`, `effort`)과 `orchestrate`(불리언) 중 하나 이상을 담습니다. 두 항목 모두 기본값을 따르면 `initial`을 생략합니다.
 코어가 활성 모델과 추론 수준을 확인합니다. 호스트는 프로젝트 리비전을 검사하고 대화 생성·설정·첫 실행 등록을 한 트랜잭션으로 처리합니다. 검사에 실패하면 빈 대화가 남지 않습니다.
+
+재배정할 때마다 해당 승인의 리비전이 올라갑니다. 이전 리비전으로 배정·승인·수정할 수 없습니다. `revise`는 이전 승인을 종료하고 같은 요청의 설정과 완료 작업 수를 이어받은 새 실행을 생성합니다. 새 계획에 승인이 필요하면 별도 ID가 발급됩니다. 두 클라이언트는 새 실행에서 사라진 작업의 선택과 연동된 로그 필터를 해제합니다.
 
 파일 참조 조회는 `references.id`가 접수 ID와 같은 경우에만 `loading`, `failed`, `paths`, `truncated`를 사용합니다. 실행기는 폴더와 파일을 합해 최대 20,000개, 파일 경로 합계 UTF-8 1 MiB까지 탐색하며 한도에 도달하거나 폴더를 읽지 못하면 부분 목록임을 알립니다. 대화의 `busy`, `ack`, 파일 탐색기의 `detail`은 유지합니다. 프로젝트·대화 전환, 홈 이동과 연결 세대 변경 시 기존 결과를 버립니다.
 

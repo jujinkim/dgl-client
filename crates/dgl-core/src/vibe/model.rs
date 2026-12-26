@@ -42,7 +42,7 @@ record!(VibeAgent { agent:String, active:bool, version:String, path:String, inst
     token:Option<String>, installer:Option<String>, error:Option<String>, models:BTreeMap<String,Vec<String>> });
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
     access:String, target:String, done:String });
-record!(VibeTask { id:String, kind:String, spec:VibePlan, profile:Value, status:String, error:String,
+record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, access:String, status:String, error:String,
     files:Vec<String>, cwd:String, result:String, wait:String });
 record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String,
     truncated:bool, more_before:bool,

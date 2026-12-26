@@ -43,6 +43,9 @@ internal data class LogFilter(
 internal class LogState {
     val list = LazyListState()
     var filter by mutableStateOf(LogFilter())
+    // A historical task can be filtered even when it no longer has a detail row.
+    var linkedTask by mutableStateOf(false)
+    val task get() = if (linkedTask) filter.task.substringAfterLast(':') else ""
     var filtering by mutableStateOf(false)
     var tab by mutableIntStateOf(0)
     var detail by mutableStateOf<String?>(null)
@@ -137,7 +140,7 @@ private fun VibeMemory.logRows() = if (onHome) homeLogRows() else overview.event
             }
             VAction(t("vibe.log_reset")) { draft = LogFilter() }
         }
-    }, confirmButton = { VAction(t("common.ok"), true) { state.filter = draft; close() } },
+    }, confirmButton = { VAction(t("common.ok"), true) { applyLogFilter(draft); close() } },
         dismissButton = { VAction(t("common.cancel")) { close() } })
 }
 
@@ -208,7 +211,7 @@ internal fun logBlocks(body: String): List<String> = buildList {
     val earlier = sources.filterValues { it.homeOlder }
     @Composable fun controls() {
         VAction(t("vibe.filter"), active) { state.filtering = true }
-        if (active) VAction(t("vibe.log_reset")) { state.filter = LogFilter() }
+        if (active) VAction(t("vibe.log_reset")) { applyLogFilter(LogFilter()) }
         VAction(t("vibe.log_latest")) { scope.launch { list.scrollToItem(0) } }
         if (loading) VLabel(t("vibe.log_loading"))
         else if (failed.isNotEmpty()) VAction(t("vibe.log_retry")) {

@@ -228,11 +228,11 @@ def change(db, q, mux):
         one(db, """SELECT a.id FROM approval a JOIN run r ON r.id=a.run
                   WHERE a.id=? AND r.conversation=? AND r.status IN ('running','waiting')""", q['approval'], cid)
         if op == 'revise':
-            ticket = one(db, """SELECT r.goal,r.settings FROM approval a JOIN run r ON r.id=a.run
+            ticket = one(db, """SELECT r.id,r.goal,r.settings FROM approval a JOIN run r ON r.id=a.run
                     WHERE a.id=? AND a.kind IN ('plan','limit') AND r.status='waiting'""", q['approval'])
             jobs.decide(db, dict(q, answer=False))
             goal = ticket['goal'] + '\nPlan revision requested: ' + label(q['text'], 8192)
-            jobs.submit(db, project, conv, goal, json.loads(ticket['settings']).get('target', '.'))
+            jobs.submit(db, project, conv, goal, revision_of=ticket)
         elif op == 'decide':
             jobs.decide(db, q)
         else:
@@ -378,35 +378,52 @@ def snapshot(db, q):
     if not any(c['id'] == cid for c in state['conversations']):
         state['conversation'] = ''
         return state
-    run = db.execute('SELECT id,status,settings FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1', (cid,)).fetchone()
+    run = db.execute('SELECT id,status,settings,parallel FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1', (cid,)).fetchone()
     if not run:
         return state
     state.update(run=run['id'], status=run['status'], target=json.loads(run['settings']).get('target', '.'))
-    state['tasks'] = rows(db, """SELECT id,kind,spec,profile,status,error,files,cwd,substr(result,-8192) AS result
+    state['tasks'] = rows(db, """SELECT id,coalesce(round,0) AS round,kind,spec,profile,status,error,files,cwd,
+                            substr(result,-8192) AS result
                             FROM task WHERE run=? ORDER BY rowid""", run['id'])
+    plans = {}
     for t in state['tasks']:
         for field in ('spec', 'profile', 'files'):
             t[field] = json.loads(t[field])
         if t['id'] == q.get('task'):
             t['result'] = one(db, 'SELECT result FROM task WHERE id=?', t['id'])['result']
+        if t['kind'] == 'work':
+            spec = t['spec']
+            plans.setdefault(t['round'], {})[spec['id']] = set(spec['depends'])
+            t['access'] = 'read' if jobs.readonly(t['kind'], spec, t['profile']) else 'write'
     state['approvals'] = rows(db, """SELECT id,task,kind,body,revision FROM approval
         WHERE run=? AND answer IS NULL""", run['id'])
     state['workspaces'] = rows(db, """SELECT w.id,w.task,w.path,w.status,w.digest,w.source,w.base FROM workspace w
         JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run WHERE r.conversation=?
         AND (r.id=? OR w.status IN ('review','working','creating'))""", cid, run['id'])
-    finished = {t['spec']['id']: t['id'] for t in state['tasks'] if t['kind']=='work' and t['status']=='done'}
+    stages = {step: jobs.plan_stages(plan) for step, plan in plans.items()}
+    finished = {(t['round'], t['spec']['id']): t['id'] for t in state['tasks']
+                if t['kind'] == 'work' and t['status'] == 'done'}
     waiting = {w['task'] for w in state['workspaces'] if w['status']=='review'}
+    approvals = {a['task']: a['kind'] for a in state['approvals']}
+    full = run['status'] == 'running' and jobs.at_capacity(db, key, run['parallel'])
     for t in state['tasks']:
-        if t['status'] == 'queued':
-            deps = t['spec'].get('depends', [])
+        if t['kind'] == 'work':
+            t['stage'] = stages[t['round']][t['spec']['id']]
+        if t['status'] == 'proposed':
+            t['wait'] = 'approval'
+        elif t['status'] == 'running' and t['id'] in approvals:
+            t['wait'] = approvals[t['id']]
+        elif t['status'] == 'queued':
+            deps = [(t['round'], dep) for dep in t['spec'].get('depends', [])]
+            source = Path(selected['path']) / state['target'] / t['spec'].get('target', '.')
             if any(dep not in finished for dep in deps):
                 t['wait'] = 'depends'
             elif any(finished[dep] in waiting for dep in deps):
                 t['wait'] = 'review'
-            elif not jobs.readonly(t['kind'], t['spec'], t['profile']) and busy(db, selected['path']):
-                t['wait'] = 'writer'
-            else:
+            elif full:
                 t['wait'] = 'slots'
+            elif not jobs.readonly(t['kind'], t['spec'], t['profile']) and busy(db, source):
+                t['wait'] = 'writer'
     limit = 0
     before = q.get('before') or state['seq'] + 1
     for e in db.execute("""SELECT e.seq,e.task,e.kind,e.body,e.time,t.profile FROM event e

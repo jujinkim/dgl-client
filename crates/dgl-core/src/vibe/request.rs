@@ -13,6 +13,13 @@ fn string(v: &Value) -> Result<&str> {
 }
 
 impl VibeHostOverview {
+    fn checked_approval(&self, input: &Value) -> Result<&VibeApproval> {
+        self.approvals
+            .iter()
+            .find(|a| a.id == input["approval"] && a.revision == input["revision"])
+            .ok_or(Error::StaleGeneration)
+    }
+
     fn validate_profile(&self, profile: &Value) -> Result<()> {
         let agent = string(&profile["agent"])?;
         let model = string(&profile["model"])?;
@@ -150,11 +157,7 @@ impl VibeHostOverview {
                 }
             }
             "decide" | "revise" => {
-                let a = self
-                    .approvals
-                    .iter()
-                    .find(|a| a.id == input["approval"] && a.revision == input["revision"])
-                    .ok_or(Error::StaleGeneration)?;
+                let a = self.checked_approval(input)?;
                 q["approval"] = a.id.clone().into();
                 q["revision"] = a.revision.into();
                 if op == "revise" {
@@ -192,15 +195,15 @@ impl VibeHostOverview {
                         let picker = string(&input["picker"])?;
                         self.validate_profile(profile)?;
                         if let Some(id) = picker.strip_prefix("task:") {
-                            let approval = self
-                                .approvals
-                                .iter()
-                                .find(|a| matches!(a.kind.as_str(), "plan" | "limit"))
-                                .ok_or(Error::NotReady)?;
+                            // The picker can outlive a revision made on another device.
+                            // Never substitute a newer ticket for the one the user opened.
+                            let approval = self.checked_approval(input)?;
                             require(
-                                self.tasks
-                                    .iter()
-                                    .any(|t| t.id == id && t.status == "proposed"),
+                                matches!(approval.kind.as_str(), "plan" | "limit")
+                                    && self.status == "waiting"
+                                    && self.tasks.iter().any(|t| {
+                                        t.id == id && t.kind == "work" && t.status == "proposed"
+                                    }),
                             )?;
                             q["op"] = "assign".into();
                             q["profile"] = profile.clone();

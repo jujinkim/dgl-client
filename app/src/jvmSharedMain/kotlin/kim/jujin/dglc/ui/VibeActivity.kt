@@ -24,7 +24,7 @@ private val VibeMemory.running get() = overview.status in listOf("running","wait
 private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
 
 private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
-@Composable private fun Markdown(body: String, links: List<String> = emptyList()) {
+@Composable internal fun Markdown(body: String, links: List<String> = emptyList()) {
     val colors = MaterialTheme.colorScheme
     SelectionContainer {
         Text(remember(body, colors, links) {
@@ -137,45 +137,6 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
         }
     }
 }
-@Composable internal fun VibeMemory.TaskList() {
-    val s=overview
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(s.approvals) { ApprovalRequest(it) }
-        items(s.tasks,key={it.id}) { job ->
-            val spec=job.spec
-            val label=when(job.kind) { "plan"->t("vibe.plan");"review"->t("vibe.review");"main"->t("vibe.main");else->spec.goal }
-            Column(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable {
-                task=if(task==job.id) "" else job.id
-                submit(command("task","task" to task))
-            }.padding(10.dp,6.dp)) {
-                Row(verticalAlignment=Alignment.CenterVertically) {
-                    VStatus(job.status)
-                    Text("  ${spec.id}  $label",fontSize=14.sp,fontWeight=FontWeight.SemiBold)
-                }
-                val wait = when (job.wait) {
-                    "depends" -> t("vibe.depends")
-                    "writer" -> t("vibe.writer")
-                    "review" -> t("vibe.review")
-                    "slots" -> t("vibe.slots")
-                    else -> ""
-                }
-                VLabel(job.profile.profile()+"  "+spec.access+"  "+wait)
-                if (spec.depends.isNotEmpty()) VLabel(spec.depends.joinToString(" + ")+" → "+spec.id,accent=true)
-                if (job.status=="proposed") VAction(t("vibe.choose")) { pick("task:${job.id}") }
-                if (task==job.id) {
-                    Text(listOf(spec.role,spec.target,spec.paths.joinToString(),spec.done,job.cwd,job.error,job.files.joinToString()).filter(String::isNotEmpty).joinToString("\n"),fontSize=13.sp)
-                    Markdown(job.result)
-                    VAction(t("vibe.logs")) {
-                        logState.filter = logState.filter.copy(task = "$host:${job.id}")
-                        go(Logs)
-                    }
-                }
-            }
-            HorizontalDivider()
-        }
-        items(s.workspaces) { w -> VAction("${t("vibe.changes")} · ${w.base.take(8)}") { submit(command("git","workspace" to w.id));go(Changes) } }
-    }
-}
 @Composable internal fun VibeMemory.AgentSettings(settings: () -> Unit) {
     val config = project?.settings
     LazyColumn(Modifier.fillMaxSize()) {
@@ -220,6 +181,11 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
     }
 }
 @Composable internal fun VibeMemory.ModelPicker() {
+    if (staleAssignment) {
+        Text(t("vibe.stale"), Modifier.padding(12.dp))
+        VAction(t("vibe.previous")) { back() }
+        return
+    }
     LazyColumn(Modifier.fillMaxWidth()) {
         for (a in overview.agents.filter { it.active }) for ((model,levels) in a.models) {
             item {

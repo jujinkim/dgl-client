@@ -323,7 +323,7 @@ impl Desktop {
             .get(&self.vibe.scope())
             .and_then(|t| t.last().copied());
         self.vibe.prompt = None;
-        self.vibe.task.clear();
+        self.vibe.task_scroll = ScrollHandle::new();
         #[cfg(debug_assertions)]
         if self.vibe.sample {
             self.simulate(request, cx);
@@ -421,6 +421,21 @@ impl Desktop {
         let mut out = list("v-settings").px_2().gap_2();
         if v.here.screen == Models {
             out = out.child(title(t("vibe.choose")));
+            let task = v.picker.strip_prefix("task:");
+            let assignment = v.assignment.as_ref().filter(|_| task.is_some());
+            if let Some(id) = task
+                && (v.task() != id
+                    || s.status != "waiting"
+                    || !assignment.is_some_and(|ticket| s.approvals.contains(ticket))
+                    || !s.tasks.iter().any(|t| t.id == id && t.status == "proposed"))
+            {
+                return column().flex_1().child(t("vibe.stale")).child(self.vbtn(
+                    "v-recheck-tasks",
+                    t("vibe.tasks"),
+                    cx,
+                    |s, _, _| s.vibe.go(Tasks),
+                ));
+            }
             for a in s.agents.iter().filter(|a| a.active) {
                 for (name, levels) in &a.models {
                     let mut group = column()
@@ -428,7 +443,11 @@ impl Desktop {
                         .child(format!("{}  ·  {name}", a.agent));
                     let mut choices = row().flex_wrap();
                     for effort in std::iter::once("").chain(levels.iter().map(String::as_str)) {
-                        let q = json!({"op":"model","picker":v.picker,"profile":{"agent":a.agent,"model":name,"effort":effort}});
+                        let mut q = json!({"op":"model","picker":v.picker,"profile":{"agent":a.agent,"model":name,"effort":effort}});
+                        if let Some(ticket) = assignment {
+                            q["approval"] = ticket.id.clone().into();
+                            q["revision"] = ticket.revision.into();
+                        }
                         let id = format!("v-model-{}-{name}-{effort}", a.agent);
                         let label = if effort.is_empty() {
                             t("vibe.default")

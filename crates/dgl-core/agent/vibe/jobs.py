@@ -51,12 +51,21 @@ def add(db, run, step, kind, spec, profile, status='queued'):
     return task
 
 
-def submit(db, project, conversation, goal, target='.'):
+def submit(db, project, conversation, goal, target='.', revision_of=None):
     require(not conversation['archived'], 'stale')
-    settings = json.loads(project['settings'])
-    if conversation.get('profile'):
-        settings['main'] = json.loads(conversation['profile'])
-    settings['orchestrate'] = bool(conversation['orchestrate'])
+    if revision_of:
+        # Replanning replaces the proposed round, not the work already performed
+        # for this request. Changes to chat defaults only affect the next turn.
+        settings = json.loads(revision_of['settings'])
+        target = settings.get('target', '.')
+        completed = one(db, """SELECT count(*) AS n FROM task
+                            WHERE run=? AND kind='work' AND status='done'""", revision_of['id'])
+        settings['previousTasks'] = settings.get('previousTasks', 0) + completed['n']
+    else:
+        settings = json.loads(project['settings'])
+        if conversation.get('profile'):
+            settings['main'] = json.loads(conversation['profile'])
+        settings['orchestrate'] = bool(conversation['orchestrate'])
     git.target(project['path'], target)
     settings['target'] = target
     validate_settings(db, project['id'], settings, settings['orchestrate'])
@@ -66,6 +75,17 @@ def submit(db, project, conversation, goal, target='.'):
     add(db, run, 0, 'plan' if settings['orchestrate'] else 'main', {}, settings['main'])
     event(db, conversation['id'], '', 'user', goal)
     return run
+
+
+def plan_stages(graph):
+    """The earliest parallel stage of each plan-local name, independent of proposal order."""
+    stages = {}
+    while len(stages) < len(graph):
+        ready = {k: 1 + max((stages[d] for d in deps), default=-1)
+                 for k, deps in graph.items() if k not in stages and deps <= stages.keys()}
+        require(ready, 'plan')
+        stages.update(ready)
+    return stages
 
 
 def validate_plan(plan, settings, path):
@@ -87,15 +107,10 @@ def validate_plan(plan, settings, path):
         for item in spec['paths']:
             git.inside(target, item, False)
         deps = spec['depends']
-        require(isinstance(deps, list) and all(isinstance(x, str) for x in deps), 'plan')
+        require(isinstance(deps, list) and all(isinstance(x, str) for x in deps)
+                and len(deps) == len(set(deps)), 'plan')
         graph[key] = set(deps)
-    done = set()
-    while graph:
-        ready = {k for k, v in graph.items() if v <= done}
-        require(ready, 'plan')
-        for k in ready:
-            graph.pop(k)
-        done.update(ready)
+    plan_stages(graph)
     return tasks, parallel
 
 
@@ -115,6 +130,7 @@ def finish_main(db, job, answer):
             else:
                 tasks, parallel = validate_plan(plan, settings, job['path'])
                 count = one(db, "SELECT count(*) AS n FROM task WHERE run=? AND kind='work'", run)['n']
+                count += settings.get('previousTasks', 0)
                 over = parallel > 3 or count + len(tasks) > 16
                 waiting = over or not settings['autoPlan']
                 step = job['round'] + 1
@@ -177,11 +193,13 @@ def decide(db, request):
 
 
 def assign(db, request, project):
-    ticket = one(db, """SELECT * FROM approval WHERE id=? AND answer IS NULL AND revision=?
-                    AND kind IN ('plan','limit')""", request['approval'], request['revision'])
+    ticket = one(db, """SELECT a.id,a.run,r.round FROM approval a JOIN run r ON r.id=a.run
+                    WHERE a.id=? AND a.answer IS NULL AND a.revision=?
+                    AND a.kind IN ('plan','limit') AND r.status='waiting'""", request['approval'], request['revision'])
     validate_profile(db, project, request['profile'])
-    changed = db.execute("UPDATE task SET profile=? WHERE id=? AND run=? AND status='proposed'",
-                         (encode(request['profile']), request['task'], ticket['run']))
+    changed = db.execute("""UPDATE task SET profile=? WHERE id=? AND run=? AND round=?
+                            AND kind='work' AND status='proposed'""",
+                         (encode(request['profile']), request['task'], ticket['run'], ticket['round']))
     require(changed.rowcount == 1, 'stale')
     db.execute('UPDATE approval SET revision=revision+1 WHERE id=?', (ticket['id'],))
 
@@ -192,6 +210,13 @@ def readonly(kind, spec, profile):
     return requested and profile['agent'] in ('Codex', 'Claude')
 
 
+def at_capacity(db, project_id, parallel):
+    active = db.execute("""SELECT COUNT(*) FROM task t JOIN run r ON r.id=t.run
+                           JOIN conversation c ON c.id=r.conversation WHERE c.project=?
+                           AND t.status='running'""", (project_id,)).fetchone()[0]
+    return active >= parallel
+
+
 def admit(db, project, run):
     tasks = rows(db, 'SELECT * FROM task WHERE run=? AND round=? ORDER BY rowid', run['id'], run['round'])
     settings = json.loads(run['settings'])
@@ -199,10 +224,7 @@ def admit(db, project, run):
     if workers and all(t['status'] == 'done' for t in tasks):
         add(db, run['id'], run['round'], 'review', {}, settings['main'])
         return None
-    active = db.execute("""SELECT COUNT(*) FROM task t JOIN run r ON r.id=t.run
-                           JOIN conversation c ON c.id=r.conversation WHERE c.project=?
-                           AND t.status='running'""", (project['id'],)).fetchone()[0]
-    if active >= run['parallel']:
+    if at_capacity(db, project['id'], run['parallel']):
         return None
     finished = {json.loads(t['spec'])['id']: t['id'] for t in workers if t['status'] == 'done'}
     for job in tasks:

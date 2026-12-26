@@ -8,6 +8,85 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun taskGraphMapsPlanNamesWithinOneRoundAndFiltersByJobId() {
+        val view = VibeMemory()
+        val host = vibeJson.decodeFromString<VibeHostOverview>("""{
+            "connected":true, "installed":true, "project":"p", "conversation":"c", "run":"r",
+            "tasks":[
+              {"id":"old","kind":"work","round":1,"spec":{"id":"a"}},
+              {"id":"a","kind":"work","round":2,"stage":2,"wait":"depends",
+               "spec":{"id":"join","depends":["b","c"],"paths":["tests"],"done":"All tests pass"}},
+              {"id":"b","kind":"work","round":2,"spec":{"id":"a"}},
+              {"id":"c","kind":"work","round":2,"stage":1,"spec":{"id":"b","depends":["a"]}},
+              {"id":"d","kind":"work","round":2,"stage":1,"spec":{"id":"c","depends":["a"]}},
+              {"id":"review","kind":"review","round":2}
+            ],
+            "events":[{"seq":7,"task":"a","body":"tests"},{"seq":8,"task":"old","body":"old job"}]
+        }""")
+        val graph = taskGraph(host.tasks, 2)
+        assertEquals(listOf("b","c","d","a"), graph.nodes.map { it.job.id })
+        assertEquals(listOf("b" to "c","b" to "d","c" to "a","d" to "a"),
+            graph.edges.map { (start,end) -> start.job.id to end.job.id })
+        assertTrue(graph.edges.all { (from,to) -> from.x < to.x })
+        assertEquals(graph.nodes[0].y, graph.nodes[3].y)
+        assertNotEquals(graph.nodes[1].y, graph.nodes[2].y)
+        view.host = "lab"
+        view.accept("lab", host)
+        view.go(VibeScreen.Tasks)
+        view.logState.detail = "lab:8"
+        val requests = mutableListOf<JsonObject>()
+        fun choose(id: String) = view.selectTask(id) { requests.add(it); "ok" }
+        assertTrue(choose(graph.nodes.last().job.id))
+        assertEquals(command("task","task" to "a"), requests.single())
+        val selected = assertNotNull(view.selectedTask)
+        assertEquals("join", selected.spec.id)
+        assertTrue(selected.details(".").contains("All tests pass"))
+        assertEquals("depends", selected.wait)
+        assertNull(view.logState.detail)
+        assertEquals(listOf(7L), host.events.filter { view.logState.filter.matches(HomeLogRow("lab","",it),0) }.map { it.seq })
+        assertFalse(view.logState.filter.matches(HomeLogRow("other","",host.events.first()),0))
+        assertFalse(choose("join"))
+        assertFalse(view.selectTask("c") { null })
+        assertEquals("a", view.task)
+        assertTrue(choose(host.tasks[3].id))
+        assertEquals("lab:c", view.logState.filter.task)
+        view.accept("lab", host.copy(conversation="other", tasks=emptyList()))
+        assertEquals("", view.task)
+        view.accept("lab", host)
+        assertEquals("c", view.task)
+        assertEquals("lab:c", view.logState.filter.task)
+        view.accept("lab", host.copy(run="replacement", tasks=listOf(host.tasks[3].copy(id="new"))))
+        assertEquals("", view.task)
+        assertEquals("", view.logState.filter.task)
+    }
+
+    @Test fun taskModelPickerPinsTheApprovalAndRevisionWhileOpen() {
+        val view = VibeMemory()
+        val task = VibeTask(id="work", kind="work", status="proposed", spec=VibePlan(id="b"))
+        val approval = VibeApproval(id="ticket", kind="limit", revision=3)
+        val state = VibeHostOverview(project="p", conversation="c", status="waiting",
+            tasks=listOf(task), approvals=listOf(VibeApproval(kind="permission"), approval))
+        view.host = "lab"
+        view.accept("lab", state)
+        view.go(VibeScreen.Tasks)
+        assertTrue(view.selectTask(task.id) { "ok" })
+        view.pickTaskModel()
+        val model = buildJsonObject { put("agent","Codex"); put("model","test"); put("effort","low") }
+        assertEquals(command("model","picker" to "task:work","profile" to model,"approval" to "ticket","revision" to 3),
+            view.modelRequest(model))
+        view.accept("lab", state.copy(approvals=listOf(approval.copy(id="replacement"))))
+        assertNull(view.modelRequest(model))
+        view.accept("lab", state.copy(approvals=listOf(approval.copy(revision=4)),tasks=listOf(task.copy(profile=model))))
+        assertNull(view.modelRequest(model))
+        view.back()
+        assertEquals("work", view.task)
+        assertEquals(model, view.selectedTask?.profile)
+        view.pickTaskModel()
+        assertEquals("4",view.modelRequest(model).str("revision"))
+        view.accept("lab", state.copy(status="running", approvals=emptyList()))
+        assertNull(view.modelRequest(model))
+    }
+
     @Test fun fileReferencesPreserveSelectionsCompositionAndRejectLateResponses() {
         val view = VibeMemory()
         val path = "src/한글 日本語.rs"
@@ -118,7 +197,8 @@ class VibeWorkspaceTest {
         val previous = view.logState
         previous.tab = 2
         view.go(VibeScreen.Home)
-        view.task = "previous-task"
+        previous.filter = LogFilter(task="b:previous-task")
+        previous.linkedTask = true
         view.go(VibeScreen.HomeLogs)
         assertTrue(view.onHome)
         val rows = view.homeLogRows()

@@ -91,7 +91,7 @@ internal class VibeMemory {
             setInitialOption("profile", profile)
             return
         }
-        val request = command("model", "picker" to picker, "profile" to profile)
+        val request = modelRequest(profile) ?: run { warning = t("vibe.stale"); return }
         if (picker == "add") confirm("vibe.add_role", request, hint = t("vibe.role")) else submit(request)
     }
     val documents = mutableStateMapOf<Pair<String,String>, VibeBuffer>()
@@ -117,7 +117,48 @@ internal class VibeMemory {
     var query by mutableStateOf("")
     var search by mutableStateOf(false)
     var picker by mutableStateOf("")
-    var task by mutableStateOf("")
+    val task get() = if (onHome || pending != null) "" else logState.task
+    private var assignment by mutableStateOf<VibeApproval?>(null)
+    val selectedTask get() = overview.tasks.find { it.id == task }
+    val planApproval get() = overview.approvals.singleOrNull { it.kind == "plan" || it.kind == "limit" }
+    val staleAssignment get() = picker.startsWith("task:") &&
+        (assignment == null || assignment != planApproval || overview.status != "waiting" ||
+            picker != "task:$task" || selectedTask?.status != "proposed")
+
+    fun pickTaskModel() {
+        if (selectedTask?.status != "proposed") return
+        assignment = planApproval ?: return
+        picker = "task:$task"
+        go(VibeScreen.Models)
+    }
+
+    fun modelRequest(profile: JsonObject): JsonObject? {
+        if (staleAssignment) return null
+        val ticket = assignment.takeIf { picker.startsWith("task:") }
+        return command("model", "picker" to picker, "profile" to profile,
+            "approval" to ticket?.id, "revision" to ticket?.revision)
+    }
+
+    fun selectTask(id: String, send: (JsonObject) -> String? = { submit(it) }): Boolean {
+        if (onHome || (id.isNotEmpty() && overview.tasks.none { it.id == id })) return false
+        if (id.isNotEmpty() && send(command("task", "task" to id)) == null) return false
+        if (id.isEmpty() && task.isNotEmpty() && overview.connected && !overview.busy) {
+            send(command("task", "task" to ""))
+        }
+        logState.detail = null
+        logState.filter = logState.filter.copy(task = if (id.isEmpty()) "" else "$host:$id")
+        logState.linkedTask = id.isNotEmpty()
+        return true
+    }
+
+    fun applyLogFilter(filter: LogFilter) {
+        if (!onHome && filter.task != logState.filter.task) {
+            val id = overview.tasks.find { "$host:${it.id}" == filter.task }?.id.orEmpty()
+            if (!selectTask(id)) return
+        }
+        logState.filter = filter
+    }
+
     var split by mutableStateOf(false)
     var refresh by mutableIntStateOf(0)
     val current get() = documents[scope to active[scope]]
@@ -274,6 +315,14 @@ internal class VibeMemory {
         }
         val projectKey = "$id:${state.project}"
         val chatKey = "$projectKey:${state.conversation}"
+        if (!state.busy) logs[chatKey]?.let { log ->
+            if (log.linkedTask && state.tasks.none { it.id == log.task }) {
+                log.filter = log.filter.copy(task = "")
+                log.linkedTask = false
+                log.detail = null
+                lists.remove("tasks:$chatKey")
+            }
+        }
         if (id == host && (!state.connected || !state.installed || reference?.key != chatKey)) reference = null
         if (!state.busy) {
             pendingDrafts.remove(id)?.let { sent ->

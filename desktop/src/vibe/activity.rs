@@ -1,3 +1,4 @@
+use super::tasks::task_name;
 use super::*;
 pub(super) fn stamp(time: Option<f64>) -> String {
     time.and_then(|n| chrono::DateTime::from_timestamp(n as i64, 0))
@@ -9,7 +10,7 @@ pub(super) fn stamp(time: Option<f64>) -> String {
         .unwrap_or_default()
 }
 
-fn section(p: theme::Palette, name: &str) -> Div {
+pub(super) fn section(p: theme::Palette, name: &str) -> Div {
     row()
         .px_2()
         .h(px(29.))
@@ -28,7 +29,7 @@ fn bucket(item: &VibeSummary) -> usize {
         }
     }
 }
-fn goal(task: &VibeTask) -> String {
+pub(super) fn goal(task: &VibeTask) -> String {
     match task.kind.as_str() {
         "plan" => t("vibe.plan"),
         "review" => t("vibe.review"),
@@ -52,7 +53,7 @@ fn display_body(message: &VibeMessage) -> String {
     }
     body
 }
-fn markdown(p: theme::Palette, body: &str) -> Div {
+pub(super) fn markdown(p: theme::Palette, body: &str) -> Div {
     let mut out = column().gap_1().text_size(px(14.));
     let mut code = false;
     for line in body.lines() {
@@ -242,13 +243,19 @@ impl Desktop {
         match self.vibe.here.screen {
             Files | Changes => tree = tree.child(self.file_tree(cx)),
             Tasks => {
+                let selected = self.vibe.task();
                 for task in &self.vibe.state().tasks {
                     let id = task.id.clone();
                     tree = tree.child(
-                        self.vbtn(format!("v-task-{id}"), goal(task), cx, move |s, _, cx| {
-                            s.vibe.select_log_task(id.clone());
-                            s.dispatch(s.vibe.state().version, json!({"op":"task","task":id}), cx);
-                        })
+                        self.vbtn(
+                            format!("v-task-{id}"),
+                            task_name(task),
+                            cx,
+                            move |s, _, cx| {
+                                s.select_task(&id, cx);
+                            },
+                        )
+                        .when(selected == task.id, |d| d.bg(rgb(self.palette.selection)))
                         .w_full(),
                     )
                 }
@@ -493,7 +500,7 @@ impl Desktop {
         }
         column().flex_1().child(bar).child(panel)
     }
-    fn approval(&self, a: &VibeApproval, cx: &mut Context<Self>) -> Div {
+    pub(super) fn approval(&self, a: &VibeApproval, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let mut q = json!({"op":"decide","approval":a.id,"revision":a.revision,"answer":false});
         let mut buttons = row().flex_wrap().child(self.cmd(
@@ -776,139 +783,6 @@ impl Desktop {
                         .child(div().flex_1().min_w_0().child(controls))
                         .child(send.bg(rgb(p.accent_fill)).text_color(rgb(p.on_accent))),
                 ),
-        )
-    }
-    pub(super) fn task_view(&self, compact: bool, cx: &mut Context<Self>) -> Div {
-        let v = &self.vibe;
-        let state = v.state();
-        let p = self.palette;
-        let mut tasks = list("v-tasks-list").child(section(
-            p,
-            &format!(
-                "{}    {}/{}",
-                t("vibe.tasks"),
-                state.tasks.iter().filter(|x| x.status == "done").count(),
-                state.tasks.len()
-            ),
-        ));
-        if !compact {
-            for a in &state.approvals {
-                tasks = tasks.child(self.approval(a, cx));
-            }
-        }
-        let mut files = std::collections::BTreeSet::new();
-        for task in &state.tasks {
-            let id = task.id.clone();
-            let d = &task.spec;
-            let name = if d.id.is_empty() {
-                goal(task)
-            } else {
-                format!("{}  {}", d.id, goal(task))
-            };
-            let mut block = column()
-                .flex_shrink_0()
-                .px_1()
-                .py_1()
-                .border_b_1()
-                .border_color(rgb(p.line))
-                .child(
-                    row().child(badge(p, &task.status)).child(
-                        self.vbtn(format!("v-job-{id}"), name, cx, move |s, _, cx| {
-                            s.vibe.select_log_task(id.clone());
-                            s.dispatch(s.vibe.state().version, json!({"op":"task","task":id}), cx);
-                        })
-                        .flex_1(),
-                    ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .pl_2()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .child(profile(&task.profile)),
-                );
-            if !d.depends.is_empty() {
-                block = block.child(format!("{}  →  {}", d.depends.join(" + "), d.id));
-            }
-            if !task.wait.is_empty() {
-                let msg = match task.wait.as_str() {
-                    "depends" => t("vibe.depends"),
-                    "writer" => t("vibe.writer"),
-                    "review" => t("vibe.review"),
-                    "slots" => t("vibe.slots"),
-                    _ => &task.wait,
-                };
-                block = block.child(div().text_color(rgb(p.caution)).child(msg.to_owned()));
-            }
-            if !compact || v.task == task.id {
-                block = block.child(div().text_size(px(12.)).child(format!(
-                    "{}  {}   {}\n{}\n{}",
-                    d.role,
-                    d.access,
-                    d.target,
-                    d.paths.join(", "),
-                    d.done
-                )));
-                if !task.result.is_empty() {
-                    block = block.child(markdown(p, &task.result));
-                }
-                if !task.error.is_empty() {
-                    block = block.child(div().text_color(rgb(p.danger)).child(task.error.clone()));
-                }
-            }
-            if task.status == "proposed" {
-                let task = task.id.clone();
-                block = block.child(self.vbtn(
-                    format!("v-assign-{task}"),
-                    t("vibe.choose"),
-                    cx,
-                    move |s, _, _| {
-                        s.vibe.picker = format!("task:{task}");
-                        s.vibe.go(Models);
-                    },
-                ));
-            }
-            files.extend(&task.files);
-            tasks = tasks.child(block);
-        }
-        tasks = tasks.child(section(p, t("vibe.changes")));
-        for w in &state.workspaces {
-            let id = w.id.clone();
-            tasks = tasks.child(row().child(badge(p, &w.status)).child(self.vbtn(
-                format!("v-changes-{id}"),
-                format!(
-                    "{}  {}",
-                    t("vibe.diff"),
-                    w.base.chars().take(8).collect::<String>()
-                ),
-                cx,
-                move |s, _, cx| {
-                    s.vibe.go(Changes);
-                    s.dispatch(
-                        s.vibe.state().version,
-                        json!({"op":"git","workspace":id}),
-                        cx,
-                    );
-                },
-            )));
-        }
-        for (i, file) in files.into_iter().enumerate() {
-            let name: String = file.clone();
-            tasks = tasks.child(self.vbtn(
-                format!("v-mod-{i}"),
-                name.clone(),
-                cx,
-                move |s, _, cx| s.open_document(&name, cx),
-            ));
-        }
-        column().flex_1().child(tasks).child(
-            self.vbtn("v-diff", t("vibe.changes"), cx, |s, _, cx| {
-                s.navigate(Changes, cx)
-            })
-            .bg(rgb(p.selection)),
         )
     }
     pub(super) fn bottom_panel(&self, height: f32, cx: &mut Context<Self>) -> Div {

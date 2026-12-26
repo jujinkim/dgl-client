@@ -11,6 +11,7 @@ mod provider;
 mod references;
 #[cfg(debug_assertions)]
 mod sample;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -69,7 +70,9 @@ pub(super) struct Panel {
     sort: bool,
     filter: usize,
     expanded: HashSet<u64>,
-    task: String,
+    task_scroll: ScrollHandle,
+    graph_open: Option<bool>,
+    assignment: Option<VibeApproval>,
     picker: String,
     tool: usize,
     logs: HashMap<String, logs::LogState>,
@@ -272,6 +275,11 @@ impl Panel {
         if host == self.here.host && s.connected && !s.busy && self.requested.is_none() {
             self.here.project = s.project.clone();
             self.here.conversation = s.conversation.clone();
+            let selected = self.task();
+            if !selected.is_empty() && !s.tasks.iter().any(|t| t.id == selected) {
+                self.select_log_task(String::new());
+                self.task_scroll = ScrollHandle::new();
+            }
         }
         if host == self.here.host
             && (!s.connected
@@ -742,7 +750,19 @@ impl Desktop {
                 Projects => self.projects(cx),
                 Chat => self.chat_view(cx),
                 Files => self.code_view(cx),
-                Tasks => self.task_view(false, cx),
+                Tasks => {
+                    let left_width = if left {
+                        self.vibe.sizes[0].min(width * 0.32) + 4.
+                    } else {
+                        0.
+                    };
+                    let right_width = if right {
+                        self.vibe.sizes[1].min(width * 0.36) + 4.
+                    } else {
+                        0.
+                    };
+                    self.task_view(false, width - 40. - left_width - right_width >= 520., cx)
+                }
                 Changes => self.review_view(cx),
                 Settings | Models => self.vibe_settings(cx),
             });
@@ -763,7 +783,7 @@ impl Desktop {
             side = side.child(match screen {
                 Files | Changes => self.chat_view(cx),
                 Tasks => self.event_view(true, cx),
-                _ => self.task_view(true, cx),
+                _ => self.task_view(true, false, cx),
             });
             main = main.child(side)
         }

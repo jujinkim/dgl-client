@@ -97,7 +97,9 @@ impl Desktop {
                     state.tasks.clear();
                 }
             }
-            "decide" => state.approvals.retain(|a| a.id != q["approval"]),
+            "decide" => state
+                .approvals
+                .retain(|a| a.id != q["approval"] || a.revision != q["revision"]),
             "stop" => state.status = "stopped".into(),
             "send" => {
                 if state.conversation.is_empty() {
@@ -142,6 +144,21 @@ impl Desktop {
                 {
                     c.orchestrate ^= 1;
                 }
+            }
+            "model" if text(&q["picker"]).starts_with("task:") => {
+                let task = text(&q["picker"]).strip_prefix("task:")?;
+                let item = state
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == task && t.status == "proposed")?;
+                let approval = state.approvals.iter_mut().find(|a| {
+                    a.id == q["approval"]
+                        && a.revision == q["revision"]
+                        && matches!(a.kind.as_str(), "plan" | "limit")
+                })?;
+                item.profile = q["profile"].clone();
+                approval.revision += 1;
+                self.vibe.here.screen = Tasks;
             }
             "model" => {
                 if let Some(c) = state

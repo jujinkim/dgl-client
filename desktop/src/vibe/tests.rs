@@ -16,6 +16,108 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn task_graph_list_tree_and_both_logs_select_the_same_job(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1520.), px(1160.)));
+    view.update(ui, |s, cx| s.preview_vibe("tasks", cx));
+    redraw(ui);
+    let [root, left, right, join] = ["v-node-0", "v-node-1", "v-node-2", "v-node-3"]
+        .map(|id| ui.debug_bounds(id).unwrap().center());
+    assert!(root.x < left.x && left.x == right.x && left.x < join.x);
+    assert!(left.y < root.y && root.y == join.y && root.y < right.y);
+    click(ui, "v-node-1");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.task(), "1"); // plan name "2"
+        for name in [s.vibe.key(), format!("tasks:{}", s.vibe.key())] {
+            let rows = s.log_rows(&s.vibe.logs[&name], "");
+            assert_eq!(rows.iter().map(|e| e.seq).collect::<Vec<_>>(), [5, 2]);
+        }
+    });
+    assert!(ui.debug_bounds("v-job-logs-1").is_some());
+    assert!(ui.debug_bounds("v-job-logs-2").is_none());
+    assert!(ui.debug_bounds("v-side-log-Mac Studio-5").is_some());
+    click(ui, "v-log-full-Mac Studio-5");
+    click(ui, "v-job-2");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.task(), "2");
+        let rows = s.log_rows(&s.vibe.logs[&format!("tasks:{}", s.vibe.key())], "");
+        assert_eq!(rows.iter().map(|e| e.seq).collect::<Vec<_>>(), [6, 3]);
+    });
+    assert!(ui.debug_bounds("v-log-Mac Studio-3").is_some());
+    click(ui, "v-task-3");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.task(), "3"));
+    assert!(ui.debug_bounds("v-logs-empty").is_some());
+    click(ui, "v-task-0");
+    click(ui, "v-job-logs-0");
+    assert!(ui.debug_bounds("v-log-Mac Studio-4").is_some());
+    ui.simulate_resize(size(px(400.), px(600.)));
+    redraw(ui);
+    let header = view.read_with(ui, |s, _| {
+        s.vibe.task_scroll.bounds_for_item(0).unwrap().size.height
+    });
+    assert!(ui.debug_bounds("v-job-logs-0").is_some());
+    click(ui, "v-graph-toggle");
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.task_scroll.bounds_for_item(0).unwrap().size.height > header + px(100.));
+    });
+}
+
+#[gpui::test]
+fn reassignment_tracks_the_selected_job_and_rejects_a_superseded_plan(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(1120.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("tasks", cx);
+        let mut state = s.vibe.state().clone();
+        state.status = "waiting".into();
+        state.approvals[0].kind = "limit".into();
+        state.tasks[1].status = "proposed".into();
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    click(ui, "v-node-1");
+    click(ui, "v-assign-1");
+    view.update(ui, |s, cx| {
+        let mut state = s.vibe.state().clone();
+        state.approvals[0].revision += 1;
+        s.vibe.accept("Mac Studio", state, cx);
+        cx.notify();
+    });
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.assignment.as_ref().unwrap().revision, 1);
+        assert_eq!(s.vibe.state().approvals[0].revision, 2);
+    });
+    click(ui, "v-recheck-tasks");
+    click(ui, "v-assign-1");
+    click(ui, "v-model-Claude-Sonnet-low");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.here.screen, super::Tasks);
+        assert_eq!(s.vibe.task(), "1");
+        assert_eq!(s.vibe.state().tasks[1].profile["effort"], "low");
+        assert_eq!(s.vibe.state().profile()["effort"], "high");
+        assert_eq!(s.vibe.state().approvals[0].revision, 3);
+    });
+    click(ui, "v-approve-qa");
+    view.update(ui, |s, cx| {
+        assert!(s.vibe.state().approvals.is_empty());
+        let mut state = s.vibe.state().clone();
+        let mut other = state.clone();
+        other.conversation = "other".into();
+        other.tasks.clear();
+        s.vibe.accept("Mac Studio", other, cx);
+        assert!(s.vibe.task().is_empty());
+        s.vibe.accept("Mac Studio", state.clone(), cx);
+        assert_eq!(s.vibe.task(), "1");
+        state.run = "replacement".into();
+        state.tasks[1].id = "replanned".into();
+        s.vibe.accept("Mac Studio", state, cx);
+        assert!(s.vibe.task().is_empty());
+        assert_eq!(s.log_rows(&s.vibe.logs[&s.vibe.key()], "").len(), 6);
+    });
+}
+
+#[gpui::test]
 fn home_log_rows_open_the_exact_conversation_on_each_host(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1440.), px(900.)));

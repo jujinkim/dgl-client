@@ -363,7 +363,10 @@
       "result": "Checked the connection generation.",
       "files": [
         "src/session.rs"
-      ]
+      ],
+      "round": 1,
+      "stage": 0,
+      "access": "read"
     },
     {
       "id": "1",
@@ -391,7 +394,10 @@
       "result": "",
       "files": [
         "src/connection.rs"
-      ]
+      ],
+      "round": 1,
+      "stage": 1,
+      "access": "write"
     },
     {
       "id": "2",
@@ -419,7 +425,10 @@
       "result": "",
       "files": [
         "src/model.rs"
-      ]
+      ],
+      "round": 1,
+      "stage": 1,
+      "access": "write"
     },
     {
       "id": "3",
@@ -448,7 +457,11 @@
       "result": "",
       "files": [
         "tests/retry.rs"
-      ]
+      ],
+      "round": 1,
+      "stage": 2,
+      "access": "write",
+      "wait": "depends"
     }
   ],
   "status": "running",
@@ -571,5 +584,6 @@
         "new": 10
       }
     ]
-  }
+  },
+  "run": "sample"
 }

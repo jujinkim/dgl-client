@@ -40,7 +40,7 @@ pub(super) struct LogRow {
     host: String,
     project: String,
     conversation: String,
-    seq: u64,
+    pub(super) seq: u64,
     time: Option<f64>,
     pub(super) source: String,
     line: String,
@@ -83,6 +83,7 @@ pub(super) struct LogState {
     pub(super) mode: usize,
     pub(super) query: Option<Entity<TextInput>>,
     filters: [String; 4],
+    linked_task: bool,
     picking: Option<usize>,
     detail: Option<LogKey>,
     pub(super) scroll: UniformListScrollHandle,
@@ -154,12 +155,31 @@ impl Panel {
                 ..Default::default()
             })
     }
+    // A manual history filter may refer to a task from an older run.
+    // Only a filter linked to the current task list selects a detail row.
+    pub(super) fn task(&self) -> &str {
+        self.logs
+            .get(&self.key())
+            .filter(|log| log.linked_task)
+            .and_then(|log| log.filters[2].rsplit_once(':'))
+            .map_or("", |(_, id)| id)
+    }
     pub(super) fn select_log_task(&mut self, id: String) {
-        let key = format!("{}:{id}", self.here.host);
-        self.task = id;
-        for side in [true, false] {
-            let state = self.log_mut(side);
+        let key = if id.is_empty() {
+            String::new()
+        } else {
+            format!("{}:{id}", self.here.host)
+        };
+        let chat = self.key();
+        for name in [format!("tasks:{chat}"), chat] {
+            let state = self.logs.entry(name).or_insert_with(|| LogState {
+                mode: 2,
+                ..Default::default()
+            });
             state.filters[2] = key.clone();
+            state.linked_task = !id.is_empty();
+            state.detail = None;
+            state.picking = None;
             state.latest();
         }
     }
@@ -478,6 +498,9 @@ impl Desktop {
                 t("vibe.log_reset"),
                 cx,
                 move |s, _, cx| {
+                    if !home && !s.vibe.task().is_empty() {
+                        s.vibe.select_log_task(String::new());
+                    }
                     let log = s.vibe.log_mut(side);
                     log.picking = None;
                     log.filters = Default::default();
@@ -568,7 +591,16 @@ impl Desktop {
                         format!("{prefix}-choose-{i}-{key}"),
                         label,
                         cx,
-                        move |s, _, _| {
+                        move |s, _, cx| {
+                            if !home && i == 2 {
+                                if let Some((_, id)) = key.rsplit_once(':')
+                                    && s.vibe.state().tasks.iter().any(|t| t.id == id)
+                                {
+                                    s.select_task(id, cx);
+                                    return;
+                                }
+                                s.vibe.select_log_task(String::new());
+                            }
                             let log = s.vibe.log_mut(side);
                             log.filters[i] = key.clone();
                             log.picking = None;

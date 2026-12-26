@@ -291,7 +291,7 @@ impl Board {
         if !moved && state.seq < prior.seq && state.installed {
             return Err(Error::StaleGeneration);
         }
-        if moved {
+        if moved || (request["summary"] != true && state.run != prior.run) {
             self.task.clear();
         }
         if moved || !state.installed || self.generation != Some(generation) {
@@ -302,7 +302,10 @@ impl Board {
             if state.error.is_empty() && state.installed {
                 state.ack = request["id"].as_str().unwrap().to_owned();
             }
-            if let Some(task) = request["task"].as_str() {
+            if let Some(task) = request["task"].as_str()
+                && state.error.is_empty()
+                && (task.is_empty() || state.tasks.iter().any(|t| t.id == task))
+            {
                 self.task = task.to_owned();
             }
         } else if !moved {
@@ -605,6 +608,51 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_picker_and_decisions_are_bound_to_the_displayed_plan_revision() {
+        let mut b = Board::default();
+        let mut snapshot = json!({"installed":true,"project":"p","conversation":"c",
+            "projects":[{"id":"p","settings":{}}],"run":"r","status":"waiting",
+            "agents":[{"agent":"Codex","active":true,"models":{"test":[]}}],
+            "tasks":[{"id":"real","round":2,"stage":1,"kind":"work","status":"proposed",
+                      "spec":{"id":"a","depends":["root"]}}],
+            "approvals":[{"id":"tool","kind":"permission","revision":7},
+                         {"id":"limit","kind":"limit","revision":7}]});
+        b.accept(snapshot.clone(), &b.scope(), 1).unwrap();
+        let model = json!({"op":"model","picker":"task:real","approval":"limit","revision":7,
+                           "profile":{"agent":"Codex","model":"test","effort":""}});
+        let mut q = b.snapshot.prepare(&model).unwrap();
+        assert_eq!(q["op"], "assign");
+        assert_eq!(q["task"], "real");
+        assert_eq!(q["approval"], "limit");
+        assert_eq!(q["revision"], 7);
+        for (key, wrong) in [
+            ("picker", json!("task:a")),
+            ("revision", Value::Null),
+            ("approval", json!("tool")),
+        ] {
+            let mut stale = model.clone();
+            stale[key] = wrong;
+            assert!(b.snapshot.prepare(&stale).is_err());
+        }
+        q["id"] = "sent".into();
+        snapshot["approvals"][1]["revision"] = 8.into();
+        b.accept(snapshot.clone(), &q, 1).unwrap();
+        assert_eq!(b.scope()["task"], "real");
+        let approve = json!({"op":"decide","approval":"limit","revision":7,"answer":true});
+        let revise = json!({"op":"revise","approval":"limit","revision":7,"text":"update"});
+        for mut action in [model, approve, revise] {
+            assert_eq!(b.snapshot.prepare(&action), Err(Error::StaleGeneration));
+            action["revision"] = 8.into();
+            assert!(b.snapshot.prepare(&action).is_ok());
+        }
+        snapshot["run"] = "replacement".into();
+        snapshot["tasks"] = json!([]);
+        snapshot["approvals"] = json!([]);
+        b.accept(snapshot, &b.scope(), 1).unwrap();
+        assert_eq!(b.scope()["task"], "");
+    }
 
     #[test]
     fn initial_preferences_only_apply_to_valid_first_messages() {

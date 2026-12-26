@@ -83,7 +83,6 @@ internal fun VibeSummary.priority() = when {
 internal fun VibeMemory.openProject(id: String, project: String, conversation: String? = null) {
     go(Chat, switching = true)
     host = id
-    task = ""
     warning = ""
     pending = command("snapshot", "project" to project, "conversation" to conversation.orEmpty(), "latest" to (conversation == null))
 }

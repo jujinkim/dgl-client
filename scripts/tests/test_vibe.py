@@ -329,8 +329,148 @@ class HostTest(unittest.TestCase):
         with self.assertRaises(Problem):
             jobs.validate_plan(dict(tasks=[dict(spec, paths=['link/escape'])]), SETTINGS, self.path)
         self.assertEqual(jobs.validate_plan(dict(tasks=[spec]), SETTINGS, self.path)[1], 3)
+        for deps in (['b'], ['missing'], ['c', 'c']):
+            with self.assertRaisesRegex(Problem, 'plan'):
+                jobs.validate_plan(dict(tasks=[dict(spec, depends=deps), dict(spec, id='b', depends=['a']),
+                                               dict(spec, id='c')]), SETTINGS, self.path)
         with self.assertRaises(Problem):
             jobs.validate_settings(self.db, self.register(), SETTINGS)
+
+    def start_plan(self):
+        db, key = self.db, self.register()
+        with db:
+            for profile in (CODEX, CLAUDE):
+                db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, profile['agent'], store.encode(
+                    dict(active=True, login=True, models={profile['model']: ['high']}))))
+        runner.mutation(db, dict(id=store.uid(), op='settings', project=key, projectRevision=0,
+                                 settings=dict(SETTINGS, autoPlan=True)), self.mux)
+        return runner.mutation(db, dict(id=store.uid(), op='send', project=key, projectRevision=1,
+                                        text='test'), self.mux)
+
+    def propose(self, scope, graph, parallel=3):
+        db = self.db
+        # Simulate just the provider response; use the real scheduler, transactions
+        # and snapshots for planning, admission and follow-up reviews.
+        _, (task, _) = jobs.schedule(db, scope['project'], '')
+        job = store.one(db, """SELECT t.*,r.conversation,r.settings FROM task t JOIN run r ON t.run=r.id
+                               WHERE t.id=?""", task)
+        self.assertIn(job['kind'], ('plan', 'review'))
+        tasks = [dict(id=k, depends=v, goal=k, role='implementation', done='ok', access='read',
+                      paths=['src']) for k, v in graph.items()]
+        with db:
+            db.execute("UPDATE task SET status='done' WHERE id=?", (task,))
+            jobs.finish_main(db, dict(job, path=str(self.path)), store.encode(dict(tasks=tasks, parallel=parallel)))
+        return runner.snapshot(db, scope)
+
+    def test_parallel_branches_wait_for_both_reports_and_ignore_previous_round_names(self):
+        scope = self.start_plan()
+        db, key = self.db, scope['project']
+        graph = {'join': ['left', 'right'], 'right': ['root'], 'root': [], 'left': ['root']}
+        state = self.propose(scope, graph)
+        def workers():
+            return {t['spec']['id']: t for t in runner.snapshot(db, scope)['tasks'] if t['kind'] == 'work'}
+
+        by_name = workers()
+        self.assertEqual({k: t['stage'] for k, t in by_name.items()}, dict(root=0, left=1, right=1, join=2))
+        self.assertTrue(all(t['round'] == 1 and t['access'] == 'read' for t in by_name.values()))
+        def claim(name):
+            self.assertEqual(jobs.schedule(db, key, '')[1][0], by_name[name]['id'])
+
+        def complete(name):
+            with db:
+                db.execute("UPDATE task SET status='done',result=? WHERE id=? AND status='running'",
+                           (name, by_name[name]['id']))
+
+        claim('root')
+        self.assertIsNone(jobs.schedule(db, key, '')[1])
+        complete('root')
+        claim('right')
+        claim('left')
+        self.assertEqual([workers()[k]['status'] for k in ('left', 'right')], ['running', 'running'])
+        complete('left')
+        self.assertIsNone(jobs.schedule(db, key, '')[1])
+        self.assertEqual(workers()['join']['wait'], 'depends')
+        complete('right')
+        claim('join')
+        prompt = jobs.instruction(db, dict(kind='work', run=state['run'], round=1, spec=store.encode(by_name['join']['spec'])))
+        self.assertCountEqual(json.loads(prompt.split('\n')[-1])['dependencies'], ['left', 'right'])
+        complete('join')
+        self.assertIsNone(jobs.schedule(db, key, '')[1])  # enqueue review
+        self.propose(scope, graph)
+        by_name = workers()
+        self.assertEqual(by_name['join']['round'], 2)
+        self.assertEqual(by_name['join']['wait'], 'depends')
+        claim('root')
+        complete('root')
+        claim('right')
+        claim('left')
+        complete('left')
+        with db:
+            jobs.fail(db, by_name['right']['id'], 'interrupted')
+        self.assertEqual(workers()['join']['status'], 'stopped')
+        self.assertEqual(workers()['right']['status'], 'failed')
+        self.assertEqual(runner.snapshot(db, scope)['status'], 'failed')
+        self.assertEqual(jobs.schedule(db, key, ''), (False, None))
+
+    def test_limit_survives_reassignment_revision_and_repeated_task_names(self):
+        scope = self.start_plan()
+        db, key = self.db, scope['project']
+        state = self.propose(scope, {str(i): [] for i in range(16)}, parallel=3)
+        self.assertFalse(state['approvals'])
+        self.assertNotIn('wait', state['tasks'][-1])
+        for _ in range(3):
+            self.assertIsNotNone(jobs.schedule(db, key, '')[1])
+        self.assertIsNone(jobs.schedule(db, key, '')[1])
+        self.assertEqual(runner.snapshot(db, scope)['tasks'][-1]['wait'], 'slots')
+        with db:
+            db.execute("UPDATE task SET status='done' WHERE kind='work'")
+        self.assertIsNone(jobs.schedule(db, key, '')[1])
+        state = self.propose(scope, {'0': []})
+        plan = state['approvals'][0]
+        self.assertEqual(plan['kind'], 'limit')
+        self.assertEqual(json.loads(plan['body']), dict(total=17, tasks=1, parallel=3))
+        self.assertIsNone(jobs.schedule(db, key, '')[1])
+        job = state['tasks'][-1]
+        self.assertEqual(job['wait'], 'approval')
+        ticket = dict(scope, approval=plan['id'], revision=plan['revision'])
+        def change(op, ticket, **fields):
+            return runner.mutation(db, dict(ticket, op=op, id=store.uid(), **fields), self.mux)
+        with self.assertRaisesRegex(Problem, 'stale'):
+            change('assign', ticket, task=state['tasks'][1]['id'], profile=CODEX)
+        change('assign', ticket, task=job['id'], profile=CODEX)
+        changed = runner.snapshot(db, scope)
+        self.assertEqual(changed['tasks'][-1]['profile'], CODEX)
+        self.assertEqual(changed['approvals'][0]['revision'], 1)
+        for op, fields in [('decide', dict(answer=True)), ('assign', dict(task=job['id'], profile=CLAUDE)),
+                           ('revise', dict(text='stale'))]:
+            with self.assertRaisesRegex(Problem, 'stale'):
+                change(op, ticket, **fields)
+        change('orchestrate', scope, conversationRevision=1)
+        change('revise', dict(ticket, revision=1), text='revise')
+        replacement = self.propose(scope, {'0': []})
+        self.assertNotEqual(replacement['run'], state['run'])
+        new = replacement['approvals'][0]
+        self.assertEqual((new['kind'], json.loads(new['body'])['total']), ('limit', 17))
+        self.assertNotEqual(new['id'], plan['id'])
+        with self.assertRaisesRegex(Problem, 'stale'):
+            change('decide', dict(ticket, revision=1), answer=True)
+        current = dict(scope, approval=new['id'], revision=new['revision'])
+        with self.assertRaisesRegex(Problem, 'stale'):
+            change('assign', current, task=job['id'], profile=CODEX)
+        change('decide', current, answer=True)
+        self.assertEqual(jobs.schedule(db, key, '')[1][0], replacement['tasks'][-1]['id'])
+
+    def test_auto_plan_requires_approval_for_each_limit_independently(self):
+        scope = self.start_plan()
+        for count, parallel in [(1, 4), (17, 3)]:
+            state = self.propose(scope, {str(i): [] for i in range(count)}, parallel)
+            ticket = state['approvals'][0]
+            self.assertEqual(ticket['kind'], 'limit')
+            self.assertEqual(json.loads(ticket['body'])['total'], count)
+            self.assertIsNone(jobs.schedule(self.db, scope['project'], '')[1])
+            if count == 1:
+                runner.mutation(self.db, dict(scope, id=store.uid(), op='revise', text='smaller batches',
+                                              approval=ticket['id'], revision=0), self.mux)
 
     def test_request_generation_and_one_writer_across_conversations(self):
         db = self.db
@@ -583,6 +723,7 @@ class LiveRunner(unittest.TestCase):
         state = self.wait(lambda s: s['approvals'])
         ticket = state['approvals'][0]
         self.assertEqual(ticket['kind'], 'permission')
+        self.assertEqual(next(t['wait'] for t in state['tasks'] if t['id'] == ticket['task']), 'permission')
         self.assertFalse((self.path / 'new.txt').exists())
         self.call('decide', approval=ticket['id'], revision=0, answer=True)
         self.assertEqual(self.call('decide', approval=ticket['id'], revision=0, answer=True)['error'], 'stale')
