@@ -74,6 +74,75 @@ fn error(value: &str) -> &str {
         _ => t("vibe.error"),
     }
 }
+fn cursor(events: &[VibeEvent]) -> Result<u64> {
+    events
+        .iter()
+        .rev()
+        .find(|e| e.more_before)
+        .map(|e| e.seq)
+        .ok_or(Error::InvalidArgument)
+}
+
+// A live page can advance past the old tail between polls. Each unjoined
+// range keeps its own exclusive cursor, so paging can also fill those gaps.
+fn merge_page(
+    old: &[VibeEvent],
+    page: &mut Vec<VibeEvent>,
+    before: Option<u64>,
+    more: bool,
+) -> bool {
+    let end = before.map_or(old.len(), |n| old.partition_point(|e| e.seq < n));
+    page.retain(|e| before.is_none_or(|n| e.seq < n));
+    page.sort_by_key(|e| e.seq);
+    page.dedup_by_key(|e| e.seq);
+    let mut start = 0;
+    if more && let Some(first) = page.first() {
+        start = old[..end].partition_point(|e| e.seq < first.seq);
+    }
+    for (i, event) in page.iter_mut().enumerate() {
+        let previous = old[start..end]
+            .binary_search_by_key(&event.seq, |e| e.seq)
+            .ok()
+            .map(|j| &old[start + j]);
+        event.more_before = i == 0 && more && previous.is_none_or(|e| e.more_before);
+        if event.truncated
+            && let Some(full) = previous
+            && !full.truncated
+            && event.project == full.project
+            && event.conversation == full.conversation
+            && full.body.starts_with(&event.body)
+        {
+            event.body.clone_from(&full.body);
+            event.truncated = false;
+        }
+    }
+    page.splice(..0, old[..start].iter().cloned());
+    let boundary = page.len();
+    page.extend_from_slice(&old[end..]);
+    if let Some(first) = page.get_mut(boundary) {
+        first.more_before = false;
+    }
+    page.iter().any(|e| e.more_before)
+}
+
+fn home_read(q: &Value) -> bool {
+    matches!(q["op"].as_str(), Some("homeBody" | "homeOlder"))
+}
+
+// If the first event of a page was deleted, the next one becomes its cursor.
+fn remove_home_events(state: &mut VibeHostOverview, remove: impl Fn(&VibeEvent) -> bool) -> bool {
+    let before = state.home_events.len();
+    let mut carry = false;
+    state.home_events.retain_mut(|e| {
+        e.more_before |= carry;
+        let removed = remove(e);
+        carry = removed && e.more_before;
+        !removed
+    });
+    state.home_older = cursor(&state.home_events).is_ok();
+    before != state.home_events.len()
+}
+
 #[derive(Default)]
 struct Board {
     snapshot: VibeHostOverview,
@@ -82,6 +151,8 @@ struct Board {
     requested: Option<Instant>,
     pending: Option<Value>,
     summary: bool,
+    reading_home: bool,
+    home_error: String,
     busy: bool,
     error: String,
     task: String,
@@ -100,12 +171,67 @@ impl Board {
             self.error = "uncertain".into();
         }
         self.busy = false;
+        self.reading_home = false;
+        self.home_error.clear();
         self.pending = None;
         self.changed();
+    }
+    fn accept_home(&mut self, reply: Value, request: &Value) -> Result<()> {
+        let state = &mut self.snapshot;
+        self.reading_home = false;
+        self.home_error = reply["error"].as_str().unwrap_or_default().into();
+        if reply["installed"] != true {
+            self.home_error = "missing".into();
+        } else if self.home_error.is_empty() {
+            let mut events: Vec<VibeEvent> =
+                serde_json::from_value(reply["events"].clone()).map_err(|_| Error::Protocol)?;
+            if request["op"] == "homeOlder" {
+                state.home_older = merge_page(
+                    &state.home_events,
+                    &mut events,
+                    request["before"].as_u64(),
+                    reply["homeOlder"] == true,
+                );
+                state.home_events = events;
+            } else {
+                let requested = request["seqs"].as_array().ok_or(Error::Protocol)?;
+                let missing = reply["missing"].as_array().ok_or(Error::Protocol)?;
+                let mut progress = false;
+                for full in events {
+                    if requested.iter().any(|n| *n == full.seq)
+                        && let Ok(i) = state.home_events.binary_search_by_key(&full.seq, |e| e.seq)
+                    {
+                        let e = &mut state.home_events[i];
+                        if e.truncated
+                            && e.project == full.project
+                            && e.conversation == full.conversation
+                            && full.body.starts_with(&e.body)
+                        {
+                            e.body = full.body;
+                            e.truncated = false;
+                            progress = true;
+                        }
+                    }
+                }
+                if !missing.is_empty() {
+                    progress |= remove_home_events(state, |e| {
+                        missing.iter().any(|n| *n == e.seq && requested.contains(n))
+                    });
+                }
+                if !progress {
+                    self.home_error = "stale".into();
+                }
+            }
+        }
+        self.changed();
+        Ok(())
     }
     fn accept(&mut self, reply: Value, request: &Value, generation: u64) -> Result<()> {
         if !reply["installed"].is_boolean() {
             return Err(Error::Protocol);
+        }
+        if home_read(request) {
+            return self.accept_home(reply, request);
         }
         let action = request["id"].is_string();
         let fail = reply["error"].as_str().unwrap_or_default();
@@ -146,6 +272,12 @@ impl Board {
             // A project can disappear while Home is open. Its replacement's
             // cross-project previews must never be interpreted as chat messages.
             state.home_events = std::mem::take(&mut state.events);
+            state.home_older = merge_page(
+                &prior.home_events,
+                &mut state.home_events,
+                None,
+                state.home_older,
+            );
             if !moved {
                 state.events = prior.events.clone();
                 state.older = prior.older;
@@ -161,22 +293,18 @@ impl Board {
                 state.status = prior.status.clone();
             }
         } else {
-            if !moved && state.installed {
+            if state.installed {
                 state.home_events = prior.home_events.clone();
-                if request["before"].is_number() {
-                    // Prepend exactly once. The live tail still advances while older
-                    // events are being inspected, even across home/detail switches.
-                    state.events.extend_from_slice(&prior.events);
-                } else if state.older
-                    && let (Some(first), Some(last)) = (state.events.first(), prior.events.last())
-                    && first.seq <= last.seq
-                {
-                    let count = prior.events.partition_point(|e| e.seq < first.seq);
-                    state
-                        .events
-                        .splice(..0, prior.events[..count].iter().cloned());
-                    state.older = prior.older;
+                state.home_older = prior.home_older;
+                if request["op"] == "delete" && state.error.is_empty() {
+                    remove_home_events(&mut state, |e| e.conversation == prior.conversation);
                 }
+                state.older = merge_page(
+                    if moved { &[] } else { &prior.events },
+                    &mut state.events,
+                    request["before"].as_u64(),
+                    state.older,
+                );
             }
             state.build_messages();
         }
@@ -192,6 +320,8 @@ impl Board {
         state.version = 0;
         state.connected = false;
         state.busy = false;
+        state.home_loading = false;
+        state.home_error.clear();
         state.error.clear();
         if action || self.generation != Some(generation) || self.snapshot != state {
             self.snapshot = state;
@@ -239,6 +369,8 @@ impl Client {
         let mut state = b.snapshot.clone();
         state.version = b.version;
         state.busy = b.busy;
+        state.home_loading = b.reading_home;
+        state.home_error = error(&b.home_error).into();
         state.connected = b.generation.is_some();
         state.error = error(&b.error).into();
         for agent in &mut state.agents {
@@ -253,6 +385,8 @@ impl Client {
     pub(crate) async fn serve(&self, transport: &Transport, state: impl Fn() -> Arc<State>) {
         let mut pipe: Option<Observer> = None;
         let mut absent = false;
+        let interval = Duration::from_secs(5);
+        let mut last_summary = Instant::now();
         loop {
             let current = state();
             let generation = current.generation.connection;
@@ -271,11 +405,16 @@ impl Client {
                     None
                 } else if absent && b.pending.is_none() {
                     None
+                } else if b.summary && b.reading_home && last_summary.elapsed() >= interval {
+                    Some(b.scope())
                 } else {
                     Some(b.pending.take().unwrap_or_else(|| b.scope()))
                 }
             };
             if let Some(request) = request {
+                if request["summary"] == true {
+                    last_summary = Instant::now();
+                }
                 let install = request["op"] == "install";
                 let reply = tokio::time::timeout(Duration::from_secs(145), async {
                     if pipe.is_none() || install {
@@ -328,8 +467,17 @@ impl Client {
             }
             let delay = {
                 let board = self.board.lock().unwrap();
-                if board.generation.is_none() && board.error.is_empty() {
+                if board.pending.is_some() {
+                    0
+                } else if board.generation.is_none() && board.error.is_empty() {
                     200
+                } else if board.summary
+                    && !absent
+                    && board.generation.is_some()
+                    && current.browses_sessions()
+                    && !current.checking
+                {
+                    interval.saturating_sub(last_summary.elapsed()).as_millis() as u64
                 } else if board.summary {
                     5000
                 } else {
@@ -369,9 +517,22 @@ impl Connection {
             })?;
             return Ok(id);
         }
-        b.error.clear();
-        b.busy = true;
-        q["id"] = id.clone().into();
+        if home_read(&q) {
+            if !b.summary || b.reading_home {
+                return Err(Error::NotReady);
+            }
+            b.reading_home = true;
+            b.home_error.clear();
+        } else {
+            // Navigation can supersede a queued read. An in-flight read only
+            // updates the home cache and never acknowledges a chat action.
+            if b.pending.as_ref().is_some_and(home_read) {
+                b.reading_home = false;
+            }
+            b.error.clear();
+            b.busy = true;
+            q["id"] = id.clone().into();
+        }
         b.pending = Some(q);
         b.changed();
         client.wake.notify_one();
@@ -482,6 +643,97 @@ mod tests {
         assert!(state.prepare(&json!({"op":"save","revision":"0".repeat(64),"name":"ok","text":"😀".repeat(65536),"newline":"CRLF","bom":true})).is_err());
         assert!(state.prepare(&json!({"op":"save","revision":"0".repeat(64),"name":"ok","text":"hello","newline":"LF","workspace":"w"})).is_err());
     }
+    #[test]
+    fn home_reads_preserve_selection_receipts_and_full_bodies_across_live_gaps() {
+        let mut b = Board::default();
+        let summary = json!({"summary":true});
+        let page = |seqs: &[u64], more: bool| {
+            json!({"installed":true,"project":"p","conversation":"chat","seq":20,
+            "homeOlder":more, "events":seqs.iter().map(|n| json!({"seq":n,"project":"other","conversation":"c",
+            "truncated":true,"body":"첫 줄"})).collect::<Vec<_>>()})
+        };
+        b.accept(json!({"installed":true,"project":"p","conversation":"chat","events":[{"seq":2,"kind":"user","body":"draft"}]}),
+            &json!({"op":"snapshot","id":"receipt"}),1).unwrap();
+        b.accept(page(&[4, 3, 4], true), &summary, 1).unwrap();
+        let older = json!({"op":"homeOlder","before":999});
+        let q = b.snapshot.prepare(&older).unwrap();
+        assert_eq!(q, json!({"op":"homeOlder","before":3}));
+        b.accept(page(&[1, 2, 3], false), &q, 1).unwrap();
+        assert!(b.snapshot.prepare(&older).is_err());
+        let body = json!({"op":"homeBody","seqs":[4],"query":"private"});
+        let q = b.snapshot.prepare(&body).unwrap();
+        assert_eq!(q, json!({"op":"homeBody","seqs":[4]}));
+        b.accept(json!({"installed":true,"events":[{"seq":4,"project":"other","conversation":"c","body":"첫 줄\nneedle"}],"missing":[]}),&q,1).unwrap();
+        b.accept(page(&[3, 4, 5], true), &summary, 1).unwrap();
+        assert!(!b.snapshot.home_older);
+        assert!(b.snapshot.prepare(&body).is_err());
+        b.accept(page(&[8, 9], true), &summary, 1).unwrap();
+        let q = b.snapshot.prepare(&older).unwrap();
+        assert_eq!(q["before"], 8);
+        for _ in 0..2 {
+            b.accept(page(&[7, 8, 5, 6, 6], true), &q, 1).unwrap();
+        }
+        assert!(!b.snapshot.home_older);
+        assert_eq!(
+            b.snapshot
+                .home_events
+                .iter()
+                .map(|e| e.seq)
+                .collect::<Vec<_>>(),
+            (1..=9).collect::<Vec<_>>()
+        );
+        assert_eq!(b.snapshot.home_events[3].body, "첫 줄\nneedle");
+        assert_eq!(b.snapshot.ack, "receipt");
+        assert_eq!(b.snapshot.conversation, "chat");
+        assert_eq!(b.snapshot.messages[0].body, "draft");
+        b.reading_home = true;
+        b.invalidate();
+        assert!(b.error.is_empty() && !b.reading_home);
+    }
+
+    #[test]
+    fn disappearing_preview_moves_its_cursor_and_wrong_scope_never_replaces_the_body() {
+        let mut b = Board::default();
+        let summary = json!({"summary": true});
+        b.accept(
+            json!({"installed":true,"homeOlder":true,"events":[
+                {"seq":7,"project":"p","conversation":"a","body":"start","truncated":true},
+                {"seq":8,"project":"p","conversation":"b","body":"start","truncated":true}
+            ]}),
+            &summary,
+            5,
+        )
+        .unwrap();
+        let read = b
+            .snapshot
+            .prepare(&json!({"op":"homeBody","seqs":[7,8]}))
+            .unwrap();
+        b.accept(
+            json!({"installed":true,"missing":[7],"events":[
+                {"seq":8,"project":"p","conversation":"a","body":"start - other chat"}
+            ]}),
+            &read,
+            5,
+        )
+        .unwrap();
+        assert_eq!(b.snapshot.home_events.len(), 1);
+        assert_eq!(b.snapshot.home_events[0].body, "start");
+        assert!(b.snapshot.home_events[0].truncated);
+        let older = b.snapshot.prepare(&json!({"op":"homeOlder"})).unwrap();
+        assert_eq!(older["before"], 8);
+        b.accept(json!({"installed":true,"error":"large"}), &older, 5)
+            .unwrap();
+        assert_eq!(b.home_error, "large");
+        assert!(b.error.is_empty() && b.snapshot.home_older);
+        b.accept(
+            json!({"installed":true,"events":[],"homeOlder":false}),
+            &older,
+            5,
+        )
+        .unwrap();
+        assert!(b.home_error.is_empty() && !b.snapshot.home_older);
+    }
+
     #[test]
     fn home_and_older_pages_keep_the_live_conversation_isolated() {
         let mut b = Board::default();

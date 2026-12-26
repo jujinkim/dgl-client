@@ -6,14 +6,14 @@
 
 ### 다음 작업 인계
 
-**V03 · 로그 필터와 과거 기록** — V02와 같은 Codex 세션에서 이어가고 Ultra는 끈다. 홈·대화 로그의 데이터 경계와 두 호스트 모의 검사를 그대로 활용할 수 있다. 새 세션에서는 아래 파일과 검사 절차부터 확인한다.
+**V04 · 입력창의 파일 참조** — 새 Codex 세션에서 시작하고 Ultra는 끈다. 로그 조회와 독립적인 입력·편집 작업이며, 기존 파일 탐색과 초안 모델을 활용해 경로 검증과 조합 입력을 나눠 검사할 수 있다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
 [사용 안내](docs/VIBE.md), [공통 계약](docs/CORE_API.md#바이브-채널), [검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트), [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 기준으로 아래 첫 미완료 작업을 진행한다.
 
-1. [실행기 `snapshot`](crates/dgl-core/agent/vibe/runner.py), [요청 변환](crates/dgl-core/src/vibe/request.rs)과 [코어 `Board::accept`](crates/dgl-core/src/vibe.rs)를 확인한다. 홈은 호스트별 최신 120건·본문 앞 240자만 받고 `older`는 선택한 대화 전용이다. 홈에서 이전 페이지·본문 전체를 가져올 때 대화 선택과 5초 요약 갱신이 바뀌지 않게 한다. 호스트 ID와 `seq`를 함께 사용한다.
-2. [데스크톱 `event_view`](desktop/src/vibe/activity.rs)와 [Android `LogView`](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeActivity.kt)에서 홈·대화별로 필터와 읽기 위치를 분리한다. 프로젝트·에이전트·작업·유형 필터, 본문 검색·초기화, 문제·기록 탭, 긴 출력 전체 보기와 복사를 함께 검사한다.
-3. 첫 줄 및 240자 이후 검색, 두 호스트의 같은 번호, 과거 페이지와 실시간 수신의 중복·순서 역전, 과거 위치 보존과 최신 복귀를 검사한다. [GPUI](desktop/src/vibe/tests.rs)와 [Android](androidApp/src/androidTest/kotlin/kim/jujin/dglc/AndroidVibeTest.kt)의 두 호스트 검사를 재사용한다. 자동 확인 미동의 호스트에 연결하거나 로그를 기기 설정에 저장하지 않는다.
+1. [데스크톱 입력창](desktop/src/vibe/activity.rs)과 [코드 첨부](desktop/src/vibe/code.rs)의 `append_draft`, [Android 입력창](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeActivity.kt)과 [코드 첨부](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeCode.kt)를 확인한다. 현재 선택·커서와 조합 범위를 보존하고 `@` 뒤 파일명·경로 검색 결과를 선택한 위치에 상대 경로로 삽입한다. 줄 범위 참조와 선택한 코드 첨부를 구분한다.
+2. [실행기](crates/dgl-core/agent/vibe/workspace.py)의 `safe_item`·`browse`, [요청 변환](crates/dgl-core/src/vibe/request.rs)과 [코어](crates/dgl-core/src/vibe.rs)의 프로젝트·세대 검사를 확인한다. 등록 폴더 밖, 심볼릭 링크와 관리 경로 접근을 차단한다. 프로젝트를 바꾸면 이전 검색 결과를 버리고 전송 전 초안과 코드 문맥은 기기 메모리에만 둔다.
+3. 공백 포함 경로, 취소, 키보드 탐색, 한글·일본어 조합과 프로젝트 전환 중 늦은 응답을 [GPUI](desktop/src/vibe/tests.rs), [JVM](app/src/desktopTest/kotlin/kim/jujin/dglc/VibeWorkspaceTest.kt), [Android](androidApp/src/androidTest/kotlin/kim/jujin/dglc/AndroidVibeTest.kt)에서 확인한다. 경로 경계와 호스트에 남는 정보는 [격리 실행기 검사](scripts/tests/test_vibe.py)로 대조한다.
 
 ### 작업을 마칠 때
 
@@ -27,9 +27,6 @@
 
 세션 권고는 직전 작업과의 연관성을 기준으로 한다. 계약 변경과 동시성 위험이 커지면 인계 시 Ultra 사용 여부를 다시 판단한다.
 
-- [ ] **V03 · 로그 필터와 과거 기록** (V02와 같은 세션, Ultra 끔)
-  - 홈·대화별로 프로젝트·에이전트·작업·유형 필터, 본문 검색, 조건 초기화, 긴 출력 전체 보기와 복사를 제공한다. 문제·기록 탭과 조합한다.
-  - `desktop/src/vibe/activity.rs`와 `VibeActivity.kt`에서 가상 목록과 이전 페이지를 연결한다. 연속 수신 중 과거 읽기 위치와 필터를 보존하고 최신으로 복귀할 수 있어야 한다. 첫 줄 이후 검색, 페이지 경계, 중복 및 순서 역전을 검사한다.
 - [ ] **V04 · 입력창의 파일 참조** (새 세션, Ultra 끔)
   - 두 입력창에서 `@` 뒤의 파일명·경로를 검색해 선택 위치에 상대 경로를 삽입한다. 선택 코드와 줄 범위 첨부를 구분한다. 취소·키보드 탐색·한글/일본어 조합·공백 포함 경로를 지원한다.
   - 등록 폴더 밖과 관리 경로 접근을 차단하고 프로젝트 전환 전 검색 결과를 폐기한다. 명시적 전송 전에는 호스트에 초안이나 코드 문맥이 기록되지 않아야 한다.

@@ -166,7 +166,10 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
                 if (task==job.id) {
                     Text(listOf(spec.role,spec.target,spec.paths.joinToString(),spec.done,job.cwd,job.error,job.files.joinToString()).filter(String::isNotEmpty).joinToString("\n"),fontSize=13.sp)
                     Markdown(job.result)
-                    VAction(t("vibe.logs")) { go(Logs) }
+                    VAction(t("vibe.logs")) {
+                        logState.filter = logState.filter.copy(task = "$host:${job.id}")
+                        go(Logs)
+                    }
                 }
             }
             HorizontalDivider()
@@ -233,56 +236,6 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
             }
         }
         item { VAction(t("vibe.setup")) { go(Settings) } }
-    }
-}
-private fun VibeEvent.matchesLog(tab: Int, query: String, source: String = ""): Boolean =
-    (tab != 1 || kind in listOf("failed", "error", "conflict")) && (tab != 2 || kind != "tool") &&
-        (query.isEmpty() || source.contains(query, true) || "$agent $task $kind $body".contains(query, true))
-
-private fun VibeEvent.label() = listOf(timeOf(time), agent, kind, task.take(6)).filter(String::isNotEmpty).joinToString("  ")
-
-@Composable private fun VibeMemory.HomeLogList() {
-    val rows = homeLogRows().filter { it.event.matchesLog(homeLog, query, it.source) }
-    LazyColumn(Modifier.fillMaxSize(), state = lists.getOrPut("homeLogs") { LazyListState() }) {
-        if (rows.isEmpty()) item { Text(t("vibe.logs_empty"), Modifier.padding(12.dp), fontSize = 14.sp) }
-        items(rows, key = { it.key }) { row ->
-            Column(Modifier.fillMaxWidth().heightIn(min=48.dp)
-                .clickable(role = Role.Button) { openHomeLog(row) }.padding(horizontal=12.dp, vertical=6.dp)) {
-                Text(row.source, fontSize=14.sp, fontWeight=FontWeight.SemiBold, maxLines=2, overflow=TextOverflow.Ellipsis)
-                VLabel(row.event.label(), accent=true)
-                Text(row.event.body, fontFamily=FontFamily.Monospace, fontSize=12.sp,
-                    lineHeight=17.sp, maxLines=2, overflow=TextOverflow.Ellipsis)
-            }
-            HorizontalDivider()
-        }
-    }
-}
-
-@Composable internal fun VibeMemory.LogView(docked: Boolean = false) {
-    val home = onHome
-    val tab = if (home) homeLog else log
-    VStrip {
-        listOf("vibe.logs","vibe.problems","vibe.history").forEachIndexed { i,label ->
-            VAction(t(label),tab==i) { if (home) homeLog=i else log=i }
-        }
-        if(!home && task.isNotEmpty()) VAction(t("vibe.all")) { task="" }
-        if (docked) {
-            VAction(t("vibe.expand")) { go(if (home) HomeLogs else Logs) }
-            VAction(t("vibe.close_panel")) { if (home) homeLogPanel = false else logPanel = false }
-        }
-    }
-    if (home) {
-        HomeLogList()
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize(), state=lists.getOrPut("log:$key") { LazyListState() }) {
-        if (overview.older) item { VAction(t("vibe.more")) { submit(command("older")) } }
-        items(overview.events.filter {
-            (task.isEmpty() || it.task==task) && it.matchesLog(tab, query)
-        }) {
-            VLabel(it.label(),Modifier.padding(horizontal=8.dp),true)
-            SelectionContainer { Text(it.body,Modifier.padding(horizontal=8.dp),fontFamily=FontFamily.Monospace,fontSize=12.sp,lineHeight=17.sp) }
-        }
     }
 }
 @Composable internal fun VibeMemory.TerminalPane(model: AppModel,prefs: Preferences) {

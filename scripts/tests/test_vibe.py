@@ -186,6 +186,37 @@ class HostTest(unittest.TestCase):
             db.execute("DELETE FROM conversation WHERE id='other'")
         self.assertEqual(runner.snapshot(db, query)['events'], [recent])
 
+    def test_home_history_limits_utf8_body_and_reads_only_requested_non_stream_events(self):
+        db, key = self.db, self.register()
+        body = '첫 줄\n' + '🍀' * 90000 + 'needle'
+        with db:
+            db.execute("INSERT INTO conversation(id,project,name,orchestrate) VALUES('c',?,'chat',0)", (key,))
+            for i in range(241):
+                store.event(db, 'c', '', 'tool', body if i < 2 else '한' * 240)
+            store.event(db, 'c', '', 'stream', 'skip')
+        initial = runner.snapshot(db, dict(summary=True))
+        self.assertTrue(initial['homeOlder'])
+        self.assertFalse(initial['events'][0]['truncated'])
+        def read(**args):
+            return runner.handle(db, args, self.mux)
+        older = read(op='homeOlder', before=initial['events'][0]['seq'])
+        self.assertTrue(older['homeOlder'])
+        first = read(op='homeOlder', before=older['events'][0]['seq'])
+        self.assertFalse(first['homeOlder'])
+        self.assertEqual([e['seq'] for e in first['events'] + older['events'] + initial['events']], list(range(1,242)))
+        self.assertTrue(first['events'][0]['truncated'])
+        self.assertEqual(first['events'][0]['body'], body[:240])
+        full = read(op='homeBody', seqs=[242, 1, 2])
+        self.assertEqual(full['missing'], [242])
+        self.assertEqual(full['events'], [dict(seq=1, body=body, project=key, conversation='c')])
+        self.assertEqual(runner.snapshot(db, dict(summary=True)), initial)
+        for invalid in ([], [True], [0], [1]*121, 'query'):
+            with self.assertRaises(Problem):
+                read(op='homeBody', seqs=invalid)
+        with db:
+            db.execute("DELETE FROM conversation WHERE id='c'")
+        self.assertEqual(read(op='homeBody', seqs=[1])['missing'], [1])
+
     def test_first_message_summary_paging_and_legacy_migration(self):
         db = self.db
         key = self.register()

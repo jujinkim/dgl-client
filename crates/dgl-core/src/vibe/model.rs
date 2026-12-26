@@ -15,6 +15,7 @@ record!(VibeHostOverview {
     version:u64, connected:bool, installed:bool, busy:bool, error:String, ack:String,
     projects:Vec<VibeProject>, project:String, summaries:Vec<VibeSummary>,
     conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>,
+    home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, target:String, seq:u64,
     git:Value, detail:Option<VibeDetail>, older:bool
@@ -37,6 +38,7 @@ record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, pat
 record!(VibeTask { id:String, kind:String, spec:VibePlan, profile:Value, status:String, error:String,
     files:Vec<String>, cwd:String, result:String, wait:String });
 record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String,
+    truncated:bool, more_before:bool,
     project:String, conversation:String, conversation_name:String });
 record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, links:Vec<String> });
 record!(VibeApproval {

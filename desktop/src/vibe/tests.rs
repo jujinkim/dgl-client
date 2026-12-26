@@ -78,6 +78,149 @@ fn home_log_rows_open_the_exact_conversation_on_each_host(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn log_filters_full_copy_and_live_scroll_are_scoped(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1600.), px(920.)));
+    let body = format!("First line\n{}\nHidden result", "한".repeat(300));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("home", cx);
+        let mut other = s.vibe.state().clone();
+        let mut event = other.home_events.pop().unwrap();
+        event.body = body.clone();
+        other.home_events = vec![event];
+        s.vibe.accept("Lab", other, cx);
+    });
+    redraw(ui);
+    click(ui, "v-tray-3");
+    view.update(ui, |s, cx| {
+        for st in s.vibe.hosts.values_mut() {
+            st.home_events.last_mut().unwrap().truncated = true;
+        }
+        assert!(s.vibe.body_requests(cx).is_empty());
+        s.vibe
+            .log_mut(false)
+            .query
+            .as_ref()
+            .unwrap()
+            .update(cx, |i, cx| i.set_content("needle", cx));
+        let q = s.vibe.body_requests(cx);
+        assert_eq!(q.len(), 2);
+        assert_ne!(q[0].0, q[1].0);
+        for (_, req) in q {
+            assert_eq!(req, serde_json::json!({"op":"homeBody","seqs":[7]}));
+        }
+        s.vibe
+            .log_mut(false)
+            .query
+            .as_ref()
+            .unwrap()
+            .update(cx, |i, cx| i.set_content("", cx));
+        for st in s.vibe.hosts.values_mut() {
+            st.home_events.last_mut().unwrap().truncated = false;
+        }
+    });
+    for (index, choice) in [
+        ("v-log-filter-0", "v-log-choose-0-Lab:1"),
+        ("v-log-filter-1", "v-log-choose-1-Codex"),
+        ("v-log-filter-2", "v-log-choose-2-Lab:7"),
+        ("v-log-filter-3", "v-log-choose-3-failed"),
+    ] {
+        click(ui, index);
+        click(ui, choice);
+    }
+    for query in ["FIRST", "hidden result"] {
+        view.update(ui, |s, cx| {
+            s.vibe
+                .log_mut(false)
+                .query
+                .as_ref()
+                .unwrap()
+                .update(cx, |i, cx| i.set_content(query, cx));
+        });
+        redraw(ui);
+        assert!(ui.debug_bounds("v-home-log-Lab-7").is_some());
+        view.read_with(ui, |s, cx| {
+            let log = &s.vibe.logs["home"];
+            let rows = s.log_rows(log, &log.search(cx));
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].source, "Lab · Dashboard · Release checks");
+        });
+    }
+    click(ui, "v-log-full-Lab-7");
+    click(ui, "v-log-copy");
+    assert_eq!(
+        ui.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        body
+    );
+    click(ui, "v-log-close");
+    click(ui, "v-home-log-Lab-7");
+    let chat_body = format!("Chat line\n{}\nChat only", "日".repeat(270));
+    view.update(ui, |s, cx| {
+        assert_eq!(s.vibe.tool, 2);
+        let chat = s.vibe.hosts.get_mut("Lab").unwrap();
+        chat.events = vec![super::VibeEvent {
+            seq: 7,
+            kind: "assistant".into(),
+            body: chat_body.clone(),
+            ..Default::default()
+        }];
+        let input = s.vibe.log_mut(false).query.as_ref().unwrap();
+        assert!(input.read(cx).content.is_empty());
+        input.update(cx, |i, cx| i.set_content("chat only", cx));
+    });
+    redraw(ui);
+    click(ui, "v-log-full-Lab-7");
+    click(ui, "v-log-copy");
+    assert_eq!(
+        ui.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        chat_body
+    );
+    click(ui, "v-log-close");
+    click(ui, "v-back");
+    view.read_with(ui, |s, cx| {
+        let log = &s.vibe.logs["home"];
+        let rows = s.log_rows(log, &log.search(cx));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source, "Lab · Dashboard · Release checks");
+    });
+    click(ui, "v-log-reset");
+    assert!(ui.debug_bounds("v-home-log-Mac Studio-7").is_some());
+    view.read_with(ui, |s, cx| {
+        let log = &s.vibe.logs["home"];
+        assert!(log.search(cx).is_empty());
+        assert_eq!(s.log_rows(log, "").len(), 2);
+    });
+    let scroll = view.update(ui, |s, cx| {
+        assert_eq!(s.vibe.tool, 3);
+        let events = &mut s.vibe.hosts.get_mut("Lab").unwrap().home_events;
+        let event = events[0].clone();
+        events.extend((8..38).map(|seq| super::VibeEvent {
+            seq,
+            time: Some(event.time.unwrap() + seq as f64),
+            ..event.clone()
+        }));
+        cx.notify();
+        s.vibe.log_mut(false).scroll.0.borrow().base_handle.clone()
+    });
+    redraw(ui);
+    scroll.set_offset(gpui::point(px(0.), px(-137.)));
+    redraw(ui);
+    view.update(ui, |s, cx| {
+        let events = &mut s.vibe.hosts.get_mut("Lab").unwrap().home_events;
+        events.push(super::VibeEvent {
+            seq: 38,
+            time: Some(events.last().unwrap().time.unwrap() + 1.),
+            ..events[0].clone()
+        });
+        cx.notify();
+    });
+    redraw(ui);
+    assert_eq!(scroll.offset().y, px(-181.));
+    click(ui, "v-log-latest");
+    assert_eq!(scroll.offset().y, px(0.));
+}
+
+#[gpui::test]
 fn home_logs_do_not_connect_to_unselected_hosts(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1240.), px(800.)));

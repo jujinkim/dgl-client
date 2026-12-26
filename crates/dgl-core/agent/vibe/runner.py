@@ -315,6 +315,40 @@ def summaries(db):
     return result
 
 
+def home_page(db, before):
+    # Includes archived conversations even when they have no overview card.
+    events = rows(db, """SELECT e.seq,e.time,e.kind,e.task,substr(e.body,1,240) body,
+        length(e.body)>240 AS truncated,t.profile,c.project,e.conversation,c.name AS conversationName
+        FROM event e JOIN conversation c ON c.id=e.conversation LEFT JOIN task t ON e.task=t.id
+        WHERE e.kind!='stream' AND e.seq<? ORDER BY e.seq DESC LIMIT 121""", before)
+    page = events[:120]
+    for e in page:
+        e['agent'] = json.loads(e.pop('profile') or '{}').get('agent', '')
+        e['truncated'] = bool(e['truncated'])
+    page.reverse()
+    return dict(events=page, homeOlder=len(events) > len(page))
+
+
+def home_bodies(db, seqs):
+    require(isinstance(seqs, list) and 0 < len(seqs) <= 120)
+    require(all(type(seq) is int and 0 < seq < 2**63 for seq in seqs))
+    events, missing, size = [], [], 0
+    with db:
+        db.execute('BEGIN')
+        for seq in seqs:
+            row = db.execute("""SELECT e.seq,e.body,c.project,e.conversation FROM event e
+                JOIN conversation c ON c.id=e.conversation WHERE e.seq=? AND e.kind!='stream'""",
+                (seq,)).fetchone()
+            if not row:
+                missing.append(seq)
+                continue
+            size += len(row['body'].encode())
+            if events and size > 512000:
+                break
+            events.append(dict(row))
+    return dict(installed=True, events=events, missing=missing)
+
+
 def snapshot(db, q):
     key, cid = q.get('project', ''), q.get('conversation', '')
     projects = rows(db, 'SELECT id,name,path,settings,revision FROM project ORDER BY name')
@@ -327,14 +361,7 @@ def snapshot(db, q):
                  conversations=[], agents=[], tasks=[], approvals=[], events=[], workspaces=[],
                  seq=one(db, "SELECT coalesce(max(seq),0) AS seq FROM sqlite_sequence WHERE name='event'")['seq'])
     if q.get('summary'):
-        # Archived conversations and older projects may not appear in the overview cards.
-        state['events'] = rows(db, """SELECT e.seq,e.time,e.kind,e.task,substr(e.body,1,240) body,t.profile,
-            c.project,e.conversation,c.name AS conversationName
-            FROM event e JOIN conversation c ON c.id=e.conversation LEFT JOIN task t ON e.task=t.id
-            WHERE e.kind!='stream' ORDER BY e.seq DESC LIMIT 120""")
-        for e in state['events']:
-            e['agent'] = json.loads(e.pop('profile') or '{}').get('agent', '')
-        state['events'].reverse()
+        state.update(home_page(db, state['seq'] + 1))
         return state
     if not key:
         return state
@@ -425,6 +452,12 @@ def detail(db, q):
 
 def handle(db, q, mux, cache=None):
     op = q['op']
+    if op == 'homeOlder':
+        before = q.get('before')
+        require(type(before) is int and 0 < before < 2**63)
+        return dict(installed=True, **home_page(db, before))
+    if op == 'homeBody':
+        return home_bodies(db, q.get('seqs'))
     extra = {}
     if op in ('file', 'diff', 'git'):
         extra = dict(detail=detail(db, q))

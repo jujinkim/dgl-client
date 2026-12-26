@@ -31,6 +31,22 @@ impl VibeHostOverview {
         let op = string(&input["op"])?;
         let confirmed = input["confirmed"] == true;
         require(self.installed || op == "install")?;
+        if op == "homeOlder" {
+            return Ok(json!({"op":op,"before":super::cursor(&self.home_events)?}));
+        }
+        if op == "homeBody" {
+            let seqs = input["seqs"].as_array().ok_or(Error::InvalidArgument)?;
+            require((1..=120).contains(&seqs.len()))?;
+            for seq in seqs {
+                let seq = seq.as_u64().ok_or(Error::InvalidArgument)?;
+                require(
+                    self.home_events
+                        .binary_search_by_key(&seq, |e| e.seq)
+                        .is_ok_and(|i| self.home_events[i].truncated),
+                )?;
+            }
+            return Ok(json!({"op":op,"seqs":seqs}));
+        }
         let mut q = json!({"op":op,"project":self.project,"conversation":self.conversation});
         if matches!(
             op,
@@ -96,12 +112,7 @@ impl VibeHostOverview {
             }
             "older" => {
                 q["op"] = "snapshot".into();
-                q["before"] = self
-                    .events
-                    .first()
-                    .ok_or(Error::InvalidArgument)?
-                    .seq
-                    .into();
+                q["before"] = super::cursor(&self.events)?.into();
             }
             "task" => {
                 let id = string(&input["task"])?;

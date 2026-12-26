@@ -109,7 +109,8 @@ internal class VibeMemory {
     var projectSheet by mutableStateOf(false)
     var logPanel by mutableStateOf(true)
     var homeLogPanel by mutableStateOf(false)
-    var homeLog by mutableIntStateOf(0)
+    private val logs = mutableMapOf<String, LogState>()
+    val logState get() = logs.getOrPut(if (onHome) "home" else key) { LogState() }
     var prompt by mutableStateOf<VibePrompt?>(null)
     var response by mutableStateOf(TextFieldValue())
     var query by mutableStateOf("")
@@ -118,7 +119,6 @@ internal class VibeMemory {
     var task by mutableStateOf("")
     var split by mutableStateOf(false)
     var refresh by mutableIntStateOf(0)
-    var log by mutableIntStateOf(0)
     val current get() = documents[scope to active[scope]]
     val dirty get() = documents.values.any { it.editor.dirty }
 

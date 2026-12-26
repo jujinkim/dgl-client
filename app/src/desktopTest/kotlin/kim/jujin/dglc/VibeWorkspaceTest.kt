@@ -22,7 +22,10 @@ class VibeWorkspaceTest {
         view.accept("b",b)
         view.accept("a",a)
         view.accept("b",b)
-        view.log = 2
+        view.go(VibeScreen.Chat)
+        val previous = view.logState
+        previous.tab = 2
+        view.go(VibeScreen.Home)
         view.task = "previous-task"
         view.go(VibeScreen.HomeLogs)
         assertTrue(view.onHome)
@@ -30,7 +33,7 @@ class VibeWorkspaceTest {
         assertEquals(listOf("a:7","b:7","a:5"),rows.map { it.key })
         assertEquals(listOf("a · First · A","b · Second · B","a · First · 과거"),rows.map { it.source })
         assertEquals("",timeOf(rows.last().event.time))
-        assertEquals(0,view.homeLog)
+        assertEquals(0,view.logState.tab)
         for (row in rows) {
             view.openHomeLog(row)
             assertEquals(VibeScreen.Chat, view.screen)
@@ -39,7 +42,7 @@ class VibeWorkspaceTest {
             assertEquals(row.event.conversation, view.pending.str("conversation"))
             assertEquals(JsonPrimitive(false), view.pending?.get("latest"))
             assertEquals("",view.task)
-            assertEquals(2,view.log)
+            assertEquals(2,previous.tab)
             view.accept(row.host,view.overview.copy(project=row.event.project,conversation=row.event.conversation))
             view.back()
             assertEquals(VibeScreen.HomeLogs,view.screen)
@@ -47,6 +50,63 @@ class VibeWorkspaceTest {
         }
         view.back()
         assertEquals(VibeScreen.Home,view.screen)
+    }
+    @Test fun logFiltersScopeSearchAndBodyRequestsToTheVisibleHistory() {
+        val view = VibeMemory()
+        val event = VibeEvent(seq=7,project="p",conversation="c",task="work",kind="error",agent="Codex",
+            body="first\n" + "한".repeat(300) + "Needle")
+        val host = VibeHostOverview(connected=true, project="p", conversation="c", projects=listOf(VibeProject(id="p")),
+            homeEvents=listOf(event.copy(truncated=true, body=event.body.take(240)), event.copy(seq=8, kind="tool", truncated=true)))
+        view.accept("a",host)
+        view.accept("b",host)
+        val home = view.logState
+        home.tab = 1
+        home.filter = LogFilter("needle", "a:p", "Codex", "a:work", "error")
+        val rows = view.homeLogRows()
+        assertEquals(mapOf("a" to listOf(7L)), home.bodyRequests(rows))
+        assertEquals(command("homeBody", "seqs" to JsonArray(listOf(JsonPrimitive(7L)))),host.homeRead(listOf(7L)))
+        assertNull(host.copy(homeLoading=true).homeRead(listOf(7L)))
+        assertNull(host.copy(homeEvents=listOf(event)).homeRead(listOf(7L)))
+        assertNull(host.homeRead(null))
+        val long = "x".repeat(2047) + "🍀".repeat(16000) + "\n".repeat(8000)
+        val blocks = logBlocks(long)
+        assertEquals(long,blocks.joinToString(""))
+        assertTrue(blocks.all { it.length <= 2048 && !it.last().isHighSurrogate() })
+        val full = rows.first { it.key == "a:7" }.copy(event=event)
+        assertTrue(home.filter.matches(full, 1))
+        assertTrue(home.filter.copy(query="FIRST").matches(full, 2))
+        assertFalse(home.filter.copy(agent="other").matches(full, 1))
+        assertFalse(home.filter.copy(task="a:another").matches(full, 0))
+        assertFalse(home.filter.copy(kind="tool").matches(full, 0))
+        assertFalse(LogFilter().matches(full.copy(event=event.copy(kind="tool")), 2))
+        home.filter = LogFilter()
+        assertTrue(home.bodyRequests(rows).isEmpty())
+        home.detail = "b:7"
+        assertEquals(mapOf("b" to listOf(7L)), home.bodyRequests(rows))
+        view.host = "a"
+        view.go(VibeScreen.Chat)
+        val chat = view.logState
+        chat.filter = LogFilter("chat")
+        assertNotSame(home.list, chat.list)
+        view.accept("a",host.copy(conversation="other"))
+        assertEquals(LogFilter(),view.logState.filter)
+        view.accept("a",host)
+        assertEquals("chat",view.logState.filter.query)
+        view.back()
+        assertSame(home,view.logState)
+        assertEquals(1,home.tab)
+        val keys = (200 downTo 1).map { "a:$it" }
+        home.updateAnchor(keys)
+        home.list.requestScrollToItem(40, 11)
+        val burst = (350 downTo 201).map { "a:$it" } + keys
+        home.updateAnchor(burst)
+        assertEquals(190,home.list.firstVisibleItemIndex)
+        assertEquals(11,home.list.firstVisibleItemScrollOffset)
+        home.updateAnchor(burst + "b:1")
+        assertEquals(190,home.list.firstVisibleItemIndex)
+        home.list.requestScrollToItem(0)
+        home.updateAnchor(listOf("a:351") + burst)
+        assertEquals(0,home.list.firstVisibleItemIndex)
     }
     @Test fun homeLogsIgnoreOfflineAndStaleRowsWithoutUsingSelectedChatEvents() {
         val view = VibeMemory()

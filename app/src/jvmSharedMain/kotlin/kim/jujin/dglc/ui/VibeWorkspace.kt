@@ -183,6 +183,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
     val local by model.local.collectAsState()
     val s = m.overview
     m.Subscribe(model,edit)
+    m.LogFilters()
     val client = m.clients[m.host]
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val exit = rememberVibeExit()
@@ -227,10 +228,10 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                     Text(openingLog?.source ?: title,fontSize = 14.sp,fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!m.onHome && openingLog == null) VLabel(listOfNotNull(m.project?.name, client?.host?.alias).joinToString(" · "))
                 }
-                VAction("⌕", modifier = Modifier.semantics { contentDescription = t("vibe.search") }) { m.search = !m.search; m.query = "" }
+                if (m.screen !in listOf(Logs,HomeLogs)) VAction("⌕", modifier = Modifier.semantics { contentDescription = t("vibe.search") }) { m.search = !m.search; m.query = "" }
                 VAction(t("vibe.manual")) { manual() }
             }
-            if (m.search) OutlinedTextField(m.query, { m.query = it }, Modifier.fillMaxWidth(), singleLine = true,
+            if (m.search && m.screen !in listOf(Logs,HomeLogs)) OutlinedTextField(m.query, { m.query = it }, Modifier.fillMaxWidth(), singleLine = true,
                 placeholder = { Text(t("vibe.search")) })
             if (s.busy || openingLog != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (openingLog != null) return@Column

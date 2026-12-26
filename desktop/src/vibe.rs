@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod activity;
 mod code;
+mod logs;
 mod provider;
 #[cfg(debug_assertions)]
 mod sample;
@@ -69,6 +70,7 @@ pub(super) struct Panel {
     task: String,
     picker: String,
     tool: usize,
+    logs: HashMap<String, logs::LogState>,
     docs: BTreeMap<(String, String), code::Buffer>,
     files: HashMap<String, String>,
     trees: HashMap<String, VibeDetail>,
@@ -556,6 +558,7 @@ impl Desktop {
         if self.vibe.query.is_none() {
             self.vibe.query = Some(field(t("vibe.search"), cx));
         }
+        self.prepare_logs(cx);
         let screen = self.vibe.here.screen;
         let state = self.vibe.state();
         let count: usize = self
@@ -742,7 +745,7 @@ impl Desktop {
                 .child(self.pane_header(1, cx));
             side = side.child(match screen {
                 Files | Changes => self.chat_view(cx),
-                Tasks => self.event_view(2, cx),
+                Tasks => self.event_view(true, cx),
                 _ => self.task_view(true, cx),
             });
             main = main.child(side)

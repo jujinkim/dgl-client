@@ -67,7 +67,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 조회가 멈추면 전용 SSH exec 또는 Local 프로세스의 표준 입출력 채널을 정리합니다. 관리자와 진행 중인 작업은 호스트에 남습니다.
 
 - `projects`, `conversations`, `agents`는 설정과 모델 선택에 사용합니다. `messages`는 `events`와 진행 중인 메인 작업 결과를 조합합니다. 시각을 모르면 `time`은 null입니다. `older`가 참이면 더 앞선 이벤트를 요청할 수 있습니다.
-- `summary = true`일 때 실행기는 호스트 전체에서 `stream`을 제외한 최근 이벤트를 최대 120건, 본문은 앞 240자까지 반환합니다. 코어는 이 묶음으로 `homeEvents`를 교체합니다. 비어 있어도 선택한 대화의 `events`나 `messages`를 홈에 표시하지 않습니다.
+- `summary = true`일 때 실행기는 호스트 전체에서 `stream`을 제외한 최근 이벤트를 최대 120건, 본문은 앞 240자까지 반환합니다. 긴 본문은 `truncated = true`로 표시합니다. 코어는 `homeEvents`에 이전 페이지와 이미 읽은 전체 본문을 유지하며 최신 범위를 갱신합니다. 비어 있어도 선택한 대화의 `events`나 `messages`를 홈에 표시하지 않습니다.
+- 홈과 대화는 각각 `homeOlder`, `older`로 추가 조회 가능 여부를 알립니다. 코어는 같은 호스트 안에서 번호순으로 중복을 제거하고, 새 묶음과 이전 묶음 사이에 빈 구간이 생기면 그 경계부터 다시 읽습니다. 화면은 직접 페이지 번호를 지정하지 않습니다.
 - 홈 이벤트의 `project`, `conversation`, `conversationName`은 해당 대화에서 가져옵니다. 보관 등으로 `summaries`에 없는 대화도 포함됩니다. `seq`는 호스트 안에서만 고유하므로 행의 키는 호스트 ID와 `seq`의 쌍입니다. 이동할 때는 그 호스트로 `snapshot`에 두 ID와 `latest = false`를 보냅니다.
 - `tasks[].spec`에 역할·목표·의존 관계와 경로가 있습니다. `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
 - `detail`은 요청에 따라 폴더 목록, `document`, Git 변경량·하위 모듈 또는 diff 행을 담습니다. 파일 리비전과 패치 지문은 별개입니다. 줄 번호가 없는 diff 행은 해당 쪽의 번호가 null입니다.
@@ -78,6 +79,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | 요청 | 주요 입력과 동작 |
 |---|---|
 | `snapshot` · `older` · `task` | 프로젝트 ID와 대화 ID 또는 `latest`, 이전 이벤트 묶음, 작업 ID로 상세 결과 조회 |
+| `homeOlder` | 현재 홈 구독의 이전 미리보기 최대 120건 조회 |
+| `homeBody` | 해당 호스트의 잘린 미리보기 번호 `seqs` 1~120개를 받아 본문 반환. 첫 항목을 포함한 뒤 본문 합계가 512,000바이트를 넘기 전에 끊고 남은 번호는 다음 조회에서 처리 |
 | `send` · `stop` | 메시지와 첫 전송용 선택값 `initial` 또는 중지할 실행 ID |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델 변경과 협업 전환 |
 | `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
@@ -87,7 +90,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 대화 ID가 비어 있는 `send`에만 `initial`을 보낼 수 있습니다. 사용자가 직접 선택한 `profile`(문자열 `agent`, `model`, `effort`)과 `orchestrate`(불리언) 중 하나 이상을 담습니다. 두 항목 모두 기본값을 따르면 `initial`을 생략합니다.
 코어가 활성 모델과 추론 수준을 확인합니다. 호스트는 프로젝트 리비전을 검사하고 대화 생성·설정·첫 실행 등록을 한 트랜잭션으로 처리합니다. 검사에 실패하면 빈 대화가 남지 않습니다.
 
-호스트는 요청 ID와 본문 지문을 기록해 중복 실행을 막습니다. 접수한 ID가 이후 스냅샷의 `ack`와 일치할 때만 전송을 확정합니다.
+홈 전용 조회는 `homeLoading`과 `homeError`로 상태를 전달합니다. 선택한 대화와 `ack`, 요약 조회 주기를 유지하며 호스트에 검색어나 필터를 보내지 않습니다.
+호스트는 변경 요청 ID와 본문 지문을 기록해 중복 실행을 막습니다. 접수한 ID가 이후 스냅샷의 `ack`와 일치할 때만 전송을 확정합니다.
 오류·연결 종료로 결과를 확인할 수 없으면 자동 재전송하지 않습니다. 미전송 내용과 미저장 코드는 화면의 메모리에 유지합니다.
 대화와 입력 내용은 일반 상태 JSON, 완료 큐, 설정 내보내기에 포함되지 않습니다. 프로젝트 터미널은 기존 세션 생성·선택 경로를 사용합니다.
 

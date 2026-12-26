@@ -587,6 +587,75 @@ async fn vibe_host_consent_and_handoff() {
     )
     .await;
     assert_eq!(handoff.chat().unwrap().name, "private conversation");
+    // Use a separate, disposable chat. The Android smoke test reuses the
+    // original conversation after this test, so keep it empty.
+    let logs = submit(&second, json!({"op":"new","text":"log history fixture"})).await;
+    let seeded = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(
+            r#"import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("INSERT INTO run(id,conversation,status,settings,goal) VALUES('history',?,'done','{}','fixture')", (sys.argv[2],))
+    db.executemany("INSERT INTO event(conversation,task,kind,body) VALUES(?,'','tool',?)",
+        [(sys.argv[2], str(i) + '\n' + '한'*260 + 'tail') for i in range(301)])"#,
+        )
+        .arg(&db)
+        .arg(&logs.conversation)
+        .status()
+        .unwrap();
+    assert!(seeded.success());
+    async fn home_ready(c: &Connection) -> VibeHostOverview {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let s = c.vibe().overview(0, true).unwrap();
+                if s.connected && !s.home_loading && !s.home_events.is_empty() {
+                    assert!(s.home_error.is_empty(), "{}", s.home_error);
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let preview = home_ready(&second).await;
+    assert_eq!(preview.home_events.len(), 120);
+    assert!(preview.home_older);
+    let last = preview.home_events.last().unwrap();
+    assert!(last.truncated && last.body.chars().count() == 240);
+    second
+        .vibe_request(preview.version, json!({"op":"homeBody","seqs":[last.seq]}))
+        .unwrap();
+    let full = home_ready(&second).await;
+    assert!(full.home_events.last().unwrap().body.ends_with("tail"));
+    second
+        .vibe_request(full.version, json!({"op":"homeOlder"}))
+        .unwrap();
+    let page = home_ready(&second).await;
+    assert!(page.home_older && page.home_events.len() == 240);
+    second
+        .vibe_request(page.version, json!({"op":"homeOlder"}))
+        .unwrap();
+    let older = home_ready(&second).await;
+    assert!(!older.home_older && older.home_events.len() == 301);
+    assert_eq!(older.ack, logs.ack);
+    assert_eq!(older.conversation, logs.conversation);
+    assert_eq!(older.messages, preview.messages);
+    let chat = submit(
+        &second,
+        json!({"op":"snapshot","project":project,"conversation":logs.conversation}),
+    )
+    .await;
+    assert!(chat.older && chat.events.len() == 300);
+    let all = submit(&second, json!({"op":"older"})).await;
+    assert!(!all.older && all.events.len() == 301);
+    assert!(all.events.windows(2).all(|w| w[0].seq < w[1].seq));
+    assert_eq!(all.home_events, older.home_events);
+    assert_eq!(all.conversation, logs.conversation);
+    let cleared = submit(&second, json!({"op":"delete","confirmed":true})).await;
+    assert!(cleared.home_events.is_empty() && !cleared.home_older);
+    assert_eq!(cleared.conversations.len(), 1);
+    assert_eq!(cleared.conversations[0].id, handoff.conversation);
     second.close();
     second.join().await;
 }

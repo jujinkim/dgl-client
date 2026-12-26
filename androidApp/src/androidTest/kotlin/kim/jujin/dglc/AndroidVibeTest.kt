@@ -15,6 +15,9 @@ import org.junit.Test
 
 /** Uses the product Compose hierarchy and a memory-only host on the instrumentation APK. */
 class AndroidVibeTest {
+    private companion object {
+        val fullEntry = "Release log\n" + "한".repeat(270) + "\nHidden result"
+    }
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private class Sample(private val fixture: JSONObject, id: String = "studio", alias: String = "Mac Studio") :
         AndroidMobileInputTest.Connection(id) {
@@ -22,6 +25,8 @@ class AndroidVibeTest {
         @Volatile var lastSend: JSONObject? = null
         @Volatile var selection: JSONObject? = null
         @Volatile var detailReads = 0
+        @Volatile var bodyReads = 0
+        @Volatile var pages = 0
         @Volatile var edits = 0
         @Synchronized override fun vibeOverview(after: Long, summary: Boolean): String? {
             if (!summary) detailReads++
@@ -32,6 +37,22 @@ class AndroidVibeTest {
             val id = (version + 1).toString()
             fixture.put("version",version+1).put("ack",id)
             when (q.getString("op")) {
+                "homeBody" -> {
+                    assertEquals(setOf("op","seqs"),q.keys().asSequence().toSet())
+                    assertEquals("[7]",q.getJSONArray("seqs").toString())
+                    fixture.getJSONArray("homeEvents").getJSONObject(1)
+                        .put("body",fullEntry).put("truncated",false)
+                    bodyReads++
+                }
+                "homeOlder" -> {
+                    assertEquals(1,q.length())
+                    val events = fixture.getJSONArray("homeEvents")
+                    val old = JSONObject(events.getJSONObject(0).toString()).put("seq",1)
+                        .put("conversationName","Earlier page").put("body","Historical entry").put("kind","failed")
+                    fixture.put("homeEvents",org.json.JSONArray().put(old).put(events[0]).put(events[1]))
+                        .put("homeOlder",false)
+                    pages++
+                }
                 "decide" -> fixture.put("approvals",org.json.JSONArray())
                 "stop" -> fixture.put("status","stopped")
                 "save" -> fixture.getJSONObject("detail").getJSONObject("document")
@@ -249,6 +270,38 @@ class AndroidVibeTest {
             assertNull(find(instrumentation.uiAutomation.rootInActiveWindow,second))
             awaitNode(t("vibe.home_logs"),true)
         }
+        awaitNode(t("vibe.problems"),true)
+        awaitNode(t("vibe.filter"),true)
+        awaitNode(t("common.ok"))
+        typeInEditor("hidden RESULT")
+        awaitNode(t("common.ok"),true)
+        awaitNode(first)
+        awaitNode(t("vibe.log_full"),true)
+        awaitNode(fullEntry)
+        capture("log-detail")
+        awaitNode(t("vibe.copy"),true)
+        val clipboard = instrumentation.targetContext.getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(fullEntry,clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        awaitNode(t("common.close"),true)
+        assertEquals(1,studio.bodyReads)
+        assertEquals(0,build.bodyReads)
+        awaitNode(t("vibe.log_reset"),true)
+        awaitNode(t("vibe.more"),true)
+        awaitNode(t("vibe.filter"),true)
+        awaitNode(t("common.ok"))
+        typeInEditor("Historical")
+        awaitNode(t("common.ok"),true)
+        awaitNode("Mac Studio · DGL · Earlier page")
+        assertEquals(1,studio.pages)
+        assertEquals(0,build.pages)
+        assertEquals(0,studio.detailReads + build.detailReads)
+        assertNull(studio.selection)
+        assertNull(build.selection)
+        awaitNode(t("vibe.log_reset"),true)
+        awaitNode(t("vibe.log_latest"),true)
+        awaitNode(t("vibe.history"),true)
+        awaitNode(second)
+        assertFalse("offline" in app.hostProbes.value)
         fun select(label: String, sample: Sample, project: String, chat: String, subtitle: String) {
             awaitNode(label,true)
             awaitNode(subtitle)
@@ -273,6 +326,8 @@ class AndroidVibeTest {
         val sample = Sample(data)
         val build = if (logs) {
             val other = JSONObject(data.toString())
+            data.put("homeOlder",true).getJSONArray("homeEvents").getJSONObject(1)
+                .put("truncated",true).put("body",fullEntry.take(240))
             val event = other.getJSONArray("homeEvents").getJSONObject(1)
                 .put("project","2").put("conversation","4").put("conversationName","Connection test")
                 .put("body","Verify the session after reconnecting")
