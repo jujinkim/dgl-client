@@ -16,14 +16,16 @@ gradle.projectsEvaluated {
     targets.add([project: shared, config: aapt, scope: 'build', platform: 'build-hosts'])
     allprojects.each { p ->
         p.configurations.findAll { it.canBeResolved &&
-            (it.name.toLowerCase().contains('classpath') || it.name in ['androidLintTool', 'coreLibraryDesugaring']) &&
+            (it.name.toLowerCase().contains('classpath') || it.name in ['androidLintTool', 'coreLibraryDesugaring'] ||
+                (p.path == ':androidApp' && it.name.startsWith('unified-test-platform-'))) &&
             !it.name.toLowerCase().contains('metadata') && !it.name.startsWith('inventory')
         }.each { c ->
             def lower = c.name.toLowerCase()
             def scope = (lower.contains('test') || lower.contains('desktop')) ? 'test' :
                 ((c.name == 'androidRuntimeClasspath' ||
                     (p.path == ':androidApp' && c.name in ['debugRuntimeClasspath', 'releaseRuntimeClasspath'])) ? 'runtime' : 'build')
-            def platform = lower.contains('desktop') ? 'host-desktop' : (p.path == ':androidApp' || lower.contains('android') ? 'android' : 'build-host')
+            def platform = lower.startsWith('unified-test-platform-') ? 'build-host' :
+                lower.contains('desktop') ? 'host-desktop' : (p.path == ':androidApp' || lower.contains('android') ? 'android' : 'build-host')
             targets.add([project: p, config: c, scope: scope, platform: platform])
         }
         targets.add([project: p, config: p.buildscript.configurations.getByName('classpath'), scope: 'build', platform: 'build-host'])

@@ -4,6 +4,7 @@ buildscript {
         resolutionStrategy.activateDependencyLocking()
         resolutionStrategy.eachDependency {
             when {
+                requested.group == "com.google.guava" && requested.name == "guava" -> useVersion("33.7.2-jre")
                 requested.group == "org.bouncycastle" && requested.name in setOf("bcprov-jdk18on", "bcpkix-jdk18on", "bcutil-jdk18on") -> useVersion("1.87")
                 requested.group == "org.bitbucket.b_c" && requested.name == "jose4j" -> useVersion("0.9.7")
                 requested.group == "org.jdom" && requested.name == "jdom2" -> useVersion("2.0.6.1")
@@ -43,10 +44,14 @@ require(androidVersionCode in 1L..2_100_000_000L) {
 extra["androidVersionCode"] = androidVersionCode.toInt()
 
 subprojects {
-    // Lint runs in a separate classloader and does not inherit the plugin classpath fixes.
-    configurations.matching { it.name == "androidLintTool" }.configureEach {
+    // Lint and the Android test host resolve their own tooling classpaths.
+    configurations.matching {
+        it.name == "androidLintTool" || it.name.startsWith("unified-test-platform-")
+    }.configureEach {
         resolutionStrategy.eachDependency {
             when {
+                requested.group == "io.netty" -> useVersion("4.1.142.Final")
+                requested.group == "com.google.guava" && requested.name == "guava" -> useVersion("33.7.2-jre")
                 requested.group == "org.bouncycastle" && requested.name in setOf("bcprov-jdk18on", "bcpkix-jdk18on", "bcutil-jdk18on") -> useVersion("1.87")
                 requested.group == "org.apache.commons" && requested.name == "commons-lang3" -> useVersion("3.18.0")
                 requested.group == "org.apache.httpcomponents" && requested.name == "httpclient" -> useVersion("4.5.14")

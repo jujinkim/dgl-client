@@ -73,18 +73,20 @@ Gradle inventory를 새로 생성하고 Rust·Maven·npm을 감사하며 APK 패
 통신 실패·불완전한 inventory·미검토 알림·재검토 기한 경과/만료 예외는 실패 처리하고 inventory·감사 보고서를 14일 보관합니다.
 통신·입력 오류로 끝난 보고서는 `complete: false`, `status: failed`와 실패 원인을 남깁니다.
 
-SSH 엔진은 `ring`·RSA 기능을 유지한 `russh =0.65.0`, Windows 간접 의존성은 `pageant 0.2.5`입니다.
-[상류 릴리스](https://github.com/Eugeny/russh/releases/tag/v0.65.0)의 중첩 인증서 파싱·EXT_INFO 무제한 할당·
-최대 패킷 크기 0에 의한 쓰기 정지 수정과 pageant 프레임 길이 수정을 포함합니다.
-기본 로컬 회귀 검사는 `ssh-key` 직접 파싱이 아닌 russh의 보호된 파싱 진입점에서 중첩 인증서 거부를 확인합니다.
+SSH 엔진은 [russh 0.67.1](https://github.com/Eugeny/russh/releases/tag/v0.67.1)과 `ring`을 사용합니다.
+기존 RSA 키와 암호화된 개인키를 읽는 기능을 명시적으로 켜며, 새 키는 Ed25519로 생성합니다.
+[기존 RSA 권고](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)의 수정판인 `rsa 0.10.0`을 사용합니다.
+키 파싱 검사는 russh 진입점에서 일반 키로 서명한 인증서와 서명자까지 인증서인 중첩 입력을 구분합니다.
 
-남은 [RSA 권고](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)는 수정판 `>=0.10.0`이 있지만
-`russh 0.65.0`의 `rsa =0.10.0-rc.18` 고정과 호환되지 않습니다. 기존 RSA 키 지원을 유지하고 강제로 교체하지 않습니다.
-DGL 생성 키는 Ed25519이며 RSA 개인키는 사용자가 가져온 키 인증에 쓰입니다. 상류 고정 버전 갱신을 추적합니다.
-`pin-utils`는 `gpui → gpui_http_client → zed-async-tar → async-std`의 데스크톱 간접 의존성으로,
-[유지보수 중단 공지](https://rustsec.org/advisories/RUSTSEC-2026-0441.html)를 한시적으로 예외 처리합니다.
-나머지 예외도 gpui 0.2.2·uniffi 코드 생성·AGP가 버전을 고정한 간접 의존성입니다(`security/dependency-exceptions.json`).
-모든 예외의 재검토일 2026-12-15·만료일 2027-01-27은 연장하지 않습니다.
+Gradle 플러그인·lint·Android 계측 호스트의 클래스 경로는 따로 해석합니다. 계측 도구의
+`unified-test-platform-*` 구성은 빌드 호스트의 테스트 범위입니다. 도구에만 필요한
+[Guava](https://github.com/advisories/GHSA-xxph-c9ww-hj94)와 [Netty](https://netty.io/news/) 등의 버전 규칙은
+앱 실행 의존성에 적용하지 않습니다.
+
+[의존성 예외](../security/dependency-exceptions.json)는 OSV ID·패키지 버전·사용 범위가 모두 일치해야 합니다.
+Rust 실행 예외에는 Cargo 타깃을 명시합니다. 예를 들어 Linux의 글꼴·D-Bus 의존성 예외는 Android나 다른 데스크톱에 적용되지 않습니다.
+GPUI 0.2.2의 레이아웃·테스트 도구, Linux 접근성·포털과 UniFFI 코드 생성 등 상위 의존성이 바뀌면 수정판과 실제 사용 경로를 다시 확인합니다.
+다음 재검토일은 2027-01-10, 만료일은 2027-01-27입니다.
 
 `verify_licenses.py`는 선택 inventory와 `licenses/dependencies.json`의 원문 해시·고지를 대조합니다.
 `refresh_licenses.py`는 검토를 위한 유지보수 도구이며 자동 승인 단계가 아닙니다.

@@ -2377,6 +2377,18 @@
       "source": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.36.0/error_prone_annotations-2.36.0.pom"
     },
     {
+      "coordinate": "com.google.errorprone:error_prone_annotations:2.50.0",
+      "artifact": "error_prone_annotations-2.50.0.jar",
+      "sha256": "4667724877f1d37a689202da191e23efa7657c62eef93ccdac406eccfe5cdd0a",
+      "source": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"
+    },
+    {
+      "coordinate": "com.google.errorprone:error_prone_annotations:2.50.0",
+      "artifact": "error_prone_annotations-2.50.0.pom",
+      "sha256": "71a0680d277324bab46bec4b00f6f111c1b794a931d0d8cda79bcb9246982f92",
+      "source": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.pom"
+    },
+    {
       "coordinate": "com.google.errorprone:error_prone_parent:2.22.0",
       "artifact": "error_prone_parent-2.22.0.pom",
       "sha256": "5d2522bea83df5a581ccd6b227635ca34e0d397b7672de748aca4157080573c7",
@@ -2387,6 +2399,12 @@
       "artifact": "error_prone_parent-2.36.0.pom",
       "sha256": "3a4cfc8a6bed61eb48e969796fc31ea0d270b63e670599946a61883adb7094dc",
       "source": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_parent/2.36.0/error_prone_parent-2.36.0.pom"
+    },
+    {
+      "coordinate": "com.google.errorprone:error_prone_parent:2.50.0",
+      "artifact": "error_prone_parent-2.50.0.pom",
+      "sha256": "abf45a019db125b50ff55134ec2af94ae3519761038adf0a60b9bd7b4b8b6254",
+      "source": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_parent/2.50.0/error_prone_parent-2.50.0.pom"
     },
     {
       "coordinate": "com.google.flatbuffers:flatbuffers-java:1.12.0",
@@ -2401,10 +2419,34 @@
       "source": "https://repo.maven.apache.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2-sources.jar"
     },
     {
+      "coordinate": "com.google.guava:failureaccess:1.0.3",
+      "artifact": "failureaccess-1.0.3.jar",
+      "sha256": "cbfc3906b19b8f55dd7cfd6dfe0aa4532e834250d7f080bd8d211a3e246b59cb",
+      "source": "https://repo.maven.apache.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.jar"
+    },
+    {
+      "coordinate": "com.google.guava:failureaccess:1.0.3",
+      "artifact": "failureaccess-1.0.3.pom",
+      "sha256": "c54beff37f6d42d43e14722d54a522c9ad51ef97fc5b79277e62a3ebf882f3bb",
+      "source": "https://repo.maven.apache.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.pom"
+    },
+    {
+      "coordinate": "com.google.guava:guava-parent:33.4.0-android",
+      "artifact": "guava-parent-33.4.0-android.pom",
+      "sha256": "7220ede61026596fbc720ee4b93246fa2d14f328058532b59ef053de397c7d83",
+      "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava-parent/33.4.0-android/guava-parent-33.4.0-android.pom"
+    },
+    {
       "coordinate": "com.google.guava:guava-parent:33.4.0-jre",
       "artifact": "guava-parent-33.4.0-jre.pom",
       "sha256": "3a499ed34a0d9ee0f1bcc39230021a1cd4e2f7dd0426ab6844f585465d41dcd7",
       "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava-parent/33.4.0-jre/guava-parent-33.4.0-jre.pom"
+    },
+    {
+      "coordinate": "com.google.guava:guava-parent:33.7.2-jre",
+      "artifact": "guava-parent-33.7.2-jre.pom",
+      "sha256": "a81570d53c8710355e0216a4405afa93834b17c4cdd0ed9aa8beede3a132bbbe",
+      "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava-parent/33.7.2-jre/guava-parent-33.7.2-jre.pom"
     },
     {
       "coordinate": "com.google.guava:guava:33.4.0-jre",
@@ -2425,6 +2467,18 @@
       "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.4.0-jre/guava-33.4.0-jre.module"
     },
     {
+      "coordinate": "com.google.guava:guava:33.7.2-jre",
+      "artifact": "guava-33.7.2-jre.jar",
+      "sha256": "b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c",
+      "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre.jar"
+    },
+    {
+      "coordinate": "com.google.guava:guava:33.7.2-jre",
+      "artifact": "guava-33.7.2-jre.module",
+      "sha256": "7170b42bdc6a9cbfd78a2142d6dfb423473503c584bedbae85d24359dca5029f",
+      "source": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre.module"
+    },
+    {
       "coordinate": "com.google.guava:listenablefuture:1.0",
       "artifact": "listenablefuture-1.0-javadoc.jar",
       "sha256": "21830fbbd412cc2876c990a816e78280c8f85359494a3373b44bce58d2a05b02",
@@ -2441,6 +2495,18 @@
       "artifact": "j2objc-annotations-3.0.0-sources.jar",
       "sha256": "bd60019a0423c3a025ef6ab24fe0761f5f45ffb48a8cca74a01b678de1105d38",
       "source": "https://repo.maven.apache.org/maven2/com/google/j2objc/j2objc-annotations/3.0.0/j2objc-annotations-3.0.0-sources.jar"
+    },
+    {
+      "coordinate": "com.google.j2objc:j2objc-annotations:3.1",
+      "artifact": "j2objc-annotations-3.1.jar",
+      "sha256": "84d3a150518485f8140ea99b8a985656749629f6433c92b80c75b36aba3b099b",
+      "source": "https://repo.maven.apache.org/maven2/com/google/j2objc/j2objc-annotations/3.1/j2objc-annotations-3.1.jar"
+    },
+    {
+      "coordinate": "com.google.j2objc:j2objc-annotations:3.1",
+      "artifact": "j2objc-annotations-3.1.pom",
+      "sha256": "14570838500034fc1b47c8205ce1c9d6b255c1ccdd2d1afdcdcbf75e89b24a33",
+      "source": "https://repo.maven.apache.org/maven2/com/google/j2objc/j2objc-annotations/3.1/j2objc-annotations-3.1.pom"
     },
     {
       "coordinate": "com.google.jimfs:jimfs:1.1",
@@ -2723,6 +2789,144 @@
       "artifact": "gradle-9.7.0-src.zip",
       "sha256": "e4e703098cd27f95cd10b1d5c8466dd9a5bd3cfc1f34098e3a1b4e5e790d7c82",
       "source": "https://services.gradle.org/distributions/gradle-9.7.0-src.zip"
+    },
+    {
+      "coordinate": "io.netty:netty-buffer:4.1.142.Final",
+      "artifact": "netty-buffer-4.1.142.Final.jar",
+      "sha256": "f7752cc28b39be7191cc01bcb29f9cf681fb302543850764bd0f75b7df88ad20",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-buffer/4.1.142.Final/netty-buffer-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-buffer:4.1.142.Final",
+      "artifact": "netty-buffer-4.1.142.Final.pom",
+      "sha256": "541b850101592a57ecd5475ff493c03a2147d146ab7ec83bdd934fbb3526cd36",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-buffer/4.1.142.Final/netty-buffer-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-codec-http2:4.1.142.Final",
+      "artifact": "netty-codec-http2-4.1.142.Final.jar",
+      "sha256": "b8993d70e6cdb0202cc843527cb26bbdef83051a9ede0377ee6d43f3ad0b8b3d",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-codec-http2/4.1.142.Final/netty-codec-http2-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-codec-http2:4.1.142.Final",
+      "artifact": "netty-codec-http2-4.1.142.Final.pom",
+      "sha256": "cdcf057405a5edaedf8c4ae9214c34fa7c7b323842e74ac9cc9efa83ecd93a4d",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-codec-http2/4.1.142.Final/netty-codec-http2-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-codec-http:4.1.142.Final",
+      "artifact": "netty-codec-http-4.1.142.Final.jar",
+      "sha256": "0fb53d01b974433ca8d3eede6ac29380c701b86092c645f2a528d4be7c941eef",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-codec-http/4.1.142.Final/netty-codec-http-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-codec-http:4.1.142.Final",
+      "artifact": "netty-codec-http-4.1.142.Final.pom",
+      "sha256": "c16f6a4ab347852b7ef3501a91f7313ed5322e27e57eae5d2fb11fc17601d0a6",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-codec-http/4.1.142.Final/netty-codec-http-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-codec-socks:4.1.142.Final",
+      "artifact": "netty-codec-socks-4.1.142.Final.jar",
+      "sha256": "1be27e0234113f7707fd374931089fd9291ee321eeedd203f54d19522232daef",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-codec-socks/4.1.142.Final/netty-codec-socks-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-codec-socks:4.1.142.Final",
+      "artifact": "netty-codec-socks-4.1.142.Final.pom",
+      "sha256": "3530dd27b9aa462100c747a05b70e66076d248e648b1775002a4c29fc3b276f7",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-codec-socks/4.1.142.Final/netty-codec-socks-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-codec:4.1.142.Final",
+      "artifact": "netty-codec-4.1.142.Final.jar",
+      "sha256": "c413f5210867100933c659817b1dd053fd46de9d323d8f543dad1d1aeef75f67",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-codec/4.1.142.Final/netty-codec-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-codec:4.1.142.Final",
+      "artifact": "netty-codec-4.1.142.Final.pom",
+      "sha256": "51d3647b01d393c50f3fd2994b6dd6f5496d50fd95165596d2464a88ae97d889",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-codec/4.1.142.Final/netty-codec-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-common:4.1.142.Final",
+      "artifact": "netty-common-4.1.142.Final.jar",
+      "sha256": "1779a6861449e82bdd3e3604b7e6ff48f1164d9ca0029ba07ff010fc3eb5343f",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-common/4.1.142.Final/netty-common-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-common:4.1.142.Final",
+      "artifact": "netty-common-4.1.142.Final.pom",
+      "sha256": "9e8ebfa337b698e7f7bea7d072fa14b9573abd25d88284cb3a2c666554d5e4f6",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-common/4.1.142.Final/netty-common-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-handler-proxy:4.1.142.Final",
+      "artifact": "netty-handler-proxy-4.1.142.Final.jar",
+      "sha256": "07a90ed5a0d076045872c515d0461f765afa63c80ab2f58c1f0501ca14673bd3",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-handler-proxy/4.1.142.Final/netty-handler-proxy-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-handler-proxy:4.1.142.Final",
+      "artifact": "netty-handler-proxy-4.1.142.Final.pom",
+      "sha256": "07c6d8488d592e791b9c548884e6853241b49f03eff26631d9f4b2796831742e",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-handler-proxy/4.1.142.Final/netty-handler-proxy-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-handler:4.1.142.Final",
+      "artifact": "netty-handler-4.1.142.Final.jar",
+      "sha256": "cce24349b11cab046b52cc3cf448197cb87e977ecf2283cd2c936e885db7d50b",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-handler/4.1.142.Final/netty-handler-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-handler:4.1.142.Final",
+      "artifact": "netty-handler-4.1.142.Final.pom",
+      "sha256": "53306c909baa92efb3f2a3442edf1cebe47aa2f86dcef500837b2825654ad4a8",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-handler/4.1.142.Final/netty-handler-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-parent:4.1.142.Final",
+      "artifact": "netty-parent-4.1.142.Final.pom",
+      "sha256": "32b8a739df2726db2119fcaea59b5e1f21592e44d6c8be356c58907e31c9ed38",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-parent/4.1.142.Final/netty-parent-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-resolver:4.1.142.Final",
+      "artifact": "netty-resolver-4.1.142.Final.jar",
+      "sha256": "99370e6f227acc1a2cdbc9d25b1527c2aa73732b42eb744a7bc0af2c27971d6d",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-resolver/4.1.142.Final/netty-resolver-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-resolver:4.1.142.Final",
+      "artifact": "netty-resolver-4.1.142.Final.pom",
+      "sha256": "e22bb9971afb909c803f76307c82b78a292645e46cb5e7d483ce707a49c37981",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-resolver/4.1.142.Final/netty-resolver-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-transport-native-unix-common:4.1.142.Final",
+      "artifact": "netty-transport-native-unix-common-4.1.142.Final.jar",
+      "sha256": "6274938315c791f5f1343cc8c5b3682987e7300bf44cbc137b1b33be9fdd0002",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-transport-native-unix-common/4.1.142.Final/netty-transport-native-unix-common-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-transport-native-unix-common:4.1.142.Final",
+      "artifact": "netty-transport-native-unix-common-4.1.142.Final.pom",
+      "sha256": "e45a5d7ee2c35ecc382016a52ebf398047d31aaace26ba5f627ed828aa0db1b7",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-transport-native-unix-common/4.1.142.Final/netty-transport-native-unix-common-4.1.142.Final.pom"
+    },
+    {
+      "coordinate": "io.netty:netty-transport:4.1.142.Final",
+      "artifact": "netty-transport-4.1.142.Final.jar",
+      "sha256": "ff4c784a8dad33f5cb39b2b6e316e421f9b52aad64c6e55e452f9f889d89db08",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-transport/4.1.142.Final/netty-transport-4.1.142.Final.jar"
+    },
+    {
+      "coordinate": "io.netty:netty-transport:4.1.142.Final",
+      "artifact": "netty-transport-4.1.142.Final.pom",
+      "sha256": "235b45b8df5644bfbcf6d0ba6fc11415fe765cb453a0935e2b109cebf6d13b98",
+      "source": "https://repo.maven.apache.org/maven2/io/netty/netty-transport/4.1.142.Final/netty-transport-4.1.142.Final.pom"
     },
     {
       "coordinate": "jakarta.activation:jakarta.activation-api:1.2.1",
@@ -4889,6 +5093,18 @@
       "artifact": "jspecify-1.0.0-sources.jar",
       "sha256": "adf0898191d55937fb3192ba971826f4f294292c4a960740f3c27310e7b70296",
       "source": "https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.0/jspecify-1.0.0-sources.jar"
+    },
+    {
+      "coordinate": "org.jspecify:jspecify:1.0.1",
+      "artifact": "jspecify-1.0.1.jar",
+      "sha256": "070d75f261fe4c5b8202508366715f7f2d4660f88c8ef7e6d3575e48c9683b66",
+      "source": "https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar"
+    },
+    {
+      "coordinate": "org.jspecify:jspecify:1.0.1",
+      "artifact": "jspecify-1.0.1.module",
+      "sha256": "6835d6ac762a99c85e6c3ba6c942be2c6997aaec98f07dedfe9917dae22bda96",
+      "source": "https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.module"
     },
     {
       "coordinate": "org.junit:junit-bom:5.11.0-M2",

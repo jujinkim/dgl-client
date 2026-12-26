@@ -20,8 +20,8 @@ pub(super) fn notice_time(at: u64, now: u64) -> String {
         60..3600 => tr!("notification.minutes_ago", seconds / 60),
         _ => i64::try_from(at)
             .ok()
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+            .map(|dt| crate::i18n::local_time(dt, "%H:%M"))
             .unwrap_or_else(|| "—".into()),
     }
 }

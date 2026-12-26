@@ -4,16 +4,21 @@ default-members = ["crates/dgl-core", "crates/dgl-uniffi"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.5+432"
+version = "0.4.5+433"
 edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.150"
+serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
-russh = { version = "=0.65.0", default-features = false, features = ["ring", "rsa"] }
+# russh 0.66+ gates the existing SSH and encrypted-key support behind features.
+russh = { version = "=0.67.1", default-features = false, features = [
+    "ring", "key-rsa", "key-ecdsa", "key-encryption", "hash-sha1",
+    "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm",
+    "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp",
+] }
 uniffi = { version = "=0.32.2", features = ["tokio"] }
 
 [profile.release]

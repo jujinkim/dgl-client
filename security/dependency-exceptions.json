@@ -2,53 +2,41 @@
   "exceptions": [
     {
       "ecosystem": "crates.io",
-      "name": "rsa",
-      "version": "0.10.0-rc.18",
-      "id": "RUSTSEC-2023-0071",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
-      "expires": "2027-01-27",
-      "reason": "Marvin timing side channel in RSA private-key operations; the advisory lists rsa >=0.10.0 as fixed, but the selected 0.10.0-rc.18 remains affected.",
-      "blockedBy": "russh 0.65.0 pins rsa =0.10.0-rc.18; stable rsa 0.10.0 is outside that exact requirement. Keep imported RSA keys compatible until russh updates its pin.",
-      "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2023-0071.html",
-        "https://github.com/Eugeny/russh/blob/v0.65.0/russh/Cargo.toml"
-      ],
-      "conditions": [
-        "DGL generates Ed25519 keys; RSA is used only when a user imports an RSA private key for SSH authentication.",
-        "DGL performs no RSA decryption for a remote party; recommend Ed25519 keys and switch when russh ships a fixed rsa."
-      ],
-      "usages": [
-        {
-          "module": "cargo",
-          "configuration": "Cargo.lock",
-          "platform": "rust-targets",
-          "scope": "runtime"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
       "name": "grid",
       "version": "0.18.0",
       "id": "GHSA-38c5-483c-4qqp",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "Integer overflow in Grid::expand_rows; fixed only in grid 1.0.1.",
-      "blockedBy": "gpui 0.2.2 requires taffy =0.9.0, which requires grid ^0.18",
+      "reason": "Grid::expand_rows may overflow. The fixed release is 1.0.1.",
+      "blockedBy": "GPUI 0.2.2 pins taffy =0.9.0, which selects grid ^0.18.0. GPUI 0.3 changes the platform and accessibility dependencies and needs a desktop migration.",
       "evidence": [
-        "https://github.com/advisories/GHSA-38c5-483c-4qqp"
+        "https://github.com/advisories/GHSA-38c5-483c-4qqp",
+        "https://docs.rs/crate/gpui/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/taffy/0.9.0/source/Cargo.toml",
+        "https://docs.rs/crate/gpui/0.3.0/source/Cargo.toml"
       ],
       "conditions": [
-        "Reached only through taffy layout of DGL's own desktop UI; remote terminal data does not size the grid.",
-        "Overflow needs row counts near usize::MAX, far beyond any layout DGL builds."
+        "The only parent is taffy. Inspection of taffy 0.9.0 and DGL desktop sources found no calls to expand_rows.",
+        "Recheck on any layout engine change, new grid consumer or direct use of expand_rows."
       ],
       "usages": [
         {
           "module": "cargo",
           "configuration": "Cargo.lock",
-          "platform": "rust-targets",
+          "platform": "aarch64-apple-darwin",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-pc-windows-msvc",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
           "scope": "runtime"
         }
       ]
@@ -58,23 +46,36 @@
       "name": "async-std",
       "version": "1.13.2",
       "id": "RUSTSEC-2025-0052",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "async-std is discontinued.",
-      "blockedBy": "gpui 0.2.2 selects this version (zed-async-tar 0.5.0-zed)",
+      "reason": "The async-std project is discontinued.",
+      "blockedBy": "gpui_http_client 0.2.2 uses zed-async-tar 0.5.0-zed, which requires async-std 1.x. The advisory has no patched release.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2025-0052.html"
+        "https://rustsec.org/advisories/RUSTSEC-2025-0052.html",
+        "https://docs.rs/crate/gpui_http_client/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/zed-async-tar/0.5.0-zed/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "Limited to the desktop dependency chain. Keep DGL SSH on Tokio and recheck when the GPUI HTTP client changes archive libraries."
       ],
       "usages": [
         {
           "module": "cargo",
           "configuration": "Cargo.lock",
-          "platform": "rust-targets",
+          "platform": "aarch64-apple-darwin",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-pc-windows-msvc",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
           "scope": "runtime"
         }
       ]
@@ -84,23 +85,36 @@
       "name": "pin-utils",
       "version": "0.1.1",
       "id": "RUSTSEC-2026-0441",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "pin-utils is unmaintained; this advisory is a maintenance notice, not a reported exploitable vulnerability.",
-      "blockedBy": "dgl-desktop -> gpui 0.2.2 -> gpui_http_client 0.2.2 -> zed-async-tar 0.5.0-zed -> async-std 1.13.2 -> pin-utils 0.1.1",
+      "reason": "pin-utils is unmaintained.",
+      "blockedBy": "async-std 1.13.2 uses pin-utils through the GPUI archive reader. No maintained drop-in version is listed.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0441.html"
+        "https://rustsec.org/advisories/RUSTSEC-2026-0441.html",
+        "https://docs.rs/crate/async-std/1.13.2/source/Cargo.toml",
+        "https://docs.rs/crate/zed-async-tar/0.5.0-zed/source/Cargo.toml"
       ],
       "conditions": [
-        "Indirect desktop runtime dependency; DGL does not call pin-utils directly and Android does not link it.",
-        "Remove when the GPUI dependency chain migrates to maintained pinning APIs; retain the existing review deadline and expiry."
+        "No direct DGL dependency. Remove with the last async-std consumer and review any new dependency path."
       ],
       "usages": [
         {
           "module": "cargo",
           "configuration": "Cargo.lock",
-          "platform": "rust-targets",
+          "platform": "aarch64-apple-darwin",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-pc-windows-msvc",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
           "scope": "runtime"
         }
       ]
@@ -110,23 +124,36 @@
       "name": "rustls-pemfile",
       "version": "2.2.0",
       "id": "RUSTSEC-2025-0134",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
       "reason": "rustls-pemfile is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (zed-reqwest 0.12.15-zed)",
+      "blockedBy": "The zed-reqwest 0.12.15-zed fork used by gpui_http_client requires rustls-pemfile 2. Migration to rustls-pki-types belongs in that client.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2025-0134.html"
+        "https://rustsec.org/advisories/RUSTSEC-2025-0134.html",
+        "https://docs.rs/crate/gpui_http_client/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/zed-reqwest/0.12.15-zed/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "Keep SSH key parsing in russh. Recheck on a GPUI HTTP or TLS dependency change."
       ],
       "usages": [
         {
           "module": "cargo",
           "configuration": "Cargo.lock",
-          "platform": "rust-targets",
+          "platform": "aarch64-apple-darwin",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-pc-windows-msvc",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
           "scope": "runtime"
         }
       ]
@@ -136,23 +163,36 @@
       "name": "rustybuzz",
       "version": "0.20.1",
       "id": "RUSTSEC-2026-0206",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "rustybuzz is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (usvg 0.45.1)",
+      "reason": "rustybuzz is unmaintained. The desktop SVG renderer selects this version.",
+      "blockedBy": "GPUI 0.2.2 selects usvg 0.45.1, which requires rustybuzz ^0.20.1. No patched version is listed.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0206.html"
+        "https://rustsec.org/advisories/RUSTSEC-2026-0206.html",
+        "https://docs.rs/crate/gpui/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/usvg/0.45.1/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "Only the usvg dependency chain. Reassess when the renderer changes its shaping backend or adds a new source of fonts."
       ],
       "usages": [
         {
           "module": "cargo",
           "configuration": "Cargo.lock",
-          "platform": "rust-targets",
+          "platform": "aarch64-apple-darwin",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-pc-windows-msvc",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
           "scope": "runtime"
         }
       ]
@@ -162,23 +202,175 @@
       "name": "ttf-parser",
       "version": "0.25.1",
       "id": "RUSTSEC-2026-0192",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "ttf-parser is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (usvg 0.45.1, fontdb 0.23.0)",
+      "reason": "ttf-parser is unmaintained. This version is shared by the SVG text and font components.",
+      "blockedBy": "Both rustybuzz 0.20.1 and fontdb 0.23.0 require ttf-parser 0.25.x, with no maintained release in that range.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0192.html"
+        "https://rustsec.org/advisories/RUSTSEC-2026-0192.html",
+        "https://docs.rs/crate/usvg/0.45.1/source/Cargo.toml",
+        "https://docs.rs/crate/rustybuzz/0.20.1/source/Cargo.toml",
+        "https://docs.rs/crate/fontdb/0.23.0/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "Review both parents together on a renderer update. No direct font parsing dependency in DGL."
       ],
       "usages": [
         {
           "module": "cargo",
           "configuration": "Cargo.lock",
-          "platform": "rust-targets",
+          "platform": "aarch64-apple-darwin",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-pc-windows-msvc",
+          "scope": "runtime"
+        },
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
+          "scope": "runtime"
+        }
+      ]
+    },
+    {
+      "ecosystem": "crates.io",
+      "name": "rustybuzz",
+      "version": "0.14.1",
+      "id": "RUSTSEC-2026-0206",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "Unmaintained Linux text shaping dependency in the shipped GPUI backend.",
+      "blockedBy": "GPUI 0.2.2 selects cosmic-text 0.14.2 on Linux. Its rustybuzz ^0.14 requirement has no patched version.",
+      "evidence": [
+        "https://rustsec.org/advisories/RUSTSEC-2026-0206.html",
+        "https://docs.rs/crate/gpui/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/cosmic-text/0.14.2/source/Cargo.toml"
+      ],
+      "conditions": [
+        "Limited to the Linux font stack. Recheck shaping, IME and fallback fonts when migrating cosmic-text."
+      ],
+      "usages": [
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
+          "scope": "runtime"
+        }
+      ]
+    },
+    {
+      "ecosystem": "crates.io",
+      "name": "ttf-parser",
+      "version": "0.20.0",
+      "id": "RUSTSEC-2026-0192",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "Unmaintained parser used by the Linux font database.",
+      "blockedBy": "cosmic-text 0.14.2 requires fontdb 0.16.x. fontdb 0.16.2 requires ttf-parser ^0.20 and has no compatible maintained parser.",
+      "evidence": [
+        "https://rustsec.org/advisories/RUSTSEC-2026-0192.html",
+        "https://docs.rs/crate/cosmic-text/0.14.2/source/Cargo.toml",
+        "https://docs.rs/crate/fontdb/0.16.2/source/Cargo.toml"
+      ],
+      "conditions": [
+        "Limit to Linux font discovery through fontdb 0.16.2. Recheck on a fontdb or cosmic-text change."
+      ],
+      "usages": [
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
+          "scope": "runtime"
+        }
+      ]
+    },
+    {
+      "ecosystem": "crates.io",
+      "name": "ttf-parser",
+      "version": "0.21.1",
+      "id": "RUSTSEC-2026-0192",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "Unmaintained parser used for Linux text measurement and shaping.",
+      "blockedBy": "cosmic-text 0.14.2 and rustybuzz 0.14.1 both require ttf-parser 0.21.x. The advisory lists no patched version.",
+      "evidence": [
+        "https://rustsec.org/advisories/RUSTSEC-2026-0192.html",
+        "https://docs.rs/crate/cosmic-text/0.14.2/source/Cargo.toml",
+        "https://docs.rs/crate/rustybuzz/0.14.1/source/Cargo.toml"
+      ],
+      "conditions": [
+        "Review both Linux text dependencies on the next GPUI upgrade. No direct parsing of remote fonts in DGL."
+      ],
+      "usages": [
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
+          "scope": "runtime"
+        }
+      ]
+    },
+    {
+      "ecosystem": "crates.io",
+      "name": "zbus_names",
+      "version": "4.3.5",
+      "id": "RUSTSEC-2026-0371",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "Unmaintained D-Bus name types used in Linux desktop services and accessibility.",
+      "blockedBy": "zbus 5.19.0 and atspi-common 0.13.0 require zbus_names 4.x. accesskit_unix 0.24.x still needs zbus 5, so a direct upgrade to 6 leaves the old graph in place.",
+      "evidence": [
+        "https://rustsec.org/advisories/RUSTSEC-2026-0371.html",
+        "https://docs.rs/crate/zbus/5.19.0/source/Cargo.toml",
+        "https://docs.rs/crate/atspi-common/0.13.0/source/Cargo.toml",
+        "https://docs.rs/crate/accesskit_unix/0.24.1/source/Cargo.toml"
+      ],
+      "conditions": [
+        "Keep this exception specific to Linux D-Bus services. Recheck with the next accessibility and portal client changes."
+      ],
+      "usages": [
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
+          "scope": "runtime"
+        }
+      ]
+    },
+    {
+      "ecosystem": "crates.io",
+      "name": "zvariant",
+      "version": "5.15.1",
+      "id": "RUSTSEC-2026-0370",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "Unmaintained D-Bus variant library in the Linux runtime.",
+      "blockedBy": "zbus 5.19.0 requires zvariant 5.x. AT-SPI, portal and secret-service dependencies also rely on this generation of D-Bus types.",
+      "evidence": [
+        "https://rustsec.org/advisories/RUSTSEC-2026-0370.html",
+        "https://docs.rs/crate/zbus/5.19.0/source/Cargo.toml",
+        "https://docs.rs/crate/accesskit_atspi_common/0.21.1/source/Cargo.toml",
+        "https://docs.rs/crate/ashpd/0.11.1/source/Cargo.toml",
+        "https://docs.rs/crate/secret-service/5.2.0/source/Cargo.toml"
+      ],
+      "conditions": [
+        "Keep usage in Linux desktop services. Recheck notification actions, accessibility, portals and key storage as a group when migrating zbus."
+      ],
+      "usages": [
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "x86_64-unknown-linux-gnu",
           "scope": "runtime"
         }
       ]
@@ -188,17 +380,20 @@
       "name": "git2",
       "version": "0.20.4",
       "id": "RUSTSEC-2026-0183",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "Unsound Remote::list(); fixed in git2 0.21.0.",
-      "blockedBy": "gpui_util 0.2.2 requires git2 ^0.20.1 for its test-support feature",
+      "reason": "Potential undefined behavior with Remote::list(). Fixed in git2 0.21.0.",
+      "blockedBy": "gpui_util 0.2.2 test-support requires git2 ^0.20.1. GPUI 0.3 requires a separate desktop platform migration.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0183.html"
+        "https://rustsec.org/advisories/RUSTSEC-2026-0183.html",
+        "https://docs.rs/crate/gpui_util/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/gpui_util/0.2.2/source/src/test.rs",
+        "https://docs.rs/crate/gpui_util/0.3.0/source/Cargo.toml"
       ],
       "conditions": [
-        "Only gpui test-support enables git2; it is a dev-dependency of dgl-desktop and is not linked into shipped binaries.",
-        "DGL tests do not call Remote::list or blame APIs."
+        "The test helper initializes local fixture repositories with Repository::init. Inspection found no use of Remote::list() in DGL or the helper.",
+        "Excluded from every shipped target by cargo tree. Review on new git2 calls or a change in GPUI test support."
       ],
       "usages": [
         {
@@ -214,17 +409,49 @@
       "name": "git2",
       "version": "0.20.4",
       "id": "RUSTSEC-2026-0184",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "Unsound Signature from a buffer-created BlameHunk; fixed in git2 0.21.0.",
-      "blockedBy": "gpui_util 0.2.2 requires git2 ^0.20.1 for its test-support feature",
+      "reason": "Potential undefined behavior with a Signature from a buffer-created BlameHunk. Fixed in git2 0.21.0.",
+      "blockedBy": "gpui_util 0.2.2 test-support requires git2 ^0.20.1. GPUI 0.3 requires a separate desktop platform migration.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0184.html"
+        "https://rustsec.org/advisories/RUSTSEC-2026-0184.html",
+        "https://docs.rs/crate/gpui_util/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/gpui_util/0.2.2/source/src/test.rs",
+        "https://docs.rs/crate/gpui_util/0.3.0/source/Cargo.toml"
       ],
       "conditions": [
-        "Only gpui test-support enables git2; it is a dev-dependency of dgl-desktop and is not linked into shipped binaries.",
-        "DGL tests do not call Remote::list or blame APIs."
+        "The test helper initializes local fixture repositories with Repository::init. Inspection found no use of a Signature from a buffer-created BlameHunk in DGL or the helper.",
+        "Excluded from every shipped target by cargo tree. Review on new git2 calls or a change in GPUI test support."
+      ],
+      "usages": [
+        {
+          "module": "cargo",
+          "configuration": "Cargo.lock",
+          "platform": "rust-targets",
+          "scope": "build"
+        }
+      ]
+    },
+    {
+      "ecosystem": "crates.io",
+      "name": "git2",
+      "version": "0.20.4",
+      "id": "RUSTSEC-2026-0706",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "Potential undefined behavior with DiffBinaryFile::data(). Fixed in git2 0.22.0.",
+      "blockedBy": "gpui_util 0.2.2 test-support requires git2 ^0.20.1. GPUI 0.3 requires a separate desktop platform migration.",
+      "evidence": [
+        "https://rustsec.org/advisories/RUSTSEC-2026-0706.html",
+        "https://docs.rs/crate/gpui_util/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/gpui_util/0.2.2/source/src/test.rs",
+        "https://docs.rs/crate/gpui_util/0.3.0/source/Cargo.toml"
+      ],
+      "conditions": [
+        "The test helper initializes local fixture repositories with Repository::init. Inspection found no use of DiffBinaryFile::data() in DGL or the helper.",
+        "Excluded from every shipped target by cargo tree. Review on new git2 calls or a change in GPUI test support."
       ],
       "usages": [
         {
@@ -240,17 +467,19 @@
       "name": "basic-toml",
       "version": "0.1.10",
       "id": "RUSTSEC-2026-0374",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "basic-toml is unmaintained.",
-      "blockedBy": "uniffi 0.32.2 code generation (askama_derive 0.16.1)",
+      "reason": "Unmaintained parser used in template code generation.",
+      "blockedBy": "uniffi_bindgen 0.32.2 uses Askama 0.16. askama_derive 0.16.1 requires basic-toml 0.1.x. UniFFI 0.33 still requests Askama 0.16.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0374.html"
+        "https://rustsec.org/advisories/RUSTSEC-2026-0374.html",
+        "https://docs.rs/crate/uniffi_bindgen/0.32.2/source/Cargo.toml",
+        "https://docs.rs/crate/askama_derive/0.16.1/source/Cargo.toml",
+        "https://docs.rs/crate/uniffi_bindgen/0.33.0/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "Build templates only. Recheck with the UniFFI generator and matching bindings when Askama changes TOML parsers."
       ],
       "usages": [
         {
@@ -266,17 +495,18 @@
       "name": "instant",
       "version": "0.1.13",
       "id": "RUSTSEC-2024-0384",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "instant is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (futures-lite 1.13.0 / fastrand 1.9.0)",
+      "reason": "Unmaintained time abstraction outside the shipped target graphs.",
+      "blockedBy": "gpui_util 0.2.2 pulls futures-lite 1.13.0 and fastrand 1.9.0, which selects instant for its web target.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2024-0384.html"
+        "https://rustsec.org/advisories/RUSTSEC-2024-0384.html",
+        "https://docs.rs/crate/gpui_util/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/fastrand/1.9.0/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "The all-target audit includes this crate. Recheck if adding a web target or moving GPUI off futures-lite 1."
       ],
       "usages": [
         {
@@ -292,17 +522,19 @@
       "name": "paste",
       "version": "1.0.15",
       "id": "RUSTSEC-2024-0436",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "paste is unmaintained (compile-time macro).",
-      "blockedBy": "gpui 0.2.2 selects this version (metal 0.29.0 and others)",
+      "reason": "Unmaintained procedural macro for identifier generation.",
+      "blockedBy": "metal 0.29.0, pulp 0.22.3 and rav1e 0.8.1 still use paste 1.x. The advisory has no fixed release.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2024-0436.html"
+        "https://rustsec.org/advisories/RUSTSEC-2024-0436.html",
+        "https://docs.rs/crate/metal/0.29.0/source/Cargo.toml",
+        "https://docs.rs/crate/pulp/0.22.3/source/Cargo.toml",
+        "https://docs.rs/crate/rav1e/0.8.1/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "Compile-time only. Recheck all three parents before removing this exception."
       ],
       "usages": [
         {
@@ -318,147 +550,18 @@
       "name": "proc-macro-error2",
       "version": "2.0.1",
       "id": "RUSTSEC-2026-0173",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "proc-macro-error2 is unmaintained (compile-time macro).",
-      "blockedBy": "gpui 0.2.2 selects this version (stacksafe-macro 0.1.4)",
+      "reason": "Unmaintained diagnostics helper in the stacksafe procedural macro.",
+      "blockedBy": "GPUI 0.2.2 uses stacksafe 0.1.x. stacksafe-macro 0.1.4 requires proc-macro-error2 2.x. Newer stacksafe 1.x is outside this requirement.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0173.html"
+        "https://rustsec.org/advisories/RUSTSEC-2026-0173.html",
+        "https://docs.rs/crate/gpui/0.2.2/source/Cargo.toml",
+        "https://docs.rs/crate/stacksafe-macro/0.1.4/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
-      ],
-      "usages": [
-        {
-          "module": "cargo",
-          "configuration": "Cargo.lock",
-          "platform": "rust-targets",
-          "scope": "build"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
-      "name": "rustybuzz",
-      "version": "0.14.1",
-      "id": "RUSTSEC-2026-0206",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
-      "expires": "2027-01-27",
-      "reason": "rustybuzz is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (cosmic-text 0.14.2, Linux text system)",
-      "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0206.html"
-      ],
-      "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
-      ],
-      "usages": [
-        {
-          "module": "cargo",
-          "configuration": "Cargo.lock",
-          "platform": "rust-targets",
-          "scope": "build"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
-      "name": "ttf-parser",
-      "version": "0.20.0",
-      "id": "RUSTSEC-2026-0192",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
-      "expires": "2027-01-27",
-      "reason": "ttf-parser is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (cosmic-text 0.14.2 / fontdb 0.16.2)",
-      "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0192.html"
-      ],
-      "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
-      ],
-      "usages": [
-        {
-          "module": "cargo",
-          "configuration": "Cargo.lock",
-          "platform": "rust-targets",
-          "scope": "build"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
-      "name": "ttf-parser",
-      "version": "0.21.1",
-      "id": "RUSTSEC-2026-0192",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
-      "expires": "2027-01-27",
-      "reason": "ttf-parser is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (Linux text system)",
-      "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0192.html"
-      ],
-      "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
-      ],
-      "usages": [
-        {
-          "module": "cargo",
-          "configuration": "Cargo.lock",
-          "platform": "rust-targets",
-          "scope": "build"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
-      "name": "zbus_names",
-      "version": "4.3.5",
-      "id": "RUSTSEC-2026-0371",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
-      "expires": "2027-01-27",
-      "reason": "zbus_names is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (zbus 5.19.0, Linux portals)",
-      "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0371.html"
-      ],
-      "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
-      ],
-      "usages": [
-        {
-          "module": "cargo",
-          "configuration": "Cargo.lock",
-          "platform": "rust-targets",
-          "scope": "build"
-        }
-      ]
-    },
-    {
-      "ecosystem": "crates.io",
-      "name": "zvariant",
-      "version": "5.15.1",
-      "id": "RUSTSEC-2026-0370",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
-      "expires": "2027-01-27",
-      "reason": "zvariant is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (zbus 5.19.0, Linux portals)",
-      "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0370.html"
-      ],
-      "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "Only the macro expansion path. Recheck on GPUI or stacksafe changes and track compiler compatibility warnings."
       ],
       "usages": [
         {
@@ -474,73 +577,24 @@
       "name": "zvariant_derive",
       "version": "5.15.1",
       "id": "RUSTSEC-2026-0372",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
       "expires": "2027-01-27",
-      "reason": "zvariant_derive is unmaintained.",
-      "blockedBy": "gpui 0.2.2 selects this version (zbus 5.19.0, Linux portals)",
+      "reason": "Unmaintained procedural macro used by the Linux D-Bus types.",
+      "blockedBy": "zvariant 5.15.1 selects the matching 5.x derive macro. The transition depends on zbus, AT-SPI and portal clients.",
       "evidence": [
-        "https://rustsec.org/advisories/RUSTSEC-2026-0372.html"
+        "https://rustsec.org/advisories/RUSTSEC-2026-0372.html",
+        "https://docs.rs/crate/zvariant/5.15.1/source/Cargo.toml",
+        "https://docs.rs/crate/zbus/5.19.0/source/Cargo.toml"
       ],
       "conditions": [
-        "Unmaintained notice only; no known vulnerability is published for this version.",
-        "Re-run the audit and drop this exception when gpui or the parent crate releases a replacement."
+        "Compile-time only. Review alongside zvariant when migrating the Linux D-Bus stack."
       ],
       "usages": [
         {
           "module": "cargo",
           "configuration": "Cargo.lock",
           "platform": "rust-targets",
-          "scope": "build"
-        }
-      ]
-    },
-    {
-      "ecosystem": "Maven",
-      "name": "com.google.guava:guava",
-      "version": "33.4.0-jre",
-      "id": "GHSA-xxph-c9ww-hj94",
-      "reviewed": "2026-11-11",
-      "recheck": "2026-12-15",
-      "expires": "2027-01-27",
-      "reason": "Native Java deserialization of CompactHashMap/CompactHashSet/MapMakerInternalMap can allocate unbounded memory; fixed in 33.7.2.",
-      "blockedBy": "Android Gradle Plugin 9.3.3 build classpath and its lint tool select guava 33.4.0-jre",
-      "evidence": [
-        "https://github.com/advisories/GHSA-xxph-c9ww-hj94"
-      ],
-      "conditions": [
-        "Build-time only (Gradle plugin classpath and Android lint); not packaged into the APK or desktop apps.",
-        "The build deserializes no untrusted Java object streams; remove when an AGP update selects guava 33.7.2 or newer."
-      ],
-      "usages": [
-        {
-          "module": ":",
-          "configuration": "classpath",
-          "platform": "build-host",
-          "scope": "build"
-        },
-        {
-          "module": ":androidApp",
-          "configuration": "androidLintTool",
-          "platform": "android",
-          "scope": "build"
-        },
-        {
-          "module": ":app",
-          "configuration": "androidLintTool",
-          "platform": "android",
-          "scope": "build"
-        },
-        {
-          "module": ":coreBindings",
-          "configuration": "androidLintTool",
-          "platform": "android",
-          "scope": "build"
-        },
-        {
-          "module": ":mobileUi",
-          "configuration": "androidLintTool",
-          "platform": "android",
           "scope": "build"
         }
       ]

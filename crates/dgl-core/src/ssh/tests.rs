@@ -196,15 +196,16 @@ impl Fixture {
             stopped,
         };
         let mut server = peer.clone();
-        let config = Arc::new(server::Config {
-            keys: vec![key],
-            window_size: window,
-            maximum_packet_size: packet,
-            auth_rejection_time: Duration::ZERO,
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![key];
+        config.window_size = window;
+        config.maximum_packet_size = packet;
+        config.auth_rejection_time = Duration::ZERO;
         let task = tokio::spawn(async move {
-            server.run_on_socket(config, &socket).await.unwrap();
+            server
+                .run_on_socket(Arc::new(config), &socket)
+                .await
+                .unwrap();
         });
         Self {
             host: HostProfile {
@@ -343,8 +344,8 @@ fn russh_guard_rejects_nested_certificates_before_recursive_decode() {
         out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
         out.extend_from_slice(bytes);
     }
-    // SSH wire fields for a synthetic extension key and certificate. Each signing
-    // key is itself a certificate; a shallow control confirms the fixture parses.
+    // Only the first certificate has a plain signing key. ssh-key 0.7 rejects
+    // a certificate as the signer even before russh's nesting limit is reached.
     let mut blob = Vec::new();
     field(&mut blob, b"fixture@dgl");
     field(&mut blob, b"key");
@@ -370,8 +371,8 @@ fn russh_guard_rejects_nested_certificates_before_recursive_decode() {
         blob = cert;
         // Call russh's protected entry point, never ssh-key's direct decoder.
         let result = <PublicKey as PublicKeyExt>::decode(&blob);
-        if depth <= 8 {
-            assert!(result.is_ok(), "shallow certificate {depth}: {result:?}");
+        if depth == 1 {
+            assert!(result.is_ok(), "plain signing key: {result:?}");
         } else {
             assert!(
                 matches!(

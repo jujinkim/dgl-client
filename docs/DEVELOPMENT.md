@@ -447,7 +447,9 @@ python3 scripts/scan_secrets.py
 Rust 툴체인이 필요합니다. runtime은 배포 타깃별(Android 네 ABI의 `dgl-uniffi`, macOS·Windows·Linux의 `dgl-desktop`)
 `cargo tree -e normal,no-proc-macro` 결과이며, 나머지는 build/test로 분류합니다. 예외는 `security/dependency-exceptions.json`입니다.
 감사 실패도 `artifacts/dependency-audit.json`에 기록합니다. OSV 통신 오류나 inventory 생성 실패를 건너뛰지 않으며,
-미검토 알림·기한이 지난 예외는 CI를 실패시킵니다. RSA의 남은 RC 고정 제약은 [보안 모델](SECURITY.md)을 따릅니다.
+미검토 알림·기한이 지난 예외는 CI를 실패시킵니다. Android 계측 호스트의 도구 구성도 inventory에 포함됩니다.
+잠금 파일이 바뀌면 `writeDependencyInventory`를 다시 실행해 입력 해시를 맞춥니다. Rust 예외는 해당 패키지를 실제로 포함하는 타깃별로 대조합니다.
+[보안 모델](SECURITY.md#의존성라이선스lint)에서 예외의 범위와 재검토 조건을 확인합니다.
 `collect_artifacts.py`는 빌드된 Debug·Release APK를 확인하고 `artifacts/build-manifest.json`, `artifacts/SHA256SUMS`를 생성합니다.
 해시 목록의 APK 경로는 저장소 루트 기준이며, 루트에서 `sha256sum -c artifacts/SHA256SUMS`로 확인합니다.
 `collect_rust_android.py`는 원본 Debug APK의 서명·Rust payload를 확인하고

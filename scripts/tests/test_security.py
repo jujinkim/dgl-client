@@ -96,16 +96,19 @@ class AuditTests(unittest.TestCase):
                 {'id': 'dv', 'deps': []}, {'id': 'shared', 'deps': []}, {'id': 'syn', 'deps': []}]}}
         runtime = audit.cargo_tree_packages('app v1.0.0 (/repo/app)\nrt v1.0.0\nshared v1.0.0\nshared v1.0.0 (*)\n')
         self.assertEqual({('app', '1.0.0'), ('rt', '1.0.0'), ('shared', '1.0.0')}, runtime)
-        packages = audit.cargo_packages(metadata, runtime)
+        packages = audit.cargo_packages(metadata, {'linux': runtime, 'android': {('shared', '1.0.0')}})
+        targets = {p['name']: {u['platform'] for u in p['usages']} for p in packages}
+        self.assertEqual({'linux'}, targets['rt'])
+        self.assertEqual({'linux', 'android'}, targets['shared'])
         scopes = {p['name']: p['usages'][0]['scope'] for p in packages}
         self.assertEqual({'rt': 'runtime', 'shared': 'runtime', 'bd': 'build', 'dv': 'test',
                           'derive': 'build', 'syn': 'build'}, scopes)
         self.assertEqual({'crates.io'}, {p['ecosystem'] for p in packages})
         # A package outside every shipped target's runtime graph is still audited, as build scope.
-        self.assertEqual('build', {p['name']: p['usages'][0]['scope'] for p in audit.cargo_packages(metadata, set())}['rt'])
+        self.assertEqual('build', {p['name']: p['usages'][0]['scope'] for p in audit.cargo_packages(metadata, {})}['rt'])
         metadata['packages'][3]['source'] = 'git+https://example.test/dv'
         with self.assertRaisesRegex(ValueError, 'Unaudited Cargo source'):
-            audit.cargo_packages(metadata, runtime)
+            audit.cargo_packages(metadata, {'linux': runtime})
 
     def test_empty_inventory_rejected(self):
         import tempfile
@@ -173,6 +176,9 @@ class InventoryTests(unittest.TestCase):
             (root / 'build.gradle.kts').write_text('fixture', encoding="utf-8")
             graphs = [{'module': m, 'configuration': c, 'platform': 'android', 'scope': 'runtime', 'edges': []}
                       for m, c in sorted(audit.REQUIRED_GRAPHS)]
+            for graph in graphs:
+                if (graph['module'], graph['configuration']) in audit.UTP_GRAPHS:
+                    graph.update(platform='build-host', scope='test')
             reference = {'module': ':app', 'configuration': 'referenceTest', 'platform': 'host-desktop',
                          'scope': 'runtime', 'edges': [{'to': 'com.hierynomus:sshj:0.40.0'}]}
             graphs.append(reference)
@@ -188,6 +194,17 @@ class InventoryTests(unittest.TestCase):
             reference['scope'] = package['usages'][0]['scope'] = 'test'
             path.write_text(json.dumps(data), encoding="utf-8")
             self.assertEqual(1, len(audit.load_inventory(path, root)))
+            host = next(g for g in graphs if g['configuration'] == 'unified-test-platform-core')
+            host['scope'] = 'runtime'
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, 'Android test host'):
+                audit.load_inventory(path, root)
+            host['scope'] = 'test'
+            graphs.remove(host)
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, 'Missing required'):
+                audit.load_inventory(path, root)
+            graphs.insert(0, host)
             data['graphs'].pop()
             path.write_text(json.dumps(data), encoding="utf-8")
             with self.assertRaises(ValueError):

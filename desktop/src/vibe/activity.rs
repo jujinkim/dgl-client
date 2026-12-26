@@ -1,12 +1,9 @@
 use super::tasks::task_name;
 use super::*;
 pub(super) fn stamp(time: Option<f64>) -> String {
-    time.and_then(|n| chrono::DateTime::from_timestamp(n as i64, 0))
-        .map(|dt| {
-            dt.with_timezone(&chrono::Local)
-                .format("%H:%M:%S")
-                .to_string()
-        })
+    time.filter(|n| n.is_finite())
+        .and_then(|n| jiff::Timestamp::from_second(n as i64).ok())
+        .map(|dt| crate::i18n::local_time(dt, "%H:%M:%S"))
         .unwrap_or_default()
 }
 

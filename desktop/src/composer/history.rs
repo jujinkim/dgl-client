@@ -1,13 +1,13 @@
 //! Saved text belongs to the app, while the editor and its selection belong to a tab.
 use super::*;
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 
 pub(crate) const PANEL_WIDTH: f32 = 600.;
 const REMOVE_WIDTH: f32 = 84.;
 
 struct Entry {
     text: SharedString,
-    saved_at: DateTime<Local>,
+    saved_at: ZonedDateTime,
 }
 
 pub(crate) struct History {
@@ -41,7 +41,7 @@ impl History {
             0,
             Entry {
                 text,
-                saved_at: Local::now(),
+                saved_at: ZonedDateTime::now(),
             },
         );
         self.entries.truncate(self.limit);
@@ -287,7 +287,7 @@ impl Desktop {
                         .text_xs()
                         .truncate()
                         .text_color(rgb(self.palette.muted))
-                        .child(entry.saved_at.format("%Y-%m-%d %H:%M:%S").to_string()),
+                        .child(entry.saved_at.strftime("%Y-%m-%d %H:%M:%S").to_string()),
                 ),
             )
             .child(
@@ -398,8 +398,8 @@ mod tests {
         }
         assert_eq!(history.entries.len(), 50);
         history.save(" 한글😀\n".into());
-        history.entries[0].saved_at -= chrono::Duration::days(1);
-        let first = history.entries[0].saved_at;
+        history.entries[0].saved_at -= std::time::Duration::from_secs(86_400);
+        let first = history.entries[0].saved_at.clone();
         history.save("한글😀".into());
         history.save(" 한글😀\n".into());
         assert!(history.entries[0].saved_at > first);

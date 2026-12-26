@@ -66,6 +66,8 @@ Android 물리 기기, VoiceOver·TalkBack 낭독과 Windows Local·OpenSSH의 p
 
 2026년 12월 27일 AndroidX Activity와 계측 러너, SSHJ·Bouncy Castle·SLF4J 참조 테스트 의존성을 갱신해 lint 경고를 12건에서 4건으로 줄였습니다. targetSdk와 Kotlin 라이브러리 3건은 [개별 검토 조건](../security/lint-reviews.json)을 확인했습니다. 격리 OpenSSH·tmux 3.7c에서 JVM 참조 검사 178개가 통과했습니다.
 
+0.4.5.433에서 russh·RSA와 관련 의존성을 갱신하고 데스크톱 시간 처리를 Jiff로 통일했습니다. Android 계측 호스트의 13개 구성도 감사에 포함했습니다. OSV 대조 결과 1,348개 버전 중 차단 0건, 한시 예외 19건(데스크톱 실행 11건·빌드 8건)이었습니다. Linux 실행 경로 5건의 분류를 수정하고 각 타깃을 명시했습니다. 데스크톱은 Metal 컴파일러가 없어 런타임 셰이더로 242개를 통과했고 4개는 미실행입니다. 실기·실계정과 최종 배포물 인수는 남아 있어 **출시 보류**를 유지했습니다.
+
 ## 과거 파일 찾기
 
 초기 JVM 자료는 10월 정리 전 커밋 `5fa6b99`에서, 12월 문서 통합 전 기록은 `c24b2c9`에서 확인할 수 있습니다.

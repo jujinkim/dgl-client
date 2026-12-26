@@ -159,14 +159,12 @@ pub async fn connect(
     observed: Arc<Mutex<Option<String>>>,
 ) -> Result<Ssh> {
     host.validate()?;
-    let config = client::Config {
-        window_size: 65536,
-        maximum_packet_size: 16384,
-        channel_buffer_size: 1,
-        keepalive_interval: Some(Duration::from_secs(10)),
-        keepalive_max: 3,
-        ..Default::default()
-    };
+    let mut config = client::Config::default();
+    config.window_size = 65536;
+    config.maximum_packet_size = 16384;
+    config.channel_buffer_size = 1;
+    config.keepalive_interval = Some(Duration::from_secs(10));
+    config.keepalive_max = 3;
     let handler = Handler {
         trusted: trusted.clone(),
         observed: observed.clone(),

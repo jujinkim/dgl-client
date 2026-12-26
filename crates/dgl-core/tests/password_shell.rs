@@ -112,11 +112,10 @@ async fn password_failure_and_plain_shell_diagnostics() {
         .await
         .unwrap();
     let port = socket.local_addr().unwrap().port();
-    let config = Arc::new(server::Config {
-        keys: vec![key],
-        auth_rejection_time: Duration::ZERO,
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.keys = vec![key];
+    config.auth_rejection_time = Duration::ZERO;
+    let config = Arc::new(config);
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
     let sizes = Arc::new(Mutex::new(Vec::new()));
     let server_sizes = sizes.clone();

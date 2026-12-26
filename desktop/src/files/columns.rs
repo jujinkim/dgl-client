@@ -863,12 +863,8 @@ fn entry_label(entry: &Entry) -> String {
 
 fn modified_label(modified: Option<u64>) -> SharedString {
     modified
-        .and_then(|secs| chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, 0))
-        .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
+        .and_then(|secs| jiff::Timestamp::from_second(i64::try_from(secs).ok()?).ok())
+        .map(|t| crate::i18n::local_time(t, "%Y-%m-%d %H:%M"))
         .unwrap_or_default()
         .into()
 }
@@ -1005,6 +1001,7 @@ mod tests {
             ["0 B", "1023 B", "1.5 KB", "10 MB", "5.0 TB", "16777216 TB"]
         );
         assert_eq!(modified_label(None), "");
+        assert_eq!(modified_label(Some(u64::MAX)), "");
         assert_eq!(
             modified_label(Some(1_700_000_000)).len(),
             "2023-11-14 22:13".len()

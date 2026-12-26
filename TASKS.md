@@ -6,14 +6,14 @@
 
 ### 다음 작업 인계
 
-**V10 · 실환경 인수와 출시 판단, 출시 보류** — 새 Codex 세션, Ultra 끔을 권장한다. 남은 판단에는 실제 계정과 기기에서 얻은 결과, 배포 검사 재검토가 필요하다.
+**V10 · 실환경 인수와 출시 판단, 출시 보류** — 새 Codex 세션, Ultra 끔을 권장한다. 실계정·실기 인수와 최종 배포물 검증이 남아 있어 환경별 결과를 구분해야 한다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
-[직전 인수 결과](docs/HISTORY.md#바이브-출시-판단)와 [검사 범위](docs/VALIDATION.md)를 먼저 읽고, 새로 허용된 환경에서 아래 미완료 항목을 진행한다. **실계정·실기 조건이 그대로라면 [배포 전](#배포-전)의 의존성 예외 검토부터 진행한다.**
+[직전 인수 결과](docs/HISTORY.md#바이브-출시-판단)와 [검사 범위](docs/VALIDATION.md)를 먼저 읽고, 새로 허용된 환경에서 아래 미완료 항목을 진행한다. **실계정·실기 조건이 그대로라면 1번의 Grok 버전 조회를 격리 환경에서 재현하고, 8초 안에 응답하거나 제한 원인이 확인되는지 기록한다.**
 
 1. [CLI 연동](crates/dgl-core/agent/vibe/adapters.py)과 [실행기](crates/dgl-core/agent/vibe/runner.py)에서 실제 CLI 버전별 인수를 이어 간다. Grok Build는 격리 환경에서 `grok --version`이 [8초 제한](crates/dgl-core/agent/observer.py) 안에 응답하는지부터 확인한다. 로그인·훅 변경·유료 호출·업데이트는 각각 별도 요청을 받은 범위에서만 진행한다.
 2. [기기 인계 절차](docs/DEVELOPMENT.md#데스크톱에서-android로-질문-인계)와 [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 따른다. [모의 검사](scripts/tests/test_vibe.py)와 [격리 인계](scripts/vibe_android_smoke.py)는 회귀 확인용이다. 실기 결과에는 계정 정보와 대화 내용을 넣지 않는다. VoiceOver·TalkBack 낭독은 접근성 트리 검사와 구분한다.
-3. [Windows 관리자 인수](docs/WINDOWS.md#바이브-관리자-인수)의 사용자 실기 결과, [기능 인수](#기능-인수)와 [배포 전](#배포-전) 목록을 대조한다. [배포 검사](docs/DEVELOPMENT.md#의존성배포-검사)에서 `audit_dependencies.py`의 검토 기한 오류를 해소하고 출시 여부를 다시 판단한다.
+3. [Windows 관리자 인수](docs/WINDOWS.md#바이브-관리자-인수)의 사용자 실기 결과, [기능 인수](#기능-인수)와 [배포 전](#배포-전) 목록을 대조한다. 배포 후보에서 [배포 검사](docs/DEVELOPMENT.md#의존성배포-검사)를 다시 실행하고 출시 여부를 판단한다.
 
 ### 작업을 마칠 때
 
@@ -87,10 +87,7 @@
 ## 배포 전
 
 - [ ] 현재 Rust/Gradle/npm 의존성의 라이선스 검토 및 실제 전달물 고지 확인.
-- [ ] 2026-12-15 재검토일이 지난 의존성 예외 20건을 검토한다(만료 2027-01-27). GPUI의 유지보수 중단 간접 의존성(pin-utils 포함)·
-  호환 수정판 제약, uniffi 코드 생성의 basic-toml, AGP의 guava 선택을 추적하고 상위 갱신 시 예외를 제거한다.
-- [ ] RSA 수정판 `>=0.10.0`을 허용하는 russh 릴리스로 갱신. 현재 `russh 0.65.0`은 `rsa =0.10.0-rc.18`을
-  고정하므로 기존 RSA 키 지원을 유지하며 임의 교체하지 않는다.
+- [ ] 2027-01-10까지 [의존성 예외](security/dependency-exceptions.json)를 재검토한다(만료 2027-01-27). GPUI 0.3의 플랫폼·접근성 변경과 grid·git2 제거 가능성, Linux의 글꼴·D-Bus 스택과 UniFFI 코드 생성 경로를 확인하고 호환 수정판이 나온 예외를 제거한다.
 - [ ] Android 정식 서명, macOS Developer ID·공증 방식 결정과 산출물 검사.
 - [ ] Windows Store 제출(포터블 ZIP 이후 후속): Partner Center 앱 이름 예약 후 `AppxManifest.xml` Identity 교체,
   개인정보처리방침 URL 준비, `-Msix` 빌드와 개발자 모드 등록으로 실행·DPAPI·알림 확인 후 제출.

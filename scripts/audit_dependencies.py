@@ -12,11 +12,16 @@ import urllib.request
 from evidence import context
 
 ROOT = Path(__file__).resolve().parents[1]
+UTP_GRAPHS = {(':androidApp', 'unified-test-platform-' + name) for name in (
+    'core', 'launcher', 'gradle-work-action', 'android-device-provider-ddmlib', 'android-driver-instrumentation',
+    'android-test-plugin', 'android-test-plugin-host-additional-test-output', 'android-test-plugin-host-apk-installer',
+    'android-test-plugin-host-coverage', 'android-test-plugin-host-device-info', 'android-test-plugin-host-emulator-control',
+    'android-test-plugin-host-logcat', 'android-test-plugin-result-listener-gradle')}
 REQUIRED_GRAPHS = {(':androidApp', 'debugRuntimeClasspath'), (':androidApp', 'releaseRuntimeClasspath'),
                    (':app', 'desktopRuntimeClasspath'), (':app', 'desktopTestRuntimeClasspath'),
                    (':androidApp', 'debugAndroidTestRuntimeClasspath'), (':', 'classpath'),
                    (':androidApp', 'androidLintTool'), (':app', 'androidLintTool'), (':app', 'inventoryAapt2'),
-                   (':coreBindings', 'debugRuntimeClasspath'), (':mobileUi', 'debugRuntimeClasspath')}
+                   (':coreBindings', 'debugRuntimeClasspath'), (':mobileUi', 'debugRuntimeClasspath')} | UTP_GRAPHS
 # Shipped Rust package per target: Android APK ABIs, macOS app, Windows ZIP and Linux DEB/AppImage.
 CARGO_TARGETS = {'aarch64-linux-android': 'dgl-uniffi', 'armv7-linux-androideabi': 'dgl-uniffi',
                  'i686-linux-android': 'dgl-uniffi', 'x86_64-linux-android': 'dgl-uniffi',
@@ -34,6 +39,9 @@ def load_inventory(path, root=ROOT):
     if not REQUIRED_GRAPHS <= {(g['module'], g['configuration']) for g in graphs}:
         raise ValueError('Missing required dependency graphs')
     for graph in graphs:
+        if graph['configuration'].startswith('unified-test-platform-') and (
+                graph['scope'] != 'test' or graph['platform'] != 'build-host'):
+            raise ValueError('Android test host has unexpected usage')
         selected = {u.get('selected') for p in data['packages'] for u in p['usages']
                     if all(u[k] == graph[k] for k in ('module', 'configuration', 'platform', 'scope'))}
         required = {e['to'] for e in graph['edges'] if re.fullmatch(r'[^: ]+:[^: ]+:[^: ]+', e['to'])}
@@ -104,8 +112,8 @@ def cargo_runtime(package, target):
          '--prefix', 'none', '--format', '{p}'], cwd=ROOT, text=True))
 
 
-def cargo_packages(metadata, runtime):
-    """Locked crates.io packages of every workspace member, feature and target; `runtime` holds shipped (name, version)."""
+def cargo_packages(metadata, runtime_by_target):
+    """Audit all features. Bind runtime exceptions to each target that ships the crate."""
     packages = {p['id']: p for p in metadata['packages']}
     nodes = {n['id'] for n in metadata['resolve']['nodes']}
     members = set(metadata['workspace_members'])
@@ -115,10 +123,12 @@ def cargo_packages(metadata, runtime):
         p = packages[identifier]
         if p.get('source') != 'registry+https://github.com/rust-lang/crates.io-index':
             raise ValueError('Unaudited Cargo source: ' + identifier)
-        scope = 'runtime' if (p['name'], p['version']) in runtime else 'build' if identifier in build else 'test'
+        targets = [target for target, runtime in runtime_by_target.items() if (p['name'], p['version']) in runtime]
+        scope = 'runtime' if targets else 'build' if identifier in build else 'test'
         result.append({'ecosystem': 'crates.io', 'name': p['name'], 'version': p['version'],
                        'artifacts': [{'name': f"{p['name']}-{p['version']}.crate", 'source': p['source']}],
-                       'usages': [{'module': 'cargo', 'configuration': 'Cargo.lock', 'platform': 'rust-targets', 'scope': scope}]})
+                       'usages': [{'module': 'cargo', 'configuration': 'Cargo.lock', 'platform': target, 'scope': scope}
+                                  for target in targets or ['rust-targets']]})
     if not result:
         raise ValueError('Empty Cargo inventory')
     return result
@@ -129,7 +139,7 @@ def cargo_metadata():
 
 
 def cargo_inventory():
-    runtime = set().union(*(cargo_runtime(package, target) for target, package in CARGO_TARGETS.items()))
+    runtime = {target: cargo_runtime(package, target) for target, package in CARGO_TARGETS.items()}
     return cargo_packages(cargo_metadata(), runtime)
 
 

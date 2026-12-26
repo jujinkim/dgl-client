@@ -216,10 +216,8 @@ async fn subsystem_browser(
     let server = tokio::spawn(async move {
         let stream = listener.accept().await.unwrap().0.into_std().unwrap();
         socket_tx.send(stream.try_clone().unwrap()).unwrap();
-        let config = russh::server::Config {
-            keys: vec![key],
-            ..Default::default()
-        };
+        let mut config = russh::server::Config::default();
+        config.keys = vec![key];
         let session = russh::server::run_stream(
             Arc::new(config),
             tokio::net::TcpStream::from_std(stream).unwrap(),

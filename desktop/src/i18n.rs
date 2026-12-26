@@ -1,4 +1,11 @@
-//! Platform UI language discovery; translations live in the shared engine catalog.
+//! Platform UI language and local time. Translations live in the shared engine catalog.
+pub fn local_time(instant: jiff::Timestamp, format: &str) -> String {
+    instant
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime(format)
+        .to_string()
+}
+
 #[cfg(target_os = "macos")]
 pub fn system_locale() -> String {
     unsafe extern "C" {
