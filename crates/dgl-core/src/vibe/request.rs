@@ -13,6 +13,20 @@ fn string(v: &Value) -> Result<&str> {
 }
 
 impl VibeHostOverview {
+    fn validate_profile(&self, profile: &Value) -> Result<()> {
+        let agent = string(&profile["agent"])?;
+        let model = string(&profile["model"])?;
+        let effort = string(&profile["effort"])?;
+        require(profile.as_object().is_some_and(|p| p.len() == 3))?;
+        require(self.agents.iter().any(|a| {
+            a.active
+                && a.agent == agent
+                && a.models
+                    .get(model)
+                    .is_some_and(|levels| effort.is_empty() || levels.iter().any(|s| s == effort))
+        }))
+    }
+
     pub(super) fn prepare(&self, input: &Value) -> Result<Value> {
         let op = string(&input["op"])?;
         let confirmed = input["confirmed"] == true;
@@ -35,6 +49,21 @@ impl VibeHostOverview {
         }
         let project = self.selected();
         let chat = self.chat();
+        // A draft cannot mutate project defaults or override an existing conversation.
+        // Unspecified fields inherit the project's settings at its checked revision.
+        if let Some(initial) = input.get("initial") {
+            require(op == "send" && self.conversation.is_empty())?;
+            let fields = initial.as_object().ok_or(Error::InvalidArgument)?;
+            require(!fields.is_empty())?;
+            for (key, value) in fields {
+                match key.as_str() {
+                    "profile" => self.validate_profile(value)?,
+                    "orchestrate" => require(value.is_boolean())?,
+                    _ => return Err(Error::InvalidArgument),
+                }
+            }
+            q["initial"] = initial.clone();
+        }
         if let Some(project) = project {
             q["projectRevision"] = project.revision.into();
         }
@@ -82,7 +111,7 @@ impl VibeHostOverview {
             }
             "register" | "new" | "renameProject" | "terminal" => (),
             "rename" | "archive" | "delete" | "orchestrate" | "restart" => require(chat.is_some())?,
-            "send" => require(!self.running())?,
+            "send" => require(!self.running() && (self.conversation.is_empty() || chat.is_some()))?,
             "stop" => {
                 require(self.running() && input["run"] == self.run)?;
                 q["run"] = self.run.clone().into();
@@ -146,19 +175,7 @@ impl VibeHostOverview {
                     _ => {
                         let profile = &input["profile"];
                         let picker = string(&input["picker"])?;
-                        let agent = string(&profile["agent"])?;
-                        let model = string(&profile["model"])?;
-                        let effort = string(&profile["effort"])?;
-                        require(
-                            self.agents
-                                .iter()
-                                .filter(|a| a.active && a.agent == agent)
-                                .any(|a| {
-                                    a.models.get(model).is_some_and(|levels| {
-                                        effort.is_empty() || levels.iter().any(|s| s == effort)
-                                    })
-                                }),
-                        )?;
+                        self.validate_profile(profile)?;
                         if let Some(id) = picker.strip_prefix("task:") {
                             let approval = self
                                 .approvals
@@ -175,10 +192,11 @@ impl VibeHostOverview {
                             q["task"] = id.into();
                             q["approval"] = approval.id.clone().into();
                             q["revision"] = approval.revision.into();
-                        } else if picker == "chat" && chat.is_some() {
+                        } else if picker == "chat" {
+                            require(chat.is_some())?;
                             q["op"] = "profile".into();
                             q["profile"] = profile.clone();
-                        } else if matches!(picker, "main" | "chat") {
+                        } else if picker == "main" {
                             config["main"] = profile.clone();
                         } else {
                             let role = if picker == "add" {

@@ -41,6 +41,12 @@ struct Prompt {
     command: Value,
     input: Entity<TextInput>,
 }
+struct PendingDraft {
+    id: String,
+    key: String,
+    text: Option<String>,
+    initial: Option<Value>,
+}
 #[derive(Default)]
 pub(super) struct Panel {
     here: Place,
@@ -48,11 +54,12 @@ pub(super) struct Panel {
     forward: Vec<Place>,
     hosts: BTreeMap<String, VibeHostOverview>,
     connections: HashMap<String, Arc<Connection>>,
-    requested: Option<(String, String, String)>,
+    requested: Option<(String, Value)>,
     tick: u64,
     home_tick: u64,
     drafts: HashMap<String, Entity<TextInput>>,
-    sent: HashMap<String, (String, String, String)>,
+    initial: HashMap<String, Value>,
+    sent: HashMap<String, PendingDraft>,
     prompt: Option<Prompt>,
     query: Option<Entity<TextInput>>,
     search: bool,
@@ -165,6 +172,33 @@ impl Panel {
     fn key(&self) -> String {
         format!("{}:{}", self.scope(), self.here.conversation)
     }
+    fn initial_options(&self) -> Option<&Value> {
+        if self.here.conversation.is_empty()
+            && self.state().conversation.is_empty()
+            && self.here.project == self.state().project
+        {
+            self.initial.get(&self.key())
+        } else {
+            None
+        }
+    }
+    fn composer_profile(&self) -> &Value {
+        self.initial_options()
+            .and_then(|v| v.get("profile"))
+            .unwrap_or_else(|| self.state().profile())
+    }
+    fn orchestrating(&self) -> bool {
+        if let Some(chat) = self.state().chat() {
+            return chat.orchestrate == 1;
+        }
+        self.initial_options()
+            .and_then(|v| v["orchestrate"].as_bool())
+            .unwrap_or_else(|| {
+                self.state()
+                    .selected()
+                    .is_some_and(|p| p.settings["orchestrate"] == true)
+            })
+    }
     pub(super) fn attached(&mut self, scope: String, id: TabId) {
         self.terminals.entry(scope.clone()).or_default().push(id);
         if self.scope() == scope {
@@ -208,19 +242,27 @@ impl Panel {
     fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
         let scope = format!("{}:{}", host, s.project);
         let key = format!("{scope}:{}", s.conversation);
-        if let Some((id, draft, value)) = self.sent.get(host)
-            && !s.busy
+        if !s.busy
+            && let Some(sent) = self.sent.remove(host)
+            && s.ack == sent.id
         {
-            if s.ack == *id
-                && let Some(input) = self.drafts.get(draft)
-            {
-                input.update(cx, |i, cx| {
-                    if !i.is_composing() && i.content.as_ref() == value {
-                        i.set_content("", cx)
+            let unchanged = match self.drafts.get(&sent.key) {
+                Some(input) => input.update(cx, |i, cx| {
+                    if i.is_composing()
+                        || i.content.as_ref() != sent.text.as_deref().unwrap_or_default()
+                    {
+                        return false;
                     }
-                });
+                    if sent.text.is_some() {
+                        i.set_content("", cx);
+                    }
+                    true
+                }),
+                None => sent.text.is_none(),
+            };
+            if unchanged && self.initial.get(&sent.key) == sent.initial.as_ref() {
+                self.initial.remove(&sent.key);
             }
-            self.sent.remove(host);
         }
         if host == self.here.host && s.connected && !s.busy && self.requested.is_none() {
             self.here.project = s.project.clone();
@@ -481,7 +523,7 @@ impl Desktop {
             v.prompt = None;
             v.maximized = None;
             if !place.project.is_empty() && place.screen != Home {
-                self.select_vibe(place.host, place.project, place.conversation, cx);
+                self.select_vibe(place.host, place.project, Some(place.conversation), cx);
             }
         }
     }
@@ -730,7 +772,7 @@ impl Desktop {
             t("vibe.diff"),
             state.git["count"].as_u64().unwrap_or(0),
             state.approvals.len(),
-            profile(state.profile())
+            profile(self.vibe.composer_profile())
         );
         let mut content = column()
             .flex_1()

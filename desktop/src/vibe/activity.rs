@@ -168,7 +168,7 @@ impl Desktop {
                             format!("v-project-{host}-{id}"),
                             format!("{}  {name}", if active { "▾" } else { "▸" }),
                             cx,
-                            move |s, _, cx| s.open_vibe(h.clone(), k.clone(), String::new(), cx),
+                            move |s, _, cx| s.open_vibe(h.clone(), k.clone(), None, cx),
                         )
                         .w_full()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -210,19 +210,24 @@ impl Desktop {
                                     c.name
                                 ),
                                 cx,
-                                move |s, _, cx| s.open_vibe(h.clone(), k.clone(), cid.clone(), cx),
+                                move |s, _, cx| {
+                                    s.open_vibe(h.clone(), k.clone(), Some(cid.clone()), cx)
+                                },
                             )
                             .pl(px(22.))
                             .w_full()
                             .when(c.id == s.conversation, |d| d.text_color(rgb(p.accent))),
                         );
                     }
+                    let (h, k) = (host.clone(), id.clone());
                     tree = tree.child(
-                        self.cmd(
+                        self.vbtn(
                             "v-new",
                             format!("＋ {}", t("vibe.new")),
-                            json!({"op":"snapshot","conversation":""}),
                             cx,
+                            move |s, _, cx| {
+                                s.open_vibe(h.clone(), k.clone(), Some(String::new()), cx)
+                            },
                         )
                         .pl(px(22.)),
                     );
@@ -274,7 +279,7 @@ impl Desktop {
                     .h(px(32.))
                     .child(
                         self.vbtn(format!("v-host-{id}"), h.alias, cx, move |s, _, cx| {
-                            s.select_vibe(id.clone(), String::new(), String::new(), cx)
+                            s.select_vibe(id.clone(), String::new(), None, cx)
                         })
                         .when(active, |d| d.bg(rgb(p.selection))),
                     )
@@ -462,7 +467,7 @@ impl Desktop {
                         )
                         .into(),
                         cx,
-                        move |s, _, cx| s.open_vibe(h.clone(), k.clone(), c.clone(), cx),
+                        move |s, _, cx| s.open_vibe(h.clone(), k.clone(), Some(c.clone()), cx),
                     )
                     .w_full()
                     .h(px(30.))
@@ -559,11 +564,7 @@ impl Desktop {
             return;
         }
         let value = i.content.to_string();
-        if let Some(id) = self.dispatch(s.version, json!({"op":"send","text":value}), cx) {
-            self.vibe
-                .sent
-                .insert(self.vibe.here.host.clone(), (id, key, value));
-        }
+        self.dispatch(s.version, json!({"op":"send","text":value}), cx);
     }
     pub(super) fn chat_view(&mut self, cx: &mut Context<Self>) -> Div {
         let key = self.vibe.key();
@@ -646,13 +647,18 @@ impl Desktop {
         if state.older {
             chat = chat.child(self.cmd("v-more", t("vibe.more"), json!({"op":"older"}), cx));
         }
+        let model = profile(v.composer_profile());
         if state.messages.is_empty() {
-            chat = chat.child(t("vibe.start")).child(self.vbtn(
-                "v-check",
-                t("vibe.setup"),
-                cx,
-                |s, _, _| s.vibe.go(Settings),
-            ));
+            let hint = if model.is_empty() {
+                "vibe.start"
+            } else {
+                "vibe.first_message"
+            };
+            chat =
+                chat.child(t(hint))
+                    .child(self.vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
+                        s.vibe.go(Settings)
+                    }));
         }
         for m in state
             .messages
@@ -728,8 +734,7 @@ impl Desktop {
                 cx,
             ));
         }
-        let model = profile(state.profile());
-        let mut controls = strip("v-compose-controls")
+        let controls = strip("v-compose-controls")
             .child(self.vbtn("v-attach", "@", cx, |s, _, cx| s.navigate(Files, cx)))
             .child(
                 self.vbtn(
@@ -746,14 +751,13 @@ impl Desktop {
                     },
                 )
                 .max_w(relative(0.48)),
-            );
-        if let Some(c) = state.chat() {
-            controls = controls.child(self.cmd(
+            )
+            .child(self.cmd(
                 "v-orch",
                 format!(
                     "{} {}",
                     t("vibe.orchestrate"),
-                    t(if c.orchestrate > 0 {
+                    t(if v.orchestrating() {
                         "vibe.on"
                     } else {
                         "vibe.off"
@@ -762,7 +766,6 @@ impl Desktop {
                 json!({"op":"orchestrate"}),
                 cx,
             ));
-        }
         let send = if state.running() {
             self.cmd(
                 "v-stop",

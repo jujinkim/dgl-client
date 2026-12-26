@@ -76,10 +76,14 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | 요청 | 주요 입력과 동작 |
 |---|---|
 | `snapshot` · `older` · `task` | 프로젝트 ID와 대화 ID 또는 `latest`, 이전 이벤트 묶음, 작업 ID로 상세 결과 조회 |
-| `send` · `stop` | 메시지 또는 실행 ID. 첫 전송은 대화 생성과 같은 트랜잭션에서 처리 |
+| `send` · `stop` | 메시지와 첫 전송용 선택값 `initial` 또는 중지할 실행 ID |
+| `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델 변경과 협업 전환 |
 | `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
 | `file` · `save` | 프로젝트 상대 경로 `name`, 저장 시 `revision`, `text`, `bom`, `newline` |
 | `git` · `diff` · `apply` | 원본이나 격리 작업 조회, 파일별 비교, 적용 시 `workspace`·`digest`·`confirmed` |
+
+대화 ID가 비어 있는 `send`에만 `initial`을 보낼 수 있습니다. 사용자가 직접 선택한 `profile`(문자열 `agent`, `model`, `effort`)과 `orchestrate`(불리언) 중 하나 이상을 담습니다. 두 항목 모두 기본값을 따르면 `initial`을 생략합니다.
+코어가 활성 모델과 추론 수준을 확인합니다. 호스트는 프로젝트 리비전을 검사하고 대화 생성·설정·첫 실행 등록을 한 트랜잭션으로 처리합니다. 검사에 실패하면 빈 대화가 남지 않습니다.
 
 호스트는 요청 ID와 본문 지문을 기록해 중복 실행을 막습니다. 접수한 ID가 이후 스냅샷의 `ack`와 일치할 때만 전송을 확정합니다.
 오류·연결 종료로 결과를 확인할 수 없으면 자동 재전송하지 않습니다. 미전송 내용과 미저장 코드는 화면의 메모리에 유지합니다.

@@ -43,7 +43,7 @@ internal data class VibePlace(
     val conversation: String,
     val file: String?,
 )
-internal data class PendingDraft(val id: String, val key: String, val value: String)
+internal data class PendingDraft(val id: String, val key: String, val value: String?, val initial: JsonObject? = null)
 
 // One owner per AppModel. Neither the Android saved-state registry nor LocalState owns these buffers.
 internal class VibeMemory {
@@ -61,6 +61,31 @@ internal class VibeMemory {
     val key get() = "$scope:${overview.conversation}"
     val drafts = mutableStateMapOf<String, TextFieldValue>()
     val pendingDrafts = mutableMapOf<String, PendingDraft>()
+    // Only explicit overrides travel with the first send. Empty fields keep tracking
+    // the project's defaults, even while another device edits those defaults.
+    private val overrides = mutableStateMapOf<String, JsonObject>()
+    val initialOptions get() = if (overview.conversation.isEmpty()) overrides[key] else null
+    val composerProfile get() = (chat?.profile as? JsonObject ?: initialOptions?.get("profile")
+        ?: project?.settings.getField("main")).profile()
+    val orchestrating get() = chat?.let { it.orchestrate == 1 }
+        ?: ((initialOptions?.get("orchestrate") ?: project?.settings.getField("orchestrate")) == JsonPrimitive(true))
+
+    private fun setInitialOption(name: String, value: JsonElement) {
+        if (project == null || pending != null || overview.conversation.isNotEmpty()) return
+        overrides[key] = JsonObject(initialOptions.orEmpty() + (name to value))
+    }
+    fun toggleOrchestration() {
+        if (overview.conversation.isEmpty()) setInitialOption("orchestrate", JsonPrimitive(!orchestrating))
+        else submit(command("orchestrate"))
+    }
+    fun chooseProfile(profile: JsonObject) {
+        if (picker == "chat" && overview.conversation.isEmpty()) {
+            setInitialOption("profile", profile)
+            return
+        }
+        val request = command("model", "picker" to picker, "profile" to profile)
+        if (picker == "add") confirm("vibe.add_role", request, hint = t("vibe.role")) else submit(request)
+    }
     val documents = mutableStateMapOf<Pair<String,String>, VibeBuffer>()
     val active = mutableStateMapOf<String,String>()
     val trees = mutableStateMapOf<String,VibeDetail>()
@@ -122,9 +147,17 @@ internal class VibeMemory {
     fun submit(q: JsonObject, expected: Long = overview.version): String? {
         if (!overview.connected || overview.busy || pending!=null) { warning=t("vibe.stale");return null }
         val client = clients[host]
-        val id = runCatching { client?.vibeRequest(expected, q.toString()) }.getOrNull()
+        val sending = q.str("op") == "send"
+        val initial = if (sending) initialOptions else null
+        val request = if (initial != null) JsonObject(q + ("initial" to initial)) else q
+        val id = runCatching { client?.vibeRequest(expected, request.toString()) }.getOrNull()
         warning = if (id == null) t("vibe.stale") else ""
         if (id != null) {
+            if (sending) {
+                // A submodule prompt sends its own message and never consumes composer text.
+                val text = q.str("text").takeUnless { "target" in q }
+                pendingDrafts[host] = PendingDraft(id, key, text, initial)
+            }
             // Lock controls before the next frame can deliver another click.
             hosts[host] = overview.copy(busy = true)
             refresh++
@@ -144,8 +177,7 @@ internal class VibeMemory {
     fun send() {
         val draft = drafts[key] ?: return
         if (draft.composition != null || draft.text.isBlank()) return
-        val id = submit(command("send","text" to draft.text)) ?: return
-        pendingDrafts[host] = PendingDraft(id,key,draft.text)
+        submit(command("send","text" to draft.text))
     }
     fun attach(value: String): Boolean {
         val old = drafts[key] ?: TextFieldValue()
@@ -174,7 +206,10 @@ internal class VibeMemory {
         if (!state.busy) {
             pendingDrafts.remove(id)?.let { sent ->
                 val draft = drafts[sent.key]
-                if (sent.id == state.ack && draft?.text == sent.value && draft.composition == null) drafts.remove(sent.key)
+                if (sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() && draft?.composition == null) {
+                    if (sent.value != null) drafts.remove(sent.key)
+                    if (overrides[sent.key] == sent.initial) overrides.remove(sent.key)
+                }
             }
             documents.filterKeys { it.first.startsWith("$id:") }.values.forEach { b ->
                 if (b.saving != null && b.saving != state.ack) {

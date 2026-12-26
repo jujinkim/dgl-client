@@ -21,7 +21,6 @@ import kotlinx.serialization.json.*
 import kotlinx.coroutines.launch
 
 private val VibeMemory.running get() = overview.status in listOf("running","waiting","stopping")
-private val VibeMemory.profile get() = (chat?.profile as? JsonObject ?: project?.settings.getField("main")).profile()
 private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
 
 private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
@@ -97,7 +96,10 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(vertical=4.dp)) {
             if (s.older) item { VAction(t("vibe.more")) { following=false;submit(command("older")) } }
-            if (messages.isEmpty()) item { Text(t("vibe.start"),Modifier.padding(10.dp)); VAction(t("vibe.setup")) { go(Settings) } }
+            if (s.messages.isEmpty()) item {
+                Text(t(if (composerProfile.isEmpty()) "vibe.start" else "vibe.first_message"),Modifier.padding(10.dp))
+                VAction(t("vibe.setup")) { go(Settings) }
+            }
             items(messages, key={ it.seq }) { msg ->
                 if (msg.role=="tool") {
                     var expanded by remember { mutableStateOf(false) }
@@ -127,9 +129,10 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             VAction("@") { showScreen(Files) }
-            VAction(profile.ifEmpty { t("vibe.choose") },modifier=Modifier.weight(1f)) { pick("chat") }
-            if (chat!=null) VAction(t(if(chat?.orchestrate==1) "vibe.on" else "vibe.off"),chat?.orchestrate==1,
-                Modifier.semantics { contentDescription=t("vibe.orchestrate") }) { submit(command("orchestrate")) }
+            VAction(composerProfile.ifEmpty { t("vibe.choose") },modifier=Modifier.weight(1f)) { pick("chat") }
+            val mode = t(if (orchestrating) "vibe.on" else "vibe.off")
+            VAction("${t("vibe.team")} $mode", orchestrating,
+                Modifier.semantics { contentDescription=t("vibe.orchestrate") }) { toggleOrchestration() }
             if (running) VAction(t("vibe.stop"),true) { submit(command("stop","run" to s.run)) }
             else VAction(t("vibe.send"),true) { send() }
         }
@@ -221,10 +224,9 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
                 VHeading("${a.agent} · $model")
                 VStrip {
                     for (level in listOf("")+levels) VAction(level.ifEmpty { t("vibe.default") }) {
-                        val q = command("model","picker" to picker,"profile" to buildJsonObject {
+                        chooseProfile(buildJsonObject {
                             put("agent",a.agent);put("model",model);put("effort",level)
                         })
-                        if (picker=="add") confirm("vibe.add_role",q,hint=t("vibe.role")) else submit(q)
                         back()
                     }
                 }

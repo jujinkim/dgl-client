@@ -18,6 +18,8 @@ class AndroidVibeTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private class Sample(private val fixture: JSONObject) : AndroidMobileInputTest.Connection("studio") {
         override val host = HostProfile("studio", "Mac Studio", "example.test", username = "test")
+        @Volatile var lastSend: JSONObject? = null
+        @Volatile var edits = 0
         @Synchronized override fun vibeOverview(after: Long, summary: Boolean) =
             fixture.takeIf { it.getLong("version") != after }?.toString()
         @Synchronized override fun vibeRequest(version: Long, command: String): String {
@@ -29,8 +31,25 @@ class AndroidVibeTest {
                 "stop" -> fixture.put("status","stopped")
                 "save" -> fixture.getJSONObject("detail").getJSONObject("document")
                     .put("revision",id).put("text",q.getString("text"))
-                "snapshot" -> fixture.put("project",q.getString("project")).put("conversation",q.optString("conversation","0"))
-                "send" -> fixture.getJSONArray("messages").put(JSONObject().put("seq",version + 20).put("role","user").put("body",q.getString("text")))
+                "model", "orchestrate" -> edits++
+                "snapshot" -> {
+                    fixture.put("project",q.getString("project")).put("conversation",q.optString("conversation","0"))
+                    if (fixture.getString("conversation").isEmpty()) {
+                        fixture.put("status","").put("run","")
+                        for (key in listOf("approvals","tasks","messages")) fixture.put(key, org.json.JSONArray())
+                    }
+                }
+                "send" -> {
+                    lastSend = q
+                    if (fixture.getString("conversation").isEmpty()) {
+                        val initial = q.getJSONObject("initial")
+                        fixture.getJSONArray("conversations").put(JSONObject().put("id",id).put("name","New request")
+                            .put("profile",initial.getJSONObject("profile"))
+                            .put("orchestrate",if (initial.getBoolean("orchestrate")) 1 else 0))
+                        fixture.put("conversation",id)
+                    }
+                    fixture.getJSONArray("messages").put(JSONObject().put("seq",version + 20).put("role","user").put("body",q.getString("text")))
+                }
             }
             return id
         }
@@ -177,6 +196,29 @@ class AndroidVibeTest {
         } finally { client.close() }
     }
 
+    private fun firstMessage(sample: Sample) {
+        val newChat = "＋ ${t("vibe.new")}"
+        awaitNode(newChat,true)
+        awaitNode(t("vibe.send"))
+        awaitNode("Codex · gpt-5 · high",true)
+        awaitNode("low",true)
+        awaitNode("Codex · gpt-5 · low")
+        awaitNode(t("vibe.orchestrate"),true)
+        awaitNode("${t("vibe.team")} ${t("vibe.off")}")
+        capture("first-message")
+        typeInEditor("첫 요청")
+        awaitNode(t("vibe.send"),true)
+        awaitNode("New request")
+        val q = checkNotNull(sample.lastSend)
+        assertEquals(0,sample.edits)
+        assertEquals("첫 요청",q.getString("text"))
+        assertEquals("low",q.getJSONObject("initial").getJSONObject("profile").getString("effort"))
+        assertFalse(q.getJSONObject("initial").getBoolean("orchestrate"))
+        awaitNode(newChat,true)
+        awaitNode("Codex · gpt-5 · high")
+        awaitNode("${t("vibe.team")} ${t("vibe.on")}")
+    }
+
     @Test fun overviewApprovalAndReadOnlyEditor() {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
         val sample = Sample(data)
@@ -202,6 +244,10 @@ class AndroidVibeTest {
                 awaitNode("Reconnect after sleep",true)
                 awaitNode(t("vibe.approval")+" 1")
                 capture("chat")
+                if (InstrumentationRegistry.getArguments().getString("dgl.vibe.first")=="true") {
+                    firstMessage(sample)
+                    return@use
+                }
                 if (InstrumentationRegistry.getArguments().getString("dgl.vibe.sheet")=="true") {
                     awaitNode(t("vibe.projects"), true)
                     awaitNode("▾  DGL")

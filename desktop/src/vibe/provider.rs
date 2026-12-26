@@ -145,14 +145,14 @@ impl Desktop {
                 cx.notify();
             }
             if selected
-                && let Some((target, project, conversation)) = &self.vibe.requested
+                && let Some((target, request)) = &self.vibe.requested
                 && target == id
             {
                 let Some(s) = self.vibe.hosts.get(id) else {
                     continue;
                 };
                 if s.connected && !s.busy {
-                    let q = json!({"op":"snapshot","project":project,"conversation":conversation,"latest":conversation.is_empty()});
+                    let q = request.clone();
                     self.vibe.requested = None;
                     if s.installed {
                         self.dispatch(s.version, q, cx);
@@ -167,9 +167,61 @@ impl Desktop {
     pub(super) fn dispatch(
         &mut self,
         version: u64,
-        q: Value,
+        mut q: Value,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        let v = &mut self.vibe;
+        let choosing = q["op"] == "model" && q["picker"] == "chat";
+        if v.here.conversation.is_empty() && (choosing || q["op"] == "orchestrate") {
+            let state = v.state();
+            if state.version != version
+                || v.requested.is_some()
+                || state.selected().is_none()
+                || state.project != v.here.project
+                || !state.conversation.is_empty()
+            {
+                self.snackbar.show_snackbar(t("vibe.stale"));
+                return None;
+            }
+            // Keep only explicit draft choices. Other fields follow the project defaults.
+            let (field, value) = if choosing {
+                v.here.screen = Chat;
+                ("profile", q["profile"].take())
+            } else {
+                ("orchestrate", Value::Bool(!v.orchestrating()))
+            };
+            let key = v.key();
+            v.initial.entry(key).or_insert_with(|| json!({}))[field] = value;
+            cx.notify();
+            return None;
+        }
+        if q["op"] != "send" {
+            return self.dispatch_host(version, q, cx);
+        }
+        let host = v.here.host.clone();
+        let key = v.key();
+        let initial = v.initial_options().cloned();
+        if let Some(options) = &initial {
+            q["initial"] = options.clone();
+        }
+        // A submodule request uses a separate prompt, never the composer's text.
+        let text = q
+            .get("target")
+            .is_none()
+            .then(|| text(&q["text"]).to_string());
+        let id = self.dispatch_host(version, q, cx)?;
+        self.vibe.sent.insert(
+            host,
+            PendingDraft {
+                id: id.clone(),
+                key,
+                text,
+                initial,
+            },
+        );
+        Some(id)
+    }
+    fn dispatch_host(&mut self, version: u64, q: Value, cx: &mut Context<Self>) -> Option<String> {
         #[cfg(debug_assertions)]
         if self.vibe.sample {
             return self.simulate(q, cx);
@@ -235,7 +287,7 @@ impl Desktop {
         &mut self,
         host: String,
         project: String,
-        chat: String,
+        chat: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.vibe.back.push(self.vibe.here.clone());
@@ -248,12 +300,17 @@ impl Desktop {
         &mut self,
         host: String,
         project: String,
-        chat: String,
+        chat: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.vibe.here.host = host.clone();
         self.vibe.here.project = project.clone();
-        self.vibe.here.conversation = chat.clone();
+        // A project shortcut opens the latest chat. History and New chat can
+        // explicitly select the empty conversation even when other chats exist.
+        let latest = chat.is_none();
+        self.vibe.here.conversation = chat.unwrap_or_default();
+        let request = json!({"op":"snapshot","project":project,
+            "conversation":self.vibe.here.conversation,"latest":latest});
         self.vibe.terminal = self
             .vibe
             .terminals
@@ -263,7 +320,7 @@ impl Desktop {
         self.vibe.task.clear();
         #[cfg(debug_assertions)]
         if self.vibe.sample {
-            self.simulate(json!({"op":"snapshot","project":project,"conversation":chat,"latest":chat.is_empty()}),cx);
+            self.simulate(request, cx);
             return;
         }
         let Some(h) = self.vibe_hosts().into_iter().find(|h| h.id == host) else {
@@ -278,7 +335,7 @@ impl Desktop {
         if project.is_empty() {
             self.vibe.here.screen = Projects;
         }
-        self.vibe.requested = (!project.is_empty()).then_some((host, project, chat));
+        self.vibe.requested = (!project.is_empty()).then_some((host, request));
         self.vibe.tick = 0;
         self.poll_vibe(cx);
     }

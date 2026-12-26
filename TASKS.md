@@ -6,10 +6,14 @@
 
 ### 다음 작업 인계
 
-**V01 · 첫 메시지의 대화 설정 분리** — 현재 세션에서 진행한다. Ultra는 필요하지 않다. 기존 모델 검사와 호스트 트랜잭션을 재사용할 수 있다.
+**V02 · 여러 호스트의 홈 실행 로그** — 새 Codex 세션에서 시작하고 Ultra는 끈다. 대화 입력과 독립적인 작업이고, 기존 홈 요약 요청과 테스트 환경을 재사용할 수 있다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
 [사용 안내](docs/VIBE.md), [공통 계약](docs/CORE_API.md#바이브-채널), [검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트), [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 기준으로 아래 첫 미완료 작업을 진행한다.
+
+1. [호스트의 `snapshot`](crates/dgl-core/agent/vibe/runner.py)에서 요약 이벤트의 출처를 확인한다. [코어](crates/dgl-core/src/vibe.rs)는 이미 `home_events`를 대화 이벤트와 분리한다. [이벤트 모델](crates/dgl-core/src/vibe/model.rs)과 [Android 모델](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeModels.kt)에 식별자와 `homeEvents` 매핑을 맞춘다.
+2. [데스크톱 `event_view`](desktop/src/vibe/activity.rs)에서 홈 요약이 비었을 때 현재 대화 로그로 대체하는 경로를 점검한다. Android는 [홈](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeWorkspace.kt)과 [로그 목록](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeActivity.kt)을 연결한다.
+3. 두 모의 호스트에서 같은 이벤트 번호를 보내도 각 행이 올바른 프로젝트와 대화를 열어야 한다. 자동 확인에 동의하지 않은 미연결 호스트에는 새 연결이 생기지 않아야 한다. 필터와 이전 페이지는 V03에서 다룬다.
 
 ### 작업을 마칠 때
 
@@ -23,10 +27,6 @@
 
 세션 권고는 직전 작업과의 연관성을 기준으로 한다. 계약 변경과 동시성 위험이 커지면 인계 시 Ultra 사용 여부를 다시 판단한다.
 
-- [ ] **V01 · 첫 메시지의 대화 설정 분리** (현재 세션, Ultra 끔)
-  - GPUI와 Compose에서 새 대화도 모델·추론 수준·협업 여부를 첫 전송 전에 선택한다. 초안과 선택은 호스트·프로젝트별 메모리에 두고 프로젝트 기본값을 바꾸지 않는다.
-  - Rust가 활성 모델과 옵션을 검사하고 호스트가 대화 생성·설정·첫 실행을 한 트랜잭션에서 처리한다. 기존 대화의 설정 변경과 프로젝트 설정 경로를 분리한다.
-  - 두 프로젝트 전환, 잘못된 모델·리비전, 중복 요청, 전송 중 변경, 실패 후 보존, 확인 후 초기화를 검사한다. 사용자가 고른 협업 여부에 따라 첫 작업이 계획 또는 직접 실행으로 생성되어야 한다.
 - [ ] **V02 · 여러 호스트의 홈 실행 로그** (새 세션, Ultra 끔)
   - `runner.py`의 요약 이벤트에 프로젝트·대화 식별자를 담고 `crates/dgl-core/src/vibe/model.rs`와 `VibeModels.kt`에 전달한다. GPUI `event_view`와 Compose 홈에서 출처를 표시하고 해당 대화로 이동한다.
   - Android 휴대폰은 홈에서 한 번에 목록을 열고 넓은 창은 접이식 영역을 제공한다. 선택한 대화의 로그와 분리한다. 기존 연결·자동 확인 동의·5초 갱신·백그라운드 정리 정책을 유지한다.

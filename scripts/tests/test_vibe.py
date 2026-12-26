@@ -64,6 +64,53 @@ class HostTest(unittest.TestCase):
         result = runner.mutation(self.db, dict(op='register', text=str(self.path), id=store.uid()), self.mux)
         return result['project']
 
+    def test_first_send_applies_options_once_and_leaves_project_defaults_unchanged(self):
+        db, key = self.db, self.register()
+        with db:
+            db.execute("INSERT INTO agent_profile VALUES(?,?,?)",
+                       (key, 'Codex', store.encode(dict(active=True, login=True, models={'gpt-test': ['high', 'low']}))))
+        defaults = dict(runner.DEFAULTS, main=CODEX, orchestrate=True)
+        runner.mutation(db, dict(op='settings', id=store.uid(), project=key, projectRevision=0,
+                                 settings=defaults), self.mux)
+        profile = dict(CODEX, effort='low')
+        request = dict(op='send', project=key, projectRevision=1, id=store.uid(), text='새 대화',
+                       initial=dict(profile=profile, orchestrate=False))
+        for bad in [dict(request, projectRevision=0),
+                    dict(request, initial=dict(profile=dict(profile, effort='missing'))),
+                    dict(request, initial=dict(orchestrate=1)),
+                    dict(request, initial=dict(autoApply=True))]:
+            with self.assertRaises(Problem):
+                runner.mutation(db, bad, self.mux)
+            self.assertEqual(db.execute('SELECT count(*) FROM conversation').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT revision FROM project').fetchone()[0], 1)
+        first = runner.mutation(db, request, self.mux)
+        self.assertEqual(runner.mutation(db, request, self.mux), first)
+        self.assertEqual(db.execute('SELECT count(*) FROM run').fetchone()[0], 1)
+        state = runner.snapshot(db, first)
+        self.assertEqual(state['projects'][0]['settings'], defaults)
+        self.assertEqual(state['conversations'][0]['profile'], profile)
+        self.assertEqual(state['conversations'][0]['orchestrate'], 0)
+        self.assertEqual(state['tasks'][0]['kind'], 'main')
+        self.assertEqual(state['tasks'][0]['profile'], profile)
+        with self.assertRaises(Problem):
+            runner.mutation(db, dict(request, id=store.uid(), conversation=first['conversation'],
+                                     conversationRevision=1), self.mux)
+        second = runner.mutation(db, dict(op='send', project=key, projectRevision=2, id=store.uid(),
+                                          text='次の会話'), self.mux)
+        new = runner.snapshot(db, second)
+        self.assertEqual(new['tasks'][0]['kind'], 'plan')
+        self.assertEqual(new['tasks'][0]['profile'], CODEX)
+        self.assertEqual(new['projects'][0]['settings'], defaults)
+        direct = dict(defaults, orchestrate=False)
+        runner.mutation(db, dict(op='settings', id=store.uid(), project=key, projectRevision=3,
+                                 settings=direct), self.mux)
+        plan = runner.mutation(db, dict(request, projectRevision=4, id=store.uid(),
+                                        initial=dict(orchestrate=True)), self.mux)
+        state = runner.snapshot(db, plan)
+        self.assertEqual(state['tasks'][0]['kind'], 'plan')
+        self.assertEqual(state['tasks'][0]['profile'], CODEX)
+        self.assertEqual(state['projects'][0]['settings'], direct)
+
     def test_project_editor_preserves_encoding_and_refuses_stale_and_busy_writes(self):
         key = self.register()
         file = self.path / 'notes.txt'
@@ -439,6 +486,22 @@ class LiveRunner(unittest.TestCase):
         (self.home / 'disabled').touch()
         self.assertEqual(self.call('probe', agent='Codex')['agents'][0]['error'], 'inactive')
         self.assertFalse((self.home / 'prompts').exists())
+
+    def test_first_send_with_only_a_draft_model_survives_reconnection(self):
+        self.call('register', text=str(self.path))
+        self.install('Agy')
+        profile = dict(agent='Agy', model='acp-test', effort='')
+        sent = self.call('send', text='first request', projectRevision=0, initial=dict(profile=profile))
+        self.assertNotIn('error', sent)
+        self.assertTrue(sent['conversation'])
+        self.close(self.proc)
+        self.connect()
+        state = self.wait(lambda s: s.get('status') == 'done')
+        self.assertEqual(state['events'][-1]['body'], 'ACP answer')
+        self.assertEqual(state['tasks'][0]['profile'], profile)
+        self.assertEqual(state['conversations'][0]['profile'], profile)
+        self.assertEqual(state['projects'][0]['settings'], runner.DEFAULTS)
+        self.assertEqual((self.home / 'prompts').read_text().splitlines(), ['agy'])
 
     def test_acp_and_ordinary_folder(self):
         self.call('register', text=str(self.path))

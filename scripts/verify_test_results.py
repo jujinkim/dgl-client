@@ -8,6 +8,8 @@ TESTS = {
     'VibeWorkspaceTest': ['acknowledgedSavePreservesTheViewportAndDoesNotStealTheActiveTab',
                           'legacySettingsStayManualAndOptInRoundTrips', 'semanticSnapshotsPreserveApprovalRevisions',
                           'navigationKeepsTheConversationAndProtectsImeComposition', 'onlyMatchingAcknowledgementClearsUnchangedDraft',
+                          'firstMessageChoicesAreScopedAndSurviveFailedOrEditedDrafts',
+                          'firstMessageReceiptProtectsNewChoicesCompositionAndOtherPrompts',
                           'conflictPreservesBufferAcrossProjectsAndDoesNotPersistContent'],
     'core.TerminalKeyboardVisibilityTest': ['entryDismissalAndFocusLossRequestOnceAfterAnimations',
                                            'settingsBackgroundInactiveTargetsAndDisposalCancelDelayedRequests'],

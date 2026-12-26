@@ -3,7 +3,7 @@ package kim.jujin.dglc
 import androidx.compose.ui.text.input.TextFieldValue
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.ui.*
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
@@ -84,7 +84,7 @@ class VibeWorkspaceTest {
         view.accept("a",base)
         val key=view.key
         val draft=PendingDraft("ack",key,"private")
-        view.drafts[key]=TextFieldValue(draft.value)
+        view.drafts[key]=TextFieldValue(assertNotNull(draft.value))
         view.pendingDrafts["a"]=draft
         view.accept("a",base.copy(busy=true))
         view.accept("a",base.copy(error="uncertain",connected=false))
@@ -96,6 +96,84 @@ class VibeWorkspaceTest {
         view.pendingDrafts["a"]=draft.copy(id="next",value="next")
         view.accept("a",base.copy(ack="next",conversation="other"))
         assertNull(view.drafts[key])
+    }
+    @Test fun firstMessageChoicesAreScopedAndSurviveFailedOrEditedDrafts() {
+        val view = VibeMemory()
+        val settings = Json.parseToJsonElement("""{"main":{"agent":"Codex","model":"a","effort":"high"},"orchestrate":true}""")
+        val profile = Json.parseToJsonElement("""{"agent":"Codex","model":"b","effort":"low"}""").jsonObject
+        val base = VibeHostOverview(connected=true, project="one",
+            projects=listOf("one","two").map { VibeProject(id=it, settings=settings) },
+            conversations=listOf(VibeConversation(id="existing",orchestrate=1)))
+        view.host = "a"
+        view.accept("a",base)
+        view.picker = "chat"
+        view.chooseProfile(profile)
+        assertTrue(view.orchestrating)
+        view.toggleOrchestration()
+        val options = assertNotNull(view.initialOptions)
+        assertEquals(profile,options["profile"])
+        assertEquals(JsonPrimitive(false),options["orchestrate"])
+        assertEquals(settings,view.project?.settings)
+        val key = view.key
+        view.drafts[key] = TextFieldValue("first")
+        view.accept("a",base.copy(project="two"))
+        assertNull(view.initialOptions)
+        assertNull(view.drafts[view.key])
+        assertTrue(view.orchestrating)
+        view.host = "b"
+        view.accept("b",base)
+        assertNull(view.initialOptions)
+        view.host = "a"
+        view.accept("a",base.copy(conversation="existing"))
+        assertTrue(view.orchestrating)
+        assertEquals("Codex · a · high",view.composerProfile)
+        view.accept("a",base)
+        assertFalse(view.orchestrating)
+        assertEquals("Codex · b · low",view.composerProfile)
+        val sent = PendingDraft("receipt",key,"first",options)
+        view.pendingDrafts["a"] = sent
+        view.accept("a",base.copy(error="stale"))
+        assertEquals(options,view.initialOptions)
+        assertEquals("first",view.drafts[key]?.text)
+        view.pendingDrafts["a"] = sent
+        view.drafts[key] = TextFieldValue("next")
+        view.accept("a",base.copy(ack="receipt",conversation="new"))
+        view.accept("a",base)
+        assertEquals(options,view.initialOptions)
+        assertEquals("next",view.drafts[key]?.text)
+        view.pendingDrafts["a"] = sent.copy(id="second",value="next")
+        view.accept("a",base.copy(ack="second",conversation="another"))
+        view.accept("a",base)
+        assertNull(view.drafts[key])
+        assertNull(view.initialOptions)
+        assertTrue(view.orchestrating)
+        assertEquals("Codex · a · high",view.composerProfile)
+    }
+    @Test fun firstMessageReceiptProtectsNewChoicesCompositionAndOtherPrompts() {
+        val view = VibeMemory()
+        view.host = "host"
+        val state = VibeHostOverview(connected=true, project="p", projects=listOf(VibeProject(id="p")))
+        view.accept(view.host,state)
+        view.toggleOrchestration()
+        val key = view.key
+        val initial = assertNotNull(view.initialOptions)
+        assertEquals(setOf("orchestrate"), initial.keys)
+        val composing = TextFieldValue("한", composition=androidx.compose.ui.text.TextRange(0,1))
+        view.drafts[key] = composing
+        view.pendingDrafts[view.host] = PendingDraft("first",key,"한",initial)
+        view.accept(view.host,state.copy(ack="first"))
+        assertEquals(composing,view.drafts[key])
+        assertEquals(initial,view.initialOptions)
+        view.drafts[key] = TextFieldValue("draft")
+        view.pendingDrafts[view.host] = PendingDraft("module",key,null,initial)
+        view.accept(view.host,state.copy(ack="module"))
+        assertEquals("draft",view.drafts[key]?.text)
+        assertEquals(initial,view.initialOptions)
+        view.pendingDrafts[view.host] = PendingDraft("next",key,"draft",initial)
+        view.toggleOrchestration()
+        view.accept(view.host,state.copy(ack="next"))
+        assertNull(view.drafts[key])
+        assertEquals(JsonPrimitive(false),view.initialOptions?.get("orchestrate"))
     }
     @Test fun conflictPreservesBufferAcrossProjectsAndDoesNotPersistContent() {
         val view=VibeMemory()

@@ -54,10 +54,33 @@ impl Desktop {
                 {
                     state.conversation = r.conversation.clone();
                 }
+                if state.conversation.is_empty() {
+                    state.status.clear();
+                    state.run.clear();
+                    state.events.clear();
+                    state.messages.clear();
+                    state.approvals.clear();
+                    state.tasks.clear();
+                }
             }
             "decide" => state.approvals.retain(|a| a.id != q["approval"]),
             "stop" => state.status = "stopped".into(),
             "send" => {
+                if state.conversation.is_empty() {
+                    let enabled = q["initial"]["orchestrate"].as_bool().unwrap_or_else(|| {
+                        state
+                            .selected()
+                            .is_some_and(|p| p.settings["orchestrate"] == true)
+                    });
+                    state.conversation = id.clone();
+                    state.conversations.push(VibeConversation {
+                        id: id.clone(),
+                        name: text(&q["text"]).into(),
+                        orchestrate: u8::from(enabled),
+                        profile: q["initial"]["profile"].clone(),
+                        ..Default::default()
+                    });
+                }
                 state.events.push(VibeEvent {
                     kind: "user".into(),
                     body: text(&q["text"]).into(),

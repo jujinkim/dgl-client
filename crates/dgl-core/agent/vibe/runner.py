@@ -166,6 +166,17 @@ def context(db, q):
 
 def change(db, q, mux):
     op, key, cid = q['op'], q.get('project', ''), q.get('conversation', '')
+    first_send = op == 'send' and not cid
+    if 'initial' in q:
+        initial = q['initial']
+        require(first_send and isinstance(initial, dict) and
+                bool(initial) and set(initial) <= {'profile', 'orchestrate'})
+        if 'profile' in initial:
+            profile = initial['profile']
+            require(isinstance(profile, dict) and set(profile) == {'agent', 'model', 'effort'}
+                    and all(isinstance(v, str) for v in profile.values()), 'model')
+        if 'orchestrate' in initial:
+            require(type(initial['orchestrate']) is bool)
     if op == 'register':
         folder = Path(label(q['text'], 4096)).expanduser()
         require(folder.is_absolute() and folder.is_dir(), 'path')
@@ -182,13 +193,7 @@ def change(db, q, mux):
         require(not busy(db, path), 'busy')
         revision = git.save_document(path, q['name'], q['revision'], q['text'])
         return dict(project=key, conversation=cid, saved=revision)
-    if op == 'send' and not conv:
-        # Creation and first send commit together. An invalid model must not leave an empty chat.
-        require(q['projectRevision'] == project['revision'], 'stale')
-        title = ' '.join(label(q['text'], 32768).split())[:80]
-        result = change(db, dict(q, op='new', text=title), mux)
-        return change(db, dict(q, conversation=result['conversation'], conversationRevision=0), mux)
-    if op in ('settings', 'renameProject', 'new', 'module'):
+    if first_send or op in ('settings', 'renameProject', 'new', 'module'):
         require(q['projectRevision'] == project['revision'], 'stale')
         db.execute('UPDATE project SET revision=revision+1 WHERE id=?', (key,))
         if op == 'settings':
@@ -198,10 +203,19 @@ def change(db, q, mux):
             db.execute('UPDATE project SET settings=? WHERE id=?', (encode(settings), key))
         if op == 'renameProject':
             db.execute('UPDATE project SET name=? WHERE id=?', (label(q['text']), key))
-        if op == 'new':
+        if op == 'new' or first_send:
+            # The first message, its settings and the run share mutation()'s transaction.
+            # jobs.submit rechecks the selected CLI, model, effort and enabled roles.
+            initial = q.get('initial', {})
+            title = ' '.join(label(q['text'], 32768).split())[:80] if first_send else label(q['text'])
+            orchestrate = initial.get('orchestrate', json.loads(project['settings'])['orchestrate'])
+            profile = encode(initial['profile']) if 'profile' in initial else None
             cid = uid()
-            db.execute('INSERT INTO conversation(id,project,name,orchestrate) VALUES(?,?,?,?)',
-                       (cid, key, label(q['text']), json.loads(project['settings'])['orchestrate']))
+            db.execute('INSERT INTO conversation(id,project,name,orchestrate,profile,revision) VALUES(?,?,?,?,?,?)',
+                       (cid, key, title, orchestrate, profile, int(first_send)))
+            if first_send:
+                conversation = one(db, 'SELECT * FROM conversation WHERE id=?', cid)
+                jobs.submit(db, project, conversation, q['text'], q.get('target', '.'))
         if op == 'module':
             require(q.get('confirmed') is True and not busy(db, path), 'busy')
             git.submodule(path, q['target'], q['commit'], q['current'])

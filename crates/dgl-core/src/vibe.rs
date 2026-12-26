@@ -382,6 +382,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn initial_preferences_only_apply_to_valid_first_messages() {
+        let mut state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true, "project":"p", "projects":[{"id":"p","revision":3,"settings":{"main":null}}],
+            "agents":[{"agent":"Codex","active":true,"models":{"gpt-test":["high"]}}]
+        })).unwrap();
+        let profile = json!({"agent":"Codex","model":"gpt-test","effort":"high"});
+        let send = json!({"op":"send","project":"wrong","projectRevision":0,"text":"hello",
+                          "initial":{"profile":profile,"orchestrate":false}});
+        let request = state.prepare(&send).unwrap();
+        assert_eq!(request["projectRevision"], 3);
+        assert_eq!(request["project"], "p");
+        assert_eq!(request["initial"], send["initial"]);
+        for invalid in [
+            json!({}),
+            json!({"orchestrate":1}),
+            json!({"autoApply":true}),
+            json!({"profile":{"agent":"Codex","model":"gpt-test","effort":"unknown"}}),
+        ] {
+            let mut bad = send.clone();
+            bad["initial"] = invalid;
+            assert_eq!(state.prepare(&bad), Err(Error::InvalidArgument));
+        }
+        let picker = json!({"op":"model","picker":"chat","profile":profile});
+        assert_eq!(state.prepare(&picker), Err(Error::InvalidArgument));
+        let main = json!({"op":"model","picker":"main","profile":profile});
+        assert_eq!(state.prepare(&main).unwrap()["op"], "settings");
+        state.agents[0].active = false;
+        assert_eq!(state.prepare(&send), Err(Error::InvalidArgument));
+        state.agents[0].active = true;
+        state.conversation = "c".into();
+        state.conversations.push(VibeConversation {
+            id: "c".into(),
+            ..Default::default()
+        });
+        assert_eq!(state.prepare(&send), Err(Error::InvalidArgument));
+        assert_eq!(state.prepare(&picker).unwrap()["op"], "profile");
+        assert!(
+            state
+                .prepare(&json!({"op":"send","text":"follow up"}))
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn disconnect_discards_mutations_and_requires_new_snapshot() {
         let mut b = Board::default();
         let snapshot =
