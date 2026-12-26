@@ -539,6 +539,146 @@ fn log_filters_full_copy_and_live_scroll_are_scoped(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn auto_probe_yields_to_a_tab_and_does_not_replay_a_draft(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| {
+        use crate::host_tree::{PROBE_IDLE, Probe, expand_key};
+        use std::sync::Arc;
+        let host = crate::ui_tests::ordered_host("lab", None);
+        s.local.hosts.push(host.clone());
+        s.local.preferences.vibe_mode = true;
+        s.local.preferences.vibe_auto.push(host.id.clone());
+        let probe = s.connect(&host, Credential::default(), None);
+        s.expanded.insert(expand_key(&host.id));
+        s.probes.insert(
+            host.id.clone(),
+            Probe::new(host.clone(), probe.clone(), Instant::now() - PROBE_IDLE),
+        );
+        s.poll_vibe(cx);
+        s.tick_probes(&mut Vec::new(), cx);
+        assert!(Arc::ptr_eq(&s.vibe.connections["lab"], &probe));
+        assert!(s.probes["lab"].connection.is_some());
+
+        s.vibe.here.host = host.id.clone();
+        s.vibe.here.screen = super::Chat;
+        let mut live = super::VibeHostOverview {
+            connected: true,
+            installed: true,
+            version: 10,
+            project: "p".into(),
+            conversation: "chat".into(),
+            ..Default::default()
+        };
+        s.vibe.accept("lab", live.clone(), cx);
+        let key = s.vibe.key();
+        let input = super::field("", cx);
+        input.update(cx, |i, cx| i.set_content("mine", cx));
+        s.vibe.drafts.insert(key.clone(), input);
+        s.vibe.sent.insert(
+            "lab".into(),
+            super::PendingDraft {
+                id: "old".into(),
+                key: key.clone(),
+                text: Some("mine".into()),
+                initial: None,
+            },
+        );
+        s.vibe.hosts.get_mut("lab").unwrap().busy = true;
+        let tab = s.create_tab(host, Credential::default(), None, cx);
+        let replacement = s
+            .tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .unwrap()
+            .connection
+            .clone();
+        s.vibe.tick = 0;
+        s.poll_vibe(cx);
+        assert!(Arc::ptr_eq(&s.vibe.connections["lab"], &replacement));
+        assert!(s.vibe.sent.is_empty());
+        let request = &s.vibe.requested.as_ref().unwrap().1;
+        assert_eq!(request["op"], "snapshot");
+        assert_eq!(request["conversation"], "chat");
+        assert!(request.get("text").is_none());
+        live.ack = "old".into();
+        s.vibe.accept("lab", live, cx);
+        assert_eq!(s.vibe.drafts[&key].read(cx).content.as_ref(), "mine");
+        s.close_probe("lab");
+        s.close_tab(tab);
+        assert_eq!(
+            replacement.vibe_request(10, serde_json::json!({"op":"send","text":"late"})),
+            Err(dgl_core::Error::Closed)
+        );
+        s.vibe.tick = 0;
+        s.poll_vibe(cx);
+        assert!(!s.vibe.state().connected && s.vibe.connections.is_empty());
+    });
+}
+
+#[gpui::test]
+fn manual_mode_expires_an_idle_probe_and_keeps_an_unconfirmed_edit(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| {
+        use crate::host_tree::{PROBE_IDLE, Probe, expand_key};
+        let host = crate::ui_tests::ordered_host("lab", None);
+        s.local.hosts.push(host.clone());
+        s.local.preferences.vibe_mode = true;
+        let probe = s.connect(&host, Credential::default(), None);
+        s.expanded.insert(expand_key(&host.id));
+        s.probes
+            .insert(host.id.clone(), Probe::new(host, probe, Instant::now()));
+        s.poll_vibe(cx);
+        s.vibe.here.host = "lab".into();
+        s.vibe.here.screen = super::Files;
+        let doc = super::VibeDocument {
+            file: "file".into(),
+            text: "base".into(),
+            revision: "one".into(),
+            ..Default::default()
+        };
+        let mut state = super::VibeHostOverview {
+            connected: true,
+            installed: true,
+            project: "p".into(),
+            detail: Some(super::VibeDetail {
+                document: Some(doc.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        s.vibe.accept("lab", state.clone(), cx);
+        let buf = s.vibe.docs.values_mut().next().unwrap();
+        buf.editing = true;
+        buf.input.update(cx, |i, cx| i.set_content("mine", cx));
+        buf.saving = Some("save".into());
+        s.vibe.hosts.get_mut("lab").unwrap().busy = true;
+        s.local.preferences.vibe_mode = false;
+        let last = Instant::now() - PROBE_IDLE;
+        s.probes.get_mut("lab").unwrap().used = last;
+        s.vibe.tick = 0;
+        s.poll_vibe(cx);
+        assert_eq!(s.probes["lab"].used, last);
+        s.tick_probes(&mut Vec::new(), cx);
+        assert!(s.probes["lab"].connection.is_none());
+        s.vibe.tick = 0;
+        s.poll_vibe(cx);
+        assert!(!s.vibe.saving() && s.vibe.dirty(cx));
+        state.ack = "save".into();
+        let external = super::VibeDocument {
+            text: "external".into(),
+            revision: "two".into(),
+            ..doc.clone()
+        };
+        state.detail.as_mut().unwrap().document = Some(external.clone());
+        s.vibe.accept("lab", state, cx);
+        let buf = s.vibe.docs.values().next().unwrap();
+        assert_eq!(buf.base, doc);
+        assert_eq!(buf.input.read(cx).content.as_ref(), "mine");
+        assert_eq!(buf.latest.as_ref(), Some(&external));
+    });
+}
+
+#[gpui::test]
 fn home_logs_do_not_connect_to_unselected_hosts(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1240.), px(800.)));

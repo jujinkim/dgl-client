@@ -154,6 +154,7 @@ struct Board {
     pending: Option<Value>,
     references: Option<VibeReferences>,
     summary: bool,
+    detail_ready: bool,
     reading_home: bool,
     home_error: String,
     busy: bool,
@@ -173,6 +174,14 @@ impl Board {
         json!({"op":"snapshot","project":s.project,"conversation":s.conversation,"task":task,"summary":self.summary})
     }
     fn prepare(&self, input: &Value) -> Result<Value> {
+        // A summary can display cached chat rows across a reconnect, but it
+        // does not refresh their approvals, revisions or terminal directory.
+        if !self.detail_ready
+            && !home_read(input)
+            && !matches!(input["op"].as_str(), Some("snapshot" | "install"))
+        {
+            return Err(Error::NotReady);
+        }
         let mut q = self.snapshot.prepare(input)?;
         // Every action can return a new snapshot. Keep the selected report in
         // that response too, without changing the target of an assignment.
@@ -187,6 +196,8 @@ impl Board {
     }
     fn invalidate(&mut self) {
         self.generation = None;
+        self.detail_ready = false;
+        self.snapshot.ack.clear();
         if self.busy {
             self.error = "uncertain".into();
         }
@@ -278,6 +289,29 @@ impl Board {
         self.changed();
         Ok(())
     }
+    // Only an unsolicited snapshot can establish a generation. A queued command
+    // must come back on its own channel with the runner's matching receipt.
+    fn receive(&mut self, reply: Value, request: &Value, generation: u64) -> Result<()> {
+        if self.generation.is_some_and(|g| g != generation)
+            || (self.generation.is_none() && request.get("id").is_some())
+        {
+            return Err(Error::StaleGeneration);
+        }
+        if reply.get("requestId") != request.get("id") {
+            return Err(Error::Protocol);
+        }
+        if request["op"] == "save" && reply["error"].as_str().unwrap_or_default().is_empty() {
+            let doc = &reply["detail"]["document"];
+            if reply["project"] != request["project"]
+                || doc["file"] != request["name"]
+                || doc["text"] != request["text"]
+                || doc["revision"].as_str().is_none_or(str::is_empty)
+            {
+                return Err(Error::Protocol);
+            }
+        }
+        self.accept(reply, request, generation)
+    }
     fn accept(&mut self, reply: Value, request: &Value, generation: u64) -> Result<()> {
         if request["op"] == "references" {
             self.accept_references(reply, request, generation);
@@ -305,6 +339,7 @@ impl Board {
         }
         let mut state: VibeHostOverview =
             serde_json::from_value(reply).map_err(|_| Error::Protocol)?;
+        state.ack.clear();
         let prior = &self.snapshot;
         let moved = prior.project != state.project || prior.conversation != state.conversation;
         if !moved && state.seq < prior.seq && state.installed {
@@ -401,7 +436,13 @@ impl Board {
         state.home_loading = false;
         state.home_error.clear();
         state.error.clear();
-        if action || self.generation != Some(generation) || self.snapshot != state {
+        let detail_ready = request["summary"] != true && state.installed;
+        if action
+            || self.generation != Some(generation)
+            || self.snapshot != state
+            || self.detail_ready != detail_ready
+        {
+            self.detail_ready = detail_ready;
             self.snapshot = state;
             self.generation = Some(generation);
             self.changed();
@@ -480,12 +521,15 @@ impl Client {
                 if !visible && b.pending.is_none() {
                     b.requested = None;
                     None
-                } else if !current.browses_sessions() || current.checking {
-                    if b.pending.is_some() {
+                } else if !current.browses_sessions()
+                    || current.checking
+                    || b.generation.is_some_and(|g| g != generation)
+                {
+                    if b.generation.is_some() || b.pending.is_some() {
                         b.invalidate();
                     }
                     None
-                } else if absent && b.pending.is_none() {
+                } else if absent && b.generation.is_some() && b.pending.is_none() {
                     None
                 } else if b.summary && b.reading_home && last_summary.elapsed() >= interval {
                     Some(b.scope())
@@ -515,23 +559,32 @@ impl Client {
                         return Err(Error::StaleGeneration);
                     }
                     if install {
-                        client.exchange(&json!({"op":"snapshot"})).await
+                        client
+                            .exchange(&json!({"op":"snapshot","id":request["id"]}))
+                            .await
                     } else {
                         client.exchange(&request).await
                     }
                 })
                 .await;
+                let latest = state();
                 let success = match reply {
-                    Ok(Ok(value)) if state().generation.connection == generation => self
-                        .board
-                        .lock()
-                        .unwrap()
-                        .accept(value, &request, generation)
-                        .is_ok(),
+                    Ok(Ok(value))
+                        if latest.generation.connection == generation
+                            && latest.browses_sessions()
+                            && !latest.checking =>
+                    {
+                        self.board
+                            .lock()
+                            .unwrap()
+                            .receive(value, &request, generation)
+                            .is_ok()
+                    }
                     _ => false,
                 };
                 if !success {
                     pipe = None;
+                    absent = false;
                     let mut b = self.board.lock().unwrap();
                     b.invalidate();
                     if b.error.is_empty() {
@@ -580,6 +633,9 @@ impl Connection {
     pub fn vibe_request(&self, version: u64, input: Value) -> Result<String> {
         let client = self.vibe();
         let mut b = client.board.lock().unwrap();
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
         let state = self.state();
         if b.version != version || b.generation != Some(state.generation.connection) {
             return Err(Error::StaleGeneration);
@@ -599,13 +655,13 @@ impl Connection {
             })?;
             return Ok(id);
         }
+        q["id"] = id.clone().into();
         if q["op"] == "references" {
             // A pending selection or send can supersede this read. It must never
             // set busy, consume a draft receipt or acknowledge an action.
             if b.summary || b.reading_home {
                 return Err(Error::NotReady);
             }
-            q["id"] = id.clone().into();
             b.references = Some(VibeReferences {
                 id: id.clone(),
                 loading: true,
@@ -630,7 +686,6 @@ impl Connection {
             }
             b.error.clear();
             b.busy = true;
-            q["id"] = id.clone().into();
         }
         b.pending = Some(q);
         b.changed();
@@ -642,6 +697,60 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reconnected_home_summary_cannot_authorize_cached_chat_actions() {
+        let mut b = Board::default();
+        let chat = json!({"installed":true,"project":"p","conversation":"c",
+            "projects":[{"id":"p"}],"conversations":[{"id":"c"}],
+            "approvals":[{"id":"tool","kind":"permission","revision":2}]});
+        let decision = json!({"op":"decide","approval":"tool","revision":2,"answer":true});
+        b.receive(chat.clone(), &b.scope(), 1).unwrap();
+        assert!(b.prepare(&decision).is_ok());
+        b.invalidate();
+        b.receive(
+            json!({"installed":true,"project":"p","conversation":"c","projects":[{"id":"p"}]}),
+            &json!({"op":"snapshot","summary":true}),
+            2,
+        )
+        .unwrap();
+        assert_eq!(b.snapshot.approvals.len(), 1);
+        assert_eq!(b.prepare(&decision), Err(Error::NotReady));
+        assert_eq!(b.prepare(&json!({"op":"terminal"})), Err(Error::NotReady));
+        assert!(b.prepare(&b.scope()).is_ok());
+        b.receive(chat, &b.scope(), 2).unwrap();
+        assert!(b.prepare(&decision).is_ok());
+    }
+
+    #[test]
+    fn only_matching_live_receipts_can_confirm_a_save() {
+        let mut b = Board::default();
+        let snapshot = json!({"installed":true,"project":"p","ack":"unsolicited"});
+        b.receive(snapshot.clone(), &b.scope(), 7).unwrap();
+        assert!(b.snapshot.ack.is_empty());
+        let q = json!({"op":"save","id":"edit","project":"p","name":"f","text":"mine"});
+        let reply = json!({"installed":true,"requestId":"edit","project":"p",
+            "detail":{"document":{"file":"f","text":"mine","revision":"new"}}});
+        b.busy = true;
+        assert_eq!(b.receive(snapshot.clone(), &q, 7), Err(Error::Protocol));
+        let mut wrong = reply.clone();
+        wrong["requestId"] = "prior".into();
+        assert_eq!(b.receive(wrong, &q, 7), Err(Error::Protocol));
+        let mut replaced = reply.clone();
+        replaced["detail"]["document"]["text"] = "external".into();
+        assert_eq!(b.receive(replaced, &q, 7), Err(Error::Protocol));
+        assert!(b.busy && b.snapshot.ack.is_empty());
+        b.receive(reply.clone(), &q, 7).unwrap();
+        assert_eq!(b.snapshot.ack, "edit");
+        b.busy = true;
+        b.invalidate();
+        assert_eq!(b.receive(reply.clone(), &q, 7), Err(Error::StaleGeneration));
+        b.receive(snapshot, &b.scope(), 8).unwrap();
+        assert_eq!(b.receive(reply, &q, 7), Err(Error::StaleGeneration));
+        assert!(b.snapshot.ack.is_empty() && b.pending.is_none() && !b.busy);
+        assert_eq!(b.error, "uncertain");
+        assert_eq!(b.generation, Some(8));
+    }
 
     #[test]
     fn full_task_report_follows_the_chat_through_file_reads_and_navigation() {

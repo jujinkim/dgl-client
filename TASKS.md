@@ -6,14 +6,14 @@
 
 ### 다음 작업 인계
 
-**V07 · 연결 전환과 저장·승인 경합** — 새 Codex 세션에서 Ultra 사용을 권장한다. 연결 세대와 요청 ID, 호스트의 쓰기 잠금과 파일 교체 순서를 두 클라이언트에서 함께 추적해야 한다.
+**V08 · CLI 계약과 장애 복구** — 새 Codex 세션에서 Ultra 사용을 권장한다. 네 공급자의 서로 다른 스트림과 권한 응답을 작업 토큰, 중지·재시작 시점과 함께 추적해야 한다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
 [사용 안내](docs/VIBE.md), [공통 계약](docs/CORE_API.md#바이브-채널), [검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트), [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 기준으로 아래 첫 미완료 작업을 진행한다.
 
-1. [코어의 `Board`와 `vibe_request`](crates/dgl-core/src/vibe.rs)에서 연결 세대, 요청 ID와 `ack`를 대조한다. [데스크톱 연결 선택](desktop/src/vibe/provider.rs)과 [확인 연결 정리](desktop/src/host_tree.rs), [Android 구독](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeWorkspace.kt)과 [연결 관리](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/AppModel.kt)에서 자동 확인→탭 전환, 수동 모드, 백그라운드와 재접속을 재현한다. 유휴 60초 정리, 닫힌 탭의 입력 차단, 결과가 불확실한 요청의 무재전송을 확인한다.
-2. [실행기 `mutation`](crates/dgl-core/agent/vibe/runner.py), [승인과 작업 배정](crates/dgl-core/agent/vibe/jobs.py), [파일 저장과 변경 적용](crates/dgl-core/agent/vibe/workspace.py)을 [실행기 검사](scripts/tests/test_vibe.py)에서 두 연결로 검증한다. 동시 승인, AI 쓰기 중 저장, 외부 파일 교체, worktree·서브모듈 변경과 응답 유실에도 중복 적용이 없고 실패 시 원본·편집본·격리 작업이 남아야 한다.
-3. [격리 SSH 검사](crates/dgl-core/tests/ssh_integration.rs)와 두 클라이언트의 모의 검사로 재접속 전후의 상태를 대조한다. 외부 프로그램이 마지막 검사 직후 쓰는 경우의 한계는 따로 검토한다. 실계정·유료 호출과 Windows 실기 검증은 제외한다.
+1. [공급자 어댑터](crates/dgl-core/agent/vibe/adapters.py)의 `discovery`와 `Protocol`을 [모의 CLI](scripts/tests/vibe_cli_fixture.py)와 대조한다. Codex·Claude Code·AGY·Grok Build별로 초기화·인증·모델·활성 훅 확인부터 스트리밍, 권한·질문 응답과 세션 복원까지 검사한다.
+2. [작업 실행과 중지](crates/dgl-core/agent/vibe/jobs.py)의 `Worker`·`worker`와 [관리자](crates/dgl-core/agent/vibe/runner.py)의 `ensure`·`manage`를 [실행기 검사](scripts/tests/test_vibe.py)에서 검증한다. 인증 만료, 비활성 훅, 손상·중복 메시지, 프로세스 종료와 관리자 재시작을 주입한다. 모호한 권한 요청을 허용하지 않고 작업·답변·도구 동작이 중복되지 않아야 한다.
+3. [코어의 오류 처리](crates/dgl-core/src/vibe.rs)와 양쪽 클라이언트에서 실패 원인과 복구 동작을 확인한다. 결과가 불확실한 요청은 자동 재전송하지 않는다. 임시 HOME·모의 CLI·격리 tmux만 사용하며 실계정 로그인·유료 호출과 Windows 실기 검증은 V10에 남긴다.
 
 ### 작업을 마칠 때
 
@@ -27,9 +27,6 @@
 
 세션 권고는 직전 작업과의 연관성을 기준으로 한다. 계약 변경과 동시성 위험이 커지면 인계 시 Ultra 사용 여부를 다시 판단한다.
 
-- [ ] **V07 · 연결 전환과 저장·승인 경합** (새 세션, Ultra 권장)
-  - 호스트 자동 확인 연결에서 실제 탭으로 넘어갈 때와 수동 모드·백그라운드·재접속 경계에서 세대와 요청 ID를 추적한다. 유휴 60초 정리, 닫힌 탭 입력 차단과 불확실한 요청의 무재전송을 검사한다.
-  - 두 클라이언트의 동시에 들어온 승인, AI 쓰기와 저장, 외부 파일 교체, worktree·서브모듈 변경, 응답 유실을 재현한다. 중복 적용이 없어야 하며 실패 시 원본·편집본·격리 작업을 보존해야 한다. 외부 프로그램의 마지막 검사 직후 쓰기 한계도 검토한다.
 - [ ] **V08 · CLI 계약과 장애 복구** (새 세션, Ultra 권장)
   - `adapters.py`, `jobs.py`, `scripts/tests/vibe_cli_fixture.py`에서 Codex·Claude Code·AGY·Grok Build의 초기화·모델·훅·스트리밍·도구 권한·질문·중지·복원을 공급자별로 검사한다.
   - 인증 만료, 비활성 훅, 잘못된 메시지, 프로세스 종료, 중복 이벤트와 관리자 재시작을 모의한다. 불명확한 권한은 승인하지 않고 원인과 복구 동작을 표시한다. 실계정 검증은 V10에 남긴다.

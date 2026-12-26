@@ -1,5 +1,6 @@
 """No user tmux server, repositories, HOME, API credentials or live CLI requests."""
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -63,6 +65,23 @@ class HostTest(unittest.TestCase):
     def register(self):
         result = runner.mutation(self.db, dict(op='register', text=str(self.path), id=store.uid()), self.mux)
         return result['project']
+
+    def race(self, first, second):
+        """Two independent runner connections start the mutation together."""
+        barrier = threading.Barrier(2, timeout=10)
+
+        def run(request):
+            db = store.open_store()
+            try:
+                barrier.wait()
+                return runner.mutation(db, request, self.mux)
+            except Problem as exc:
+                return str(exc)
+            finally:
+                db.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return list(pool.map(run, (first, second)))
 
     def test_first_send_applies_options_once_and_leaves_project_defaults_unchanged(self):
         db, key = self.db, self.register()
@@ -123,7 +142,9 @@ class HostTest(unittest.TestCase):
         with patch.object(runner, 'busy', return_value=True), self.assertRaisesRegex(Problem, 'busy'):
             runner.handle(self.db, save.copy(), self.mux)
         self.assertEqual(file.read_bytes(), b'\xef\xbb\xbfhello\r\n')
-        result = runner.handle(self.db, save.copy(), self.mux)
+        # An explicit retry after a rejected save gets its own receipt.
+        save['id'] = store.uid()
+        result = runner.handle(self.db, save, self.mux)
         updated = result['detail']['document']
         self.assertNotEqual(doc['revision'], updated['revision'])
         self.assertEqual(file.read_bytes(), b'\xef\xbb\xbf' + '안녕\r\n'.encode())
@@ -136,6 +157,99 @@ class HostTest(unittest.TestCase):
         self.assertEqual(conflict['error'], 'changed')
         self.assertEqual(conflict['detail']['document']['text'], 'external')
         self.assertEqual(file.read_text(), 'external')
+
+    def test_two_saves_and_lost_reply_never_replace_a_newer_edit(self):
+        key = self.register()
+        file = self.path / 'draft'
+        file.write_text('original')
+        rev = workspace.document(self.path, file.name)['revision']
+        a = dict(op='save', id=store.uid(), project=key, name=file.name, text='a', revision=rev)
+        b = dict(a, id=store.uid(), text='b')
+        results = self.race(a, b)
+        self.assertEqual(results.count('changed'), 1)
+        winner = 1 - results.index('changed')
+        request = (a, b)[winner]
+        self.assertEqual(file.read_text(), request['text'])
+        file.write_text('later')
+        with patch.object(workspace, 'save_document', side_effect=AssertionError):
+            self.assertEqual(runner.mutation(self.db, request, self.mux), results[winner])
+            self.assertEqual(runner.handle(self.db, request, self.mux)['error'], 'changed')
+            with self.assertRaisesRegex(Problem, 'stale'):
+                runner.mutation(self.db, dict(request, text='different'), self.mux)
+        self.assertEqual(file.read_text(), 'later')
+
+    def test_save_detects_external_replace_before_and_after_rename(self):
+        key = self.register()
+        file = self.path / 'draft'
+        other = self.path / 'other'
+        replace = os.replace
+        sync = os.fsync
+        for moment in ('before', 'after'):
+            with self.subTest(moment=moment):
+                file.write_text('original')
+                other.write_text('external')
+                rev = workspace.document(self.path, file.name)['revision']
+                request = dict(op='save', id=store.uid(), project=key, name=file.name,
+                               text='mine', revision=rev)
+
+                def race_sync(fd):
+                    sync(fd)
+                    if moment == 'before':
+                        replace(other, file)
+
+                def race_replace(*args, **kwargs):
+                    replace(*args, **kwargs)
+                    if moment == 'after':
+                        replace(other, file)
+
+                with patch.object(os, 'fsync', race_sync), patch.object(os, 'replace', race_replace):
+                    state = runner.handle(self.db, request, self.mux)
+                self.assertEqual(state['error'], 'changed')
+                self.assertEqual(state['detail']['document']['text'], 'external')
+                self.assertEqual(file.read_text(), 'external')
+                self.assertFalse(list(self.path.glob('.dgl-edit-*')))
+                self.assertEqual(request['text'], 'mine')
+
+    def test_scheduler_waits_for_save_then_an_active_writer_blocks_new_saves(self):
+        scope = self.start_plan()
+        key = scope['project']
+        with self.db:
+            self.db.execute("UPDATE task SET kind='main'")
+        file = self.path / 'draft'
+        file.write_text('original')
+        rev = workspace.document(self.path, file.name)['revision']
+        save = dict(scope, op='save', id=store.uid(), name=file.name, text='mine', revision=rev)
+        ready, saving, claiming = (threading.Event() for _ in range(3))
+
+        def schedule():
+            db = store.open_store()
+            try:
+                db.set_trace_callback(lambda sql: claiming.set() if sql == 'BEGIN IMMEDIATE' else None)
+                ready.set()
+                self.assertTrue(saving.wait(5))
+                return jobs.schedule(db, key, '')[1]
+            finally:
+                db.close()
+
+        replace = os.replace
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            claim = pool.submit(schedule)
+            self.assertTrue(ready.wait(5))
+
+            def before_rename(*args, **kwargs):
+                saving.set()
+                self.assertTrue(claiming.wait(5))
+                self.assertTrue(self.db.in_transaction)
+                self.assertFalse(claim.done())
+                replace(*args, **kwargs)
+
+            with patch.object(os, 'replace', before_rename):
+                saved = runner.mutation(self.db, save, self.mux)
+            self.assertIsNotNone(claim.result(timeout=10))
+        self.assertTrue(store.busy(self.db, self.path))
+        with self.assertRaisesRegex(Problem, 'busy'):
+            runner.mutation(self.db, dict(save, id=store.uid(), revision=saved['saved'], text='late'), self.mux)
+        self.assertEqual(file.read_text(), 'mine')
 
     def test_editor_rejects_unsafe_paths_formats_and_failed_replacements(self):
         file = self.path / 'safe'
@@ -376,6 +490,46 @@ class HostTest(unittest.TestCase):
         self.assertEqual(runner.snapshot(self.db, dict(scope, resultTask=task))['tasks'][0]['result'], body)
         self.assertEqual(runner.snapshot(self.db, dict(scope, resultTask=task, task=''))['tasks'][0]['result'], '')
 
+    def test_two_clients_can_only_approve_and_claim_a_plan_once(self):
+        scope = self.start_plan()
+        plan = self.propose(scope, {'a': []}, parallel=4)
+        ticket = plan['approvals'][0]
+        request = dict(scope, op='decide', id=store.uid(), approval=ticket['id'],
+                       revision=ticket['revision'], answer=True)
+        requests = [request, dict(request, id=store.uid())]
+        results = self.race(*requests)
+        self.assertCountEqual(results, [scope, 'stale'])
+        winner = requests[results.index(scope)]
+        # The winning connection lost its response. Re-reading its durable
+        # receipt from a third connection must not emit another event.
+        self.assertEqual(runner.mutation(self.db, winner, self.mux), scope)
+        state = runner.snapshot(self.db, scope)
+        self.assertEqual([e['kind'] for e in state['events']].count('approved'), 1)
+        self.assertFalse(state['approvals'])
+        self.assertEqual(len([t for t in state['tasks'] if t['status'] == 'queued']), 1)
+        self.assertIsNotNone(jobs.schedule(self.db, scope['project'], '')[1])
+        self.assertIsNone(jobs.schedule(self.db, scope['project'], '')[1])
+
+    def test_approval_racing_reassignment_respects_the_winning_revision(self):
+        scope = self.start_plan()
+        plan = self.propose(scope, {'a': []}, parallel=4)
+        ticket = plan['approvals'][0]
+        task = next(t for t in plan['tasks'] if t['status'] == 'proposed')
+        decision = dict(scope, id=store.uid(), op='decide', approval=ticket['id'], revision=0, answer=True)
+        assignment = dict(scope, id=store.uid(), op='assign', approval=ticket['id'], revision=0,
+                          task=task['id'], profile=CODEX)
+        results = self.race(decision, assignment)
+        self.assertCountEqual(results, [scope, 'stale'])
+        state = runner.snapshot(self.db, scope)
+        result = next(t for t in state['tasks'] if t['id'] == task['id'])
+        if results[0] == scope:
+            self.assertFalse(state['approvals'])
+            self.assertEqual((result['status'], result['profile']), ('queued', CLAUDE))
+        else:
+            self.assertEqual(state['approvals'][0]['revision'], 1)
+            self.assertEqual((result['status'], result['profile']), ('proposed', CODEX))
+            self.assertIsNone(jobs.schedule(self.db, scope['project'], '')[1])
+
     def test_parallel_branches_wait_for_both_reports_and_ignore_previous_round_names(self):
         scope = self.start_plan()
         db, key = self.db, scope['project']
@@ -524,6 +678,13 @@ class HostTest(unittest.TestCase):
         self.assertFalse(workspace.modules(root)[1]['initialized'])
         git(root, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--recursive')
         self.assertTrue(workspace.isolatable(root / 'sub/sub'))
+        # The confirmed parent gitlink can change while enumerating nested modules.
+        previous = workspace.modules(root)
+        git(root, 'update-index', '--cacheinfo', '160000', workspace.head(leaf), 'sub')
+        with patch.object(workspace, 'modules', return_value=previous), self.assertRaisesRegex(Problem, 'conflict'):
+            workspace.submodule(root, 'sub', previous[0]['commit'], previous[0]['current'])
+        self.assertEqual(workspace.head(root / 'sub'), previous[0]['current'])
+        git(root, 'restore', '--staged', 'sub')
         (root / 'sub/sub/base').write_text('changed')
         nested = workspace.modules(root)
         self.assertTrue(nested[1]['dirty'])
@@ -558,6 +719,79 @@ class HostTest(unittest.TestCase):
             jobs.stop(db, 'r')
             self.assertEqual(store.one(db, 'SELECT answer FROM approval WHERE id=?', key)['answer'], 'false')
             self.assertFalse(db.execute("SELECT 1 FROM task WHERE status='queued'").fetchone())
+
+    def reviewed_work(self):
+        initialize(self.path)
+        scope = self.start_plan()
+        task = runner.snapshot(self.db, scope)['tasks'][0]['id']
+        with self.db:
+            self.db.execute("UPDATE run SET status='done'")
+            self.db.execute("UPDATE task SET status='done'")
+            folder = workspace.allocate(self.db, task, self.path)
+            work = store.one(self.db, 'SELECT * FROM workspace WHERE task=?', task)
+            work['admin'] = workspace.create(work)
+            self.db.execute('UPDATE workspace SET admin=? WHERE task=?', (work['admin'], task))
+            (folder / 'base').write_text('reviewed\n')
+            workspace.review(self.db, work)
+        item = runner.snapshot(self.db, scope)['workspaces'][0]
+        return folder, dict(scope, op='apply', id=store.uid(), confirmed=True,
+                            workspace=item['id'], digest=item['digest'])
+
+    def test_two_clients_apply_once_and_recover_the_receipt_after_response_loss(self):
+        folder, request = self.reviewed_work()
+        other = dict(request, id=store.uid())
+        results = self.race(request, other)
+        self.assertEqual(results.count('stale'), 1)
+        winner = 1 - results.index('stale')
+        with patch.object(workspace, 'apply', side_effect=AssertionError):
+            self.assertEqual(runner.mutation(self.db, (request, other)[winner], self.mux), results[winner])
+        self.assertEqual(store.one(self.db, 'SELECT status FROM workspace')['status'], 'applied')
+        for path in (self.path, folder):
+            self.assertEqual((path / 'base').read_text(), 'reviewed\n')
+
+    def test_interruption_after_git_write_does_not_reapply_an_unconfirmed_request(self):
+        folder, request = self.reviewed_work()
+        apply = workspace.apply
+
+        def interrupted(*args):
+            apply(*args)
+            raise OSError('lost before commit')
+
+        with patch.object(workspace, 'apply', interrupted), self.assertRaises(OSError):
+            runner.mutation(self.db, request, self.mux)
+        with patch.object(workspace, 'apply', side_effect=AssertionError), self.assertRaisesRegex(Problem, 'uncertain'):
+            runner.mutation(self.db, request, self.mux)
+        self.assertEqual(store.one(self.db, 'SELECT status FROM workspace')['status'], 'review')
+        for path in (self.path, folder):
+            self.assertEqual((path / 'base').read_text(), 'reviewed\n')
+
+    def test_moved_worktree_cannot_be_replaced_by_a_copy_at_its_old_path(self):
+        folder, request = self.reviewed_work()
+        moved = self.home / 'moved'
+        git(self.path, 'worktree', 'move', str(folder), str(moved))
+        shutil.copytree(moved, folder)
+        with self.assertRaisesRegex(Problem, 'conflict'):
+            runner.mutation(self.db, request, self.mux)
+        self.assertEqual((self.path / 'base').read_text(), 'old\n')
+        for path in (moved, folder):
+            self.assertEqual((path / 'base').read_text(), 'reviewed\n')
+
+    def test_worktree_gitlink_change_after_check_preserves_both_trees(self):
+        folder, request = self.reviewed_work()
+        run = workspace.git
+
+        def change_index(path, *args, **kwargs):
+            result = run(path, *args, **kwargs)
+            if args[:2] == ('apply', '--check'):
+                git(folder, 'update-index', '--add', '--cacheinfo', '160000', workspace.head(folder), 'sub')
+            return result
+
+        with patch.object(workspace, 'git', change_index), self.assertRaisesRegex(Problem, 'conflict'):
+            runner.mutation(self.db, request, self.mux)
+        self.assertEqual((self.path / 'base').read_text(), 'old\n')
+        self.assertEqual((folder / 'base').read_text(), 'reviewed\n')
+        self.assertTrue(workspace.has_modules(folder))
+        self.assertEqual(store.one(self.db, 'SELECT status FROM workspace')['status'], 'review')
 
     def test_separate_patches_apply_in_sequence_but_external_edit_blocks_next(self):
         initialize(self.path)
@@ -694,6 +928,7 @@ class LiveRunner(unittest.TestCase):
         self.proc.stdin.write(json.dumps(request).encode() + b'\n')
         self.proc.stdin.flush()
         result = self.receive()
+        self.assertEqual(result.get('requestId'), request['id'])
         if result.get('project'):
             self.key, self.cid = result['project'], result['conversation']
         return result

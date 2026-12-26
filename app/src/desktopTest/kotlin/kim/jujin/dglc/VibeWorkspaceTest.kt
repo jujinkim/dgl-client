@@ -382,7 +382,7 @@ class VibeWorkspaceTest {
         val view = VibeMemory()
         view.host = "a"
         val file = VibeDocument(file = "one.rs", text = "base", revision = "one", editable = true)
-        val state = VibeHostOverview(project = "p", conversation = "c", detail = VibeDetail(document = file))
+        val state = VibeHostOverview(connected = true, project = "p", conversation = "c", detail = VibeDetail(document = file))
         view.accept("a", state)
         val first = assertNotNull(view.current)
         first.editing = true
@@ -403,6 +403,30 @@ class VibeWorkspaceTest {
         assertEquals("two", first.base.revision)
         assertEquals(210, first.vertical.value)
         assertEquals(25, first.horizontal.value)
+    }
+    @Test fun saveReceiptAloneCannotReplaceAnEditedBuffer() {
+        val file = VibeDocument(file="file", text="base", revision="one", editable=true)
+        val external = file.copy(text="external", revision="two")
+        for (detail in listOf(null, VibeDetail(document=external), VibeDetail(document=external.copy(file="other")))) {
+            val view = VibeMemory()
+            view.host = "lab"
+            val ready = VibeHostOverview(connected=true, project="p", detail=VibeDetail(document=file))
+            view.accept(view.host, ready)
+            val buffer = assertNotNull(view.current)
+            buffer.editing = true
+            buffer.editor.change(TextFieldValue("mine"))
+            buffer.saving = "save"
+            assertEquals("mine", buffer.editor.beginSave())
+            view.accept(view.host, ready.copy(ack="save", detail=detail))
+            assertSame(buffer, view.documents[view.scope to file.file])
+            assertEquals(file, buffer.base)
+            assertEquals("mine", buffer.editor.value.text)
+            assertFalse(buffer.editor.saving)
+            assertTrue(buffer.editor.dirty && buffer.editing)
+            assertNull(buffer.saving)
+            assertNotNull(buffer.editor.error)
+            if (detail?.document == external) assertEquals(external, buffer.latest)
+        }
     }
     @Test fun legacySettingsStayManualAndOptInRoundTrips() {
         val json = Json { encodeDefaults = true }

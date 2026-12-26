@@ -42,9 +42,16 @@ impl Desktop {
             self.vibe.home_tick = now;
         }
         let hosts = self.vibe_hosts();
-        self.vibe
+        let removed: Vec<_> = self
+            .vibe
             .connections
-            .retain(|id, _| hosts.iter().any(|h| &h.id == id));
+            .keys()
+            .filter(|id| !hosts.iter().any(|h| &h.id == *id))
+            .cloned()
+            .collect();
+        for id in removed {
+            self.vibe.disconnect_host(&id, cx);
+        }
         self.vibe
             .hosts
             .retain(|id, _| hosts.iter().any(|h| &h.id == id));
@@ -72,41 +79,46 @@ impl Desktop {
                     }
                     self.vibe.auto.insert(id.clone(), now);
                 }
-                self.touch_probe(id);
+                if self.host_tab(id).is_none() {
+                    self.touch_probe(id);
+                } else {
+                    self.vibe.auto.remove(id);
+                }
             }
             let Some(conn) = self.source_vibe(id) else {
-                self.vibe.connections.remove(id);
-                if let Some(s) = self
-                    .vibe
-                    .hosts
-                    .get(id)
-                    .filter(|s| s.connected || s.busy)
-                    .cloned()
-                {
-                    self.vibe.accept(
-                        id,
-                        VibeHostOverview {
-                            connected: false,
-                            busy: false,
-                            error: t("vibe.offline").into(),
-                            ..s
-                        },
-                        cx,
-                    );
-                    cx.notify();
+                if self.vibe.connections.contains_key(id) {
+                    self.vibe.disconnect_host(id, cx);
                 }
                 if !home || !auto {
                     self.vibe.auto.remove(id);
                 }
                 continue;
             };
-            if selected {
+            if selected && self.host_tab(id).is_none() {
                 self.touch_probe(id);
             }
-            let previous = self.vibe.connections.insert(id.clone(), conn.clone());
-            let same = previous.is_some_and(|old| Arc::ptr_eq(&old, &conn));
-            if selected && !same {
-                self.vibe.reference = None;
+            let same = self
+                .vibe
+                .connections
+                .get(id)
+                .is_some_and(|old| Arc::ptr_eq(old, &conn));
+            if !same {
+                if self.vibe.connections.contains_key(id) {
+                    self.vibe.disconnect_host(id, cx);
+                }
+                if !home && !selected {
+                    // A replacement cannot complete the old connection's requests.
+                    continue;
+                }
+                self.vibe.connections.insert(id.clone(), conn.clone());
+                if selected && self.vibe.requested.is_none() && !self.vibe.here.project.is_empty() {
+                    let place = &self.vibe.here;
+                    self.vibe.requested = Some((
+                        id.clone(),
+                        json!({"op":"snapshot",
+                        "project":place.project, "conversation":place.conversation}),
+                    ));
+                }
             }
             let after = if same {
                 self.vibe.hosts.get(id).map_or(0, |s| s.version)
@@ -231,7 +243,11 @@ impl Desktop {
         }
         let host = &self.vibe.here.host;
         let conn = self.vibe.connections.get(host)?.clone();
-        if self.vibe.requested.is_some()
+        if !self.showing_vibe()
+            || self
+                .source_vibe(host)
+                .is_none_or(|source| !Arc::ptr_eq(&source, &conn))
+            || self.vibe.requested.is_some()
             || (q["op"] != "snapshot"
                 && q["op"] != "install"
                 && q["op"] != "register"
@@ -245,7 +261,15 @@ impl Desktop {
             return None;
         }
         if q["op"] == "terminal" {
-            let generation = conn.state().generation.connection;
+            let state = conn.state();
+            if !state.browses_sessions()
+                || state.checking
+                || conn.vibe().overview(version, false).is_some()
+            {
+                self.snackbar.show_snackbar(t("vibe.stale"));
+                return None;
+            }
+            let generation = state.generation.connection;
             let directory = self.vibe.state().selected()?.path.clone();
             let name = format!("dgl-project-{:x}", dgl_core::agent::now_ms());
             match conn.action(Action::OpenPreset {

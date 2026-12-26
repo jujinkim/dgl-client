@@ -189,7 +189,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     var opening by remember { mutableStateOf(false) }
     VStrip {
         VAction(t("vibe.terminal")) {
-            val source=clients[host]
+            val source=source(host)
             val path=project?.path
             val target=scope
             if (!opening && path!=null && source!=null && overview.connected && pending==null) {

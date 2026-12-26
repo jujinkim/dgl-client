@@ -124,7 +124,7 @@ internal fun VibeMemory.pickReference(search: ReferenceSearch, path: String): Bo
 private fun VibeMemory.readReferences(search: ReferenceSearch) {
     val state = overview
     if (currentSearch(search) == null || search.id != null || state.busy || !state.connected || !state.installed) return
-    val client = clients[host] ?: return
+    val client = source(host) ?: return
     // Never serialize a query or use the mutation queue for autocomplete.
     val id = runCatching { client.vibeRequest(state.version, command("references").toString()) }.getOrNull()
     reference = search.copy(id = id.orEmpty())

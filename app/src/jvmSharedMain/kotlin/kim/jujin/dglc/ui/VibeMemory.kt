@@ -49,12 +49,54 @@ internal data class HomeLogRow(val host: String, val source: String, val event: 
 }
 
 // One owner per AppModel. Neither the Android saved-state registry nor LocalState owns these buffers.
-internal class VibeMemory {
+internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { true }) {
     var screen by mutableStateOf(VibeScreen.Home)
     val onHome get() = screen == VibeScreen.Home || screen == VibeScreen.HomeLogs
     private val history = mutableListOf<VibePlace>()
     val hosts = mutableStateMapOf<String, VibeHostOverview>()
     val clients = mutableStateMapOf<String, ClientConnection>()
+    private val generations = mutableMapOf<String, Long>()
+
+    // Prefer a tab as soon as one exists, even during the probe's last expiry tick.
+    fun sources(tabs: List<ClientConnection>, probes: Map<String, HostProbe>): Map<String, ClientConnection> {
+        val sources = tabs.groupBy { it.host.id }.mapValuesTo(mutableMapOf()) { (id, group) ->
+            group.find { it === clients[id] } ?: group.first()
+        }
+        for ((id, probe) in probes) if (probe.live) sources.putIfAbsent(id, probe.client)
+        return sources
+    }
+
+    fun source(id: String) = clients[id]?.takeIf { it.generation == generations[id] && live(it) }
+
+    fun unbind(id: String) {
+        clients.remove(id)
+        generations.remove(id)
+        val old = hosts[id] ?: return
+        val error = t(if (old.busy) "vibe.uncertain" else "vibe.offline")
+        accept(id, old.copy(version = 0, connected = false, busy = false, ack = "", error = error,
+            references = null, homeLoading = false, detail = null))
+    }
+
+    fun bind(client: ClientConnection) {
+        val id = client.host.id
+        val generation = client.generation
+        if (clients[id] === client && generations[id] == generation) return
+        if (id in clients) unbind(id)
+        if (id == host && !onHome && pending == null && overview.project.isNotEmpty()) {
+            // Only restore selection. A lost mutation is never queued on a new connection.
+            pending = command("snapshot", "project" to overview.project, "conversation" to overview.conversation)
+        }
+        clients[id] = client
+        generations[id] = generation
+    }
+
+    fun receive(client: ClientConnection, before: VibeHostOverview?, state: VibeHostOverview): Boolean {
+        val id = client.host.id
+        // A request or tab close can occur while the poll is decoded off the UI thread.
+        if (source(id) !== client || hosts[id] !== before) return false
+        accept(id, state)
+        return true
+    }
     var host by mutableStateOf("")
     var pending by mutableStateOf<JsonObject?>(null)
     var openingLog by mutableStateOf<HomeLogRow?>(null)
@@ -253,8 +295,10 @@ internal class VibeMemory {
         prompt = VibePrompt(label, hint, context, confirm)
     }
     fun submit(q: JsonObject, expected: Long = overview.version): String? {
-        if (!overview.connected || overview.busy || pending!=null) { warning=t("vibe.stale");return null }
-        val client = clients[host]
+        if (!overview.connected || overview.busy || pending!=null || expected != overview.version) {
+            warning=t("vibe.stale");return null
+        }
+        val client = source(host)
         val sending = q.str("op") == "send"
         val initial = if (sending) initialOptions else null
         val request = if (initial != null) JsonObject(q + ("initial" to initial)) else q
@@ -275,8 +319,14 @@ internal class VibeMemory {
     fun confirm(label: String, q: JsonObject, context: String = "", hint: String = "") {
         val version = overview.version
         val selected = host
+        val client = source(host)
+        val generation = client?.generation
         ask(t(label), hint, context) { value ->
-            if (host == selected) submit(buildJsonObject {
+            if (host != selected || client == null || source(host) !== client || client.generation != generation) {
+                warning = t("vibe.stale")
+                return@ask
+            }
+            submit(buildJsonObject {
                 q.forEach { (k,v) -> put(k,v) }; put("confirmed", true)
                 if (hint.isNotEmpty()) put("text", value)
             }, version)
@@ -296,7 +346,7 @@ internal class VibeMemory {
         return true
     }
     fun save(buffer: VibeBuffer) {
-        if (!buffer.editing || buffer.latest != null || buffer.editor.value.composition != null) return
+        if (current !== buffer || !buffer.editing || buffer.latest != null || buffer.editor.value.composition != null) return
         val text = buffer.editor.beginSave() ?: return
         val doc = buffer.base
         buffer.saving = submit(command("save","name" to doc.file,"revision" to doc.revision,"text" to text,
@@ -333,7 +383,7 @@ internal class VibeMemory {
         if (!state.busy) {
             pendingDrafts.remove(id)?.let { sent ->
                 val draft = drafts[sent.key]
-                if (sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() && draft?.composition == null) {
+                if (state.connected && sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() && draft?.composition == null) {
                     if (sent.value != null) {
                         drafts.remove(sent.key)
                         if (reference?.key == sent.key) reference = null
@@ -341,8 +391,10 @@ internal class VibeMemory {
                     if (overrides[sent.key] == sent.initial) overrides.remove(sent.key)
                 }
             }
-            documents.filterKeys { it.first.startsWith("$id:") }.values.forEach { b ->
-                if (b.saving != null && b.saving != state.ack) {
+            documents.filterKeys { it.first.startsWith("$id:") }.forEach { (key, b) ->
+                val doc = state.detail?.document
+                if (b.saving != null && (!state.connected || b.saving != state.ack || key.first != projectKey ||
+                        doc == null || doc.file != key.second || doc.text != b.editor.value.text)) {
                     b.editor.finishSave(state.error.ifEmpty { t("vibe.uncertain") })
                     b.saving = null
                 }
@@ -373,7 +425,6 @@ internal class VibeMemory {
                 // A slow acknowledgement must not reopen this tab over another document.
                 return
             }
-            old?.saving == state.ack -> documents[k] = VibeBuffer(doc)
             old?.base?.revision == doc.revision -> return
             old != null && (old.editing || old.editor.dirty) -> { old.latest = doc; return }
             else -> documents[k] = VibeBuffer(doc)

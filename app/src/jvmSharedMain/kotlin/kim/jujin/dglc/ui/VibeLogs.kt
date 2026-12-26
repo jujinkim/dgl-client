@@ -89,7 +89,7 @@ private fun VibeMemory.readHome(id: String, expected: VibeHostOverview?, seqs: L
     val state = hosts[id] ?: return
     if (!onHome || state !== expected) return
     val request = state.homeRead(seqs) ?: return
-    val client = clients[id] ?: return
+    val client = source(id) ?: return
     val queued = runCatching { client.vibeRequest(state.version, request.toString()) }.getOrNull() != null
     hosts[id] = state.copy(homeLoading = queued, homeError = if (queued) "" else t("vibe.stale"))
 }

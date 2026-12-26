@@ -2,6 +2,8 @@ package kim.jujin.dglc
 
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.*
+import kim.jujin.dglc.ui.*
+import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -361,13 +363,139 @@ class WorkspaceTest {
         val model = AppModel(LocalRepository(directory), credentials, "test", keys, inbox) { host, _, _, _ -> Connection(host).also { created += it } }
         try { test(model, created) } finally { model.close(); directory.deleteRecursively() }
     }
+    @Test fun vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges() = runBlocking {
+        withModel { model, created ->
+            val host = HostProfile("lab", "Lab", "example.test", username = "test")
+            model.modify { it.copy(hosts = listOf(host), preferences = it.preferences.copy(
+                vibeMode = true, vibeAuto = listOf(host.id))) }
+            model.appVisible.value = true
+            val view = model.vibe
+            fun selected() = view.sources(model.connections.value, model.hostProbes.value)[host.id]
+            model.expandHost(host)
+            val probe = created.single()
+            assertSame(probe, selected())
+            view.bind(probe)
+            val ready = VibeHostOverview(version=9, connected=true, installed=true, project="p", conversation="c")
+            assertTrue(view.receive(probe, null, ready))
+            view.host = host.id
+            view.go(VibeScreen.Chat)
+            val key = view.key
+            view.drafts[key] = TextFieldValue("mine")
+            view.send()
+            val receipt = view.pendingDrafts.getValue(host.id).id
+            // A poll issued before send cannot unlock the composer.
+            assertFalse(view.receive(probe, ready, ready.copy(version=10)))
+            assertTrue(view.overview.busy)
+            model.open(host)
+            val tab = created.last()
+            assertSame(tab, selected())
+            assertNull(view.source(host.id))
+            val busy = view.overview
+            assertFalse(view.receive(probe, busy, ready.copy(ack=receipt)))
+            view.bind(tab)
+            assertEquals(0L, view.overview.version)
+            assertNull(view.pendingDrafts[host.id])
+            assertEquals("mine", view.drafts[key]?.text)
+            assertEquals(command("snapshot","project" to "p","conversation" to "c"), view.pending)
+            // Reused version numbers and receipts from a different tab are unrelated.
+            assertTrue(view.receive(tab, view.overview, ready.copy(ack=receipt)))
+            view.submitSelection()
+            assertEquals(1, tab.requests.size)
+            assertContains(tab.requests.single(), "snapshot")
+            assertTrue(view.receive(tab, view.overview, ready.copy(version=11)))
+            assertEquals("mine", view.drafts[key]?.text)
+            model.expireProbes()
+            assertEquals(1, probe.closes)
+            view.confirm("vibe.delete", command("delete"))
+            val prompt = assertNotNull(view.prompt)
+            val old = view.overview
+            tab.connect()
+            assertFalse(view.receive(tab, old, ready))
+            view.send()
+            view.bind(tab)
+            view.pending = null
+            assertTrue(view.receive(tab, view.overview, old))
+            prompt.confirm("")
+            model.appVisible.value = false
+            view.send()
+            assertFalse(view.receive(tab, old, ready))
+            model.appVisible.value = true
+            model.modify { it.copy(preferences=it.preferences.copy(vibeMode=false)) }
+            view.send()
+            model.modify { it.copy(preferences=it.preferences.copy(vibeMode=true)) }
+            model.removeConnection(tab)
+            view.send()
+            assertNull(selected())
+            assertEquals(1, tab.requests.size)
+            assertEquals(1, probe.requests.size)
+            assertEquals("mine", view.drafts[key]?.text)
+        }
+    }
+    @Test fun vibeLostSaveKeepsTheEditAndExpiresOnlyTheIdleProbe() = runBlocking {
+        withModel { model, created ->
+            val host = HostProfile("lab", "Lab", "example.test", username = "test")
+            model.modify { it.copy(hosts = listOf(host), preferences = it.preferences.copy(vibeMode=true)) }
+            var now = 0L
+            model.clock = { now }
+            model.appVisible.value = true
+            model.expandHost(host)
+            val view = model.vibe
+            val probe = created.single()
+            view.host = host.id
+            view.bind(probe)
+            view.go(VibeScreen.Code)
+            val doc = VibeDocument(file="file", text="base", revision="original", editable=true)
+            val ready = VibeHostOverview(version=1, connected=true, installed=true, project="p",
+                detail=VibeDetail(document=doc))
+            assertTrue(view.receive(probe, null, ready))
+            val buffer = assertNotNull(view.current)
+            buffer.editing = true
+            buffer.editor.change(TextFieldValue("mine"))
+            // A modal takes focus without backgrounding the activity or expiring the probe.
+            model.foreground = true
+            model.foreground = false
+            model.expireProbes()
+            assertSame(probe, view.source(host.id))
+            view.save(buffer)
+            assertTrue(buffer.editor.saving)
+            val receipt = assertNotNull(buffer.saving)
+            now = 10_000
+            model.touchProbe(host.id)
+            model.modify { it.copy(preferences=it.preferences.copy(vibeMode=false)) }
+            now += 59_999
+            model.expireProbes()
+            assertEquals(0, probe.closes)
+            now++
+            model.expireProbes()
+            assertEquals(1, probe.closes)
+            view.unbind(host.id)
+            assertFalse(buffer.editor.saving)
+            assertTrue(buffer.editor.dirty)
+            assertNotNull(buffer.editor.error)
+            assertFalse(view.receive(probe, view.overview, ready.copy(ack=receipt)))
+            model.modify { it.copy(preferences=it.preferences.copy(vibeMode=true)) }
+            model.expandHost(host)
+            val next = created.last()
+            view.bind(next)
+            val changed = doc.copy(text="external",revision="other")
+            assertTrue(view.receive(next, view.overview, ready.copy(ack=receipt,detail=VibeDetail(document=changed))))
+            assertSame(buffer, view.current)
+            assertEquals(doc, buffer.base)
+            assertEquals("mine", buffer.editor.value.text)
+            assertEquals(changed, buffer.latest)
+            assertTrue(next.requests.isEmpty())
+            model.appVisible.value = false
+            model.expireProbes()
+            assertEquals(1, next.closes)
+        }
+    }
     @Test fun hostProbesListWithoutTabsAndCloseWhenUnused() = runBlocking {
         withModel { model, created ->
             val hosts = (1..3).map { HostProfile("h$it", "alias$it", "example.test", username = "test", lastSession = "\$9") }
             model.modify { it.copy(hosts = hosts) }
             var now = 0L
             model.clock = { now }
-            model.foreground = true
+            model.appVisible.value = true
             val (a, b, c) = hosts
             // Expanding a host without a tab lists it through a probe that never attaches.
             model.expandHost(a)
@@ -408,7 +536,7 @@ class WorkspaceTest {
             assertNotSame(idle, model.hostProbes.value.getValue(b.id).client)
             // The background closes every probe; collapsing drops it.
             model.expandHost(c)
-            model.foreground = false
+            model.appVisible.value = false
             model.expireProbes()
             assertTrue(model.hostProbes.value.values.none { it.live })
             model.collapseHost(c.id)
@@ -620,6 +748,11 @@ class WorkspaceTest {
         }
     }
     private class Connection(override val host: HostProfile) : ClientConnection {
+        val requests = mutableListOf<String>()
+        override fun vibeRequest(version: Long, command: String): String {
+            requests += command
+            return "request-${requests.size}"
+        }
         var titleUpdates = false
         var claimed: (Boolean) -> Unit = {}
         // A connection that is not attached yet keeps the focus claim for its next Ready state.

@@ -26,6 +26,7 @@ class AndroidVibeTest {
     private class Sample(private val fixture: JSONObject, id: String = "studio", alias: String = "Mac Studio") :
         AndroidMobileInputTest.Connection(id) {
         override val host = HostProfile(id, alias, "example.test", username = "test")
+        private val preview = fixture.getJSONObject("detail")
         @Volatile var lastSend: JSONObject? = null
         @Volatile var selection: JSONObject? = null
         @Volatile var file: String? = null
@@ -82,8 +83,19 @@ class AndroidVibeTest {
                     pages++
                 }
                 "file" -> {
-                    file = q.getString("name")
-                    fixture.getJSONObject("detail").getJSONObject("document").put("file", file)
+                    val name = q.getString("name")
+                    file = name
+                    // Like workspace.browse, return either a listing or a document.
+                    // A document in a folder response would open the editor immediately.
+                    val folder = preview.getString("folder")
+                    val detail = when (name) {
+                        "." -> JSONObject().put("folder", ".").put("entries", org.json.JSONArray()
+                            .put(JSONObject().put("name", folder).put("directory", true)))
+                        folder -> JSONObject().put("folder", folder).put("parent", ".")
+                            .put("entries", preview.getJSONArray("entries"))
+                        else -> JSONObject().put("document", preview.getJSONObject("document").put("file", name))
+                    }
+                    fixture.put("detail", detail)
                 }
                 "task" -> selectedJob = q.getString("task")
                 "decide" -> {
@@ -653,8 +665,10 @@ class AndroidVibeTest {
                 awaitNode("M  src/connection.rs",true)
                 capture("diff")
                 awaitNode(t("vibe.files"),true)
+                awaitNode("▸  src",true)
                 awaitNode("   connection.rs",true)
                 awaitNode(t("common.edit"))
+                assertEquals("src/connection.rs", sample.file)
                 capture("read")
                 awaitNode(t("common.edit"),true)
                 awaitNode(t("common.save"))

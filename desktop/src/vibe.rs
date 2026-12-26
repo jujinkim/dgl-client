@@ -247,11 +247,42 @@ impl Panel {
             String::new()
         }
     }
+    fn disconnect_host(&mut self, host: &str, cx: &mut Context<Desktop>) {
+        self.connections.remove(host);
+        if self.here.host == host {
+            self.prompt = None;
+            self.reference = None;
+        }
+        if let Some(old) = self.hosts.remove(host) {
+            let error = t(if old.busy {
+                "vibe.uncertain"
+            } else {
+                "vibe.offline"
+            });
+            self.accept(
+                host,
+                VibeHostOverview {
+                    version: 0,
+                    connected: false,
+                    busy: false,
+                    ack: String::new(),
+                    references: None,
+                    detail: None,
+                    home_loading: false,
+                    error: error.into(),
+                    ..old
+                },
+                cx,
+            );
+            cx.notify();
+        }
+    }
     fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
         let scope = format!("{}:{}", host, s.project);
         let key = format!("{scope}:{}", s.conversation);
         if !s.busy
             && let Some(sent) = self.sent.remove(host)
+            && s.connected
             && s.ack == sent.id
         {
             let unchanged = match self.drafts.get(&sent.key) {
@@ -292,15 +323,23 @@ impl Panel {
             self.reference = None;
         }
         if !s.busy {
-            for ((project, _), doc) in &mut self.docs {
+            let saved = s.detail.as_ref().and_then(|d| d.document.as_ref());
+            for ((project, file), doc) in &mut self.docs {
                 if project.starts_with(&format!("{host}:"))
-                    && doc.saving.as_ref().is_some_and(|id| id != &s.ack)
+                    && let Some(id) = &doc.saving
+                    && (!s.connected
+                        || id != &s.ack
+                        || project != &scope
+                        || saved.is_none_or(|d| {
+                            &d.file != file || d.text != doc.input.read(cx).content.as_ref()
+                        }))
                 {
                     doc.saving = None;
                 }
             }
         }
         if let Some(d) = &s.detail
+            && s.connected
             && !s.busy
             && self
                 .hosts

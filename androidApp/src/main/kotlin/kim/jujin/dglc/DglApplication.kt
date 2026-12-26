@@ -21,7 +21,6 @@ class DglApplication : Application() {
 class AndroidConnectionRuntime(private val application: DglApplication) {
     val app = createEngine(application)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val visible = MutableStateFlow(false)
     private val visibility = ConnectionVisibility()
     private var wakeWanted = false
     private var service: ConnectionService? = null
@@ -59,13 +58,13 @@ class AndroidConnectionRuntime(private val application: DglApplication) {
             val phases = app.connections.flatMapLatest { clients ->
                 if (clients.isEmpty()) flowOf(emptyList()) else combine(clients.map { it.status }) { states -> states.map { it.phase } }
             }
-            combine(app.local, visible, phases) { local, foreground, states -> Triple(local.preferences.keepConnectionsInBackground, foreground, states) }
+            combine(app.local, app.appVisible, phases) { local, foreground, states -> Triple(local.preferences.keepConnectionsInBackground, foreground, states) }
                 .collect { (keep, foreground, states) -> lifetime.update(keep, foreground, states) }
         }
     }
     fun setVisible(value: Boolean) {
         val resumed = visibility.update(value)
-        visible.value = value
+        app.appVisible.value = value
         if (resumed) app.connections.value.forEach { it.onResume() }
     }
     fun attach(service: ConnectionService): Boolean {

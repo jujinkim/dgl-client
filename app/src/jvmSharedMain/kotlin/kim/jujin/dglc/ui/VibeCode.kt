@@ -20,7 +20,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
         if (folder != null && folder.folder != ".") VAction("↑  ${folder.folder}") { openFile(folder.parent) }
         VAction(t("vibe.refresh")) { openFile(folder?.folder ?: ".") }
         VAction("SFTP") {
-            val source = clients[host]
+            val source = source(host)
             if (model != null && source != null && model.showProjectFiles(source)) {
                 model.modify { it.copy(preferences = it.preferences.copy(vibeMode = false)) }
             } else warning = t("vibe.offline")

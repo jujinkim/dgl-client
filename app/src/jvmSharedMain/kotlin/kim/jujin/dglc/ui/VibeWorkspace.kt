@@ -85,6 +85,7 @@ internal fun VibeMemory.openProject(id: String, project: String, conversation: S
     host = id
     warning = ""
     pending = command("snapshot", "project" to project, "conversation" to conversation.orEmpty(), "latest" to (conversation == null))
+    refresh++
 }
 internal fun VibeMemory.showScreen(target: VibeScreen) {
     if (target == Files) submit(command("file", "name" to "."))
@@ -95,6 +96,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
     val tabs by model.connections.collectAsState()
     val probes by model.hostProbes.collectAsState()
     val local by model.local.collectAsState()
+    val visible by model.appVisible.collectAsState()
     val editHost by rememberUpdatedState(edit)
     // The full-screen list on a phone has the same summary lease as the home panel.
     val onHome = this.onHome
@@ -106,58 +108,53 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
         if (terminal !in tabs) terminal = null
     }
     val saved = local.hosts.associateBy { it.id }
-    val connections = (tabs + probes.values.filter { it.live }.map { it.client })
-        .groupBy { it.host.id }.mapValues { (id, candidates) ->
-            candidates.find { it === clients[id] } ?: candidates.first()
-        }
+    val connections = sources(tabs, probes)
     // Auto checks use the existing tab-less probe lifecycle. A backgrounded
     // Android app expires them, even when user terminals may stay connected.
-    LaunchedEffect(onHome,local.preferences.vibeAuto,local.hosts.map { it.id }) {
-        if (!onHome) return@LaunchedEffect
+    LaunchedEffect(visible, onHome, local.preferences.vibeAuto, local.hosts, local.trust) {
+        if (!visible || !onHome) return@LaunchedEffect
         while (true) {
-            if (model.foreground) for (id in local.preferences.vibeAuto) {
+            if (model.appVisible.value) for (id in local.preferences.vibeAuto) {
                 val h = saved[id] ?: continue
                 if (model.connections.value.any { it.host.id==id }) continue
                 if (model.hostProbes.value[id]?.live==true) model.touchProbe(id)
                 else if (local.trust.containsKey(h.endpoint) && withContext(Dispatchers.IO) {
                     runCatching { model.credentials.read(h.credentialRef)!=null }.getOrDefault(false)
-                }) model.expandHost(h)
+                } && model.appVisible.value && model.local.value.preferences.vibeMode) model.expandHost(h)
             }
             delay(5000)
         }
     }
-    LaunchedEffect(host, onHome, refresh, connections.keys, saved[host]?.endpoint) {
-        if (onHome || host.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(visible, host, onHome, refresh, saved[host]?.endpoint) {
+        if (!visible || onHome || host.isEmpty()) return@LaunchedEffect
         val h = saved[host] ?: return@LaunchedEffect
         if (connections[host]==null) {
-            if (withContext(Dispatchers.IO) { runCatching { model.credentials.read(h.credentialRef)==null }.getOrDefault(true) }) {
-                editHost(h)
-            } else model.open(h.copy(lastSession=null,lastPane=null))
+            val missing = withContext(Dispatchers.IO) { runCatching { model.credentials.read(h.credentialRef)==null }.getOrDefault(true) }
+            if (!model.appVisible.value || !model.local.value.preferences.vibeMode || h.id != host ||
+                model.connections.value.any { it.host.id == h.id } || model.hostProbes.value[h.id]?.live == true) return@LaunchedEffect
+            if (missing) editHost(h) else model.open(h.copy(lastSession=null,lastPane=null))
         }
     }
-    LaunchedEffect(connections,host,onHome,refresh) {
+    LaunchedEffect(visible,connections,host,onHome,refresh) {
         clients.keys.toList().filter { it !in connections }.forEach { id ->
-            clients.remove(id)
-            hosts[id]?.let { accept(id,it.copy(connected=false,busy=false,error=t("vibe.offline"))) }
+            unbind(id)
             if (id !in saved) hosts.remove(id)
         }
+        if (!visible) return@LaunchedEffect
         while (true) {
             for ((id,client) in connections) {
-                val switched = clients.put(id,client) !== client
-                if (switched) {
-                    if (id == host) reference = null
-                    hosts.remove(id)
-                }
+                bind(client)
+                if (source(id) !== client) continue
                 if (id!=host && !onHome && id !in pendingDrafts && hosts[id]?.busy!=true) continue
                 val selected = id==host && !onHome
-                if (selected && model.foreground) model.touchProbe(id)
+                if (selected && model.appVisible.value) model.touchProbe(id)
                 val before = hosts[id]
                 val snapshot = withContext(Dispatchers.Default) {
                     runCatching { client.vibeOverview(before?.version ?: 0,onHome && before?.busy!=true)
                         ?.let { vibeJson.decodeFromString<VibeHostOverview>(it) } }
                 }
                 snapshot.onFailure { warning=t("vibe.error") }.getOrNull()?.let { state ->
-                    accept(id,state)
+                    if (!receive(client, before, state)) return@let
                     if (selected && state.connected && !state.busy && pending==null && id in saved) {
                         project?.let { p ->
                             val recent = RecentProject(p.id,p.name)
@@ -172,7 +169,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                         }
                     }
                 }
-                if (selected && overview.connected && !overview.busy) submitSelection()
+                if (selected && source(id) === client && overview.connected && !overview.busy) submitSelection()
             }
             delay(250)
         }

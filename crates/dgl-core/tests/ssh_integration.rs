@@ -524,7 +524,42 @@ async fn vibe_host_consent_and_handoff() {
         assert_eq!(state.ack, id);
         state
     }
-    let (host, credential, fingerprint) = fixture("DGL_TEST_KEY_FILE");
+    // Keep the upstream open for one final request, but withhold its reply.
+    // The next transport connects to the same disposable host normally.
+    let (mut host, credential, fingerprint) = fixture("DGL_TEST_KEY_FILE");
+    let port = host.port;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    host.port = listener.local_addr().unwrap().port();
+    let (hold, pause) = tokio::sync::oneshot::channel();
+    let (cut, disconnect) = tokio::sync::oneshot::channel();
+    let proxy = tokio::spawn(async move {
+        {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut remote = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let (mut input, mut output) = client.split();
+            let (mut replies, mut requests) = remote.split();
+            tokio::select! {
+                _ = tokio::io::copy(&mut input, &mut requests) => (),
+                _ = async {
+                    tokio::select! {
+                        biased;
+                        _ = pause => (),
+                        _ = tokio::io::copy(&mut replies, &mut output) => return,
+                    }
+                    let _ = disconnect.await;
+                } => (),
+            }
+        }
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut remote = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
+    });
     let c = Connection::start(host, credential, Some(fingerprint));
     phase(&c, Phase::Selecting).await;
     let state = ready(&c).await;
@@ -569,15 +604,14 @@ async fn vibe_host_consent_and_handoff() {
     let changed = ready(&c).await;
     assert_ne!(changed.ack, id);
     assert!(!changed.error.is_empty());
-    assert_eq!(changed.detail.unwrap().document.unwrap().text, "external");
+    let external = changed.detail.unwrap().document.unwrap();
+    assert_eq!(external.text, "external");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "external");
     assert!(
         !serde_json::to_string(&c.state().view())
             .unwrap()
             .contains("private conversation")
     );
-    c.close();
-    c.join().await;
     let (host, credential, fingerprint) = fixture("DGL_TEST_KEY_FILE");
     let second = Connection::start(host, credential, Some(fingerprint));
     phase(&second, Phase::Selecting).await;
@@ -587,6 +621,59 @@ async fn vibe_host_consent_and_handoff() {
     )
     .await;
     assert_eq!(handoff.chat().unwrap().name, "private conversation");
+    let generation = c.state().generation.connection;
+    let before = ready(&c).await;
+    let edit = json!({"op":"save","name":"editor.txt","revision":external.revision,
+        "text":"saved without reply","newline":external.newline,"bom":external.bom});
+    assert_eq!(
+        second.vibe_request(before.version, edit.clone()),
+        Err(Error::StaleGeneration)
+    );
+    hold.send(()).unwrap();
+    let lost = c.vibe_request(before.version, edit.clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while std::fs::read_to_string(&file).unwrap() != "saved without reply" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(c.vibe().overview(0, false).unwrap().busy);
+    cut.send(()).unwrap();
+    // Selection-only connections have no attached terminal to signal EOF.
+    let _ = c.action(Action::CheckConnection);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while c.state().generation.connection == generation {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        c.vibe_request(before.version, edit.clone()),
+        Err(Error::StaleGeneration)
+    );
+    phase(&c, Phase::Selecting).await;
+    let restored = ready(&c).await;
+    assert_eq!(restored.project, project);
+    assert_eq!(restored.conversation, handoff.conversation);
+    assert_eq!(restored.error, dgl_core::i18n::t("vibe.uncertain"));
+    assert!(restored.ack.is_empty());
+    assert_ne!(restored.ack, lost);
+    let read = json!({"op":"file","name":"editor.txt"});
+    let peer = submit(&second, read.clone())
+        .await
+        .detail
+        .unwrap()
+        .document
+        .unwrap();
+    let own = submit(&c, read).await;
+    assert_eq!(peer.text, "saved without reply");
+    assert_eq!(own.detail.unwrap().document.unwrap(), peer);
+    c.close();
+    assert_eq!(c.vibe_request(own.version, edit), Err(Error::Closed));
+    c.join().await;
+    proxy.abort();
     // Use a separate, disposable chat. The Android smoke test reuses the
     // original conversation after this test, so keep it empty.
     let logs = submit(&second, json!({"op":"new","text":"log history fixture"})).await;

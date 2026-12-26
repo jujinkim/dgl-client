@@ -11,7 +11,17 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     private val agentInbox: AgentInbox = NoAgentInbox,
     private val connectionFactory: ConnectionFactory,
 ) {
-    internal val vibe = kim.jujin.dglc.ui.VibeMemory()
+    // A dialog or a bottom sheet takes window focus while the activity is still visible.
+    val appVisible = MutableStateFlow(false)
+    internal val vibe = kim.jujin.dglc.ui.VibeMemory { client ->
+        appVisible.value && local.value.preferences.vibeMode && isVibeSource(client)
+    }
+    private fun isVibeSource(client: ClientConnection): Boolean {
+        val tabs = connections.value
+        val id = client.host.id
+        if (tabs.any { it.host.id == id }) return tabs.any { it === client }
+        return hostProbes.value[id]?.let { it.live && it.client === client } == true
+    }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile var foreground = false
         set(value) { synchronized(this) {
@@ -543,11 +553,21 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         // A probe never attaches: without a remembered target it stops at session selection.
         val client = connectionFactory(host.copy(lastSession = null, lastPane = null), credentials, local) { }
         val (started, replaced) = synchronized(this) {
-            if (host.id !in expandedHosts.value) return@synchronized false to null
+            if (host.id !in expandedHosts.value || connections.value.any { it.host.id == host.id })
+                return@synchronized false to null
             val previous = hostProbes.value[host.id]
             hostProbes.value += host.id to HostProbe(host, client, live = true, cached = RemoteState(), used = clock())
-            if (probeExpiry?.isActive != true) probeExpiry = agentScope.launch {
-                while (isActive && hostProbes.value.values.any { it.live }) { delay(1_000); expireProbes() }
+            if (probeExpiry == null) probeExpiry = agentScope.launch {
+                while (isActive) {
+                    delay(1_000)
+                    expireProbes()
+                    synchronized(this@AppModel) {
+                        if (hostProbes.value.values.none { it.live }) {
+                            probeExpiry = null
+                            return@launch
+                        }
+                    }
+                }
             }
             true to previous
         }
@@ -567,7 +587,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
                     connections.value.any { it.host.id == id }
                 when {
                     gone -> { closing += probe.client; null }
-                    probe.live && (!foreground || now - probe.used >= HostProbe.IDLE_MS) -> {
+                    probe.live && (!appVisible.value || now - probe.used >= HostProbe.IDLE_MS) -> {
                         closing += probe.client
                         id to probe.copy(live = false, cached = probe.client.remote.value)
                     }
@@ -582,6 +602,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     fun close() {
         var probes = emptyList<ClientConnection>()
         val (drafts, clients) = synchronized(this) {
+            appVisible.value = false
             agentScope.cancel()
             val owned = resources.values.mapNotNull { it.composer } to connections.value
             connections.value.forEach { it.inputNotice.onShow = null }

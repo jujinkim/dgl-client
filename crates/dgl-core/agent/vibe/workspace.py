@@ -149,7 +149,17 @@ def submodule(path, target, commit, current=''):
     item = next((m for m in modules(path) if m['path'] == target), None)
     require(item and item['commit'] == commit and item['current'] == current
             and not item['dirty'] and not item['conflict'], 'conflict')
+    child = Path(item['parent']) / item['name']
+    if not item['initialized']:
+        require(not child.exists() or (child.is_dir() and not any(child.iterdir())), 'conflict')
+    # An inventory of nested modules can take time. Recheck the selected
+    # gitlink and checkout immediately before asking Git to change it.
+    require(git(item['parent'], 'ls-files', '-s', '-z', '--', item['name']) ==
+            f"160000 {commit} 0\t{item['name']}\0".encode(), 'conflict')
+    if item['initialized']:
+        require(head(child) == current and not status(child), 'conflict')
     git(item['parent'], 'submodule', 'update', '--init', '--checkout', '--', item['name'])
+    require(head(child) == commit, 'conflict')
 
 
 def target(path, name):
@@ -160,8 +170,14 @@ def target(path, name):
     return inside(path, name)
 
 
+def has_modules(path):
+    # The index can still contain gitlinks after .gitmodules was removed.
+    return (Path(path) / '.gitmodules').exists() or any(
+        row.startswith(b'160000 ') for row in git(path, 'ls-files', '-s', '-z').split(b'\0'))
+
+
 def isolatable(path):
-    return repo(path) and head(path) and not (Path(path) / '.gitmodules').exists() and not status(path)
+    return repo(path) and head(path) and not has_modules(path) and not status(path)
 
 
 def allocate(db, task, source):
@@ -187,7 +203,16 @@ def check_tree(work):
     path = Path(work['path'])
     require(path == ROOT / 'trees' / work['id'] and path.resolve() == path and
             (path / '.git').is_file() and not (path / '.git').is_symlink() and
-            text(path, 'rev-parse', '--absolute-git-dir') == work['admin'] and
+            text(path, 'rev-parse', '--absolute-git-dir') == work['admin'], 'conflict')
+    source = Path(work['source'])
+    admin = Path(work['admin'])
+    # The worktree may have been moved elsewhere and its old .git file copied
+    # back. Check Git's reverse pointer as well as the path in the workspace.
+    pointer = (admin / 'gitdir').read_text(encoding='utf8').rstrip('\n')
+    require((admin / pointer).resolve() == path / '.git' and
+            source.resolve() == source and repo(source) and
+            (source / text(source, 'rev-parse', '--git-common-dir')).resolve() ==
+            (path / text(path, 'rev-parse', '--git-common-dir')).resolve() and
             head(path) == work['base'] and not text(path, 'branch', '--show-current') and
             not git(path, 'ls-files', '-u'), 'conflict')
 
@@ -243,8 +268,9 @@ def apply(db, work, expected):
     # No --3way, --reject or --index. Refuse external edits, including ignored new files.
     git(source, 'apply', '--check', '--binary', '-', data=data)
     check_tree(work)
-    baseline(db, source, work['base'])
+    require(not has_modules(source) and not has_modules(work['path']), 'conflict')
     require(digest(patch(work['path'], work['base'])) == expected, 'conflict')
+    baseline(db, source, work['base'])
     git(source, 'apply', '--binary', '-', data=data)
     db.execute("UPDATE workspace SET status='applied' WHERE id=?", (work['id'],))
     db.execute('INSERT OR REPLACE INTO applied VALUES(?,?,?)', (source, work['base'], digest(patch(source, work['base']))))
@@ -304,7 +330,9 @@ def document(root, name, parent=None):
         require(os.path.samestat(info, os.fstat(fd)), 'changed')
         data = stream.read(LIMIT + 1)
         current = os.fstat(fd)
-    require(len(data) == info.st_size and info.st_mtime_ns == current.st_mtime_ns, 'changed')
+    require(len(data) == info.st_size and info.st_mtime_ns == current.st_mtime_ns and
+            info.st_ctime_ns == current.st_ctime_ns and current.st_nlink == 1 and
+            os.path.samestat(current, item.lstat()), 'changed')
     try:
         raw = data.decode('utf-8-sig')
     except UnicodeDecodeError:
@@ -338,23 +366,35 @@ def save_document(root, name, revision, value):
             temp = item.parent / temp
         mode = stat.S_IMODE(item.lstat().st_mode) & 0o777
         fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_BINARY', 0), 0o600, dir_fd=parent)
+        written = None
         try:
             with os.fdopen(fd, 'wb') as stream:
+                written = os.fstat(fd)
                 stream.write(data)
                 stream.flush()
                 if parent is not None:
                     os.fchmod(fd, mode)
                 os.fsync(fd)
+            staged = os.stat(temp, dir_fd=parent, follow_symlinks=False)
+            require(os.path.samestat(written, staged) and staged.st_nlink == 1, 'changed')
             require(document(root, name, parent)['revision'] == revision, 'changed')
             if parent is not None:
                 require(os.path.samestat(os.fstat(parent), item.parent.lstat()), 'changed')
             os.replace(temp, dest, src_dir_fd=parent, dst_dir_fd=parent)
-        finally:
+        except Exception:
             try:
-                os.unlink(temp, dir_fd=parent)
+                if written is not None and os.path.samestat(written, os.stat(temp, dir_fd=parent, follow_symlinks=False)):
+                    os.unlink(temp, dir_fd=parent)
             except FileNotFoundError:
                 pass
-        return document(root, name, parent)['revision']
+            raise
+        # A writer outside the SQLite lock can win immediately after rename.
+        # Never return that writer's revision as the receipt for our own edit.
+        latest = document(root, name, parent)
+        require(os.path.samestat(written, item.lstat()) and latest['text'] == value and
+                latest['bom'] == original['bom'] and
+                ('\n' not in value or latest['newline'] == original['newline']), 'changed')
+        return latest['revision']
 
 
 @contextmanager

@@ -283,10 +283,17 @@ def mutation(db, q, mux):
         db.execute('BEGIN IMMEDIATE')
         seen = db.execute('SELECT * FROM request WHERE id=?', (reqid,)).fetchone()
         if seen:
-            require(seen['fingerprint'] == fingerprint and seen['result'], 'stale')
+            require(seen['fingerprint'] == fingerprint, 'stale')
+            require(seen['result'], 'uncertain')
             return json.loads(seen['result'])
         db.execute('INSERT INTO request(id,fingerprint) VALUES(?,?)', (reqid, fingerprint))
         if not external:
+            if q['op'] in ('save', 'apply', 'module'):
+                # A filesystem change cannot roll back with SQLite. Reserve the
+                # ID durably before touching files, then acquire the writer lock
+                # again before reading revisions, task state or the worktree.
+                db.commit()
+                db.execute('BEGIN IMMEDIATE')
             result = change(db, q, mux)
             db.execute('UPDATE request SET result=? WHERE id=?', (encode(result), reqid))
     if external:
@@ -485,7 +492,7 @@ def handle(db, q, mux, cache=None):
         extra = dict(detail=detail(db, q))
     elif op != 'snapshot':
         try:
-            q.update(mutation(db, q, mux))
+            q = dict(q, **mutation(db, q, mux))
         except Problem as exc:
             if op != 'save' or str(exc) != 'changed':
                 raise
@@ -534,10 +541,14 @@ def serve(mux):
     cache = {}
     print('\x1e' + encode(dict(installed=True)), flush=True)
     for raw in sys.stdin.buffer:
+        receipt = {}
         try:
             require(len(raw) <= 1024 * 1024, 'large')
-            result = handle(db, json.loads(raw), mux, cache)
-            out = encode(result)
+            q = json.loads(raw)
+            if 'id' in q:
+                require(isinstance(q['id'], str) and re.fullmatch('[a-f0-9]{32}', q['id']))
+                receipt['requestId'] = q['id']
+            out = encode(dict(handle(db, q, mux, cache), **receipt))
             require(len(out.encode()) < 4 * 1024 * 1024 - 32, 'large')
         except Exception as error:
             db.rollback()
@@ -546,7 +557,7 @@ def serve(mux):
                 code = 'stale'
             if isinstance(error, sqlite3.IntegrityError):
                 code = 'duplicate'
-            out = encode(dict(installed=True, error=code))
+            out = encode(dict(installed=True, error=code, **receipt))
         print('\x1e' + out, flush=True)
 
 

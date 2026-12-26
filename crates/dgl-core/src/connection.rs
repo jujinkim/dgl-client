@@ -748,6 +748,9 @@ impl Connection {
     pub fn vibe(&self) -> &crate::vibe::Client {
         &self.shared.vibe
     }
+    pub(crate) fn is_closed(&self) -> bool {
+        self.shared.cancel.load(Ordering::SeqCst) || self.shared.done.load(Ordering::SeqCst)
+    }
     pub fn state(&self) -> Arc<State> {
         self.shared.state.lock().unwrap().clone()
     }
@@ -794,7 +797,7 @@ impl Connection {
         self.shared.clipboard.lock().unwrap().take()
     }
     fn submit(&self, kind: RequestKind) -> Result<u64> {
-        if self.shared.cancel.load(Ordering::SeqCst) || self.shared.done.load(Ordering::SeqCst) {
+        if self.is_closed() {
             return Err(Error::Closed);
         }
         let retry = matches!(&kind, RequestKind::Action(Action::RetryNow));
@@ -970,7 +973,7 @@ impl Connection {
         self.submit(RequestKind::Session { generation, action })
     }
     pub fn action(&self, action: Action) -> Result<u64> {
-        if self.shared.cancel.load(Ordering::SeqCst) || self.shared.done.load(Ordering::SeqCst) {
+        if self.is_closed() {
             return Err(Error::Closed);
         }
         if matches!(action, Action::CheckConnection) && self.state().checking {
