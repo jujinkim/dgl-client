@@ -16,12 +16,17 @@ import org.junit.Test
 /** Uses the product Compose hierarchy and a memory-only host on the instrumentation APK. */
 class AndroidVibeTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
-    private class Sample(private val fixture: JSONObject) : AndroidMobileInputTest.Connection("studio") {
-        override val host = HostProfile("studio", "Mac Studio", "example.test", username = "test")
+    private class Sample(private val fixture: JSONObject, id: String = "studio", alias: String = "Mac Studio") :
+        AndroidMobileInputTest.Connection(id) {
+        override val host = HostProfile(id, alias, "example.test", username = "test")
         @Volatile var lastSend: JSONObject? = null
+        @Volatile var selection: JSONObject? = null
+        @Volatile var detailReads = 0
         @Volatile var edits = 0
-        @Synchronized override fun vibeOverview(after: Long, summary: Boolean) =
-            fixture.takeIf { it.getLong("version") != after }?.toString()
+        @Synchronized override fun vibeOverview(after: Long, summary: Boolean): String? {
+            if (!summary) detailReads++
+            return fixture.takeIf { it.getLong("version") != after }?.toString()
+        }
         @Synchronized override fun vibeRequest(version: Long, command: String): String {
             val q = JSONObject(command)
             val id = (version + 1).toString()
@@ -33,6 +38,7 @@ class AndroidVibeTest {
                     .put("revision",id).put("text",q.getString("text"))
                 "model", "orchestrate" -> edits++
                 "snapshot" -> {
+                    selection = q
                     fixture.put("project",q.getString("project")).put("conversation",q.optString("conversation","0"))
                     if (fixture.getString("conversation").isEmpty()) {
                         fixture.put("status","").put("run","")
@@ -105,10 +111,18 @@ class AndroidVibeTest {
         }
         error("The composer and stop action must both remain above the keyboard")
     }
-    private fun awaitNode(label: String, click: Boolean = false) {
+    private fun awaitNode(label: String, click: Boolean = false, starting: Boolean = false) {
+        var dismissed = false
         repeat(90) {
             instrumentation.uiAutomation.clearCache()
-            var node = find(instrumentation.uiAutomation.rootInActiveWindow,label)
+            val root = instrumentation.uiAutomation.rootInActiveWindow
+            // A fresh AVD may show the notification prompt over the first frame.
+            // Back dismisses it without granting or denying the permission.
+            if (starting && !dismissed && root?.packageName?.toString()?.endsWith(".permissioncontroller") == true) {
+                dismissed = instrumentation.uiAutomation.performGlobalAction(
+                    android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            }
+            var node = find(root,label)
             if (!click && node!=null) return
             while (node != null && !node.isClickable) node = node.parent
             if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true) {
@@ -219,9 +233,55 @@ class AndroidVibeTest {
         awaitNode("${t("vibe.team")} ${t("vibe.on")}")
     }
 
-    @Test fun overviewApprovalAndReadOnlyEditor() {
+    private fun checkHomeLogs(app: AppModel, studio: Sample, build: Sample) {
+        val first = "Mac Studio · Dashboard · Release checks"
+        val second = "Build · API Server · Connection test"
+        awaitNode(t("vibe.home_logs"),true)
+        awaitNode(second)
+        awaitNode(first)
+        capture("home-logs")
+        assertEquals(0,studio.detailReads + build.detailReads)
+        assertEquals(listOf(studio,build),app.connections.value)
+        assertFalse("offline" in app.hostProbes.value)
+        if (InstrumentationRegistry.getArguments().getString("dgl.vibe.dock")=="true") {
+            awaitNode(t("vibe.close_panel"),true)
+            instrumentation.uiAutomation.clearCache()
+            assertNull(find(instrumentation.uiAutomation.rootInActiveWindow,second))
+            awaitNode(t("vibe.home_logs"),true)
+        }
+        fun select(label: String, sample: Sample, project: String, chat: String, subtitle: String) {
+            awaitNode(label,true)
+            awaitNode(subtitle)
+            val request = checkNotNull(sample.selection)
+            assertEquals(project,request.getString("project"))
+            assertEquals(chat,request.getString("conversation"))
+            assertFalse(request.getBoolean("latest"))
+            awaitNode(t("vibe.previous"),true)
+            awaitNode(label)
+        }
+        select(first,studio,"1","3","Dashboard · Mac Studio")
+        assertNull(build.selection)
+        select(second,build,"2","4","API Server · Build")
+        assertTrue(studio.writes.isEmpty() && build.writes.isEmpty())
+    }
+
+    @Test fun homeLogsOpenTheSourceChatOnTwoHosts() = runSample(logs = true)
+    @Test fun overviewApprovalAndReadOnlyEditor() = runSample(logs = false)
+
+    private fun runSample(logs: Boolean) {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
         val sample = Sample(data)
+        val build = if (logs) {
+            val other = JSONObject(data.toString())
+            val event = other.getJSONArray("homeEvents").getJSONObject(1)
+                .put("project","2").put("conversation","4").put("conversationName","Connection test")
+                .put("body","Verify the session after reconnecting")
+            other.put("homeEvents",org.json.JSONArray().put(event)).put("summaries",org.json.JSONArray())
+            for ((state,id,name) in listOf(Triple(data,"3","Release checks"),Triple(other,"4","Connection test"))) {
+                state.getJSONArray("conversations").put(JSONObject().put("id",id).put("name",name))
+            }
+            Sample(other,"build","Build")
+        } else null
         val lang = InstrumentationRegistry.getArguments().getString("language","en")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var app: AppModel
@@ -233,13 +293,18 @@ class AndroidVibeTest {
                 previous=app.local.value
                 connections=app.connections.value
                 selected=app.selected.value
-                app.local.value = previous.copy(hosts=emptyList(),preferences=Preferences(vibeMode=true,language=lang,theme=if(lang=="ko") "light" else "dark"))
+                val saved = if (logs) listOf(HostProfile("offline","Offline","offline.test",username="test")) else emptyList()
+                app.local.value = previous.copy(hosts=saved,preferences=Preferences(vibeMode=true,language=lang,theme=if(lang=="ko") "light" else "dark"))
                 app.languageChanged(lang)
-                app.connections.value = listOf(sample)
+                app.connections.value = listOfNotNull(sample,build)
                 app.selected.value = sample
             }
             try {
-                awaitNode("Reconnect after sleep")
+                awaitNode("Reconnect after sleep", starting = true)
+                if (build != null) {
+                    checkHomeLogs(app,sample,build)
+                    return@use
+                }
                 capture("home")
                 awaitNode("Reconnect after sleep",true)
                 awaitNode(t("vibe.approval")+" 1")

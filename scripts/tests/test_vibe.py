@@ -160,6 +160,32 @@ class HostTest(unittest.TestCase):
             workspace.document(self.home, '.local/share/dgl-vibe/v1/vibe.sqlite')
         self.assertEqual(file.read_text(), 'safe')
 
+    def test_home_events_keep_their_own_project_and_conversation_without_a_task_or_time(self):
+        db = self.db
+        first = self.register()
+        self.path = self.home / 'second'
+        self.path.mkdir()
+        second = self.register()
+        query = dict(summary=True, project=first, conversation='current')
+        self.assertEqual(runner.snapshot(db, query)['events'], [])
+        with db:
+            db.executemany('INSERT INTO conversation(id,project,name,orchestrate,archived) VALUES(?,?,?,0,?)',
+                           [('current', first, 'First', 0), ('other', second, '보관된 대화', 1)])
+            db.execute("INSERT INTO event(conversation,task,kind,body) VALUES('other','','user','legacy')")
+            store.event(db, 'current', '', 'stream', 'partial')
+            store.event(db, 'current', '', 'user', '목' * 300)
+        home = runner.snapshot(db, query)
+        self.assertEqual([s['conversation'] for s in home['summaries']], ['current'])
+        legacy, recent = home['events']
+        self.assertEqual((legacy['project'], legacy['conversation'], legacy['conversationName'], legacy['time']),
+                         (second, 'other', '보관된 대화', None))
+        self.assertEqual((recent['project'], recent['conversation'], recent['conversationName'], recent['body']),
+                         (first, 'current', 'First', '목' * 240))
+        self.assertEqual(runner.snapshot(db, dict(summary=True))['events'], home['events'])
+        with db:
+            db.execute("DELETE FROM conversation WHERE id='other'")
+        self.assertEqual(runner.snapshot(db, query)['events'], [recent])
+
     def test_first_message_summary_paging_and_legacy_migration(self):
         db = self.db
         key = self.register()
@@ -498,6 +524,12 @@ class LiveRunner(unittest.TestCase):
         self.connect()
         state = self.wait(lambda s: s.get('status') == 'done')
         self.assertEqual(state['events'][-1]['body'], 'ACP answer')
+        events = self.call(summary=True)['events']
+        self.assertEqual([e['seq'] for e in events], [e['seq'] for e in state['events']])
+        self.assertEqual({(e['project'], e['conversation'], e['conversationName']) for e in events},
+                         {(sent['project'], sent['conversation'], 'first request')})
+        self.assertEqual(events[-1]['agent'], 'Agy')
+        self.assertEqual(self.call(summary=True)['events'], events)
         self.assertEqual(state['tasks'][0]['profile'], profile)
         self.assertEqual(state['conversations'][0]['profile'], profile)
         self.assertEqual(state['projects'][0]['settings'], runner.DEFAULTS)

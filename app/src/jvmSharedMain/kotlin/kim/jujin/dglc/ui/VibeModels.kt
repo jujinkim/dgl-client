@@ -19,6 +19,7 @@ internal val vibeJson = Json { ignoreUnknownKeys = true }
     val conversations: List<VibeConversation> = emptyList(),
     val conversation: String = "",
     val agents: List<VibeAgent> = emptyList(),
+    val homeEvents: List<VibeEvent> = emptyList(),
     val events: List<VibeEvent> = emptyList(),
     val messages: List<VibeMessage> = emptyList(),
     val tasks: List<VibeTask> = emptyList(),
@@ -108,6 +109,9 @@ internal val vibeJson = Json { ignoreUnknownKeys = true }
     val body: String = "",
     val time: Double? = null,
     val agent: String = "",
+    val project: String = "",
+    val conversation: String = "",
+    val conversationName: String = "",
 )
 
 @Serializable internal data class VibeMessage(

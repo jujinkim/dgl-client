@@ -6,14 +6,14 @@
 
 ### 다음 작업 인계
 
-**V02 · 여러 호스트의 홈 실행 로그** — 새 Codex 세션에서 시작하고 Ultra는 끈다. 대화 입력과 독립적인 작업이고, 기존 홈 요약 요청과 테스트 환경을 재사용할 수 있다.
+**V03 · 로그 필터와 과거 기록** — V02와 같은 Codex 세션에서 이어가고 Ultra는 끈다. 홈·대화 로그의 데이터 경계와 두 호스트 모의 검사를 그대로 활용할 수 있다. 새 세션에서는 아래 파일과 검사 절차부터 확인한다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
 [사용 안내](docs/VIBE.md), [공통 계약](docs/CORE_API.md#바이브-채널), [검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트), [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 기준으로 아래 첫 미완료 작업을 진행한다.
 
-1. [호스트의 `snapshot`](crates/dgl-core/agent/vibe/runner.py)에서 요약 이벤트의 출처를 확인한다. [코어](crates/dgl-core/src/vibe.rs)는 이미 `home_events`를 대화 이벤트와 분리한다. [이벤트 모델](crates/dgl-core/src/vibe/model.rs)과 [Android 모델](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeModels.kt)에 식별자와 `homeEvents` 매핑을 맞춘다.
-2. [데스크톱 `event_view`](desktop/src/vibe/activity.rs)에서 홈 요약이 비었을 때 현재 대화 로그로 대체하는 경로를 점검한다. Android는 [홈](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeWorkspace.kt)과 [로그 목록](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeActivity.kt)을 연결한다.
-3. 두 모의 호스트에서 같은 이벤트 번호를 보내도 각 행이 올바른 프로젝트와 대화를 열어야 한다. 자동 확인에 동의하지 않은 미연결 호스트에는 새 연결이 생기지 않아야 한다. 필터와 이전 페이지는 V03에서 다룬다.
+1. [실행기 `snapshot`](crates/dgl-core/agent/vibe/runner.py), [요청 변환](crates/dgl-core/src/vibe/request.rs)과 [코어 `Board::accept`](crates/dgl-core/src/vibe.rs)를 확인한다. 홈은 호스트별 최신 120건·본문 앞 240자만 받고 `older`는 선택한 대화 전용이다. 홈에서 이전 페이지·본문 전체를 가져올 때 대화 선택과 5초 요약 갱신이 바뀌지 않게 한다. 호스트 ID와 `seq`를 함께 사용한다.
+2. [데스크톱 `event_view`](desktop/src/vibe/activity.rs)와 [Android `LogView`](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeActivity.kt)에서 홈·대화별로 필터와 읽기 위치를 분리한다. 프로젝트·에이전트·작업·유형 필터, 본문 검색·초기화, 문제·기록 탭, 긴 출력 전체 보기와 복사를 함께 검사한다.
+3. 첫 줄 및 240자 이후 검색, 두 호스트의 같은 번호, 과거 페이지와 실시간 수신의 중복·순서 역전, 과거 위치 보존과 최신 복귀를 검사한다. [GPUI](desktop/src/vibe/tests.rs)와 [Android](androidApp/src/androidTest/kotlin/kim/jujin/dglc/AndroidVibeTest.kt)의 두 호스트 검사를 재사용한다. 자동 확인 미동의 호스트에 연결하거나 로그를 기기 설정에 저장하지 않는다.
 
 ### 작업을 마칠 때
 
@@ -27,10 +27,6 @@
 
 세션 권고는 직전 작업과의 연관성을 기준으로 한다. 계약 변경과 동시성 위험이 커지면 인계 시 Ultra 사용 여부를 다시 판단한다.
 
-- [ ] **V02 · 여러 호스트의 홈 실행 로그** (새 세션, Ultra 끔)
-  - `runner.py`의 요약 이벤트에 프로젝트·대화 식별자를 담고 `crates/dgl-core/src/vibe/model.rs`와 `VibeModels.kt`에 전달한다. GPUI `event_view`와 Compose 홈에서 출처를 표시하고 해당 대화로 이동한다.
-  - Android 휴대폰은 홈에서 한 번에 목록을 열고 넓은 창은 접이식 영역을 제공한다. 선택한 대화의 로그와 분리한다. 기존 연결·자동 확인 동의·5초 갱신·백그라운드 정리 정책을 유지한다.
-  - 서로 다른 호스트의 같은 이벤트 번호, 시각 누락, 중복 갱신, 단절·복구, 자동 확인 미동의와 빈 목록을 검사한다. 같은 작업이 두 번 표시되거나 엉뚱한 대화로 이동하면 안 된다.
 - [ ] **V03 · 로그 필터와 과거 기록** (V02와 같은 세션, Ultra 끔)
   - 홈·대화별로 프로젝트·에이전트·작업·유형 필터, 본문 검색, 조건 초기화, 긴 출력 전체 보기와 복사를 제공한다. 문제·기록 탭과 조합한다.
   - `desktop/src/vibe/activity.rs`와 `VibeActivity.kt`에서 가상 목록과 이전 페이지를 연결한다. 연속 수신 중 과거 읽기 위치와 필터를 보존하고 최신으로 복귀할 수 있어야 한다. 첫 줄 이후 검색, 페이지 경계, 중복 및 순서 역전을 검사한다.

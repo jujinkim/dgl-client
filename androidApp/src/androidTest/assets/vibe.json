@@ -213,6 +213,29 @@
       }
     }
   ],
+  "homeEvents": [
+    {
+      "seq": 5,
+      "project": "0",
+      "conversation": "0",
+      "conversationName": "Reconnect after sleep",
+      "kind": "tool",
+      "body": "Edit    src/model.rs",
+      "task": "1",
+      "agent": "Claude"
+    },
+    {
+      "seq": 7,
+      "project": "1",
+      "conversation": "3",
+      "conversationName": "Release checks",
+      "kind": "failed",
+      "body": "Check the release configuration",
+      "task": "7",
+      "agent": "Codex",
+      "time": 1798279200
+    }
+  ],
   "events": [
     {
       "seq": 1,

@@ -8,7 +8,7 @@ import kim.jujin.dglc.*
 import kim.jujin.dglc.core.*
 import kotlinx.serialization.json.*
 
-internal enum class VibeScreen { Home, Projects, Chat, Tasks, Files, Code, Changes, Diff, Logs, Terminal, Settings, Models, Approval }
+internal enum class VibeScreen { Home, HomeLogs, Projects, Chat, Tasks, Files, Code, Changes, Diff, Logs, Terminal, Settings, Models, Approval }
 
 internal class VibeBuffer(base: VibeDocument) {
     var base by mutableStateOf(base)
@@ -44,15 +44,22 @@ internal data class VibePlace(
     val file: String?,
 )
 internal data class PendingDraft(val id: String, val key: String, val value: String?, val initial: JsonObject? = null)
+internal data class HomeLogRow(val host: String, val source: String, val event: VibeEvent) {
+    val key get() = "$host:${event.seq}"
+}
 
 // One owner per AppModel. Neither the Android saved-state registry nor LocalState owns these buffers.
 internal class VibeMemory {
     var screen by mutableStateOf(VibeScreen.Home)
+    val onHome get() = screen == VibeScreen.Home || screen == VibeScreen.HomeLogs
     private val history = mutableListOf<VibePlace>()
     val hosts = mutableStateMapOf<String, VibeHostOverview>()
     val clients = mutableStateMapOf<String, ClientConnection>()
     var host by mutableStateOf("")
     var pending by mutableStateOf<JsonObject?>(null)
+    var openingLog by mutableStateOf<HomeLogRow?>(null)
+        private set
+    private var logReceipt: String? = null
     var warning by mutableStateOf("")
     val overview get() = hosts[host] ?: VibeHostOverview()
     val project get() = overview.projects.find { it.id == overview.project }
@@ -101,6 +108,8 @@ internal class VibeMemory {
     }
     var projectSheet by mutableStateOf(false)
     var logPanel by mutableStateOf(true)
+    var homeLogPanel by mutableStateOf(false)
+    var homeLog by mutableIntStateOf(0)
     var prompt by mutableStateOf<VibePrompt?>(null)
     var response by mutableStateOf(TextFieldValue())
     var query by mutableStateOf("")
@@ -112,7 +121,51 @@ internal class VibeMemory {
     var log by mutableIntStateOf(0)
     val current get() = documents[scope to active[scope]]
     val dirty get() = documents.values.any { it.editor.dirty }
+
+    fun homeLogRows(): List<HomeLogRow> = hosts.flatMap { (id, state) ->
+        if (!state.connected) return@flatMap emptyList()
+        val alias = clients[id]?.host?.alias ?: id
+        val projects = state.projects.associateBy { it.id }
+        val seen = mutableSetOf<Long>()
+        state.homeEvents.mapNotNull { event ->
+            if (event.project.isEmpty() || event.conversation.isEmpty() || !seen.add(event.seq)) return@mapNotNull null
+            val project = projects[event.project] ?: return@mapNotNull null
+            val name = event.conversationName.ifEmpty { event.conversation }
+            HomeLogRow(id, "$alias · ${project.name} · $name", event)
+        }
+    }.sortedWith(compareByDescending<HomeLogRow> { it.event.time }.thenBy { it.host }.thenByDescending { it.event.seq })
+
+    fun openHomeLog(row: HomeLogRow) {
+        val state = hosts[row.host] ?: return
+        val event = row.event
+        if (!onHome || !state.connected || state.homeEvents.none {
+            it.seq == event.seq && it.project == event.project && it.conversation == event.conversation
+        }) return
+        query = ""
+        search = false
+        openProject(row.host, event.project, event.conversation)
+        openingLog = row
+    }
+
+    fun submitSelection() {
+        val request = pending ?: return
+        pending = null
+        if (!overview.installed) {
+            go(VibeScreen.Projects)
+            return
+        }
+        val receipt = submit(request)
+        if (openingLog != null) {
+            logReceipt = receipt
+            if (receipt == null) {
+                back()
+                warning = t("vibe.stale")
+            }
+        }
+    }
+
     fun go(to: VibeScreen, switching: Boolean = false) {
+        openingLog = null
         projectSheet = false
         if (to == VibeScreen.Home) {
             history.clear()
@@ -124,11 +177,16 @@ internal class VibeMemory {
         screen = to
     }
     fun back() {
+        openingLog = null
         val place = history.removeLastOrNull()
         pending = null
         warning = ""
         if (place == null || place.screen == VibeScreen.Home) {
             go(VibeScreen.Home)
+            return
+        }
+        if (place.screen == VibeScreen.HomeLogs) {
+            screen = place.screen
             return
         }
         host = place.host
@@ -201,6 +259,16 @@ internal class VibeMemory {
     }
     fun accept(id: String, state: VibeHostOverview) {
         val previous = hosts.put(id, state)
+        // Don't expose the previous conversation while an explicit event target is loading.
+        val target = openingLog
+        if (target != null && target.host == id && (!state.connected || (pending == null && !state.busy))) {
+            openingLog = null
+            if (!state.connected || state.ack != logReceipt || target.event.project != state.project ||
+                target.event.conversation != state.conversation) {
+                back()
+                warning = state.error.ifEmpty { t("vibe.stale") }
+            }
+        }
         val projectKey = "$id:${state.project}"
         val chatKey = "$projectKey:${state.conversation}"
         if (!state.busy) {

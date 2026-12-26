@@ -36,7 +36,8 @@ record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, pat
     access:String, target:String, done:String });
 record!(VibeTask { id:String, kind:String, spec:VibePlan, profile:Value, status:String, error:String,
     files:Vec<String>, cwd:String, result:String, wait:String });
-record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String });
+record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String,
+    project:String, conversation:String, conversation_name:String });
 record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, links:Vec<String> });
 record!(VibeApproval {
     id: String,

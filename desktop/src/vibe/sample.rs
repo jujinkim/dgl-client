@@ -45,6 +45,8 @@ impl Desktop {
         let host = self.vibe.here.host.clone();
         match text(&q["op"]) {
             "snapshot" => {
+                let previous_project = state.project.clone();
+                let previous_chat = state.conversation.clone();
                 if q.get("project").is_some() {
                     state.project = text(&q["project"]).into();
                 }
@@ -54,7 +56,23 @@ impl Desktop {
                 {
                     state.conversation = r.conversation.clone();
                 }
-                if state.conversation.is_empty() {
+                if state.project != previous_project {
+                    state.conversations = state
+                        .summaries
+                        .iter()
+                        .filter(|r| r.project == state.project)
+                        .map(|r| VibeConversation {
+                            id: r.conversation.clone(),
+                            name: r.name.clone(),
+                            status: Some(r.status.clone()),
+                            ..Default::default()
+                        })
+                        .collect();
+                }
+                if state.conversation.is_empty()
+                    || state.conversation != previous_chat
+                    || state.project != previous_project
+                {
                     state.status.clear();
                     state.run.clear();
                     state.events.clear();

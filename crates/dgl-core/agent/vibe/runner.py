@@ -327,8 +327,11 @@ def snapshot(db, q):
                  conversations=[], agents=[], tasks=[], approvals=[], events=[], workspaces=[],
                  seq=one(db, "SELECT coalesce(max(seq),0) AS seq FROM sqlite_sequence WHERE name='event'")['seq'])
     if q.get('summary'):
-        state['events'] = rows(db, """SELECT e.seq,e.time,e.kind,e.task,substr(e.body,1,240) body,t.profile
-            FROM event e LEFT JOIN task t ON e.task=t.id WHERE e.kind!='stream' ORDER BY e.seq DESC LIMIT 120""")
+        # Archived conversations and older projects may not appear in the overview cards.
+        state['events'] = rows(db, """SELECT e.seq,e.time,e.kind,e.task,substr(e.body,1,240) body,t.profile,
+            c.project,e.conversation,c.name AS conversationName
+            FROM event e JOIN conversation c ON c.id=e.conversation LEFT JOIN task t ON e.task=t.id
+            WHERE e.kind!='stream' ORDER BY e.seq DESC LIMIT 120""")
         for e in state['events']:
             e['agent'] = json.loads(e.pop('profile') or '{}').get('agent', '')
         state['events'].reverse()

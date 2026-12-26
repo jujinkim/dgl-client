@@ -7,6 +7,83 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun homeLogsUseHostScopedSequencesAndOpenTheRecordedChat() {
+        val view = VibeMemory()
+        val a = vibeJson.decodeFromString<VibeHostOverview>("""{
+            "connected":true, "installed":true, "project":"selected", "conversation":"previous",
+            "projects":[{"id":"p","name":"First"}],
+            "events":[{"seq":7,"body":"selected chat only"}],
+            "homeEvents":[{"seq":5,"project":"p","conversation":"archived","conversationName":"과거","time":null},
+                {"seq":7,"project":"p","conversation":"c","conversationName":"A","time":50.0}]
+        }""")
+        val e = a.homeEvents.last().copy(project="q",conversation="d",conversationName="B")
+        val b = a.copy(projects=listOf(VibeProject(id="q",name="Second")),homeEvents=listOf(e,e))
+        view.host = "b"
+        view.accept("b",b)
+        view.accept("a",a)
+        view.accept("b",b)
+        view.log = 2
+        view.task = "previous-task"
+        view.go(VibeScreen.HomeLogs)
+        assertTrue(view.onHome)
+        val rows = view.homeLogRows()
+        assertEquals(listOf("a:7","b:7","a:5"),rows.map { it.key })
+        assertEquals(listOf("a · First · A","b · Second · B","a · First · 과거"),rows.map { it.source })
+        assertEquals("",timeOf(rows.last().event.time))
+        assertEquals(0,view.homeLog)
+        for (row in rows) {
+            view.openHomeLog(row)
+            assertEquals(VibeScreen.Chat, view.screen)
+            assertEquals(row.host, view.host)
+            assertEquals(row.event.project, view.pending.str("project"))
+            assertEquals(row.event.conversation, view.pending.str("conversation"))
+            assertEquals(JsonPrimitive(false), view.pending?.get("latest"))
+            assertEquals("",view.task)
+            assertEquals(2,view.log)
+            view.accept(row.host,view.overview.copy(project=row.event.project,conversation=row.event.conversation))
+            view.back()
+            assertEquals(VibeScreen.HomeLogs,view.screen)
+            assertNull(view.pending)
+        }
+        view.back()
+        assertEquals(VibeScreen.Home,view.screen)
+    }
+    @Test fun homeLogsIgnoreOfflineAndStaleRowsWithoutUsingSelectedChatEvents() {
+        val view = VibeMemory()
+        val event = VibeEvent(seq=4,project="p",conversation="c",body="preview")
+        val state = VibeHostOverview(connected=true,installed=true,projects=listOf(VibeProject(id="p")),
+            events=listOf(event.copy(body="full chat")),homeEvents=listOf(event))
+        view.accept("a",state)
+        val row = view.homeLogRows().single()
+        view.go(VibeScreen.HomeLogs)
+        view.openHomeLog(row)
+        assertEquals(row,view.openingLog)
+        view.accept("a",state.copy(connected=false))
+        assertEquals(VibeScreen.HomeLogs,view.screen)
+        assertNull(view.openingLog)
+        assertNull(view.pending)
+        assertTrue(view.homeLogRows().isEmpty())
+        view.openHomeLog(row)
+        assertTrue(view.onHome)
+        assertNull(view.pending)
+        view.accept("a",state)
+        assertEquals(row,view.homeLogRows().single())
+        // The connection may vanish between selection and submission.
+        view.openHomeLog(row)
+        view.submitSelection()
+        assertEquals(VibeScreen.HomeLogs,view.screen)
+        assertNull(view.pending)
+        assertNull(view.openingLog)
+        assertTrue(view.warning.isNotEmpty())
+        view.accept("a",state.copy(homeEvents=listOf(event.copy(conversation="other"))))
+        view.openHomeLog(row)
+        assertNull(view.pending)
+        view.accept("a",state.copy(homeEvents=emptyList()))
+        assertTrue(view.homeLogRows().isEmpty())
+        assertEquals("full chat",view.hosts["a"]?.events?.single()?.body)
+        view.accept("a",state.copy(homeEvents=listOf(event.copy(project="missing"),event.copy(conversation=""))))
+        assertTrue(view.homeLogRows().isEmpty())
+    }
     @Test fun acknowledgedSavePreservesTheViewportAndDoesNotStealTheActiveTab() {
         val view = VibeMemory()
         view.host = "a"

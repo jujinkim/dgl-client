@@ -16,6 +16,94 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn home_log_rows_open_the_exact_conversation_on_each_host(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("home", cx);
+        let mut other = s.vibe.state().clone();
+        let mut event = other.home_events.pop().unwrap();
+        event.project = "2".into();
+        event.conversation = "4".into();
+        event.conversation_name = "Connection test".into();
+        other.home_events = vec![event.clone(), event];
+        s.vibe.accept("Lab", other.clone(), cx);
+        s.vibe.accept("Lab", other.clone(), cx);
+        let rows = s.home_log_rows(2, "");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].source, "Lab · API Server · Connection test");
+        assert_eq!(rows[1].source, "Mac Studio · Dashboard · Release checks");
+        assert_eq!(rows[2].source, "Mac Studio · DGL · Reconnect after sleep");
+        assert_eq!(s.home_log_rows(3, "").len(), 2);
+        other.connected = false;
+        s.vibe.accept("Lab", other.clone(), cx);
+        assert_eq!(s.home_log_rows(2, "").len(), 2);
+        other.connected = true;
+        s.vibe.accept("Lab", other, cx);
+    });
+    redraw(ui);
+    click(ui, "v-home-log-Lab-7");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.here.screen, super::Chat);
+        assert_eq!(s.vibe.key(), "Lab:2:4");
+        assert_eq!(s.vibe.state().chat().unwrap().name, "Connection test");
+        assert!(s.vibe.state().events.is_empty());
+    });
+    click(ui, "v-back");
+    click(ui, "v-home-log-Mac Studio-7");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.key(), "Mac Studio:1:3");
+        assert_eq!(s.vibe.state().chat().unwrap().name, "Release checks");
+    });
+    click(ui, "v-back");
+    let old_row = ui.debug_bounds("v-home-log-Mac Studio-7").unwrap().center();
+    view.update(ui, |s, cx| {
+        for host in s.vibe.hosts.values_mut() {
+            host.home_events.clear();
+            host.events.push(super::VibeEvent {
+                seq: 7,
+                body: "Only in the selected chat".into(),
+                ..Default::default()
+            });
+        }
+        assert!(!s.vibe.state().events.is_empty());
+        assert!(s.home_log_rows(2, "").is_empty());
+        cx.notify();
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-home-logs-empty").is_some());
+    ui.simulate_click(old_row, Modifiers::default());
+    redraw(ui);
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.here.screen, super::Home));
+}
+
+#[gpui::test]
+fn home_logs_do_not_connect_to_unselected_hosts(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1240.), px(800.)));
+    view.update(ui, |s, cx| {
+        s.local.preferences.vibe_mode = true;
+        s.local.hosts.push(HostProfile {
+            id: "saved".into(),
+            alias: "Saved".into(),
+            hostname: "example.test".into(),
+            credential_ref: "fixture".into(),
+            ..s.local_host()
+        });
+        assert!(s.local.preferences.vibe_auto.is_empty());
+        s.poll_vibe(cx);
+    });
+    redraw(ui);
+    click(ui, "v-tray-3");
+    view.read_with(ui, |s, _| {
+        assert_ne!(s.vibe.home_tick, 0);
+        assert!(s.vibe.auto.is_empty());
+        assert!(s.probes.is_empty() && s.tabs.is_empty());
+        assert!(s.home_log_rows(3, "").is_empty());
+    });
+}
+
+#[gpui::test]
 fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1440.), px(900.)));

@@ -67,6 +67,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 조회가 멈추면 전용 SSH exec 또는 Local 프로세스의 표준 입출력 채널을 정리합니다. 관리자와 진행 중인 작업은 호스트에 남습니다.
 
 - `projects`, `conversations`, `agents`는 설정과 모델 선택에 사용합니다. `messages`는 `events`와 진행 중인 메인 작업 결과를 조합합니다. 시각을 모르면 `time`은 null입니다. `older`가 참이면 더 앞선 이벤트를 요청할 수 있습니다.
+- `summary = true`일 때 실행기는 호스트 전체에서 `stream`을 제외한 최근 이벤트를 최대 120건, 본문은 앞 240자까지 반환합니다. 코어는 이 묶음으로 `homeEvents`를 교체합니다. 비어 있어도 선택한 대화의 `events`나 `messages`를 홈에 표시하지 않습니다.
+- 홈 이벤트의 `project`, `conversation`, `conversationName`은 해당 대화에서 가져옵니다. 보관 등으로 `summaries`에 없는 대화도 포함됩니다. `seq`는 호스트 안에서만 고유하므로 행의 키는 호스트 ID와 `seq`의 쌍입니다. 이동할 때는 그 호스트로 `snapshot`에 두 ID와 `latest = false`를 보냅니다.
 - `tasks[].spec`에 역할·목표·의존 관계와 경로가 있습니다. `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
 - `detail`은 요청에 따라 폴더 목록, `document`, Git 변경량·하위 모듈 또는 diff 행을 담습니다. 파일 리비전과 패치 지문은 별개입니다. 줄 번호가 없는 diff 행은 해당 쪽의 번호가 null입니다.
 

@@ -142,22 +142,24 @@ impl Board {
         } else if !moved {
             state.ack = prior.ack.clone();
         }
-        if request["summary"] == true && !moved && state.installed {
-            // Home only refreshes cross-project information. Keep the current conversation
-            // and its revision available for returning to the detail subscription.
+        if request["summary"] == true && state.installed {
+            // A project can disappear while Home is open. Its replacement's
+            // cross-project previews must never be interpreted as chat messages.
             state.home_events = std::mem::take(&mut state.events);
-            state.events = prior.events.clone();
-            state.older = prior.older;
-            state.target = prior.target.clone();
-            state.messages = prior.messages.clone();
-            state.conversations = prior.conversations.clone();
-            state.agents = prior.agents.clone();
-            state.tasks = prior.tasks.clone();
-            state.approvals = prior.approvals.clone();
-            state.workspaces = prior.workspaces.clone();
-            state.git = prior.git.clone();
-            state.run = prior.run.clone();
-            state.status = prior.status.clone();
+            if !moved {
+                state.events = prior.events.clone();
+                state.older = prior.older;
+                state.target = prior.target.clone();
+                state.messages = prior.messages.clone();
+                state.conversations = prior.conversations.clone();
+                state.agents = prior.agents.clone();
+                state.tasks = prior.tasks.clone();
+                state.approvals = prior.approvals.clone();
+                state.workspaces = prior.workspaces.clone();
+                state.git = prior.git.clone();
+                state.run = prior.run.clone();
+                state.status = prior.status.clone();
+            }
         } else {
             if !moved && state.installed {
                 state.home_events = prior.home_events.clone();
@@ -500,6 +502,56 @@ mod tests {
             [1, 2, 3, 4, 5]
         );
         assert!(!b.snapshot.older);
+    }
+    #[test]
+    fn summary_replaces_previews_without_leaking_into_chat_on_refresh_or_reconnect() {
+        let client = Client::default();
+        let summary = json!({"op":"snapshot","summary":true});
+        let detail = json!({"installed":true,"project":"p","conversation":"c","seq":1,
+            "events":[{"seq":1,"kind":"user","body":"chat only"}]});
+        let home = json!({"installed":true,"project":"p","conversation":"c","seq":2,
+            "events":[{"seq":2,"project":"other","conversation":"archived","conversationName":"보관",
+                "time":null,"kind":"user","body":"preview"}]});
+        {
+            let mut b = client.board.lock().unwrap();
+            b.accept(detail, &json!({"op":"snapshot"}), 1).unwrap();
+            b.accept(home.clone(), &summary, 1).unwrap();
+        }
+        let first = client.overview(0, true).unwrap();
+        assert_eq!(first.messages[0].body, "chat only");
+        let wire = serde_json::to_value(&first).unwrap();
+        for key in ["seq", "project", "conversation", "conversationName", "time"] {
+            assert_eq!(wire["homeEvents"][0][key], home["events"][0][key]);
+        }
+        {
+            let mut b = client.board.lock().unwrap();
+            b.accept(home.clone(), &summary, 1).unwrap();
+        }
+        assert!(client.overview(first.version, true).is_none());
+        client.disconnect();
+        let offline = client.overview(first.version, true).unwrap();
+        assert!(!offline.connected);
+        client
+            .board
+            .lock()
+            .unwrap()
+            .accept(home.clone(), &summary, 2)
+            .unwrap();
+        let restored = client.overview(offline.version, true).unwrap();
+        assert!(restored.connected);
+        assert_eq!(restored.home_events, first.home_events);
+        let mut b = client.board.lock().unwrap();
+        let mut empty = home.clone();
+        empty["events"] = json!([]);
+        b.accept(empty, &summary, 2).unwrap();
+        assert!(b.snapshot.home_events.is_empty());
+        assert_eq!(b.snapshot.events, first.events);
+        let mut moved = home;
+        moved["project"] = "".into();
+        moved["conversation"] = "".into();
+        b.accept(moved, &summary, 2).unwrap();
+        assert_eq!(b.snapshot.home_events, first.home_events);
+        assert!(b.snapshot.events.is_empty() && b.snapshot.messages.is_empty());
     }
     #[test]
     fn file_review_keeps_old_and_new_line_numbers_separate() {

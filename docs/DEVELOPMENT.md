@@ -105,6 +105,7 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 이어서 프로젝트 터미널의 시작 경로와 입력한 명령의 출력을 호스트 tmux에서 확인합니다.
 대화와 도구 결과는 검사 데이터입니다. 유료 CLI를 호출하지 않습니다. 결과는 `artifacts/vibe-ux/android/integrated/390dp-en/`에 기록합니다.
 전용 AVD의 표시 크기·밀도와 키보드 설정은 종료 시 복원합니다. Android 표본만 확인하려면 `AndroidVibeTest`를 단독 실행하고 `language`에 `ko`, `en`, `ja` 중 하나를 전달합니다.
+`AndroidVibeTest#homeLogsOpenTheSourceChatOnTwoHosts`는 같은 이벤트 번호를 보내는 두 모의 호스트에서 홈 로그를 열고 각각의 대화로 이동한 뒤 뒤로 돌아옵니다. 390dp에서는 전체 목록을, 900×700dp에서는 `-e dgl.vibe.dock true`로 패널 접기와 다시 펼치기도 검사합니다.
 720dp에서는 `AndroidVibeTest`에 `-e dgl.vibe.sheet true`를 지정해 프로젝트 시트를 열고 Activity 재생성 전후의 대화 초안과 미저장 편집본을 대조할 수 있습니다.
 900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 오케스트레이션 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 화면을 비교합니다. 실제 계정이나 사용자 대화는 캡처하지 않습니다.

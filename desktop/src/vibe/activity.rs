@@ -8,6 +8,65 @@ fn stamp(time: Option<f64>) -> String {
         })
         .unwrap_or_default()
 }
+
+fn log_line(e: &VibeEvent, mode: usize) -> Option<String> {
+    if (mode == 3 && !matches!(e.kind.as_str(), "conflict" | "error" | "failed"))
+        || (mode == 4 && e.kind == "tool")
+    {
+        return None;
+    }
+    Some(format!(
+        "{}  {}  {}  {}   {}",
+        stamp(e.time),
+        e.agent,
+        e.task.chars().take(6).collect::<String>(),
+        if e.kind == "tool" {
+            t("vibe.tool")
+        } else {
+            &e.kind
+        },
+        if e.kind == "sequential" {
+            t("vibe.sequential")
+        } else {
+            e.body.lines().next().unwrap_or("")
+        }
+    ))
+}
+
+#[derive(Clone)]
+pub(super) struct HomeLogRow {
+    host: String,
+    project: String,
+    conversation: String,
+    seq: u64,
+    time: Option<f64>,
+    pub(super) source: String,
+    line: String,
+}
+
+impl HomeLogRow {
+    fn open(&self, app: &mut Desktop, cx: &mut Context<Desktop>) {
+        // The list can refresh or lose a connection between painting and clicking.
+        if app.vibe.here.screen == Home
+            && app.vibe.hosts.get(&self.host).is_some_and(|s| {
+                s.connected
+                    && s.home_events.iter().any(|e| {
+                        e.seq == self.seq
+                            && e.project == self.project
+                            && e.conversation == self.conversation
+                    })
+            })
+        {
+            app.vibe.search = false;
+            app.open_vibe(
+                self.host.clone(),
+                self.project.clone(),
+                Some(self.conversation.clone()),
+                cx,
+            );
+        }
+    }
+}
 fn section(p: theme::Palette, name: &str) -> Div {
     row()
         .px_2()
@@ -917,51 +976,128 @@ impl Desktop {
             .bg(rgb(p.selection)),
         )
     }
+    pub(super) fn home_log_rows(&self, mode: usize, query: &str) -> Vec<HomeLogRow> {
+        let mut entries = vec![];
+        for (host, s) in &self.vibe.hosts {
+            if !s.connected {
+                continue;
+            }
+            let alias = self.host_label(host);
+            let mut seen = HashSet::new();
+            for e in &s.home_events {
+                if e.project.is_empty() || e.conversation.is_empty() || !seen.insert(e.seq) {
+                    continue;
+                }
+                let Some(project) = s.projects.iter().find(|p| p.id == e.project) else {
+                    continue;
+                };
+                let Some(line) = log_line(e, mode) else {
+                    continue;
+                };
+                let name = if e.conversation_name.is_empty() {
+                    &e.conversation
+                } else {
+                    &e.conversation_name
+                };
+                let source = format!("{alias} · {} · {name}", project.name);
+                if query.is_empty()
+                    || source.to_lowercase().contains(query)
+                    || line.to_lowercase().contains(query)
+                {
+                    entries.push(HomeLogRow {
+                        host: host.clone(),
+                        project: e.project.clone(),
+                        conversation: e.conversation.clone(),
+                        seq: e.seq,
+                        time: e.time,
+                        source,
+                        line,
+                    });
+                }
+            }
+        }
+        entries.sort_by(|a, b| {
+            b.time
+                .partial_cmp(&a.time)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.host.cmp(&b.host))
+                .then_with(|| b.seq.cmp(&a.seq))
+        });
+        entries
+    }
     pub(super) fn event_view(&self, mode: usize, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
         let query = v.query(cx);
+        let panel = column().flex_1().bg(rgb(p.input));
+        if v.here.screen == Home {
+            let entries = self.home_log_rows(mode, &query);
+            if entries.is_empty() {
+                return panel.child(
+                    div()
+                        .debug_selector(|| "v-home-logs-empty".into())
+                        .p_2()
+                        .text_color(rgb(p.muted))
+                        .child(t("vibe.logs_empty")),
+                );
+            }
+            return panel.child(
+                uniform_list(
+                    ("v-home-logs", mode),
+                    entries.len(),
+                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|i| {
+                                let entry = &entries[i];
+                                let target = entry.clone();
+                                s.vbutton(
+                                    format!("v-home-log-{}-{}", entry.host, entry.seq).into(),
+                                    format!("{} · {}", entry.source, entry.line).into(),
+                                    cx,
+                                    move |s, _, cx| target.open(s, cx),
+                                )
+                                .w_full()
+                                .h(px(40.))
+                                .child(
+                                    column()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_color(rgb(p.accent))
+                                                .child(entry.source.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_family(platform::TERMINAL_FONT)
+                                                .child(entry.line.clone()),
+                                        ),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .size_full(),
+            );
+        }
+        let state = v.state();
+        if state.project != v.here.project || state.conversation != v.here.conversation {
+            return panel;
+        }
         let mut entries = vec![];
-        for (host, s) in &v.hosts {
-            if (v.here.screen == Home && !s.connected)
-                || (v.here.screen != Home && &v.here.host != host)
-            {
+        for e in &state.events {
+            if v.here.screen == Tasks && !v.task.is_empty() && v.task != e.task {
                 continue;
             }
-            for e in if v.here.screen == Home && !s.home_events.is_empty() {
-                &s.home_events
-            } else {
-                &s.events
-            } {
-                if (mode == 3 && !matches!(e.kind.as_str(), "conflict" | "error" | "failed"))
-                    || (mode == 4 && e.kind == "tool")
-                    || (v.here.screen == Tasks && !v.task.is_empty() && v.task != e.task)
-                {
-                    continue;
-                }
-                let line = format!(
-                    "{}  {}  {}  {}   {}",
-                    stamp(e.time),
-                    e.agent,
-                    e.task.chars().take(6).collect::<String>(),
-                    if e.kind == "tool" {
-                        t("vibe.tool")
-                    } else {
-                        &e.kind
-                    },
-                    if e.kind == "sequential" {
-                        t("vibe.sequential")
-                    } else {
-                        e.body.lines().next().unwrap_or("")
-                    }
-                );
-                if line.to_lowercase().contains(&query) {
-                    entries.push((e.time.unwrap_or(0.), line));
-                }
+            if let Some(line) = log_line(e, mode)
+                && line.to_lowercase().contains(&query)
+            {
+                entries.push((e.time.unwrap_or(0.), line));
             }
         }
         entries.sort_by(|a, b| a.0.total_cmp(&b.0));
-        column().flex_1().bg(rgb(p.input)).child(
+        panel.child(
             uniform_list(("v-logs", mode), entries.len(), move |range, _, _| {
                 range
                     .map(|i| {
@@ -982,7 +1118,12 @@ impl Desktop {
         let v = &self.vibe;
         let p = self.palette;
         let mut bar = strip("v-bottom-nav");
-        for (i, label) in ["vibe.shell", "vibe.logs", "vibe.problems", "vibe.history"]
+        let logs = if v.here.screen == Home {
+            "vibe.home_logs"
+        } else {
+            "vibe.logs"
+        };
+        for (i, label) in ["vibe.shell", logs, "vibe.problems", "vibe.history"]
             .iter()
             .enumerate()
         {

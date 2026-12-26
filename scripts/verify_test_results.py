@@ -5,7 +5,9 @@ import xml.etree.ElementTree as ET
 from evidence import ROOT, context, write_report
 
 TESTS = {
-    'VibeWorkspaceTest': ['acknowledgedSavePreservesTheViewportAndDoesNotStealTheActiveTab',
+    'VibeWorkspaceTest': ['homeLogsUseHostScopedSequencesAndOpenTheRecordedChat',
+                          'homeLogsIgnoreOfflineAndStaleRowsWithoutUsingSelectedChatEvents',
+                          'acknowledgedSavePreservesTheViewportAndDoesNotStealTheActiveTab',
                           'legacySettingsStayManualAndOptInRoundTrips', 'semanticSnapshotsPreserveApprovalRevisions',
                           'navigationKeepsTheConversationAndProtectsImeComposition', 'onlyMatchingAcknowledgementClearsUnchangedDraft',
                           'firstMessageChoicesAreScopedAndSurviveFailedOrEditedDrafts',
