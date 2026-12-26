@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run inside integration.py --agent-home, using the dedicated API 36 AVD and built APKs."""
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -21,13 +22,8 @@ SCREENS = ('home', 'chat', 'ime', 'approval', 'diff', 'read', 'edit',
            'ssh-home', 'ssh-chat', 'ssh-read', 'ssh-edit', 'ssh-saved', 'ssh-terminal')
 
 
-def prepare():
-    # Bootstrap the real runner through SSH. Seed only the disposable host with a completed
-    # conversation, so the screenshot check requires no provider credentials or paid calls.
-    root = Path(os.environ['DGL_TEST_ROOT']).resolve()
-    home = root / 'home'
-    if not root.name.startswith('dgl-integration-') or not home.is_dir() or home.is_symlink():
-        raise ValueError('Run with scripts/integration.py --agent-home on a fresh fixture')
+def seed_conversation(home):
+    # The normal screenshot profiles only need a completed conversation.
     subprocess.run(['cargo', 'test', '--locked', '-p', 'dgl-core', '--test', 'ssh_integration',
                     'vibe_host_consent_and_handoff', '--', '--ignored', '--exact'], check=True)
     db = sqlite3.connect(home / '.local/share/dgl-vibe/v1/vibe.sqlite')
@@ -54,6 +50,66 @@ def prepare():
                            (chat, 'review' if kind != 'user' else '', kind, body, time.time()))
     finally:
         db.close()
+
+
+def start_handoff(home):
+    # The isolated login shell and its tmux server both put this directory first.
+    # Shadow all four commands because the observer checks all versions in parallel.
+    tools = Path(os.environ['DGL_TEST_TMUX_WRAPPER']).resolve().parent
+    if os.environ['DGL_TEST_TMUX_LOGIN_PATH'] != '1' or tools.parent != home.parent:
+        raise ValueError('Use --tmux-login-path with the private tmux wrapper')
+    fixture = Path(__file__).with_name('tests').joinpath('vibe_cli_fixture.py').read_text(encoding='utf8')
+    for exe in ('codex', 'claude', 'agy', 'grok'):
+        path = tools / exe
+        with path.open('x', encoding='utf8') as out:
+            out.write('#!/usr/bin/env python3\n' + fixture)
+        path.chmod(0o700)
+    (home / 'scenario').write_text('contract')
+    subprocess.run(['cargo', 'test', '--locked', '-p', 'dgl-desktop',
+                    'vibe::tests::leave_question_for_android', '--', '--ignored', '--exact'], check=True)
+    # The GPUI process has exited. Capture the IDs before Android is launched.
+    with closing(sqlite3.connect(home / '.local/share/dgl-vibe/v1/vibe.sqlite')) as db:
+        ticket, = db.execute("""SELECT r.conversation,r.id,t.id,a.id FROM run r
+            JOIN task t ON t.run=r.id JOIN approval a ON a.task=t.id
+            WHERE r.status='running' AND t.status='running' AND a.kind='question' AND a.answer IS NULL""")
+    if (home / 'answers').exists() or (home / 'writes').exists():
+        raise ValueError('Desktop answered or changed a file before handoff')
+    return ticket
+
+
+def verify_handoff(home, ticket):
+    chat, run, task, question = ticket
+    with closing(sqlite3.connect(home / '.local/share/dgl-vibe/v1/vibe.sqlite')) as db:
+        results = db.execute("""SELECT r.conversation,r.id,t.id,r.status,t.status,t.result
+            FROM run r JOIN task t ON t.run=r.id""").fetchall()
+        if results != [(chat, run, task, 'done', 'done', 'direct answer')]:
+            raise ValueError('Android did not complete the original task exactly once')
+        answers = db.execute('SELECT id,task,kind,answer FROM approval ORDER BY rowid').fetchall()
+        if (len(answers) != 2 or answers[0] != (question, task, 'question', '"new.txt"')
+                or answers[1][1:] != (task, 'permission', 'true')):
+            raise ValueError('Unexpected question or permission decisions')
+        kinds = [row[0] for row in db.execute(
+            "SELECT kind FROM event WHERE conversation=? AND kind!='stream' ORDER BY seq", (chat,))]
+        if kinds != ['user', 'question', 'answer', 'tool', 'permission', 'approved', 'assistant']:
+            raise ValueError('Unexpected handoff events: ' + str(kinds))
+    for name, expected in [('prompts', ['codex']), ('answers', ['codex question', 'codex approval']),
+                           ('writes', ['codex'])]:
+        if (home / name).read_text().splitlines() != expected:
+            raise ValueError('Missing or repeated provider effect: ' + name)
+    if (home / 'reconnect/new.txt').read_bytes() != b'from worker\n':
+        raise ValueError('Missing approved fixture write')
+    print('GPUI → Android: one question, answer, permission, write and result on the original task')
+
+
+def prepare(handoff=False):
+    root = Path(os.environ['DGL_TEST_ROOT']).resolve()
+    home = root / 'home'
+    if not root.name.startswith('dgl-integration-') or not home.is_dir() or home.is_symlink() or any(home.iterdir()):
+        raise ValueError('Run with scripts/integration.py --agent-home on a fresh fixture')
+    if handoff:
+        (home / 'reconnect').mkdir()
+    else:
+        seed_conversation(home)
     doc = home / 'reconnect/connection.rs'
     with doc.open('x', encoding='utf8') as output:
         output.write('''// Reattach after refresh
@@ -66,21 +122,28 @@ fn restore(s: &mut Session) {
     s.resume();
 }
 ''')
-    return doc
+    return doc, start_handoff(home) if handoff else None
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--width', type=int, choices=PROFILES, default=390)
-    width = parser.parse_args().width
+    parser.add_argument('--handoff', action='store_true', help='Take over a live GPUI question with a mock CLI at 390dp')
+    args = parser.parse_args()
+    width = args.width
+    if args.handoff and width != 390:
+        parser.error('--handoff requires the 390dp profile')
     height, density, language = PROFILES[width]
-    selection = TEST if width == 390 else TEST + '#overviewApprovalAndReadOnlyEditor'
+    selection = TEST if width == 390 and not args.handoff else TEST + '#overviewApprovalAndReadOnlyEditor'
     screens = list(SCREENS)
     options = []
-    if width in (320, 390):
+    if args.handoff:
+        options += ['-e', 'dgl.vibe.handoff', 'true']
+        screens += ['ssh-question', 'ssh-permission', 'ssh-result']
+    elif width in (320, 390):
         options += ['-e', 'dgl.vibe.rotate', 'true']
         screens += ['ime-landscape', 'ime-return']
-    if width == 390:
+    if selection == TEST:
         screens += ['question', 'offline', 'retry', 'reference', 'tasks', 'body', 'home-logs', 'log-detail']
     if width == 720:
         options += ['-e', 'dgl.vibe.sheet', 'true']
@@ -94,8 +157,8 @@ def main():
     if (adb('shell', 'getprop', 'ro.build.version.sdk') != '36' or
             adb('emu', 'avd', 'name').splitlines()[0] != 'Dgl_API36'):
         raise ValueError('Select Dgl_API36')
-    doc = prepare()
-    out = Path('artifacts/vibe-ux/android/integrated') / f'{width}dp-{language}'
+    doc, ticket = prepare(args.handoff)
+    out = Path('artifacts/vibe-ux/android/integrated') / ('handoff' if args.handoff else f'{width}dp-{language}')
     out.mkdir(parents=True, exist_ok=True)
     for apk in APKS:
         adb('install', '-r', '-t', apk)
@@ -133,6 +196,8 @@ def main():
                 raise ValueError(f'Missing or incorrectly sized capture: {path} (expected {expected})')
         if doc.read_bytes() != b'// Checked on API 36\nfn reconnect() {}\n':
             raise ValueError('SSH file did not match the acknowledged edit')
+        if ticket:
+            verify_handoff(doc.parent.parent, ticket)
         listing = subprocess.check_output([os.environ['DGL_TEST_TMUX_WRAPPER'], 'list-panes', '-a',
                                            '-F', '#{session_name}|#{pane_current_path}'], text=True)
         paths = [Path(line.partition('|')[2]).resolve() for line in listing.splitlines()

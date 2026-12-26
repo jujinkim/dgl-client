@@ -1948,7 +1948,7 @@ dependencies = [
 
 [[package]]
 name = "dgl-core"
-version = "0.4.5+429"
+version = "0.4.5+432"
 dependencies = [
  "base64",
  "pulldown-cmark",
@@ -1967,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "dgl-desktop"
-version = "0.4.5+429"
+version = "0.4.5+432"
 dependencies = [
  "accesskit",
  "accesskit_xplat",
@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "dgl-uniffi"
-version = "0.4.5+429"
+version = "0.4.5+432"
 dependencies = [
  "dgl-core",
  "serde_json",

@@ -6,14 +6,14 @@
 
 ### 다음 작업 인계
 
-**V10 · 실환경 인수와 출시 판단** — 새 Codex 세션에서 Ultra는 끄는 것을 권장한다. 제공자별 검사 절차와 인수 기준이 준비돼 있어 허용된 환경의 실측 결과를 대조하는 것이 중심이다.
+**V10 · 실환경 인수와 출시 판단, 출시 보류** — 새 Codex 세션, Ultra 끔을 권장한다. 남은 판단에는 실제 계정과 기기에서 얻은 결과, 배포 검사 재검토가 필요하다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
-[사용 안내](docs/VIBE.md), [공통 계약](docs/CORE_API.md#바이브-채널), [검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트), [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 기준으로 아래 첫 미완료 작업을 진행한다.
+[직전 인수 결과](docs/HISTORY.md#바이브-출시-판단)와 [검사 범위](docs/VALIDATION.md)를 먼저 읽고, 새로 허용된 환경에서 아래 미완료 항목을 진행한다. **실계정·실기 조건이 그대로라면 [검사 보완](#검사-보완)의 Android lint 검토부터 진행한다.**
 
-1. [CLI 연동](crates/dgl-core/agent/vibe/adapters.py), [실행기](crates/dgl-core/agent/vibe/runner.py), [모의 검사](scripts/tests/test_vibe.py)와 [인수 범위](docs/VALIDATION.md)를 확인한다. Codex·Claude Code·AGY·Grok Build별로 실제 버전과 검사 가능한 환경을 구분한다. 실계정 로그인·훅 변경·유료 호출·CLI 업데이트는 별도 요청을 받은 범위에서만 진행한다.
-2. 허용된 계정에서 훅 신뢰·모델·권한 카드와 업데이트 전후 동작을 확인한다. 데스크톱 종료 후 Android 실기에서 같은 호스트 계정의 작업과 질문을 열고 답변·결과가 한 번만 반영되는지 확인한다. 계정 정보와 실제 대화는 증거에서 제외한다. 접근성 트리 검사와 VoiceOver·TalkBack 실기 낭독 결과를 구분한다.
-3. [Windows 인수 절차](docs/WINDOWS.md#localwindows-openssh와-psmux)에 따른 사용자 실기 결과와 아래 OS별 인수·배포 전 목록을 대조한다. 실측한 버전별 통과·실패, 미검증 항목, 출시를 막는 결함과 재현 절차를 구분해 출시 가능 여부를 판단한다. 환경이나 별도 요청이 필요한 검사는 미완료로 남긴다.
+1. [CLI 연동](crates/dgl-core/agent/vibe/adapters.py)과 [실행기](crates/dgl-core/agent/vibe/runner.py)에서 실제 CLI 버전별 인수를 이어 간다. Grok Build는 격리 환경에서 `grok --version`이 [8초 제한](crates/dgl-core/agent/observer.py) 안에 응답하는지부터 확인한다. 로그인·훅 변경·유료 호출·업데이트는 각각 별도 요청을 받은 범위에서만 진행한다.
+2. [기기 인계 절차](docs/DEVELOPMENT.md#데스크톱에서-android로-질문-인계)와 [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 따른다. [모의 검사](scripts/tests/test_vibe.py)와 [격리 인계](scripts/vibe_android_smoke.py)는 회귀 확인용이다. 실기 결과에는 계정 정보와 대화 내용을 넣지 않는다. VoiceOver·TalkBack 낭독은 접근성 트리 검사와 구분한다.
+3. [Windows 관리자 인수](docs/WINDOWS.md#바이브-관리자-인수)의 사용자 실기 결과, [기능 인수](#기능-인수)와 [배포 전](#배포-전) 목록을 대조한다. [배포 검사](docs/DEVELOPMENT.md#의존성배포-검사)에서 `verify_lint.py`와 `audit_dependencies.py`의 검토 기한 오류를 재현하고 원인을 해소한 뒤 출시 여부를 다시 판단한다.
 
 ### 작업을 마칠 때
 
@@ -28,7 +28,7 @@
 세션 권고는 직전 작업과의 연관성을 기준으로 한다. 계약 변경과 동시성 위험이 커지면 인계 시 Ultra 사용 여부를 다시 판단한다.
 
 - [ ] **V10 · 실환경 인수와 출시 판단** (새 세션, Ultra 끔)
-  - 별도 요청 범위에서 실제 CLI 버전별 로그인·훅 신뢰·모델·유료 응답·권한 카드·승인 후 업데이트를 확인한다. 데스크톱 종료 후 Android 실기에서 같은 계정의 작업·질문을 이어받고 결과가 한 번만 반영되는지 확인한다.
+  - 별도 요청 범위에서 Codex·Claude Code·AGY·Grok Build의 버전별 로그인·훅 신뢰·모델·유료 응답·권한 카드·승인 후 업데이트를 확인한다. 데스크톱 종료 후 Android 실기에서 같은 계정의 작업·질문을 이어받고 결과가 한 번만 반영되는지 확인한다.
   - Windows Local·OpenSSH의 psmux 관리 세션 생성과 15분 유휴 정리는 사용자 실기 결과로 확인한다. 아래 OS별 인수와 배포 전 목록을 대조한다. 버전별 실측 결과, 미검증 범위와 출시를 막는 결함을 구분한다.
 
 ## 기능 인수
@@ -87,7 +87,7 @@
 ## 배포 전
 
 - [ ] 현재 Rust/Gradle/npm 의존성의 라이선스 검토 및 실제 전달물 고지 확인.
-- [ ] 의존성 예외를 2026-12-15까지 재검토(만료 2027-01-27). GPUI의 유지보수 중단 간접 의존성(pin-utils 포함)·
+- [ ] 2026-12-15 재검토일이 지난 의존성 예외 20건을 검토한다(만료 2027-01-27). GPUI의 유지보수 중단 간접 의존성(pin-utils 포함)·
   호환 수정판 제약, uniffi 코드 생성의 basic-toml, AGP의 guava 선택을 추적하고 상위 갱신 시 예외를 제거한다.
 - [ ] RSA 수정판 `>=0.10.0`을 허용하는 russh 릴리스로 갱신. 현재 `russh 0.65.0`은 `rsa =0.10.0-rc.18`을
   고정하므로 기존 RSA 키 지원을 유지하며 임의 교체하지 않는다.
@@ -96,7 +96,6 @@
   개인정보처리방침 URL 준비, `-Msix` 빌드와 개발자 모드 등록으로 실행·DPAPI·알림 확인 후 제출.
   ZIP은 미서명으로 유지한다([Windows 안내](docs/WINDOWS.md#4-microsoft-store-msix)).
   **Identity 교체 상태: 미완료.** 사용자가 완료했다고 명시적으로 알리기 전까지 완료로 바꾸지 않는다.
-- [ ] GitHub Secret scanning·Push protection 상태 확인. 미확인 상태를 활성으로 기재하지 않는다.
 
 ## 별도 요청 시 진행
 
@@ -108,7 +107,8 @@
 
 ## 검사 보완
 
-- [ ] `security/lint-reviews.json`의 2026-11-22 재검토 기한이 지난 진단을 현재 Android lint 보고서와 대조하고 `verify_lint.py`를 다시 실행한다.
+- [ ] `security/lint-reviews.json`의 검토 11건이 2026-12-22 만료됐다. `./gradlew :androidApp:lintDebug`로 최신 보고서를 만들고 미일치 진단(`NewerVersionAvailable`·`GradleDependency`)과 기존 검토 근거를 다시 확인한다.
+  경고를 수정하거나 근거를 갖춰 검토 목록을 정리하고, `scripts/verify_lint.py`의 고정된 검토일 출력도 맞춘 뒤 실행한다. 날짜만 연장하지 않는다.
 - [ ] `AgentNotificationTest#channelPermissionAndClickIntentRetainOnlyEventId`는 시작 시 알림 권한이 허용돼 있으면
   권한 회수로 앱 프로세스가 종료되어 실패한다. 시작 상태와 무관하게 회수 경로를 검사하도록 고친다.
 

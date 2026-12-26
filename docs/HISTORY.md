@@ -43,6 +43,25 @@ Grok Build 실계정·원격 SSH·다른 계정 유형과 OS 알림 클릭은 �
 - 12월 3일 Ubuntu 24.04에서 네이티브 빌드·단위·격리 Local 검사와 AppImage 생성·추출을 확인했습니다(`1d16639`). X11·Wayland GUI와 Secret Service 실기는 남겼습니다. v0.2.12 데스크톱 사전 릴리스에 macOS ARM64 ZIP·Windows x64 ZIP·Linux x86_64 AppImage를 첨부했습니다. [Linux CI](https://github.com/jujinkim/dgl-client/actions/runs/47042580278) · [v0.2.12 배포본](https://github.com/jujinkim/dgl-client/releases/tag/v0.2.12)
 - Android는 최소 지원 버전 34를 유지하고 선택 계측 매트릭스를 API 35·36으로 조정했습니다(`86b0b31`). 12월 6일 0.2.15까지 CLI별 훅 변경 동의, 전면 pane의 상태 표시와 선택형 worktree 실행을 반영했습니다.
 
+## 바이브 출시 판단
+
+2026년 12월 27일 DGL 0.4.5.432 기준 **출시 보류**입니다. macOS 26.6.2 ARM64에서 실제 CLI를 시작할 때 임시 HOME과 빈 작업 폴더를 사용하고 외부 네트워크와 기존 계정 접근을 차단했습니다. 초기화 응답과 미로그인 상태까지만 확인했습니다.
+
+| 실제 CLI | 확인한 범위 | 결과 |
+|---|---|---|
+| Codex 0.180.0 | App Server 초기화·`account/read` | 초기화 성공, 계정 없음. CLI가 생성한 스키마에 맞는 두 가지 파일 권한 요청을 모의해 선택 필드가 `null`일 때 카드가 누락되는 문제를 수정했습니다. |
+| Claude Code 2.1.358 | 수동 권한·호스트 응답 옵션을 지정한 스트림 초기화, 별도 인증 상태 조회 | 초기화 성공, 모델 목록 반환, 미로그인 확인. 버전 링크가 macOS 앱 번들을 가리키면 네이티브 설치를 찾지 못하던 문제를 수정하고 설치 경로를 다시 확인했습니다. |
+| AGY 1.6.0 | ACP 초기화·`session/new` | 프로토콜 1과 세션 불러오기 지원 응답. 로컬 통신을 허용하자 새 세션은 인증 필요(`-32000`)로 거절됐습니다. |
+| Grok Build | Homebrew 설치 목록에 2.0.25 표시 | 격리 환경에서 `grok --version`이 8초 안에 응답하지 않았습니다. 실행 버전과 ACP 초기화는 미확인입니다. |
+
+실계정 훅 신뢰·모델 실행·유료 응답·업데이트는 미실행입니다. 업데이트 승인·사용 중 차단·재검사는 명령을 모의했습니다.
+
+[격리 인계](DEVELOPMENT.md#데스크톱에서-android로-질문-인계)에는 실제 OpenSSH·tmux 3.7c와 모의 Codex를 사용했습니다. GPUI 검사 프로세스가 종료된 뒤 API 36 에뮬레이터에서 원래 질문에 답하고 한 번 승인했습니다. 호스트의 작업 ID와 기록, 모의 CLI의 쓰기 횟수로 중복이 없음을 확인했습니다. 답변이 CLI 발화로 표시되고 승인 기록이 비어 보이던 문제를 두 클라이언트에서 수정했습니다.
+
+Android 물리 기기, VoiceOver·TalkBack 낭독과 Windows Local·OpenSSH의 psmux 15분 유휴 종료는 미검증입니다. macOS·Windows·Ubuntu의 [기능 인수](../TASKS.md#기능-인수)도 남아 있습니다.
+
+Android lint 보고서에 경고 12건이 있었고 기존 검토와 일치한 항목은 6건입니다. `verify_lint.py`는 만료된 검토, `audit_dependencies.py`는 재검토일을 넘긴 예외에서 실패했습니다. Gradle·npm 런타임 라이선스 자료 122건과 네이티브 고지는 검사했으나 Rust 및 최종 전달물 고지, 플랫폼별 서명과 실기 인수는 [배포 전 목록](../TASKS.md#배포-전)에 남아 있습니다.
+
 ## 과거 파일 찾기
 
 초기 JVM 자료는 10월 정리 전 커밋 `5fa6b99`에서, 12월 문서 통합 전 기록은 `c24b2c9`에서 확인할 수 있습니다.

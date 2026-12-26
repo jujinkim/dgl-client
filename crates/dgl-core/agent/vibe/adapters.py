@@ -58,7 +58,10 @@ def explicit_permissions(profile):
         return False
     if files is None:
         return network is not None
-    if not isinstance(files, dict) or set(files) - {'read', 'write', 'entries'}:
+    # The app-server can serialize unused fields as null. Never accept glob
+    # expansion or an unknown scope alongside a concrete path.
+    if (not isinstance(files, dict) or set(files) - {'read', 'write', 'entries', 'globScanMaxDepth'}
+            or files.get('globScanMaxDepth') is not None):
         return False
     paths = False
     for mode in ('read', 'write'):
@@ -67,14 +70,18 @@ def explicit_permissions(profile):
             if not isinstance(values, list) or not all(map(nonempty, values)):
                 return False
             paths |= bool(values)
-    entries = files.get('entries', [])
+    entries = files.get('entries')
+    if entries is None:
+        return paths
     if not isinstance(entries, list):
         return False
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get('access') not in ('read', 'write'):
+        if (not isinstance(entry, dict) or set(entry) != {'access', 'path'}
+                or entry['access'] not in ('read', 'write')):
             return False
-        path = entry.get('path')
-        if not isinstance(path, dict) or path.get('type') != 'path' or not nonempty(path.get('path')):
+        path = entry['path']
+        if (not isinstance(path, dict) or set(path) != {'type', 'path'}
+                or path['type'] != 'path' or not nonempty(path['path'])):
             return False
     return paths or bool(entries)
 
@@ -84,8 +91,24 @@ def installation(agent):
     if not exe:
         return ''
     target = Path(exe).resolve()
-    if agent == 'Claude' and target.parent == Path.home() / '.local/share/claude/versions':
-        return 'native'
+    if agent == 'Claude':
+        versions = Path.home() / '.local/share/claude/versions'
+        if target.parent == versions:
+            return 'native'
+        if not target.is_relative_to(versions):
+            return ''
+        # Claude Code on macOS can link versions/<release> into a versioned
+        # app bundle. A leftover bundle alone does not identify the installer.
+        bundle = re.fullmatch(r'bundles/([0-9]+\.[0-9]+\.[0-9]+)@[\w.-]+/claude\.app/Contents/MacOS/claude',
+                              target.relative_to(versions).as_posix())
+        if bundle:
+            link = versions / bundle[1]
+            try:
+                if link.is_symlink() and link.samefile(target):
+                    return 'native'
+            except OSError:
+                pass
+        return ''
     if agent == 'Agy' and target == Path.home() / '.local/bin/agy' and not Path(exe).is_symlink():
         # Only the self-updating CLI supports this command. Never run a shell installer.
         try:

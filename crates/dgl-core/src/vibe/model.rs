@@ -49,6 +49,14 @@ record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<
     truncated:bool, more_before:bool,
     project:String, conversation:String, conversation_name:String });
 record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, blocks:Vec<VibeBlock>, links:Vec<String> });
+impl VibeMessage {
+    pub fn is_user_action(&self) -> bool {
+        matches!(
+            self.role.as_str(),
+            "user" | "answer" | "approved" | "declined"
+        )
+    }
+}
 record!(VibeApproval {
     id: String,
     task: String,

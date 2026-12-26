@@ -81,6 +81,18 @@ fn error(value: &str) -> &str {
         _ => t("vibe.error"),
     }
 }
+// Only localize runner status codes and empty decision receipts on the view
+// copy. Provider output and user answers must stay verbatim, even on replay.
+fn localize_event(kind: &str, body: &mut String) {
+    let text = match kind {
+        "failed" => error(body),
+        "approved" if body.is_empty() => t("vibe.approved"),
+        "declined" if body.is_empty() => t("vibe.declined"),
+        _ => return,
+    };
+    *body = text.into();
+}
+
 fn cursor(events: &[VibeEvent]) -> Result<u64> {
     events
         .iter()
@@ -507,17 +519,11 @@ impl Client {
         for task in &mut state.tasks {
             task.error = error(&task.error).into();
         }
-        // Keep the stored codes language independent. These rows contain only
-        // runner errors, never provider output or Markdown.
         for event in state.events.iter_mut().chain(&mut state.home_events) {
-            if event.kind == "failed" {
-                event.body = error(&event.body).into();
-            }
+            localize_event(&event.kind, &mut event.body);
         }
         for message in &mut state.messages {
-            if message.role == "failed" {
-                message.body = error(&message.body).into();
-            }
+            localize_event(&message.role, &mut message.body);
         }
         Some(state)
     }
@@ -714,6 +720,42 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_answers_and_decisions_keep_the_user_as_author_and_the_task_agent_in_logs() {
+        let client = Client::default();
+        let mut board = client.board.lock().unwrap();
+        let reply = json!({"installed":true,"project":"p","conversation":"c","events":[
+            {"seq":1,"kind":"answer","agent":"Codex","body":"approved"},
+            {"seq":2,"kind":"approved","agent":"Codex","body":""},
+            {"seq":3,"kind":"declined","agent":"Codex","body":""},
+            {"seq":4,"kind":"assistant","agent":"Codex","body":"declined"}
+        ]});
+        board.accept(reply, &json!({"op":"snapshot"}), 5).unwrap();
+        board.snapshot.home_events = board.snapshot.events.clone();
+        drop(board);
+        let view = client.overview(0, false).unwrap();
+        assert_eq!(view.messages.len(), 4);
+        for (i, expected) in [
+            "approved",
+            t("vibe.approved"),
+            t("vibe.declined"),
+            "declined",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(view.messages[i].is_user_action(), i < 3);
+            assert_eq!(view.messages[i].body, expected);
+            assert_eq!(view.events[i].body, expected);
+            assert_eq!(view.home_events[i].body, expected);
+            assert_eq!(view.events[i].agent, "Codex");
+        }
+        let board = client.board.lock().unwrap();
+        assert_eq!(board.snapshot.messages[1].role, "approved");
+        assert!(board.snapshot.messages[1].body.is_empty());
+        assert!(board.snapshot.events[2].body.is_empty());
+    }
 
     #[test]
     fn failures_are_localized_in_chat_tasks_and_logs_and_only_the_confirmed_run_can_restart() {

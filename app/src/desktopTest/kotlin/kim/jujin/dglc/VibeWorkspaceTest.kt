@@ -8,6 +8,15 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun handoffDecisionsBelongToTheUserEvenWithAnAgentOnTheTask() {
+        for (role in listOf("user", "answer", "approved", "declined")) {
+            val message = vibeJson.decodeFromString<VibeMessage>("""{"role":"$role","agent":"Codex"}""")
+            assertTrue(message.isUserAction)
+            assertEquals("Codex", message.agent)
+            assertFalse(message.copy(role = "assistant").isUserAction)
+        }
+    }
+
     @Test fun failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun() {
         val state = vibeJson.decodeFromString<VibeHostOverview>("""{
             "connected":true,"installed":true,"project":"p","conversation":"c","status":"failed","run":"first",

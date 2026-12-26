@@ -741,8 +741,14 @@ class HostTest(unittest.TestCase):
                 send.assert_called_with(id=i, result=dict(decision='decline'))
             codex.handle(dict(id=3, method='item/fileChange/requestApproval', params=scope))
             send.assert_called_with(id=3, result=dict(decision='decline'))
+            path = dict(type='path', path='/project/new.txt')
             for permissions in ({}, dict(network=dict(enabled=1)), dict(fileSystem=dict(write='root')),
-                                dict(network=None, fileSystem=None), dict(fileSystem=dict(entries=[{}]))):
+                                dict(network=None, fileSystem=None), dict(fileSystem=dict(entries=[{}])),
+                                dict(fileSystem=dict(entries=None, globScanMaxDepth=None)),
+                                dict(fileSystem=dict(entries=False, write=['file'])),
+                                dict(fileSystem=dict(globScanMaxDepth=2, write=['file'])),
+                                dict(fileSystem=dict(entries=[dict(access='write', path=path, extra=True)])),
+                                dict(fileSystem=dict(entries=[dict(access='read', path=dict(path, extra=True))]))):
                 codex.handle(dict(id=4, method='item/permissions/requestApproval', params=dict(scope, permissions=permissions)))
                 send.assert_called_with(id=4, result=dict(permissions={}, scope='turn'))
             with self.assertRaisesRegex(Problem, 'protocol'):
@@ -801,6 +807,77 @@ class HostTest(unittest.TestCase):
         self.assertEqual(client.receive()['method'], 'first')
         with self.assertRaisesRegex(Problem, 'protocol'):
             client.receive()
+
+    def test_claude_native_bundle_requires_a_matching_version_link(self):
+        versions = self.home / '.local/share/claude/versions'
+        bundle = versions / 'bundles/2.1.358@abc123.def456/claude.app/Contents/MacOS/claude'
+        bundle.parent.mkdir(parents=True)
+        bundle.touch()
+        entry = versions / '2.1.358'
+        launcher = self.home / 'claude'
+        launcher.symlink_to(entry)
+        entry.symlink_to(bundle)
+        with patch.object(Path, 'home', return_value=self.home), patch.object(shutil, 'which', return_value=str(launcher)):
+            self.assertEqual(adapters.installation('Claude'), 'native')
+            launcher.unlink()
+            launcher.symlink_to(bundle)
+            entry.unlink()
+            self.assertEqual(adapters.installation('Claude'), '')
+            previous = versions / '2.1.357'
+            previous.touch()
+            entry.symlink_to(previous)
+            self.assertEqual(adapters.installation('Claude'), '')
+            entry.unlink()
+            entry.touch()
+            self.assertEqual(adapters.installation('Claude'), '')
+            launcher.unlink()
+            launcher.symlink_to(entry)
+            self.assertEqual(adapters.installation('Claude'), 'native')
+
+    def test_native_update_requires_confirmation_and_no_active_cli_before_reprobe(self):
+        key = self.register()
+        request = dict(op='update', id=store.uid(), agent='Claude')
+        with patch.object(adapters, 'installation', return_value='native'), \
+                patch.object(subprocess, 'run') as command, \
+                patch.object(adapters.observer, 'processes', return_value={}) as processes, \
+                patch.object(adapters, 'discovery', return_value={}) as probe:
+            with self.assertRaisesRegex(Problem, 'approval'):
+                runner.maintain(self.db, key, request, self.mux)
+            command.assert_not_called()
+            probe.assert_not_called()
+            processes.return_value = {1: dict(agent='Claude', daemon=None)}
+            with self.assertRaisesRegex(Problem, 'busy'):
+                runner.maintain(self.db, key, dict(request, confirmed=True), self.mux)
+            command.assert_not_called()
+            processes.return_value = {}
+            runner.maintain(self.db, key, dict(request, confirmed=True), self.mux)
+            command.assert_called_once()
+            self.assertEqual(command.call_args.args[0], ['claude', 'update'])
+            probe.assert_called_once()
+
+    def test_codex_nullable_file_fields_still_require_the_exact_card_and_one_turn(self):
+        # Codex 0.180.0 AdditionalFileSystemPermissions permits explicit nulls.
+        client = adapters.Protocol('Codex', self.path, session='thread')
+        client.turn = 'turn'
+        client.events = lambda *_: None
+        cards = []
+        client.answer = lambda kind, detail: cards.append((kind, detail)) is None
+        entry = dict(path=dict(type='path', path='/project/new.txt'), access='write')
+        for index, files in enumerate([
+                dict(read=None, write=['/project/new.txt'], entries=None),
+                dict(read=None, write=None, entries=[entry], globScanMaxDepth=None)]):
+            with self.subTest(index=index), patch.object(client, 'send') as send:
+                profile = dict(network=None, fileSystem=files)
+                params = dict(threadId='thread', turnId='turn', itemId=str(index), cwd='/project',
+                              startedAtMs=1, permissions=profile)
+                request = dict(id=index, method='item/permissions/requestApproval', params=params)
+                client.handle(request)
+                self.assertEqual(len(cards), index + 1)
+                self.assertEqual(cards[-1], ('permission', params))
+                send.assert_called_once_with(id=index, result=dict(permissions=profile, scope='turn'))
+                client.handle(dict(request, id=index + 10))
+                send.assert_called_with(id=index + 10, result=dict(permissions={}, scope='turn'))
+                self.assertEqual(len(cards), index + 1)
 
     def test_checkout_nested_modules_and_clean_changes(self):
         root, child, leaf = self.path, self.home / 'child', self.home / 'leaf'
@@ -1120,9 +1197,17 @@ class LiveRunner(unittest.TestCase):
                     self.assertIn('Which file?', question['body'])
                     stream = {'codex': 'direct answer', 'claude': 'working'}.get(exe, 'ACP answer')
                     self.assertEqual(task['result'], stream)
+                    # Leave the live worker waiting with no connected client.
+                    self.close(self.proc)
+                    self.connect()
+                    resumed = self.call()
+                    self.assertEqual(resumed['run'], state['run'])
+                    self.assertEqual(resumed['approvals'], [question])
+                    self.assertEqual(resumed['tasks'][0]['id'], task['id'])
                     answer = dict(id=store.uid(), approval=question['id'], revision=0, answer='new.txt')
                     self.assertNotIn('error', self.call('decide', **answer))
                     self.assertNotIn('error', self.call('decide', **answer))
+                    self.assertEqual(self.call('decide', **dict(answer, id=store.uid()))['error'], 'stale')
                     state = self.wait(lambda s: s['approvals'])
                     permission, = state['approvals']
                     self.assertEqual(permission['kind'], 'permission')

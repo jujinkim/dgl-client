@@ -264,8 +264,28 @@ class AndroidVibeTest {
         }
         bitmap.recycle()
     }
-    // Optional second pass against a disposable OpenSSH/tmux host prepared by the Rust
-    // handoff test. Credentials never reach the app settings or the device key store.
+    private fun answerDesktopQuestion() {
+        awaitNode(t("vibe.approval") + " 1", true)
+        awaitNode("◆  ${t("vibe.question")}  Codex")
+        capture("ssh-question")
+        awaitNode(t("vibe.answer"), true)
+        awaitNode(t("common.cancel"))
+        typeInEditor("new.txt")
+        awaitNode(t("vibe.answer"), true)
+        // The question goes away before the worker posts the tool permission.
+        // An intermediate count of zero does not mean the task has finished.
+        awaitNode("◆  ${t("vibe.permission")}  Codex")
+        capture("ssh-permission")
+        awaitNode(t("vibe.approve"), true)
+        awaitNode(t("vibe.tasks") + " 1/1")
+        awaitNode("new.txt")
+        awaitNode(t("vibe.approved"))
+        awaitNode("direct answer")
+        capture("ssh-result")
+    }
+
+    // Optional second pass against the disposable OpenSSH/tmux host. Credentials
+    // never reach the app settings or the device key store.
     private fun connected(scenario: ActivityScenario<MainActivity>, app: AppModel) {
         val file = File(instrumentation.targetContext.cacheDir,"integration.json")
         val data = JSONObject(file.readText())
@@ -293,6 +313,9 @@ class AndroidVibeTest {
             awaitNode("Review reconnection")
             capture("ssh-home")
             awaitNode("Review reconnection",true)
+            if (InstrumentationRegistry.getArguments().getString("dgl.vibe.handoff") == "true") {
+                answerDesktopQuestion()
+            }
             awaitNode(t("vibe.approval")+" 0")
             capture("ssh-chat")
             awaitNode(t("vibe.files"),true)

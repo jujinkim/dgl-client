@@ -31,6 +31,7 @@ Rust의 로컬 SFTP fixture는 일반 파일 왕복, 승인한 크기 변경 시
 | 데스크톱 SFTP 통합 | [격리 OpenSSH 검사](DEVELOPMENT.md#선택-검사)에서 내장 편집기 저장과 충돌 처리, 닫기 확인, 여러 파일의 개별 저장 완료와 덮어쓰기 대기, 파일별 열기·폴더 열기 경로, 임시 사본의 보관과 정리를 확인 |
 | JVM 참조 엔진 SSH 회귀 | `integration.py --command ./gradlew :app:desktopTest --rerun-tasks` 후 `verify_test_results.py --mode ssh` |
 | Android 계측 | 전용 에뮬레이터·명시적 `ANDROID_SERIAL`에서 필요한 `Class#method`만 선택. `verify_android_results.py`는 skip을 허용하지 않음. 전체 API 35·36은 CI 수동 `verify_android` |
+| 바이브 인계 | [GPUI → API 36](DEVELOPMENT.md#데스크톱에서-android로-질문-인계)의 모의 CLI·격리 SSH로 프로세스 종료 후 같은 작업의 답변·권한·결과를 대조. 실계정과 Android 물리 기기는 별도 인수 |
 | 배포 검사 | Release·계측 APK, Gradle·Cargo·npm 의존성 감사, 라이선스·산출물 검사. CI 수동 `verify_packaging` |
 | 성능·자원 | [PERFORMANCE.md](PERFORMANCE.md)의 표본·종료 조건을 먼저 정한 뒤 실행. 계측 코드·의존성은 계측 APK(androidTest)에만 포함 |
 | 실제 CLI 훅 | 설치·로그인·유료 호출이 필요할 수 있어 [AGENT_STATUS.md](AGENT_STATUS.md) 범위를 따름 |
@@ -40,6 +41,7 @@ CI 성공은 서명·공개 릴리스·실기 인수 완료를 뜻하지 않습�
 
 ## 결과 해석
 
+- CLI의 버전 출력·비로그인 초기화, 실제 훅 신뢰·모델 실행, 업데이트 전후 결과를 구분합니다. 패키지 관리자에 표시된 버전만으로 실행 성공을 판정하지 않습니다. GPUI AccessKit 및 Android 접근성 노드 검사는 VoiceOver·TalkBack의 음성 낭독을 검증하지 않습니다.
 - psmux fixture는 세션 범위·캡처·출력 순서를 검사합니다. Windows 네이티브 빌드·ConPTY·DPAPI·알림·GUI는 사용자가 별도로 확인합니다. Linux CI는 Ubuntu 24.04에서 네이티브 빌드·격리 Local 및 DEB·AppImage 생성·추출을 검사하고, Ubuntu 26.04 컨테이너에서 설치·라이브러리 연결을 확인합니다. [Windows 실기](WINDOWS.md#5-사용자가-windows에서-실행할-검사) · [Linux 실기](LINUX.md)
 - Android 성능 하네스(`ResourceScenario`·`ResourceInstrumentation`·`MigrationPresentationProbe`)는 제품 WebView를 SSHJ 참조 엔진으로 구동합니다. CPU·메모리 측정과 표시 프레임의 판정 범위는 [성능 계약](PERFORMANCE.md)에 있습니다.
 - tmux 캡처로 복원하는 화면 상태와 로컬에서 유지하는 스크롤·선택은 [창 동기화](TMUX_WINDOW_SYNC.md)와 [복원 ADR](decisions/002-terminal-restoration.md)을 따릅니다.

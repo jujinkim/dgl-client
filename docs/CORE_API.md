@@ -67,7 +67,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 조회가 멈추면 전용 SSH exec 또는 Local 프로세스의 표준 입출력 채널을 정리합니다. 관리자와 진행 중인 작업은 호스트에 남습니다.
 
 - `projects`, `conversations`, `agents`는 설정과 모델 선택에 사용합니다. `messages`는 `events`와 진행 중인 메인 작업 결과를 조합합니다. 시각을 모르면 `time`은 null입니다. `older`가 참이면 더 앞선 이벤트를 요청할 수 있습니다.
-- `messages[].body`와 `tasks[].result`는 원문입니다. 코어가 두 필드에서 같은 방식으로 `blocks`와 `links`를 만듭니다. `text`는 굵게·기울임·인라인 코드를 구분하는 `spans`, `code`는 언어와 복사할 본문, `table`은 열의 정렬과 문자 폭 및 첫 행이 머리글인 `rows`를 담습니다. 블록이 비어 있으면 원문을 표시합니다. 도구 출력은 항상 원문입니다.
+- 사용자·모델의 `messages[].body`와 `tasks[].result`는 원문입니다. 코어가 두 필드에서 같은 방식으로 `blocks`와 `links`를 만듭니다. `text`는 굵게·기울임·인라인 코드를 구분하는 `spans`, `code`는 언어와 복사할 본문, `table`은 열의 정렬과 문자 폭 및 첫 행이 머리글인 `rows`를 담습니다. 블록이 비어 있으면 원문을 표시합니다. 도구 출력은 항상 원문입니다.
 - 파일 동작은 코드 밖의 Markdown 링크에서 검증한 프로젝트 상대 경로만 제공합니다. 중복을 제외하고 본문마다 최대 16개입니다. 표가 64열 또는 본문 합계 4,096셀을 넘는 등 표시 한도를 넘으면 링크 없이 원문으로 표시합니다.
 - 실행기는 진행 중인 메인 응답과 선택한 작업 결과를 처음부터 전송합니다. 그 외 작업은 8,192자를 넘으면 선택할 때까지 결과를 비웁니다. 코어는 연결 안에서 대화별로 선택한 작업 ID를 기억합니다. 다른 요청의 응답에도 해당 결과를 포함하도록 `resultTask`를 전달하며 명시적인 `task` 선택이 우선합니다.
 - `summary = true`일 때 실행기는 호스트 전체에서 `stream`을 제외한 최근 이벤트를 최대 120건, 본문은 앞 240자까지 반환합니다. 긴 본문은 `truncated = true`로 표시합니다. 코어는 `homeEvents`에 이전 페이지와 이미 읽은 전체 본문을 유지하며 최신 범위를 갱신합니다. 비어 있어도 선택한 대화의 `events`나 `messages`를 홈에 표시하지 않습니다.
@@ -76,6 +76,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 - `tasks[].id`는 상세 조회·재배정·이벤트의 작업 ID입니다. `kind=work`인 작업의 `spec.id`와 `spec.depends`는 같은 `run`과 `round` 안에서만 대조합니다. `stage`는 선행 작업이 없으면 0, 있으면 가장 늦은 선행 단계에 1을 더한 값입니다. 같은 단계여도 권한이나 동시 실행 한도에 따라 시작 시각이 다를 수 있습니다.
 - `spec`은 역할·목표·경로·완료 조건과 요청한 권한을 담습니다. 작업의 `access`는 실제 실행 시 적용할 읽기·쓰기 구분입니다. `wait`는 선행 작업(`depends`), 변경 검토(`review`), 쓰기 순서(`writer`), 동시 실행 한도(`slots`), 계획 승인(`approval`), 도구 권한(`permission`) 또는 질문(`question`) 대기를 나타냅니다.
 - `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
+- `messages[].role`이 `user`, `answer`, `approved`, `declined`이면 사용자 입력 또는 결정입니다. `agent`는 작업을 담당한 CLI로 유지합니다. 코어는 대화와 로그를 조회할 때만 빈 `approved`·`declined` 본문을 번역합니다. 사용자가 입력한 답변과 호스트에 저장한 이벤트는 그대로 둡니다.
 - 실행 실패는 `messages[].role=failed`로 표시합니다. 코어는 조회할 때만 실행기의 오류 코드를 번역해 `body`에 담습니다. Markdown과 파일 링크는 만들지 않습니다. `events`·`homeEvents`의 `kind=failed`, `tasks[].error`, `agents[].error`도 같은 번역을 사용합니다.
 - `detail`은 요청에 따라 폴더 목록, `document`, Git 변경량·하위 모듈 또는 diff 행을 담습니다. 파일 리비전과 패치 지문은 별개입니다. 줄 번호가 없는 diff 행은 해당 쪽의 번호가 null입니다.
 

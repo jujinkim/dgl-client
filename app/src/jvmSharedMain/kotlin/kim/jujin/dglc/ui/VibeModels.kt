@@ -145,7 +145,12 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val streaming: Boolean = false,
     val blocks: List<VibeBlock> = emptyList(),
     val links: List<String> = emptyList(),
-)
+) {
+    val isUserAction: Boolean get() = when (role) {
+        "user", "answer", "approved", "declined" -> true
+        else -> false
+    }
+}
 
 @Serializable internal data class VibeApproval(
     val id: String = "",

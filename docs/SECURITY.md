@@ -47,6 +47,8 @@ WebView는 고정 HTTPS appassets origin의 번들만 사용합니다. 외부 �
 
 `scripts/scan_secrets.py`는 Gitleaks로 Git 관리 작업 파일·전체 staged snapshot·refs 이력을 검사합니다.
 탐지 값은 출력하지 않습니다. 임시 SSH 키·설정·로그·빌드 출력은 Git에서 제외합니다.
+GitHub 저장소의 Secret scanning과 Push protection은 모두 활성 상태입니다. 배포 전에
+`gh api repos/jujinkim/dgl-client --jq '.security_and_analysis | [.secret_scanning.status, .secret_scanning_push_protection.status]'`로 다시 확인합니다. 값이 누락되면 미확인으로 처리합니다.
 CI는 `contents: read`, Action SHA 고정, `persist-credentials: false`를 사용합니다.
 `pull_request_target`이나 자동 release 게시는 사용하지 않습니다. 산출물은 지정 APK·검사 보고서,
 수동 Windows workflow의 ZIP(선택 시 MSIX)·`build.json`·해시, 수동 Linux workflow의 DEB·AppImage·`build.json`·해시로 제한합니다.
@@ -102,6 +104,5 @@ lint 검토는 `security/lint-reviews.json`에서 진단 ID·메시지 해시·�
 - macOS 실제 Keychain 저장·재기동, Windows DPAPI round trip·다른 사용자 격리·변조/키 손실 검사, Linux Secret Service 실제 저장·잠금 처리.
 - Windows ZIP 실행, 실제 기기·IME·OS 알림, 현재 Rust/Gradle/npm 그래프의 배포 전 감사.
 - 서명된 실제 전달물의 고지·키/개인 설정/터미널 기록 제외 확인.
-- GitHub Secret scanning·Push protection 활성 상태 확인. 현재 문서만으로 활성 여부를 단정하지 않습니다.
 
 Windows 실행 확인은 사용자 담당입니다. [남은 작업](../TASKS.md)과 [Windows 절차](WINDOWS.md)를 따릅니다.

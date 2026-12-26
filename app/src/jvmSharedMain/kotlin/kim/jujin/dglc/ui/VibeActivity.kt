@@ -108,8 +108,8 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                         if (expanded) OutputBlock(t("vibe.tools"), msg.body, tool = true)
                     }
                 } else Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp)) {
-                    VLabel((if (msg.role=="user") t("vibe.you") else msg.agent.ifEmpty { t("vibe.main") }) +
-                        "  " + timeOf(msg.time) + if (msg.streaming) " …" else "",accent=msg.role!="user")
+                    VLabel((if (msg.isUserAction) t("vibe.you") else msg.agent.ifEmpty { t("vibe.main") }) +
+                        "  " + timeOf(msg.time) + if (msg.streaming) " …" else "",accent=!msg.isUserAction)
                     Markdown(msg.body, msg.blocks, msg.links)
                 }
             }

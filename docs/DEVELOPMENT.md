@@ -48,6 +48,7 @@ JVM 테스트 이름을 바꾸거나 추가·삭제하면 이 검증기의 명�
 | Rust ignore | `dgl-core` `--test ssh_integration` 전체 | `scripts/integration.py`의 격리 OpenSSH/tmux 필요 |
 | Rust ignore | `dgl-core` `--test local_integration` | 격리 tmux 실행 파일을 `DGL_LOCAL_TMUX`로 지정해야 함 |
 | Rust ignore | `dgl-desktop` `desktop_sftp_open_round_trip` | `scripts/integration.py`의 격리 OpenSSH 필요 |
+| Rust ignore | `dgl-desktop` `project_editor_round_trip`·`leave_question_for_android` | 격리 OpenSSH와 임시 HOME 필요. 질문 인계는 `vibe_android_smoke.py --handoff`가 모의 CLI를 준비한 뒤 실행 |
 | Rust ignore | `dgl-desktop` `keychain_roundtrip_and_delete` | 잠금 해제된 대화형 macOS Keychain 필요 |
 
 skip·ignore 결과를 통과나 실기 검사로 보고하지 않습니다.
@@ -87,8 +88,12 @@ python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux
 
 첫 명령은 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
 `scripts/tests/vibe_cli_fixture.py`는 [Codex App Server](https://developers.openai.com/codex/app-server/), [Claude Code의 질문과 권한](https://code.claude.com/docs/en/agent-sdk/user-input), ACP의 [도구 권한](https://agentclientprotocol.com/protocol/v1/tool-calls)과 [질문 양식](https://agentclientprotocol.com/protocol/v1/elicitation)을 모의합니다.
-`LiveRunner`는 네 실행 파일의 초기화·모델 선택·SessionStart, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
+`LiveRunner`는 네 실행 파일의 초기화·모델 선택·SessionStart, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. 질문 대기 중 클라이언트를 종료하고 다시 연결해 실행·작업·질문 ID가 유지되는지 확인합니다. 같은 답변을 원래 요청 ID로 다시 보내면 이전 결과가 돌아오고, 새 요청 ID로 중복 제출하면 거절돼야 합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
 `HostTest`에서는 동시에 같은 작업 토큰을 소비하는 경우와 이전 토큰의 쓰기, 잘못된 턴·권한 범위, 중단된 작업의 늦은 답변을 검사합니다. 장시간 대기 없이 임시 DB의 상태 갱신 시각을 옮겨 관리자 복구를 확인합니다.
+
+Codex 파일 권한 형식은 `codex app-server generate-json-schema --experimental --out <임시 폴더>`가 생성한 `PermissionsRequestApprovalParams.json`에서 확인할 수 있습니다. `test_codex_nullable_file_fields_still_require_the_exact_card_and_one_turn`은 명시적인 파일 경로와 함께 전달된 `entries: null` 또는 `globScanMaxDepth: null`을 검사합니다. 경로가 없거나 알 수 없는 필드, glob 또는 탐색 깊이가 지정된 파일 권한은 부여하지 않습니다.
+
+Claude Code의 macOS 네이티브 설치는 `~/.local/share/claude/versions` 바로 아래에 실행 파일이 있거나 해당 버전 링크가 같은 버전의 `bundles/…/claude.app/Contents/MacOS/claude`를 가리킬 때 인식합니다. `HostTest`는 임시 링크와 모의 명령으로 설치 방식 판별, 미승인·사용 중 업데이트 차단, 승인 후 재검사를 확인합니다.
 
 계획 검사는 제공자 응답을 주입해 분기·합류와 실패, 차수별 이름 재사용, 순환·누락 참조, 재배정·계획 수정 후 이전 승인 거절을 확인합니다. 동시 3개와 누적 16개의 경계 및 각 한도 초과를 따로 검사합니다.
 경합 검사는 독립 SQLite 연결 두 개에서 같은 계획의 승인·재배정, 같은 파일의 저장, 같은 worktree 적용을 동시에 시작합니다. 파일 교체 직전에 스케줄러가 쓰기 잠금을 기다리는지, AI 쓰기가 시작된 뒤 저장이 거절되는지 확인합니다. 외부 파일 교체, worktree 이동, 서브모듈 참조 변경과 Git 적용 직후 DB 기록 중단도 재현합니다.
@@ -134,6 +139,24 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 샘플만 실행할 때 320·390dp에서는 `-e dgl.vibe.ime true -e dgl.vibe.rotate true`로 회전을, 720dp에서는 `-e dgl.vibe.sheet true`로 시트·Activity 재생성·저장 충돌을 검사합니다.
 900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 오케스트레이션 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 화면을 비교합니다. 실제 계정이나 사용자 대화는 캡처하지 않습니다.
+
+#### 데스크톱에서 Android로 질문 인계
+
+GPUI 검사 환경과 전용 API 36 AVD에서 실행합니다. `--handoff`는 390dp의 `overviewApprovalAndReadOnlyEditor` 한 건을 실행합니다.
+
+```sh
+ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command python3 scripts/vibe_android_smoke.py --handoff
+```
+
+1. 임시 로그인 경로에 네 CLI의 모의 실행 파일을 둡니다. GPUI의 `leave_question_for_android`가 SSH에서 실행기·모의 Codex 훅을 설치하고 모델과 추론 수준을 고른 뒤 첫 요청을 보냅니다.
+2. GPUI 검사 프로세스가 끝나면 호스트에서 대화·실행·작업·질문 ID와 미응답 상태를 확인합니다. Android가 같은 SSH 계정에서 질문에 답하고 파일 쓰기를 한 번 승인합니다.
+3. 원래 작업의 완료 상태와 질문·권한 응답, 호스트 이벤트 순서, 모의 CLI에서 받은 요청·답변·파일 쓰기 횟수와 파일 내용을 대조합니다. 화면과 계측 결과는 `artifacts/vibe-ux/android/integrated/handoff/`에 둡니다.
+
+실기 인수에서는 사용자가 허용한 계정과 CLI만 대상으로 합니다.
+
+- 제공자별 버전, 설치 방식, 로그인 확인, SessionStart와 Codex 신뢰, 모델 선택, 질문·권한의 거절과 한 번 승인, 결과 수신을 구분합니다. 업데이트는 별도 승인 후 실행하고 변경된 버전에서 다시 검사합니다.
+- 질문 대기 중 데스크톱을 종료하고 Android 실기에서 같은 호스트 계정으로 접속해 답합니다. 데스크톱을 다시 열어 양쪽 모두 원래 작업에 답변과 최종 결과가 한 번씩만 보이는지 확인합니다.
+- 계정·세션 식별자, 경로, 대화, CLI 진단 원문은 남기지 않습니다. Windows는 [관리자 인수](WINDOWS.md#바이브-관리자-인수)를 따릅니다.
 
 ### 스낵바 API
 

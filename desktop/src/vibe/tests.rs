@@ -1,4 +1,4 @@
-use super::{AuthKind, Credential, HostProfile, Panel, Projects, platform};
+use super::{AuthKind, Credential, Desktop, HostProfile, Panel, Projects, platform};
 use crate::ui_tests::{redraw, setup};
 use gpui::{EntityInputHandler, Focusable, Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::{
@@ -1093,13 +1093,8 @@ fn reference_ime_and_line_attachments_preserve_the_draft(cx: &mut TestAppContext
     view.read_with(ui, |s, _| assert!(s.vibe.sent.is_empty()));
 }
 
-#[gpui::test]
-#[ignore = "requires scripts/integration.py --agent-home on a disposable SSH host"]
-fn project_editor_round_trip(cx: &mut TestAppContext) {
-    let (view, ui) = setup(cx);
-    ui.simulate_resize(size(px(1240.), px(800.)));
-    let env = |k| std::env::var(k).unwrap();
-    let root = std::path::PathBuf::from(env("DGL_TEST_ROOT"));
+fn disposable_home() -> std::path::PathBuf {
+    let root = std::path::PathBuf::from(std::env::var("DGL_TEST_ROOT").unwrap());
     let home = root.join("home");
     assert!(
         root.file_name()
@@ -1108,9 +1103,40 @@ fn project_editor_round_trip(cx: &mut TestAppContext) {
             .starts_with("dgl-integration-")
     );
     assert!(home.is_dir() && !home.is_symlink());
-    let project = tempfile::tempdir_in(home).unwrap();
-    let file = project.path().join("draft.txt");
-    fs::write(&file, b"\xef\xbb\xbforiginal\r\n").unwrap();
+    home
+}
+
+fn wait_for_host(
+    view: &gpui::Entity<Desktop>,
+    ui: &mut VisualTestContext,
+    ready: fn(&Panel) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        redraw(ui);
+        if view.read_with(ui, |s, _| {
+            let state = s.vibe.state();
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "timed out on {:?} {}",
+                s.vibe.here.screen,
+                state.error
+            );
+            state.connected && !state.busy && s.vibe.requested.is_none() && ready(&s.vibe)
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn register_ssh_project<'a>(
+    cx: &'a mut TestAppContext,
+    project: &std::path::Path,
+) -> (gpui::Entity<Desktop>, &'a mut VisualTestContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1240.), px(800.)));
+    let env = |k| std::env::var(k).unwrap();
     let host = HostProfile {
         id: "vibe-host".into(),
         alias: "SSH".into(),
@@ -1136,37 +1162,78 @@ fn project_editor_round_trip(cx: &mut TestAppContext) {
         s.vibe.here.screen = Projects;
         s.create_tab(host, credential, Some(env("DGL_TEST_FINGERPRINT")), cx);
     });
-    let wait = |ui: &mut VisualTestContext, ready: fn(&Panel) -> bool| {
-        let start = Instant::now();
-        loop {
-            redraw(ui);
-            if view.read_with(ui, |s, _| {
-                let state = s.vibe.state();
-                assert!(
-                    start.elapsed() < Duration::from_secs(20),
-                    "timed out on {:?} {}",
-                    s.vibe.here.screen,
-                    state.error
-                );
-                state.connected && !state.busy && ready(&s.vibe)
-            }) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
-    wait(ui, |_| true);
+    wait_for_host(&view, ui, |_| true);
     click(ui, "v-install");
     click(ui, "v-yes");
-    wait(ui, |v| v.state().installed);
+    wait_for_host(&view, ui, |v| v.state().installed);
     click(ui, "v-register");
-    ui.simulate_input(project.path().to_str().unwrap());
+    ui.simulate_input(project.to_str().unwrap());
     click(ui, "v-yes");
-    wait(ui, |v| v.state().selected().is_some());
+    wait_for_host(&view, ui, |v| v.state().selected().is_some());
+    (view, ui)
+}
+
+#[gpui::test]
+#[ignore = "requires scripts/vibe_android_smoke.py --handoff with disposable CLI fixtures"]
+fn leave_question_for_android(cx: &mut TestAppContext) {
+    let home = disposable_home();
+    assert_eq!(
+        fs::read_to_string(home.join("scenario")).unwrap(),
+        "contract"
+    );
+    let (view, ui) = register_ssh_project(cx, &home.join("reconnect"));
+    click(ui, "v-check");
+    click(ui, "v-probe-Codex");
+    wait_for_host(&view, ui, |v| !v.state().agents.is_empty());
+    view.read_with(ui, |s, _| {
+        let agent = &s.vibe.state().agents[0];
+        assert_eq!(agent.agent, "Codex");
+        assert!(agent.version.starts_with("dgl-fixture "));
+        assert_eq!(
+            std::path::Path::new(&agent.path),
+            home.join(".codex/hooks.json")
+        );
+        assert!(!agent.installed && !agent.active);
+    });
+    click(ui, "v-hook-Codex-true");
+    click(ui, "v-yes");
+    wait_for_host(&view, ui, |v| v.state().agents.iter().any(|a| a.active));
+    click(ui, "v-back");
+    // Navigating back reselects the project over SSH before the draft is writable.
+    wait_for_host(&view, ui, |v| v.state().selected().is_some());
+    click(ui, "v-model");
+    click(ui, "v-model-Codex-gpt-test-high");
+    view.update(ui, |s, cx| {
+        let v = &s.vibe;
+        assert_eq!(v.composer_profile()["model"], "gpt-test");
+        assert_eq!(v.composer_profile()["effort"], "high");
+        v.drafts[&v.key()].update(cx, |i, cx| i.set_content("Review reconnection", cx));
+    });
+    click(ui, "v-send");
+    wait_for_host(&view, ui, |v| !v.state().approvals.is_empty());
+    view.read_with(ui, |s, _| {
+        let state = s.vibe.state();
+        assert_eq!(state.approvals.len(), 1);
+        let question = &state.approvals[0];
+        assert_eq!(question.kind, "question");
+        assert!(question.body.contains("Which file?"));
+        assert_eq!(question.task, state.tasks[0].id);
+        assert_eq!(state.tasks[0].wait, "question");
+    });
+    // The test process exits here. Only the disposable host owns the live task.
+}
+
+#[gpui::test]
+#[ignore = "requires scripts/integration.py --agent-home on a disposable SSH host"]
+fn project_editor_round_trip(cx: &mut TestAppContext) {
+    let project = tempfile::tempdir_in(disposable_home()).unwrap();
+    let file = project.path().join("draft.txt");
+    fs::write(&file, b"\xef\xbb\xbforiginal\r\n").unwrap();
+    let (view, ui) = register_ssh_project(cx, project.path());
     let receipt = view.read_with(ui, |s, _| s.vibe.state().ack.clone());
     click(ui, "v-attach");
     ui.simulate_input("dra");
-    wait(ui, |v| {
+    wait_for_host(&view, ui, |v| {
         v.state().references.as_ref().is_some_and(|r| !r.loading)
     });
     click(ui, "v-ref-pick");
@@ -1178,7 +1245,7 @@ fn project_editor_round_trip(cx: &mut TestAppContext) {
         );
     });
     view.update(ui, |s, cx| s.open_document("draft.txt", cx));
-    wait(ui, |v| !v.docs.is_empty());
+    wait_for_host(&view, ui, |v| !v.docs.is_empty());
     let key = platform::EDIT_MODIFIER;
     for (value, external) in [("한글 日本語", false), ("unsaved", true)] {
         click(ui, "v-doc-edit");
@@ -1190,7 +1257,7 @@ fn project_editor_round_trip(cx: &mut TestAppContext) {
             assert_eq!(fs::read(&file).unwrap(), b"\xef\xbb\xbforiginal\r\n");
         }
         click(ui, "v-doc-save");
-        wait(ui, |v| !v.saving());
+        wait_for_host(&view, ui, |v| !v.saving());
         if !external {
             assert_eq!(fs::read_to_string(&file).unwrap(), "\u{feff}한글 日本語");
         }

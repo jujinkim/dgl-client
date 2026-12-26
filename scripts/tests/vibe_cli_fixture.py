@@ -1,4 +1,4 @@
-"""A stdio-only deterministic provider for test_vibe.py. Never loads credentials."""
+"""A stdio-only provider for runner and Android handoff tests. Never loads credentials."""
 import json
 import os
 from pathlib import Path
@@ -27,7 +27,7 @@ def log(name, value):
 
 
 if '--version' in args:
-    print('2.1.350' if exe == 'claude' else '0.180.0')
+    print('dgl-fixture', '2.1.350' if exe == 'claude' else '0.180.0')
     sys.exit()
 if 'auth' in args:
     assert exe == 'claude' and args == ['auth', 'status', '--json']

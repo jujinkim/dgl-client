@@ -675,7 +675,7 @@ impl Desktop {
                     }
                     tool
                 } else {
-                    let who = if m.role == "user" {
+                    let who = if m.is_user_action() {
                         t("vibe.you")
                     } else if m.agent.is_empty() {
                         t("vibe.main")
@@ -685,7 +685,11 @@ impl Desktop {
                     item.child(
                         row()
                             .text_size(px(12.))
-                            .text_color(rgb(if m.role == "user" { p.muted } else { p.accent }))
+                            .text_color(rgb(if m.is_user_action() {
+                                p.muted
+                            } else {
+                                p.accent
+                            }))
                             .child(title(format!(
                                 "{who} {}",
                                 if m.streaming { "…" } else { "" }
