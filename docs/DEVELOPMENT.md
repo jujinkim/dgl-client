@@ -355,6 +355,9 @@ Android Debug·lint와 macOS 패키징을 확인합니다. Windows는 기존 SDK
 tmux 소스 빌드에는 C 컴파일러·make·libevent·ncurses 개발 헤더가 필요합니다(`build_test_tmux.py`는 `3.3a`·`3.7c`).
 `integration.py`의 기본 명령은 Rust 엔진의 `ssh_integration` ignore 검사 전체이며 CI `verify_ssh`와 같습니다.
 에이전트 관측 검사가 포함되므로 기본 명령은 `--agent-home` 없이 실행하면 실패합니다.
+`--agent-home`은 SSH 직접 실행과 로그인 셸, 독립 tmux 서버에 같은 임시 HOME을 지정합니다.
+`--tmux-login-path`를 함께 쓰면 일반 셸의 PATH를 비워 로그인 셸을 통한 tmux 검색과 시스템 `ps` 조회를 검사합니다.
+모의 훅을 실행하기 전에 SSH와 tmux의 HOME이 모두 임시 폴더인지 확인합니다.
 개별 Rust 검사·JVM 참조·Android 실행은 `--command`로 지정합니다. `--command` 이후 인수와
 Cargo의 `--` 구분자는 자식 명령에 그대로 전달합니다.
 

@@ -251,8 +251,9 @@ async fn agent_hidden_pane_case(service: dgl_core::agent::Agent, executable: &st
         agent::Agent::Grok => serde_json::json!({"sessionId":"root", "hookEventName":"stop"}),
         _ => serde_json::json!({"session_id":"fixture", "hook_event_name":"Stop"}),
     };
+    let expected_home = dgl_core::command::quote(root.join("home").to_str().unwrap()).unwrap();
     let command = format!(
-        "printf '%s' {} | python3 {} record --agent {service:?} --event Stop --tmux {}",
+        "test \"$HOME\" = {expected_home} && printf '%s' {} | python3 {} record --agent {service:?} --event Stop --tmux {}",
         dgl_core::command::quote(&payload.to_string()).unwrap(),
         dgl_core::command::quote(helper.to_str().unwrap()).unwrap(),
         dgl_core::command::quote(&wrapper).unwrap()
@@ -310,6 +311,19 @@ async fn agent_hidden_pane_case(service: dgl_core::agent::Agent, executable: &st
     assert_eq!(code, 0);
     let row = String::from_utf8(rows).unwrap();
     let ids: Vec<_> = row.trim().split('|').collect();
+    let (code, env) = inspector
+        .execute(&format!(
+            "test \"$HOME\" = {expected_home} && {} show-environment -g HOME",
+            dgl_core::command::quote(&wrapper).unwrap()
+        ))
+        .await
+        .unwrap();
+    assert_eq!(code, 0, "SSH must use the private home");
+    assert_eq!(
+        String::from_utf8(env).unwrap().trim(),
+        format!("HOME={}", root.join("home").display()),
+        "tmux must use the private home before the first fixture hook"
+    );
     host.last_session = Some(ids[0].into());
     host.last_pane = Some(ids[2].into());
     let (code, hidden) = inspector

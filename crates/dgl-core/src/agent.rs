@@ -1042,15 +1042,19 @@ pub async fn basic_snapshot(ssh: &Ssh) -> Result<Snapshot> {
     if code != 0 {
         return Err(Error::NotReady);
     }
+    // Non-login SSH can have an empty PATH even after login-shell tmux discovery.
+    // Ask the POSIX shell for the system ps without loading a profile or its banner.
     let (code, ps) = ssh
-        .execute("LC_ALL=C ps -ww -axo pid=,ppid=,lstart=,comm=")
+        .execute("/bin/sh -c 'LC_ALL=C command -p ps -ww -axo pid=,ppid=,lstart=,comm='")
         .await?;
     if code != 0 {
         return Err(Error::NotReady);
     }
     // `codex app-server` (0.171+) serves every Codex TUI of a CODEX_HOME. It is not a CLI
     // in the pane it happens to descend from; Linux `comm` would still name it `codex`.
-    let (code, args) = ssh.execute("LC_ALL=C ps -ww -axo pid=,args=").await?;
+    let (code, args) = ssh
+        .execute("/bin/sh -c 'LC_ALL=C command -p ps -ww -axo pid=,args='")
+        .await?;
     if code != 0 {
         return Err(Error::NotReady);
     }

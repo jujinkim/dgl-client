@@ -108,20 +108,24 @@ def main():
         binary_dir.mkdir()
         normal_path = str(binary_dir) + ':/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin'
         (root / 'tmux.conf').write_text('set -g default-shell /bin/sh\nset -g default-command /bin/sh\nset -g automatic-rename off\nset-environment -g LANG en_US.UTF-8\nset-environment -g LC_ALL en_US.UTF-8\n', encoding="utf-8")
-        wrapper = binary_dir / 'tmux'
-        wrapper.write_text('#!/bin/sh\nexport PATH=' + shlex.quote(normal_path) + '\nexec ' + shlex.quote(tmux) + ' -S ' + shlex.quote(str(root / 'tmux.socket')) + ' -f ' + shlex.quote(str(root / 'tmux.conf')) + ' "$@"\n', encoding="utf-8")
-        wrapper.chmod(0o700)
-        environment = 'export PATH=' + shlex.quote(normal_path) + '\n'
+        # The tmux server can start through direct exec or the local test wrapper,
+        # before the login shell runs. Both must inherit the same private home.
+        home_env = ''
         if args.agent_home:
             agent_home = root / 'home'
             agent_home.mkdir(mode=0o700)
-            environment += 'export HOME=' + shlex.quote(str(agent_home)) + '\nexport CODEX_HOME=' + shlex.quote(str(agent_home / '.codex')) + '\nexport CLAUDE_CONFIG_DIR=' + shlex.quote(str(agent_home / '.claude')) + '\n'
+            home_env = ('export HOME=' + shlex.quote(str(agent_home)) + '\n'
+                        'export CODEX_HOME="$HOME/.codex" CLAUDE_CONFIG_DIR="$HOME/.claude" GROK_HOME="$HOME/.grok"\n')
+        environment = home_env + 'export PATH=' + shlex.quote(normal_path) + '\n'
+        wrapper = binary_dir / 'tmux'
+        wrapper.write_text('#!/bin/sh\n' + environment + 'exec ' + shlex.quote(tmux) + ' -S ' + shlex.quote(str(root / 'tmux.socket')) + ' -f ' + shlex.quote(str(root / 'tmux.conf')) + ' "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o700)
         if args.tmux_login_path:
             login_shell = root / 'login-shell'
             login_shell.write_text('#!/bin/sh\n[ "$1" = "-lc" ] || exit 2\nprintf "Login profile banner\\n"\n' + environment + 'exec /bin/sh -c "$2"\n', encoding="utf-8")
             login_shell.chmod(0o700)
             (root / 'empty-path').mkdir()
-            environment = 'export PATH=' + shlex.quote(str(root / 'empty-path')) + '\nexport SHELL=' + shlex.quote(str(login_shell)) + '\n'
+            environment = home_env + 'export PATH=' + shlex.quote(str(root / 'empty-path')) + '\nexport SHELL=' + shlex.quote(str(login_shell)) + '\n'
         dispatcher = root / 'dispatch.sh'
         dispatcher.write_text('#!/bin/sh\nunset TMUX\n' + environment + 'if [ -n "$SSH_ORIGINAL_COMMAND" ]; then exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"; else exec /bin/sh -i; fi\n', encoding="utf-8")
         dispatcher.chmod(0o700)

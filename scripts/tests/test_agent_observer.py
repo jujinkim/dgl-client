@@ -1331,6 +1331,8 @@ class AgentObserverTest(unittest.TestCase):
             launcher.chmod(0o755)
         command(self.root / 'login/agy', 'echo "agy 1.5.13"')
         command(home / '.local/bin/agy', 'echo "agy 0.0.1"')
+        # Cover the fourth CLI before discovery falls through to a system install.
+        command(home / '.grok/bin/grok', 'echo "grok 1.0.45"')
         command(self.root / 'tmux', 'echo "tmux 3.3a"')
         env = {'HOME': str(home), 'PATH': os.pathsep.join([str(self.root / 'login'), '/usr/bin', '/bin'])}
         def helper(*args):
@@ -1342,6 +1344,7 @@ class AgentObserverTest(unittest.TestCase):
         self.assertEqual(configs['Claude']['version'], '2.1.330 (Claude Code)')
         self.assertEqual(configs['Codex']['version'], 'codex-cli 0.171.0 v22.4.0')
         self.assertEqual(configs['Agy']['version'], 'agy 1.5.13')
+        self.assertEqual(configs['Grok']['version'], 'grok 1.0.45')
         self.assertEqual(helper('install', '--token', 'stale', '--change-agent', 'Claude'), {'error': 'changed'})
         installed = helper('install', '--token', preview['token'], '--change-agent', 'Claude')
         self.assertEqual([c['agent'] for c in installed['configs'] if c['installed']], ['Claude'])
