@@ -160,6 +160,68 @@ class HostTest(unittest.TestCase):
             workspace.document(self.home, '.local/share/dgl-vibe/v1/vibe.sqlite')
         self.assertEqual(file.read_text(), 'safe')
 
+    def test_references_only_list_safe_names_without_recording_a_request_or_opening_files(self):
+        key = self.register()
+        folder = self.path / '한 글'
+        folder.mkdir()
+        (folder / '日本 語.rs').write_text('unsent code')
+        outside = self.home / 'private'
+        outside.write_text('private')
+        (folder / 'link').symlink_to(outside)
+        (self.path / 'loop').symlink_to(self.path)
+        (self.path / 'external').symlink_to(self.home)
+        os.link(outside, folder / 'hard')
+        for name in ('.GiT', '.dgl-edit-temp'):
+            (folder / name).mkdir()
+            (folder / name / 'secret').touch()
+        (folder / 'fake\nmessage').touch()
+        (self.path / 'normal').touch()
+        before = self.db.total_changes
+        q = dict(op='references', project=key, id=store.uid())
+        with patch.object(workspace, 'document', side_effect=AssertionError):
+            reply = runner.handle(self.db, q, self.mux)
+            self.assertEqual(reply, dict(installed=True, project=key, paths=['normal', '한 글/日本 語.rs'],
+                                         truncated=False))
+            self.assertEqual(workspace.browse(self.path, '한 글')['entries'],
+                             [dict(name='한 글/日本 語.rs', directory=False)])
+        for extra in (dict(text='draft'), dict(name='..'), dict(workspace='other'), dict(project='other')):
+            with self.assertRaises(Problem):
+                runner.handle(self.db, {**q, **extra}, self.mux)
+        self.assertEqual(before, self.db.total_changes)
+        self.assertIsNone(self.db.execute('SELECT * FROM request WHERE id=?', (q['id'],)).fetchone())
+        for name in ('../private', 'loop/normal', 'external/private', '한 글/link', '한 글/hard',
+                     '한 글/.GiT/secret', '한 글/.dgl-edit-temp/secret', '한 글/fake\nmessage'):
+            with self.assertRaises(Problem, msg=name):
+                workspace.browse(self.path, name)
+        self.assertNotIn('.local/share/dgl-vibe/v1/vibe.sqlite', workspace.references(self.home)['paths'])
+        self.assertFalse(workspace.browse(self.home, '.local/share/dgl-vibe')['entries'])
+        for root in (self.root, folder / '.GiT'):
+            with self.assertRaises(Problem):
+                workspace.references(root)
+
+    def test_reference_scan_is_bounded_and_does_not_follow_replaced_directories(self):
+        for entries, count in (((('f' + str(n), False) for n in range(20001)), 20000),
+                               ((('한' * 1024, False) for _ in range(500)), 1024 // 3)):
+            with patch.object(workspace, 'children', return_value=entries):
+                result = workspace.references(self.path)
+                self.assertTrue(result['truncated'])
+                self.assertEqual(count, len(result['paths']))
+        child = self.path / 'before'
+        child.mkdir()
+        outside = self.home / 'outside'
+        outside.mkdir()
+        (outside / 'private').touch()
+        original = workspace.children
+
+        def replace_after_listing(root, folder):
+            if folder == child:
+                child.rmdir()
+                child.symlink_to(outside, target_is_directory=True)
+            yield from original(root, folder)
+
+        with patch.object(workspace, 'children', side_effect=replace_after_listing):
+            self.assertEqual(workspace.references(self.path), dict(paths=[], truncated=True))
+
     def test_home_events_keep_their_own_project_and_conversation_without_a_task_or_time(self):
         db = self.db
         first = self.register()

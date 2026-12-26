@@ -150,6 +150,7 @@ struct Board {
     generation: Option<u64>,
     requested: Option<Instant>,
     pending: Option<Value>,
+    references: Option<VibeReferences>,
     summary: bool,
     reading_home: bool,
     home_error: String,
@@ -174,6 +175,38 @@ impl Board {
         self.reading_home = false;
         self.home_error.clear();
         self.pending = None;
+        self.references = None;
+        self.changed();
+    }
+    fn accept_references(&mut self, reply: Value, request: &Value, generation: u64) {
+        let Some(result) = &mut self.references else {
+            return;
+        };
+        if !result.loading
+            || request["id"] != result.id
+            || self.generation != Some(generation)
+            || request["project"] != self.snapshot.project
+            || self.summary
+        {
+            return;
+        }
+        result.loading = false;
+        result.failed = true;
+        if reply["installed"] == true
+            && reply["project"] == self.snapshot.project
+            && reply.get("error").is_none()
+            && let Some(paths) = reply["paths"].as_array()
+            && paths.len() <= 20_000
+        {
+            result.paths = paths
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|p| *p != "." && model::valid_path(p))
+                .map(str::to_owned)
+                .collect();
+            result.truncated = reply["truncated"] == true;
+            result.failed = false;
+        }
         self.changed();
     }
     fn accept_home(&mut self, reply: Value, request: &Value) -> Result<()> {
@@ -227,6 +260,10 @@ impl Board {
         Ok(())
     }
     fn accept(&mut self, reply: Value, request: &Value, generation: u64) -> Result<()> {
+        if request["op"] == "references" {
+            self.accept_references(reply, request, generation);
+            return Ok(());
+        }
         if !reply["installed"].is_boolean() {
             return Err(Error::Protocol);
         }
@@ -256,6 +293,9 @@ impl Board {
         }
         if moved {
             self.task.clear();
+        }
+        if moved || !state.installed || self.generation != Some(generation) {
+            self.references = None;
         }
         if action {
             self.busy = false;
@@ -318,6 +358,7 @@ impl Board {
         }
         // The runner cannot set client-side connectivity, version or operation state.
         state.version = 0;
+        state.references = None;
         state.connected = false;
         state.busy = false;
         state.home_loading = false;
@@ -361,12 +402,16 @@ impl Client {
         let mut b = self.board.lock().unwrap();
         if b.requested.replace(Instant::now()).is_none() || b.summary != summary {
             b.summary = summary;
+            if summary && b.references.take().is_some() {
+                b.changed();
+            }
             self.wake.notify_one();
         }
         if after != 0 && b.version == after {
             return None;
         }
         let mut state = b.snapshot.clone();
+        state.references = b.references.clone();
         state.version = b.version;
         state.busy = b.busy;
         state.home_loading = b.reading_home;
@@ -517,7 +562,19 @@ impl Connection {
             })?;
             return Ok(id);
         }
-        if home_read(&q) {
+        if q["op"] == "references" {
+            // A pending selection or send can supersede this read. It must never
+            // set busy, consume a draft receipt or acknowledge an action.
+            if b.summary || b.reading_home {
+                return Err(Error::NotReady);
+            }
+            q["id"] = id.clone().into();
+            b.references = Some(VibeReferences {
+                id: id.clone(),
+                loading: true,
+                ..Default::default()
+            });
+        } else if home_read(&q) {
             if !b.summary || b.reading_home {
                 return Err(Error::NotReady);
             }
@@ -528,6 +585,11 @@ impl Connection {
             // updates the home cache and never acknowledges a chat action.
             if b.pending.as_ref().is_some_and(home_read) {
                 b.reading_home = false;
+            }
+            if input["op"] == "snapshot"
+                || b.pending.as_ref().is_some_and(|r| r["op"] == "references")
+            {
+                b.references = None;
             }
             b.error.clear();
             b.busy = true;
@@ -586,6 +648,67 @@ mod tests {
                 .prepare(&json!({"op":"send","text":"follow up"}))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn reference_reads_never_send_the_query_or_replace_a_newer_selection_or_receipt() {
+        let mut b = Board::default();
+        let snapshot =
+            json!({"installed":true,"project":"p","projects":[{"id":"p"}],"conversation":"c"});
+        b.accept(snapshot.clone(), &b.scope(), 4).unwrap();
+        b.snapshot.ack = "sent".into();
+        let mut request = b.snapshot.prepare(&json!({"op":"references"})).unwrap();
+        assert_eq!(request, json!({"op":"references","project":"p"}));
+        for field in [
+            "project",
+            "target",
+            "name",
+            "query",
+            "text",
+            "workspace",
+            "initial",
+        ] {
+            assert!(
+                b.snapshot
+                    .prepare(&json!({"op":"references",(field):"secret"}))
+                    .is_err()
+            );
+        }
+        request["id"] = "read".into();
+        b.references = Some(VibeReferences {
+            id: "read".into(),
+            loading: true,
+            ..Default::default()
+        });
+        let result = json!({"installed":true,"project":"p","paths":["src/한 글.rs","/bad","..",".",
+            "src/./a","a\nb",".Git/config","a/.dgl-edit-1","a\\b","C:/outside"]});
+        b.busy = true;
+        b.accept(result.clone(), &request, 3).unwrap();
+        b.accept(
+            result.clone(),
+            &json!({"op":"references","project":"p","id":"old"}),
+            4,
+        )
+        .unwrap();
+        assert!(b.references.as_ref().unwrap().loading);
+        b.accept(result.clone(), &request, 4).unwrap();
+        assert_eq!(b.references.as_ref().unwrap().paths, ["src/한 글.rs"]);
+        assert_eq!(b.snapshot.ack, "sent");
+        assert!(b.busy);
+        b.references.as_mut().unwrap().loading = true;
+        b.accept(json!({"installed":true,"project":"other"}), &b.scope(), 4)
+            .unwrap();
+        b.accept(result.clone(), &request, 4).unwrap();
+        assert!(b.references.is_none());
+        b.accept(snapshot, &b.scope(), 4).unwrap();
+        b.references = Some(VibeReferences {
+            id: "read".into(),
+            loading: true,
+            ..Default::default()
+        });
+        b.invalidate();
+        b.accept(result, &request, 4).unwrap();
+        assert!(b.references.is_none());
     }
 
     #[test]

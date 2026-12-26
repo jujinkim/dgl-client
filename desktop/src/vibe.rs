@@ -8,6 +8,7 @@ mod activity;
 mod code;
 mod logs;
 mod provider;
+mod references;
 #[cfg(debug_assertions)]
 mod sample;
 #[cfg(test)]
@@ -59,6 +60,7 @@ pub(super) struct Panel {
     tick: u64,
     home_tick: u64,
     drafts: HashMap<String, Entity<TextInput>>,
+    reference: Option<references::Search>,
     initial: HashMap<String, Value>,
     sent: HashMap<String, PendingDraft>,
     prompt: Option<Prompt>,
@@ -224,6 +226,7 @@ impl Panel {
         self.back.push(self.here.clone());
         self.forward.clear();
         self.here.screen = screen;
+        self.reference = None;
         self.maximized = None;
         self.prompt = None;
         if screen == Home {
@@ -269,6 +272,16 @@ impl Panel {
         if host == self.here.host && s.connected && !s.busy && self.requested.is_none() {
             self.here.project = s.project.clone();
             self.here.conversation = s.conversation.clone();
+        }
+        if host == self.here.host
+            && (!s.connected
+                || !s.installed
+                || self.key() != key
+                || self.hosts.get(host).is_some_and(|prev| {
+                    prev.project != s.project || prev.conversation != s.conversation
+                }))
+        {
+            self.reference = None;
         }
         if !s.busy {
             for ((project, _), doc) in &mut self.docs {
@@ -323,6 +336,7 @@ impl Desktop {
         self.launcher.opened = None;
         self.chrome.stale = true;
         self.vibe.prompt = None;
+        self.vibe.reference = None;
         if on {
             self.vibe.auto.clear();
             self.vibe.requested = None;
@@ -350,7 +364,9 @@ impl Desktop {
             "v-search" => t("vibe.search").into(),
             "v-approval" => format!("{} {label}", t("vibe.approval")).into(),
             "v-config" => t("common.settings").into(),
-            "v-attach" => t("vibe.files").into(),
+            "v-attach" => t("vibe.reference").into(),
+            "v-ref-prev" => t("vibe.previous").into(),
+            "v-ref-next" => t("vibe.forward").into(),
             "v-refresh" => t("vibe.refresh").into(),
             "v-add" => t("vibe.register").into(),
             "v-right" => t(if self.vibe.hide_right {
@@ -522,6 +538,7 @@ impl Desktop {
         if let Some(place) = from.pop() {
             to.push(v.here.clone());
             v.here = place.clone();
+            v.reference = None;
             v.prompt = None;
             v.maximized = None;
             if !place.project.is_empty() && place.screen != Home {
@@ -878,6 +895,15 @@ impl Desktop {
                 if s.tabs.iter().any(|tab| {
                     s.vibe.terminal_visible(tab.id) && tab.terminal.focus_handle(cx).is_focused(w)
                 }) {
+                    return;
+                }
+                if key.modifiers == Modifiers::default()
+                    && matches!(key.key.as_str(), "escape" | "tab")
+                    && s.reference_key(&key.key, w, cx)
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
                     return;
                 }
                 if key.key == "tab"

@@ -1,5 +1,6 @@
 package kim.jujin.dglc
 
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.ui.*
@@ -7,6 +8,97 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun fileReferencesPreserveSelectionsCompositionAndRejectLateResponses() {
+        val view = VibeMemory()
+        val path = "src/한글 日本語.rs"
+        val host = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
+            projects = listOf(VibeProject(id = "p"), VibeProject(id = "next")))
+        view.host = "studio"
+        view.accept("studio", host)
+        view.go(VibeScreen.Chat)
+        val key = view.key
+        val old = TextFieldValue("😀 old 끝", TextRange(6, 3))
+        view.editDraft(key, old)
+        assertTrue(view.startReference())
+        assertEquals("😀 @ 끝", view.drafts[key]?.text)
+        assertTrue(view.cancelReference(assertNotNull(view.reference)))
+        assertEquals(old, view.drafts[key])
+        view.editDraft(key, TextFieldValue("a@example.org", TextRange(13)))
+        assertNull(view.reference)
+        val query = "😀 @\"src/한글 日"
+        val typed = TextFieldValue("$query 끝", TextRange(query.length))
+        view.editDraft(key, typed)
+        val search = assertNotNull(view.reference).copy(id = "req")
+        assertEquals("src/한글 日", search.query)
+        view.reference = search
+        val result = host.copy(references = VibeReferences(id = "req", paths = listOf(path)))
+        view.accept(view.host, result.copy(references = result.references?.copy(id = "previous")))
+        assertFalse(view.pickReference(search, path))
+        view.accept(view.host, result)
+        for (word in listOf("한글", "にほんご")) {
+            val composing = TextFieldValue("@$word", TextRange(word.length + 1), TextRange(1, word.length + 1))
+            view.editDraft(key, composing)
+            assertFalse(view.pickReference(search, path))
+            assertFalse(view.cancelReference(search))
+            assertFalse(view.startReference())
+            assertFalse(view.attach("code"))
+            view.send()
+            assertEquals(composing, view.drafts[key])
+        }
+        view.editDraft(key, typed)
+        assertFalse(view.pickReference(search, "outside"))
+        assertTrue(view.pickReference(search, path))
+        val inserted = "😀 @\"$path\" "
+        assertEquals(TextFieldValue(inserted + "끝", TextRange(inserted.length)), view.drafts[key])
+        assertNull(view.reference)
+        val continued = "see @src/main.rs next"
+        view.editDraft(key, TextFieldValue(continued, TextRange(continued.length)))
+        assertNull(view.reference)
+        view.editDraft(key, typed)
+        val late = assertNotNull(view.reference).copy(id = "req")
+        view.reference = late
+        view.openProject("studio", "next")
+        assertFalse(view.pickReference(late, path))
+        view.accept(view.host, result)
+        assertNull(view.reference)
+        view.pending = null
+        view.accept(view.host, host.copy(project = "next"))
+        view.editDraft(key, TextFieldValue("late edit"))
+        assertFalse(view.pickReference(late, path))
+        assertNull(view.drafts[view.key])
+        assertEquals(typed, view.drafts[key])
+        assertTrue(view.pendingDrafts.isEmpty())
+    }
+
+    @Test fun lineReferencesAndCodeUseTheSelectedRangeWithoutAttachingTheNextLine() {
+        val view = VibeMemory()
+        view.host = "host"
+        val text = "preface\n한글\n日本語\nlast"
+        val doc = VibeDocument(file = "my files/한.rs", text = text)
+        view.accept(view.host, VibeHostOverview(project = "p", detail = VibeDetail(document = doc)))
+        val buffer = assertNotNull(view.current)
+        val selected = TextFieldValue(text, TextRange(text.indexOf("last"), text.indexOf("한")))
+        buffer.editor.change(selected)
+        val before = TextFieldValue("앞 replace 뒤", TextRange(2, 9))
+        val label = "@\"my files/한.rs\"#L2-L3"
+        for (code in listOf(false, true)) {
+            view.drafts[view.key] = before
+            view.go(VibeScreen.Code)
+            assertTrue(view.attachLines(view.key, buffer, code))
+            val insert = if (code) "$label\n한글\n日本語\n" else label
+            assertEquals("앞 $insert 뒤", view.drafts[view.key]?.text)
+            assertEquals(VibeScreen.Chat, view.screen)
+            assertEquals(selected, buffer.editor.value)
+        }
+        buffer.editor.change(selected.copy(composition = TextRange(8, 10)))
+        assertFalse(view.attachLines(view.key, buffer, code = true))
+        buffer.editor.change(selected.copy(selection = TextRange(8)))
+        assertFalse(view.attachLines(view.key, buffer, code = true))
+        assertTrue(view.attachLines(view.key, buffer, code = false))
+        assertTrue(assertNotNull(view.drafts[view.key]).text.contains("#L2 "))
+        assertFalse(view.attachLines("old", buffer, code = false))
+    }
+
     @Test fun homeLogsUseHostScopedSequencesAndOpenTheRecordedChat() {
         val view = VibeMemory()
         val a = vibeJson.decodeFromString<VibeHostOverview>("""{

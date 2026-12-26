@@ -1,6 +1,8 @@
 package kim.jujin.dglc
 
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -28,6 +30,12 @@ class AndroidVibeTest {
         @Volatile var bodyReads = 0
         @Volatile var pages = 0
         @Volatile var edits = 0
+        @Volatile var referenceReads = 0
+        @Volatile var delayList = false
+        @Synchronized fun switchWithLateList() {
+            fixture.put("version",fixture.getLong("version") + 1).put("project","1").put("conversation","3")
+            fixture.getJSONObject("references").put("loading", false)
+        }
         @Synchronized override fun vibeOverview(after: Long, summary: Boolean): String? {
             if (!summary) detailReads++
             return fixture.takeIf { it.getLong("version") != after }?.toString()
@@ -35,8 +43,15 @@ class AndroidVibeTest {
         @Synchronized override fun vibeRequest(version: Long, command: String): String {
             val q = JSONObject(command)
             val id = (version + 1).toString()
-            fixture.put("version",version+1).put("ack",id)
+            fixture.put("version",version+1)
+            if (q.getString("op") != "references") fixture.put("ack",id)
             when (q.getString("op")) {
+                "references" -> {
+                    assertEquals(setOf("op"),q.keys().asSequence().toSet())
+                    fixture.put("references",JSONObject().put("id",id).put("loading",delayList)
+                        .put("paths",org.json.JSONArray(listOf("src/alpha.rs","src/한글 日本語.rs","docs/start.md"))))
+                    referenceReads++
+                }
                 "homeBody" -> {
                     assertEquals(setOf("op","seqs"),q.keys().asSequence().toSet())
                     assertEquals("[7]",q.getJSONArray("seqs").toString())
@@ -60,6 +75,7 @@ class AndroidVibeTest {
                 "model", "orchestrate" -> edits++
                 "snapshot" -> {
                     selection = q
+                    fixture.remove("references")
                     fixture.put("project",q.getString("project")).put("conversation",q.optString("conversation","0"))
                     if (fixture.getString("conversation").isEmpty()) {
                         fixture.put("status","").put("run","")
@@ -318,10 +334,72 @@ class AndroidVibeTest {
         assertTrue(studio.writes.isEmpty() && build.writes.isEmpty())
     }
 
+    private fun checkReferences(scenario: ActivityScenario<MainActivity>, sample: Sample) {
+        val automation = instrumentation.uiAutomation
+        fun select(from: Int, to: Int) {
+            automation.clearCache()
+            val field = checkNotNull(editable(automation.rootInActiveWindow))
+            assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, android.os.Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, from)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, to)
+            }))
+            instrumentation.waitForIdleSync()
+        }
+        val path = "src/한글 日本語.rs"
+        typeInEditor("😀 old 끝")
+        awaitNode("😀 old 끝")
+        select(3, 6)
+        awaitNode(t("vibe.reference"), true)
+        awaitNode("src/alpha.rs")
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ESCAPE)
+        awaitNode("😀 old 끝")
+        awaitNode(t("vibe.reference"), true)
+        awaitNode("src/alpha.rs")
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+        awaitNode(path)
+        capture("reference")
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        awaitNode("😀 @\"$path\" 끝")
+        for ((prefix, word, committed) in listOf(Triple("draft @", "にほん", "日本語"), Triple("draft @src/", "한그", "한글"))) {
+            typeInEditor(prefix)
+            awaitNode("src/alpha.rs")
+            val before = sample.referenceReads
+            // Keep one simulated keyboard operation on the main thread. The system
+            // keyboard can finish another connection's composition between frames.
+            scenario.onActivity { activity ->
+                val input = checkNotNull(activity.currentFocus?.onCreateInputConnection(EditorInfo()))
+                assertTrue(input.setComposingText(word.take(1), 1))
+                assertTrue(input.setComposingText(word, 1))
+                assertTrue(input.commitText(committed, 1))
+                input.finishComposingText()
+            }
+            awaitNode(prefix + committed)
+            awaitNode(path)
+            automation.clearCache()
+            assertNull(find(automation.rootInActiveWindow, "src/alpha.rs"))
+            awaitNode(path, true)
+            awaitNode("draft @\"$path\" ")
+            assertEquals(before, sample.referenceReads)
+        }
+        val reads = sample.referenceReads
+        sample.delayList = true
+        typeInEditor("private @start")
+        runBlocking { withTimeout(5000) { while (sample.referenceReads == reads) delay(25) } }
+        sample.switchWithLateList()
+        awaitNode("Dashboard · Mac Studio")
+        automation.clearCache()
+        val root = automation.rootInActiveWindow
+        assertNull(find(root, "docs/start.md"))
+        assertNull(find(root, "private @start"))
+        assertNull(sample.lastSend)
+        assertTrue(sample.writes.isEmpty())
+    }
+
+    @Test fun fileReferencesKeepTheDraftLocalAndRespectIme() = runSample(logs = false, references = true)
     @Test fun homeLogsOpenTheSourceChatOnTwoHosts() = runSample(logs = true)
     @Test fun overviewApprovalAndReadOnlyEditor() = runSample(logs = false)
 
-    private fun runSample(logs: Boolean) {
+    private fun runSample(logs: Boolean, references: Boolean = false) {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
         val sample = Sample(data)
         val build = if (logs) {
@@ -363,6 +441,10 @@ class AndroidVibeTest {
                 capture("home")
                 awaitNode("Reconnect after sleep",true)
                 awaitNode(t("vibe.approval")+" 1")
+                if (references) {
+                    checkReferences(scenario, sample)
+                    return@use
+                }
                 capture("chat")
                 if (InstrumentationRegistry.getArguments().getString("dgl.vibe.first")=="true") {
                     firstMessage(sample)

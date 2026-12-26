@@ -87,7 +87,7 @@ python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux
 
 첫 명령은 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
 두 번째 명령은 격리 SSH 계정에서 설치 동의와 두 연결 간 대화 복원을 확인합니다. 임시 DB에 이벤트 301건을 넣고 홈 요약과 전체 본문, 홈·대화의 이전 페이지, 대화 선택과 전송 확인 값도 대조합니다.
-세 번째 명령은 GPUI에서 같은 방식으로 실행기를 설치하고 프로젝트를 등록한 뒤 다국어 파일 저장과 외부 수정 시 충돌 비교를 확인합니다.
+세 번째 명령은 GPUI에서 같은 방식으로 실행기를 설치하고 프로젝트를 등록한 뒤 `@` 검색·삽입과 전송 확인 값 보존, 다국어 파일 저장과 외부 수정 시 충돌 비교를 확인합니다.
 macOS에서 오프라인 Metal 컴파일러가 없으면 `-p dgl-desktop` 다음에 `--features gpui/runtime_shaders`를 추가합니다.
 psmux 응답 fixture, 실제 Windows 실행, 실제 로그인·유료 모델 호출, Android 실기 인계는 서로 다른 검증 범위입니다.
 
@@ -106,6 +106,7 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 대화와 도구 결과는 검사 데이터입니다. 유료 CLI를 호출하지 않습니다. 결과는 `artifacts/vibe-ux/android/integrated/390dp-en/`에 기록합니다.
 전용 AVD의 표시 크기·밀도와 키보드 설정은 종료 시 복원합니다. Android 표본만 확인하려면 `AndroidVibeTest`를 단독 실행하고 `language`에 `ko`, `en`, `ja` 중 하나를 전달합니다.
 `AndroidVibeTest#homeLogsOpenTheSourceChatOnTwoHosts`는 같은 이벤트 번호를 보내는 두 모의 호스트에서 문제·기록 탭, 미리보기 이후 본문 검색, 전체 보기·복사, 조건 초기화와 이전 페이지를 검사합니다. 각 행에서 원래 대화로 이동한 뒤 뒤로 돌아옵니다. 390dp에서는 전체 목록을, 900×700dp에서는 `-e dgl.vibe.dock true`로 패널 접기와 다시 펼치기도 검사합니다.
+`AndroidVibeTest#fileReferencesKeepTheDraftLocalAndRespectIme`는 모의 호스트에 검색어가 전달되지 않는지 확인합니다. 선택 영역의 취소와 복원, 방향키와 Enter, 공백 경로, Android 입력 연결을 통한 한글·일본어 조합, 프로젝트 전환 시 늦은 응답을 검사합니다. 실제 키보드 앱별 조작은 별도 인수 대상입니다.
 720dp에서는 `AndroidVibeTest`에 `-e dgl.vibe.sheet true`를 지정해 프로젝트 시트를 열고 Activity 재생성 전후의 대화 초안과 미저장 편집본을 대조할 수 있습니다.
 900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 오케스트레이션 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 화면을 비교합니다. 실제 계정이나 사용자 대화는 캡처하지 않습니다.

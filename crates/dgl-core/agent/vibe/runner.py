@@ -452,6 +452,10 @@ def detail(db, q):
 
 def handle(db, q, mux, cache=None):
     op = q['op']
+    if op == 'references':
+        require(set(q) <= {'op', 'project', 'id'})
+        project, _ = context(db, q)
+        return dict(installed=True, project=project['id'], **git.references(project['path']))
     if op == 'homeOlder':
         before = q.get('before')
         require(type(before) is int and 0 < before < 2**63)

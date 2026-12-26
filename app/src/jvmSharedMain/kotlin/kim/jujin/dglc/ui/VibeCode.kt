@@ -103,9 +103,12 @@ import kim.jujin.dglc.ui.VibeScreen.*
                 item { VHeading(t(label)); SelectionContainer { Text(body,fontSize=13.sp,fontFamily=FontFamily.Monospace) } }
             }
         } else key(editor) { VibeCodeField(buffer,Modifier.weight(1f).fillMaxWidth(),!buffer.editing || editor.saving) }
-        VAction(t("vibe.attach")) {
-            val range=editor.value.selection
-            attach("@${doc.file}#L$line\n${editor.value.text.substring(range.min,range.max)}\n")
+        val chatKey = key
+        VStrip {
+            VAction(t("vibe.reference_lines")) { attachLines(chatKey, buffer, code = false) }
+            if (!editor.value.selection.collapsed) {
+                VAction(t("vibe.attach")) { attachLines(chatKey, buffer, code = true) }
+            }
         }
     }
 }

@@ -122,6 +122,32 @@ impl TextInput {
         self.marked_range.is_some()
     }
 
+    pub fn selection_range(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if self.read_only || !self.prepare_change(&range, text, cx) {
+            return;
+        }
+        self.content =
+            (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
+        self.marked_range = None;
+        self.move_to(range.start + text.len(), cx);
+    }
+
+    pub fn restore_selection(
+        &mut self,
+        range: Range<usize>,
+        reversed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_range = range;
+        self.selection_reversed = reversed;
+        self.reveal_cursor();
+        cx.notify();
+    }
+
     pub fn end_composition(&mut self, cx: &mut Context<Self>) {
         self.marked_range = None;
         cx.notify();
@@ -287,7 +313,7 @@ impl TextInput {
         cx.notify()
     }
 
-    fn cursor_offset(&self) -> usize {
+    pub fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start
         } else {
@@ -445,8 +471,8 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.range_to_utf16(range))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.marked_range = None;
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.end_composition(cx);
     }
 
     fn replace_text_in_range(
@@ -469,17 +495,7 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        if !self.prepare_change(&range, new_text, cx) {
-            return;
-        }
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-        self.marked_range.take();
-        self.selection_reversed = false;
-        self.reveal_cursor();
-        cx.notify();
+        self.replace_range(range, new_text, cx);
     }
 
     fn replace_and_mark_text_in_range(

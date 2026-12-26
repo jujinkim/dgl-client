@@ -105,6 +105,9 @@ impl Desktop {
             }
             let previous = self.vibe.connections.insert(id.clone(), conn.clone());
             let same = previous.is_some_and(|old| Arc::ptr_eq(&old, &conn));
+            if selected && !same {
+                self.vibe.reference = None;
+            }
             let after = if same {
                 self.vibe.hosts.get(id).map_or(0, |s| s.version)
             } else {
@@ -264,7 +267,9 @@ impl Desktop {
         match conn.vibe_request(version, q) {
             Ok(id) => {
                 if let Some(s) = self.vibe.hosts.get_mut(host) {
-                    s.busy = true;
+                    if op != "references" {
+                        s.busy = true;
+                    }
                 }
                 if op == "model" {
                     self.vibe.here.screen = match self.vibe.picker.as_str() {
@@ -303,6 +308,7 @@ impl Desktop {
         chat: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.vibe.reference = None;
         self.vibe.here.host = host.clone();
         self.vibe.here.project = project.clone();
         // A project shortcut opens the latest chat. History and New chat can

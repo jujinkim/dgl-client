@@ -145,7 +145,10 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
         while (true) {
             for ((id,client) in connections) {
                 val switched = clients.put(id,client) !== client
-                if (switched) hosts.remove(id)
+                if (switched) {
+                    if (id == host) reference = null
+                    hosts.remove(id)
+                }
                 if (id!=host && !onHome && id !in pendingDrafts && hosts[id]?.busy!=true) continue
                 val selected = id==host && !onHome
                 if (selected && model.foreground) model.touchProbe(id)

@@ -1,6 +1,6 @@
 use super::{AuthKind, Credential, HostProfile, Panel, Projects, platform};
 use crate::ui_tests::{redraw, setup};
-use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{EntityInputHandler, Focusable, Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::{
     fs,
     time::{Duration, Instant},
@@ -307,6 +307,168 @@ fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn reference_picker_edits_the_selection_and_ignores_stale_results(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1240.), px(800.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        s.vibe
+            .hosts
+            .get_mut("Mac Studio")
+            .unwrap()
+            .detail
+            .as_mut()
+            .unwrap()
+            .entries = ["src/한글.rs", "src/한글 日本語.rs", "src/other.rs"]
+            .map(|name| super::VibeEntry {
+                name: name.into(),
+                directory: false,
+            })
+            .into();
+    });
+    redraw(ui);
+    let field = view.read_with(ui, |s, _| s.vibe.drafts[&s.vibe.key()].clone());
+    ui.update(|w, cx| w.focus(&field.focus_handle(cx)));
+    ui.simulate_input("😀 old 끝");
+    ui.simulate_keystrokes("home right right right right right shift-left shift-left shift-left");
+    redraw(ui);
+    assert_eq!(
+        field.read_with(ui, |i, _| i.selection().0.to_owned()),
+        "old"
+    );
+    click(ui, "v-attach");
+    assert!(ui.debug_bounds("v-ref-pick").is_some());
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    field.read_with(ui, |i, _| {
+        assert_eq!(i.content.as_ref(), "😀 old 끝");
+        assert_eq!(i.selection().0, "old");
+        assert_eq!(i.cursor_offset(), "😀 ".len());
+    });
+    ui.simulate_input("@src/한글");
+    redraw(ui);
+    ui.simulate_keystrokes("down enter");
+    redraw(ui);
+    field.read_with(ui, |i, _| {
+        assert_eq!(i.content.as_ref(), "😀 @\"src/한글 日本語.rs\" 끝");
+        assert_eq!(i.cursor_offset(), "😀 @\"src/한글 日本語.rs\" ".len());
+    });
+    view.read_with(ui, |s, _| assert!(s.vibe.reference.is_none()));
+    ui.simulate_input("@other");
+    redraw(ui);
+    ui.simulate_keystrokes("tab");
+    redraw(ui);
+    assert_eq!(
+        field.read_with(ui, |i, _| i.content.to_string()),
+        "😀 @\"src/한글 日本語.rs\" @src/other.rs 끝"
+    );
+    ui.simulate_input("review");
+    redraw(ui);
+    view.read_with(ui, |s, _| assert!(s.vibe.reference.is_none()));
+    ui.simulate_input(" @\"한글 日");
+    redraw(ui);
+    ui.simulate_keystrokes("enter");
+    redraw(ui);
+    field.read_with(ui, |i, _| {
+        assert!(i.content.ends_with("review @\"src/한글 日本語.rs\" 끝"))
+    });
+    ui.simulate_input("@한");
+    redraw(ui);
+    let old = view.read_with(ui, |s, _| s.vibe.state().references.clone());
+    assert!(old.is_some());
+    view.update(ui, |s, cx| {
+        s.open_vibe("Mac Studio".into(), "1".into(), Some("3".into()), cx)
+    });
+    redraw(ui);
+    view.update(ui, |s, cx| {
+        let mut state = s.vibe.state().clone();
+        state.references = old;
+        s.vibe.accept("Mac Studio", state, cx);
+        assert!(s.vibe.reference.is_none());
+        assert_eq!(s.vibe.key(), "Mac Studio:1:3");
+        assert!(s.vibe.drafts[&s.vibe.key()].read(cx).content.is_empty());
+    });
+    redraw(ui);
+    ui.update(|w, cx| view.update(cx, |s, cx| assert!(!s.reference_key("enter", w, cx))));
+}
+
+#[gpui::test]
+fn reference_ime_and_line_attachments_preserve_the_draft(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let field = view.read_with(ui, |s, _| s.vibe.drafts[&s.vibe.key()].clone());
+    ui.update(|w, cx| w.focus(&field.focus_handle(cx)));
+    ui.simulate_input("memo @");
+    redraw(ui);
+    for word in ["한글", "にほん"] {
+        ui.update(|w, cx| {
+            field.update(cx, |i, cx| {
+                i.replace_and_mark_text_in_range(None, word, None, w, cx);
+            })
+        });
+        redraw(ui);
+        ui.update(|w, cx| view.update(cx, |s, cx| assert!(!s.reference_key("enter", w, cx))));
+        click(ui, "v-attach");
+        ui.update(|w, cx| {
+            field.update(cx, |i, cx| {
+                assert_eq!(
+                    i.marked_text_range(w, cx),
+                    Some(6..6 + word.encode_utf16().count())
+                );
+                assert_eq!(i.content.as_ref(), format!("memo @{word}"));
+            })
+        });
+    }
+    ui.update(|w, cx| field.update(cx, |i, cx| i.replace_text_in_range(None, "input", w, cx)));
+    redraw(ui);
+    click(ui, "v-ref-pick");
+    assert_eq!(
+        field.read_with(ui, |i, _| i.content.to_string()),
+        "memo @src/input.rs "
+    );
+    ui.simulate_keystrokes("home shift-right shift-right shift-right shift-right");
+    view.update(ui, |s, cx| {
+        s.vibe.go(super::Files);
+        s.vibe
+            .docs
+            .values()
+            .next()
+            .unwrap()
+            .input
+            .update(cx, |i, cx| i.go_to_line(3, cx));
+        cx.notify();
+    });
+    redraw(ui);
+    click(ui, "v-reference-lines");
+    field.read_with(ui, |i, _| {
+        assert_eq!(i.content.as_ref(), "@src/connection.rs#L3 @src/input.rs ")
+    });
+    view.update(ui, |s, cx| {
+        s.vibe.go(super::Files);
+        cx.notify();
+    });
+    redraw(ui);
+    click(ui, "v-attach-code");
+    field.read_with(ui, |i, _| {
+        assert!(
+            i.content
+                .contains("#L3\n// Restore only the current generation.\n")
+        )
+    });
+    assert_eq!(
+        super::references::lines("my file.rs", 2, "one\ntwo\n", false),
+        "@\"my file.rs\"#L2-L3 "
+    );
+    assert_eq!(
+        super::references::lines("my file.rs", 2, "one\ntwo\n", true),
+        "@\"my file.rs\"#L2-L3\none\ntwo\n"
+    );
+    view.read_with(ui, |s, _| assert!(s.vibe.sent.is_empty()));
+}
+
+#[gpui::test]
 #[ignore = "requires scripts/integration.py --agent-home on a disposable SSH host"]
 fn project_editor_round_trip(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
@@ -376,6 +538,20 @@ fn project_editor_round_trip(cx: &mut TestAppContext) {
     ui.simulate_input(project.path().to_str().unwrap());
     click(ui, "v-yes");
     wait(ui, |v| v.state().selected().is_some());
+    let receipt = view.read_with(ui, |s, _| s.vibe.state().ack.clone());
+    click(ui, "v-attach");
+    ui.simulate_input("dra");
+    wait(ui, |v| {
+        v.state().references.as_ref().is_some_and(|r| !r.loading)
+    });
+    click(ui, "v-ref-pick");
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.state().ack, receipt);
+        assert_eq!(
+            s.vibe.drafts[&s.vibe.key()].read(cx).content.as_ref(),
+            "@draft.txt "
+        );
+    });
     view.update(ui, |s, cx| s.open_document("draft.txt", cx));
     wait(ui, |v| !v.docs.is_empty());
     let key = platform::EDIT_MODIFIER;

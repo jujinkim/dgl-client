@@ -18,7 +18,14 @@ record!(VibeHostOverview {
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, target:String, seq:u64,
-    git:Value, detail:Option<VibeDetail>, older:bool
+    git:Value, detail:Option<VibeDetail>, older:bool, references:Option<VibeReferences>
+});
+record!(VibeReferences {
+    id: String,
+    loading: bool,
+    failed: bool,
+    paths: Vec<String>,
+    truncated: bool
 });
 record!(VibeProject {
     id: String,
@@ -155,10 +162,16 @@ pub(super) fn valid_path(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 4096
         && !name.starts_with('/')
-        && !name.contains(['\\', ':', '\0'])
-        && name
-            .split('/')
-            .all(|part| !part.is_empty() && part != ".." && !part.eq_ignore_ascii_case(".git"))
+        && !name.contains(['\\', ':'])
+        && !name.chars().any(char::is_control)
+        && (name == "."
+            || name.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && !part
+                        .trim_end_matches([' ', '.'])
+                        .eq_ignore_ascii_case(".git")
+                    && !part.starts_with(".dgl-edit-")
+            }))
 }
 fn links(text: &str) -> Vec<String> {
     text.split("](")

@@ -31,6 +31,10 @@ impl VibeHostOverview {
         let op = string(&input["op"])?;
         let confirmed = input["confirmed"] == true;
         require(self.installed || op == "install")?;
+        if op == "references" {
+            require(self.selected().is_some() && input.as_object().is_some_and(|q| q.len() == 1))?;
+            return Ok(json!({"op":op,"project":self.project}));
+        }
         if op == "homeOlder" {
             return Ok(json!({"op":op,"before":super::cursor(&self.home_events)?}));
         }

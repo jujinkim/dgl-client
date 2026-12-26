@@ -34,7 +34,16 @@ internal val vibeJson = Json { ignoreUnknownKeys = true }
     val seq: Long = 0,
     val git: JsonElement = JsonNull,
     val detail: VibeDetail? = null,
+    val references: VibeReferences? = null,
     val older: Boolean = false,
+)
+
+@Serializable internal data class VibeReferences(
+    val id: String = "",
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val paths: List<String> = emptyList(),
+    val truncated: Boolean = false,
 )
 
 @Serializable internal data class VibeProject(

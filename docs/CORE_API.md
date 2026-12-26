@@ -81,6 +81,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `snapshot` · `older` · `task` | 프로젝트 ID와 대화 ID 또는 `latest`, 이전 이벤트 묶음, 작업 ID로 상세 결과 조회 |
 | `homeOlder` | 현재 홈 구독의 이전 미리보기 최대 120건 조회 |
 | `homeBody` | 해당 호스트의 잘린 미리보기 번호 `seqs` 1~120개를 받아 본문 반환. 첫 항목을 포함한 뒤 본문 합계가 512,000바이트를 넘기 전에 끊고 남은 번호는 다음 조회에서 처리 |
+| `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
 | `send` · `stop` | 메시지와 첫 전송용 선택값 `initial` 또는 중지할 실행 ID |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델 변경과 협업 전환 |
 | `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
@@ -89,6 +90,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 
 대화 ID가 비어 있는 `send`에만 `initial`을 보낼 수 있습니다. 사용자가 직접 선택한 `profile`(문자열 `agent`, `model`, `effort`)과 `orchestrate`(불리언) 중 하나 이상을 담습니다. 두 항목 모두 기본값을 따르면 `initial`을 생략합니다.
 코어가 활성 모델과 추론 수준을 확인합니다. 호스트는 프로젝트 리비전을 검사하고 대화 생성·설정·첫 실행 등록을 한 트랜잭션으로 처리합니다. 검사에 실패하면 빈 대화가 남지 않습니다.
+
+파일 참조 조회는 `references.id`가 접수 ID와 같은 경우에만 `loading`, `failed`, `paths`, `truncated`를 사용합니다. 실행기는 폴더와 파일을 합해 최대 20,000개, 파일 경로 합계 UTF-8 1 MiB까지 탐색하며 한도에 도달하거나 폴더를 읽지 못하면 부분 목록임을 알립니다. 대화의 `busy`, `ack`, 파일 탐색기의 `detail`은 유지합니다. 프로젝트·대화 전환, 홈 이동과 연결 세대 변경 시 기존 결과를 버립니다.
 
 홈 전용 조회는 `homeLoading`과 `homeError`로 상태를 전달합니다. 선택한 대화와 `ack`, 요약 조회 주기를 유지하며 호스트에 검색어나 필터를 보내지 않습니다.
 호스트는 변경 요청 ID와 본문 지문을 기록해 중복 실행을 막습니다. 접수한 ID가 이후 스냅샷의 `ack`와 일치할 때만 전송을 확정합니다.

@@ -6,14 +6,14 @@
 
 ### 다음 작업 인계
 
-**V04 · 입력창의 파일 참조** — 새 Codex 세션에서 시작하고 Ultra는 끈다. 로그 조회와 독립적인 입력·편집 작업이며, 기존 파일 탐색과 초안 모델을 활용해 경로 검증과 조합 입력을 나눠 검사할 수 있다.
+**V05 · 병렬 작업 의존 관계** — 새 Codex 세션에서 시작하고 Ultra는 끈다. 입력창과 독립적인 작업이며 기존 계획·승인 계약에서 그래프 표시와 선택 동기화를 분리해 검사할 수 있다.
 
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
 [사용 안내](docs/VIBE.md), [공통 계약](docs/CORE_API.md#바이브-채널), [검사 절차](docs/DEVELOPMENT.md#바이브-실행기와-클라이언트), [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 기준으로 아래 첫 미완료 작업을 진행한다.
 
-1. [데스크톱 입력창](desktop/src/vibe/activity.rs)과 [코드 첨부](desktop/src/vibe/code.rs)의 `append_draft`, [Android 입력창](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeActivity.kt)과 [코드 첨부](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeCode.kt)를 확인한다. 현재 선택·커서와 조합 범위를 보존하고 `@` 뒤 파일명·경로 검색 결과를 선택한 위치에 상대 경로로 삽입한다. 줄 범위 참조와 선택한 코드 첨부를 구분한다.
-2. [실행기](crates/dgl-core/agent/vibe/workspace.py)의 `safe_item`·`browse`, [요청 변환](crates/dgl-core/src/vibe/request.rs)과 [코어](crates/dgl-core/src/vibe.rs)의 프로젝트·세대 검사를 확인한다. 등록 폴더 밖, 심볼릭 링크와 관리 경로 접근을 차단한다. 프로젝트를 바꾸면 이전 검색 결과를 버리고 전송 전 초안과 코드 문맥은 기기 메모리에만 둔다.
-3. 공백 포함 경로, 취소, 키보드 탐색, 한글·일본어 조합과 프로젝트 전환 중 늦은 응답을 [GPUI](desktop/src/vibe/tests.rs), [JVM](app/src/desktopTest/kotlin/kim/jujin/dglc/VibeWorkspaceTest.kt), [Android](androidApp/src/androidTest/kotlin/kim/jujin/dglc/AndroidVibeTest.kt)에서 확인한다. 경로 경계와 호스트에 남는 정보는 [격리 실행기 검사](scripts/tests/test_vibe.py)로 대조한다.
+1. [데스크톱 `task_view`](desktop/src/vibe/activity.rs)와 [Android `TaskList`](app/src/jvmSharedMain/kotlin/kim/jujin/dglc/ui/VibeActivity.kt)에서 작업 ID와 계획 안의 `spec.id`·`depends`를 대조한다. 분기·합류를 그리는 그래프와 목록이 같은 작업을 선택하도록 하고 모델, 경로, 권한, 완료 조건, 대기 사유와 실행 기록을 연결한다. 좁은 창과 스크린리더에서도 목록으로 같은 정보를 제공한다.
+2. [계획 검증·재배정·스케줄링](crates/dgl-core/agent/vibe/jobs.py), [스냅샷](crates/dgl-core/agent/vibe/runner.py)과 [요청 변환](crates/dgl-core/src/vibe/request.rs)을 확인한다. 계획 수정과 재배정 후 이전 승인 리비전을 쓰지 않도록 한다. 동시 3개 또는 요청당 누적 16개 초과 시 추가 승인 정책을 유지한다.
+3. [격리 실행기](scripts/tests/test_vibe.py)에서 병렬 분기, 합류, 실패, 순환·누락 참조와 16개 초과 계획을 검사한다. [GPUI](desktop/src/vibe/tests.rs), [JVM](app/src/desktopTest/kotlin/kim/jujin/dglc/VibeWorkspaceTest.kt), [Android](androidApp/src/androidTest/kotlin/kim/jujin/dglc/AndroidVibeTest.kt)에서는 목록·그래프·상세·로그 선택과 모델 재배정 후 승인 대상을 대조한다. 실제 CLI 호출은 제외한다.
 
 ### 작업을 마칠 때
 
@@ -27,9 +27,6 @@
 
 세션 권고는 직전 작업과의 연관성을 기준으로 한다. 계약 변경과 동시성 위험이 커지면 인계 시 Ultra 사용 여부를 다시 판단한다.
 
-- [ ] **V04 · 입력창의 파일 참조** (새 세션, Ultra 끔)
-  - 두 입력창에서 `@` 뒤의 파일명·경로를 검색해 선택 위치에 상대 경로를 삽입한다. 선택 코드와 줄 범위 첨부를 구분한다. 취소·키보드 탐색·한글/일본어 조합·공백 포함 경로를 지원한다.
-  - 등록 폴더 밖과 관리 경로 접근을 차단하고 프로젝트 전환 전 검색 결과를 폐기한다. 명시적 전송 전에는 호스트에 초안이나 코드 문맥이 기록되지 않아야 한다.
 - [ ] **V05 · 병렬 작업 의존 관계** (새 세션, Ultra 끔)
   - 작업 목록과 함께 분기·합류를 그리는 의존 그래프를 제공한다. 모델, 경로, 권한, 완료 조건, 대기 사유와 실행 기록을 같은 선택에 연결한다. 좁은 창과 스크린리더에는 목록으로 같은 정보를 제공한다.
   - 병렬 분기, 합류, 실패, 순환·누락 참조, 16개 초과 계획을 검사한다. 모델 재배정과 계획 수정 후 선택과 승인 리비전이 일치하고 동시 3개·요청당 16개 초과 시 추가 승인 정책이 유지되어야 한다.

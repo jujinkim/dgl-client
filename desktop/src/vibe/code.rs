@@ -309,7 +309,7 @@ impl Desktop {
             i.read_only = !d.editing || d.saving.is_some()
         });
         let (selection, line, col) = input.read(cx).selection();
-        let selection = selection.to_owned();
+        let has_selection = !selection.is_empty();
         let mut toolbar = strip("v-editor-actions").child(
             div().text_color(rgb(p.accent)).child(t(if d.editing {
                 "vibe.edit"
@@ -359,13 +359,32 @@ impl Desktop {
             );
         }
         let i = input.clone();
-        let snippet = format!("@{}#L{}\n{}\n", key.1, line, selection);
+        for (code, id, label) in [
+            (false, "v-reference-lines", "vibe.reference_lines"),
+            (true, "v-attach-code", "vibe.attach"),
+        ] {
+            if code && !has_selection {
+                continue;
+            }
+            let file = key.clone();
+            let chat = v.key();
+            toolbar = toolbar.child(self.vbtn(id, t(label), cx, move |s, _, cx| {
+                if file != s.vibe.document() || chat != s.vibe.key() {
+                    return;
+                }
+                let Some(doc) = s.vibe.docs.get(&file) else {
+                    return;
+                };
+                let input = doc.input.read(cx);
+                let (selected, first, _) = input.selection();
+                if input.is_composing() || (code && selected.is_empty()) {
+                    return;
+                }
+                let snippet = references::lines(&file.1, first, selected, code);
+                s.append_draft(&snippet, cx);
+            }));
+        }
         toolbar = toolbar
-            .child(
-                self.vbtn("v-attach-code", t("vibe.attach"), cx, move |s, _, cx| {
-                    s.append_draft(&snippet, cx);
-                }),
-            )
             .child(self.vbtn("v-doc-search", t("editor.find"), cx, |s, w, cx| {
                 if let Some(d) = s.vibe.docs.get_mut(&s.vibe.document()) {
                     d.search = !d.search;
@@ -482,20 +501,24 @@ impl Desktop {
         )
     }
     fn append_draft(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        let key = self.vibe.key();
-        let draft = self.vibe.drafts.entry(key).or_insert_with(|| {
-            cx.new(|cx| {
-                let mut i = TextInput::vibe(cx);
-                i.compact = true;
-                i
-            })
-        });
+        if self.vibe.requested.is_some()
+            || self.vibe.here.project != self.vibe.state().project
+            || self.vibe.here.conversation != self.vibe.state().conversation
+        {
+            return false;
+        }
+        let draft = self.composer(cx);
         if draft.read(cx).is_composing() {
             return false;
         }
         draft.update(cx, |i, cx| {
-            i.set_content(&format!("{}{}", i.content, text), cx)
+            let mut range = i.selection_range();
+            if text.ends_with(' ') && i.content[range.end..].starts_with(' ') {
+                range.end += 1;
+            }
+            i.replace_range(range, text, cx)
         });
+        self.vibe.reference = None;
         if self.vibe.here.screen != Chat {
             self.vibe.go(Chat);
         }

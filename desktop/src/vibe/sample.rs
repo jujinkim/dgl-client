@@ -41,10 +41,26 @@ impl Desktop {
         let mut state = self.vibe.state().clone();
         state.version += 1;
         let id = state.version.to_string();
-        state.ack = id.clone();
+        if q["op"] != "references" {
+            state.ack = id.clone();
+        }
         let host = self.vibe.here.host.clone();
         match text(&q["op"]) {
+            "references" => {
+                state.references = Some(VibeReferences {
+                    id: id.clone(),
+                    paths: state
+                        .detail
+                        .iter()
+                        .flat_map(|d| &d.entries)
+                        .filter(|e| !e.directory)
+                        .map(|e| e.name.clone())
+                        .collect(),
+                    ..Default::default()
+                });
+            }
             "snapshot" => {
+                state.references = None;
                 let previous_project = state.project.clone();
                 let previous_chat = state.conversation.clone();
                 if q.get("project").is_some() {

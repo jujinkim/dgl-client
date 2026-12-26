@@ -1,6 +1,7 @@
 """Host-side Git inspections. Never clean up, commit, reset or push user work."""
 import hashlib
 import stat
+from collections import deque
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -252,19 +253,30 @@ def apply(db, work, expected):
 LIMIT = 256 * 1024
 
 
+def visible_part(name):
+    return (name.rstrip(' .').casefold() != '.git' and not name.startswith('.dgl-edit-')
+            and not any(c in '\\:' or ord(c) < 32 or 127 <= ord(c) <= 159 or
+                        0xd800 <= ord(c) <= 0xdfff for c in name))
+
+
+def linked(info):
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def safe_item(root, name):
     root = Path(root)
-    require(root.resolve(strict=True) == root and isinstance(name, str) and
-            not any(c in name for c in ('\\', ':', '\0')), 'path')
-    item = inside(root, name)
-    require(item == root / name, 'path')
-    for part in (item, *item.parents):
-        info = part.lstat()
-        require(not stat.S_ISLNK(info.st_mode) and
-                not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT, 'path')
-        if part == root:
-            break
-    require(ROOT not in (item, *item.parents), 'path')
+    require(root.resolve(strict=True) == root and not linked(root.lstat())
+            and not any(p.casefold() == '.git' for p in root.parts)
+            and isinstance(name, str) and name and not Path(name).anchor, 'path')
+    item = root
+    if name != '.':
+        for part in name.split('/'):
+            require(part not in ('', '.', '..') and visible_part(part), 'path')
+            item /= part
+            require(not linked(item.lstat()), 'path')
+    managed = ROOT.resolve()
+    require(item.resolve(strict=True) == item and managed not in (item, *item.parents), 'path')
     return item
 
 
@@ -345,11 +357,78 @@ def save_document(root, name, revision, value):
         return document(root, name, parent)['revision']
 
 
+@contextmanager
+def directory(root, folder):
+    # Pin each component while descending. A symlink swapped in after listing
+    # a parent must not redirect a recursive scan.
+    if os.name != 'posix':
+        yield safe_item(root, folder.relative_to(root).as_posix())
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        for part in folder.relative_to(root).parts:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def children(root, folder):
+    managed = ROOT.resolve()
+    with directory(root, folder) as handle, os.scandir(handle) as entries:
+        for entry in entries:
+            if not visible_part(entry.name):
+                continue
+            item = folder / entry.name
+            name = item.relative_to(root).as_posix()
+            if item == managed or len(name.encode()) > 4096:
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if linked(info):
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                yield name, True
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                yield name, False
+
+
 def browse(path, name):
     item = safe_item(path, name)
     if item.is_dir():
-        entries = [dict(name=p.relative_to(path).as_posix(), directory=p.is_dir())
-                   for p in sorted(item.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
-                   if p.name.lower() != '.git' and not p.is_symlink()]
-        return dict(folder=name, parent=Path(name).parent.as_posix(), entries=entries[:500])
+        entries = sorted(children(Path(path), item), key=lambda pair: (not pair[1], pair[0].casefold()))
+        return dict(folder=name, parent=Path(name).parent.as_posix(),
+                    entries=[dict(name=n, directory=d) for n, d in entries[:500]])
     return dict(document=document(path, name))
+
+
+def references(path):
+    """A bounded, metadata-only listing. No user query or file contents."""
+    root = safe_item(path, '.')
+    folders = deque([root])
+    paths = []
+    remaining = 1024 * 1024
+    visited = 0
+    truncated = False
+    while folders:
+        folder = folders.popleft()
+        try:
+            for name, is_dir in children(root, folder):
+                visited += 1
+                if visited > 20000:
+                    return dict(paths=sorted(paths), truncated=True)
+                if is_dir:
+                    folders.append(root / name)
+                else:
+                    remaining -= len(name.encode())
+                    if remaining < 0:
+                        return dict(paths=sorted(paths), truncated=True)
+                    paths.append(name)
+        except (OSError, Problem):
+            truncated = True
+    return dict(paths=sorted(paths), truncated=truncated)

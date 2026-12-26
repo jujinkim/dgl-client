@@ -67,6 +67,7 @@ internal class VibeMemory {
     val scope get() = "$host:${overview.project}"
     val key get() = "$scope:${overview.conversation}"
     val drafts = mutableStateMapOf<String, TextFieldValue>()
+    var reference by mutableStateOf<ReferenceSearch?>(null)
     val pendingDrafts = mutableMapOf<String, PendingDraft>()
     // Only explicit overrides travel with the first send. Empty fields keep tracking
     // the project's defaults, even while another device edits those defaults.
@@ -165,6 +166,7 @@ internal class VibeMemory {
     }
 
     fun go(to: VibeScreen, switching: Boolean = false) {
+        if (switching || screen != to) reference = null
         openingLog = null
         projectSheet = false
         if (to == VibeScreen.Home) {
@@ -177,6 +179,7 @@ internal class VibeMemory {
         screen = to
     }
     fun back() {
+        reference = null
         openingLog = null
         val place = history.removeLastOrNull()
         pending = null
@@ -239,9 +242,9 @@ internal class VibeMemory {
     }
     fun attach(value: String): Boolean {
         val old = drafts[key] ?: TextFieldValue()
-        if (old.composition != null) return false
-        val text = old.text + value
-        drafts[key] = TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
+        if (pending != null || old.composition != null) return false
+        reference = null
+        drafts[key] = old.insertDraft(value)
         go(VibeScreen.Chat)
         return true
     }
@@ -271,11 +274,15 @@ internal class VibeMemory {
         }
         val projectKey = "$id:${state.project}"
         val chatKey = "$projectKey:${state.conversation}"
+        if (id == host && (!state.connected || !state.installed || reference?.key != chatKey)) reference = null
         if (!state.busy) {
             pendingDrafts.remove(id)?.let { sent ->
                 val draft = drafts[sent.key]
                 if (sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() && draft?.composition == null) {
-                    if (sent.value != null) drafts.remove(sent.key)
+                    if (sent.value != null) {
+                        drafts.remove(sent.key)
+                        if (reference?.key == sent.key) reference = null
+                    }
                     if (overrides[sent.key] == sent.initial) overrides.remove(sent.key)
                 }
             }

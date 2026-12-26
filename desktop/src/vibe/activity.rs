@@ -570,18 +570,7 @@ impl Desktop {
     pub(super) fn chat_view(&mut self, cx: &mut Context<Self>) -> Div {
         let key = self.vibe.key();
         let p = self.palette;
-        let draft = self
-            .vibe
-            .drafts
-            .entry(key.clone())
-            .or_insert_with(|| {
-                cx.new(|cx| {
-                    let mut i = TextInput::vibe(cx);
-                    i.compact = true;
-                    i
-                })
-            })
-            .clone();
+        let draft = self.composer(cx);
         draft.update(cx, |i, _| i.palette = p);
         let scroll = self.vibe.scrolls.entry(key).or_default().clone();
         let v = &self.vibe;
@@ -736,7 +725,7 @@ impl Desktop {
             ));
         }
         let controls = strip("v-compose-controls")
-            .child(self.vbtn("v-attach", "@", cx, |s, _, cx| s.navigate(Files, cx)))
+            .child(self.vbtn("v-attach", "@", cx, Self::start_reference))
             .child(
                 self.vbtn(
                     "v-model",
@@ -778,11 +767,15 @@ impl Desktop {
             self.vbtn("v-send", t("vibe.send"), cx, |s, _, cx| s.send_vibe(cx))
         };
         column().flex_1().child(bar).child(chat).child(
-            column().flex_shrink_0().px_1().child(draft).child(
-                row()
-                    .child(div().flex_1().min_w_0().child(controls))
-                    .child(send.bg(rgb(p.accent_fill)).text_color(rgb(p.on_accent))),
-            ),
+            column()
+                .flex_shrink_0()
+                .px_1()
+                .child(self.reference_view(draft, cx))
+                .child(
+                    row()
+                        .child(div().flex_1().min_w_0().child(controls))
+                        .child(send.bg(rgb(p.accent_fill)).text_color(rgb(p.on_accent))),
+                ),
         )
     }
     pub(super) fn task_view(&self, compact: bool, cx: &mut Context<Self>) -> Div {

@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
-import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kim.jujin.dglc.*
@@ -122,13 +122,12 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
                 }
             }
         }
-        val draftKey = key
-        key(draftKey) {
-            OutlinedTextField(drafts[draftKey] ?: TextFieldValue(), { drafts[draftKey] = it },
-                Modifier.fillMaxWidth().padding(horizontal=6.dp),maxLines=4,placeholder={Text(t("vibe.message"),fontSize=14.sp)})
-        }
+        val focus = remember(key) { FocusRequester() }
+        key(key) { DraftField(focus) }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            VAction("@") { showScreen(Files) }
+            VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
+                if (startReference()) focus.requestFocus()
+            }
             VAction(composerProfile.ifEmpty { t("vibe.choose") },modifier=Modifier.weight(1f)) { pick("chat") }
             val mode = t(if (orchestrating) "vibe.on" else "vibe.off")
             VAction("${t("vibe.team")} $mode", orchestrating,

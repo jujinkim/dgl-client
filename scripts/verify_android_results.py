@@ -2,6 +2,7 @@
 import re
 
 EXPECTED_ANDROID = {
+    'kim.jujin.dglc.AndroidVibeTest.fileReferencesKeepTheDraftLocalAndRespectIme',
     'kim.jujin.dglc.AndroidVibeTest.homeLogsOpenTheSourceChatOnTwoHosts',
     'kim.jujin.dglc.AndroidVibeTest.overviewApprovalAndReadOnlyEditor',
     'kim.jujin.dglc.AndroidAppFlowTest.sftpSwitchResumesFolderAndShortRowsScrollFromTheRightEdge',
