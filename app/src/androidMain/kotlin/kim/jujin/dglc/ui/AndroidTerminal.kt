@@ -24,8 +24,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Alignment
@@ -335,6 +337,7 @@ private val LocalTerminalResources = staticCompositionLocalOf<TerminalResources?
     }
     val fontOverride by terminal.fontSizeOverride.collectAsState()
     val occlusion = LocalTerminalOcclusion.current
+    val ime = WindowInsets.ime
     var terminalBounds by remember { mutableStateOf(Rect.Zero) }
     val menuScope = rememberCoroutineScope()
     val overlay = LocalCliMenuOverlay.current
@@ -347,7 +350,8 @@ private val LocalTerminalResources = staticCompositionLocalOf<TerminalResources?
             val visible = constraints.maxHeight
             val logical = visible + hidden
             val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, logical))
-            terminal.setViewport(TerminalViewport(placeable.width, logical, visible, hidden > 0))
+            // The header can absorb the entire IME inset without hiding any terminal rows.
+            terminal.setViewport(TerminalViewport(placeable.width, logical, visible, ime.getBottom(this) > 0))
             layout(placeable.width, visible) { placeable.place(0, 0) }
         }) }
         fontOverride?.let { size ->

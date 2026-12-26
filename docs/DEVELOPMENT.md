@@ -418,6 +418,7 @@ fixture가 필요 없는 메서드는 APK 설치 후 직접 실행할 수 있습
 | 범위 | 선택 |
 |---|---|
 | 하단 CLI 메뉴 | `AndroidMobileInputTest#cliLauncherKeepsImeAndSurvivesResizeWithoutLeakingInput`, `AndroidVolumeKeyTest#cliLauncherCommandsLayoutDismissalAndTargetChanges` |
+| 가로 화면 입력 도구 | `AndroidMobileInputTest#mobileLayoutImeComposerAndSharedPreference` (320×760dp에서 회전), `AndroidMobileInputTest#landscapeInputStaysAboveImeWithExpandedPaneTools` (800×411dp, IME 위 도구·포커스·이동 모드 격자) |
 | 키보드 항상 보이기 | `AndroidMobileInputTest#alwaysVisibleKeyboardRespectsEditorsLifecycleAndActiveTerminal` |
 | 터미널 너비·터치 스크롤 | `AndroidPlatformTest#bundledRendererRemoteColumnsAndTouchScrolling`, `AndroidPlatformTest#windowPanesKeepIndependentScreensAndOnlyTheContainerRequestsSize` |
 | IME 프레임 시간 | `AndroidMobileInputTest#imeTransitionsRecordFrameDurations` (결과 `cache/ime-frames.json`) |

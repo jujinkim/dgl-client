@@ -15,6 +15,7 @@ EXPECTED_ANDROID = {
     'kim.jujin.dglc.AndroidOutputRecoveryTest.tabRebindAndWindowSwitchWaitForFreshVisiblePanes',
     'kim.jujin.dglc.AndroidMobileInputTest.aboutAppShowsBuildVersionAndReturnsToSettingsWithoutInput',
     'kim.jujin.dglc.AndroidMobileInputTest.imeTransitionsRecordFrameDurations',
+    'kim.jujin.dglc.AndroidMobileInputTest.landscapeInputStaysAboveImeWithExpandedPaneTools',
     'kim.jujin.dglc.AndroidMobileInputTest.cliLauncherKeepsImeAndSurvivesResizeWithoutLeakingInput',
     'kim.jujin.dglc.AndroidMobileInputTest.compactTabsAndNotificationPopupPreserveInputAndFocus',
     'kim.jujin.dglc.AndroidMobileInputTest.exhaustedRetryIsCenteredAndRetainsTheTerminal',

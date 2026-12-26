@@ -30,7 +30,7 @@ TESTS = {
                                        'failureAndEmptyLayoutsNeverUncoverPartialScreensAndShellCanPresent',
                                        'reattachToLastPresentedWindowPreviewsUntilPresented',
                                        'selectingCurtainAsksForASessionInsteadOfRestoring'],
-    'MobileChromeTest': ['notificationPositionRespectsAnchorScreenInsetsAndKeyboard'],
+    'MobileChromeTest': ['notificationPositionRespectsAnchorScreenInsetsAndKeyboard', 'shortScreensReserveInputAndKeepThePanGridStable'],
     'FileGridTest': ['gridCellsMarkFoldersAndSizeOnlyFiles', 'onlyOneSelectedEntryCanBeRenamedAndNameClashesAreReadable'],
     'TabFilesTest': ['tabsToggleTheirBrowserAndClosingEndsIt', 'closingAsksOnlyWhileTransfersRunAndTabsShowTheirState',
                      'editorHistorySearchIndentAndFailedSavePreserveTheDraft'],

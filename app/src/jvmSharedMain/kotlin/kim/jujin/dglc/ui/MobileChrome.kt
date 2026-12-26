@@ -10,9 +10,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -36,6 +38,57 @@ import kotlinx.coroutines.flow.first
 /** Capture before opening a focusable popup; restore after its window is removed. */
 @Composable internal expect fun rememberAppFocusCapture(): () -> (() -> Unit)
 internal expect fun imePreservingPopupProperties(): PopupProperties
+
+/** Reserve a terminal strip below the scrollable header, even with expanded pane tools. */
+internal fun mobileHeaderLimit(height: Int, bottom: Int, terminalMinimum: Int) =
+    (height - bottom - terminalMinimum).coerceAtLeast(0)
+
+internal fun mobileTerminalHeight(height: Int, bottom: Int, header: Int, terminalMinimum: Int): Int {
+    val visibleHeader = minOf(header, mobileHeaderLimit(height, bottom, terminalMinimum))
+    return (height - bottom - visibleHeader).coerceAtLeast(0)
+}
+
+@Composable internal fun MobileTerminalLayout(header: @Composable () -> Unit, terminal: @Composable () -> Unit,
+    tabs: @Composable () -> Unit, tools: @Composable () -> Unit) {
+    val scroll = rememberScrollState()
+    val ime = LocalTerminalOcclusion.current
+    val occlusion = remember {
+        object : WindowInsets by WindowInsets(0) {
+            var hidden by mutableIntStateOf(0)
+            override fun getBottom(density: Density) = hidden
+        }
+    }
+    Layout(modifier = Modifier.fillMaxSize().clipToBounds(), content = {
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll)) { header() }
+        Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalTerminalOcclusion provides occlusion) { terminal() }
+        }
+        Box { tabs() }
+        Box { tools() }
+    }) { children, constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val row = Constraints.fixedWidth(width)
+        val bar = children[3].measure(row)
+        val strip = children[2].measure(row)
+        val bottom = bar.height + strip.height
+        val minimum = 48.dp.roundToPx()
+        val top = children[0].measure(row.copy(maxHeight = mobileHeaderLimit(height, bottom, minimum)))
+        // Scroll range is updated during measurement. Account for the header space reclaimed
+        // by scrolling so that IME animation cannot resize the remote grid in pan mode.
+        val fullHeader = top.height + scroll.maxValue
+        val visible = (height - bottom - top.height).coerceAtLeast(0)
+        val logical = mobileTerminalHeight(height + ime.getBottom(this), bottom, fullHeader, minimum)
+        occlusion.hidden = logical - visible
+        val screen = children[1].measure(Constraints.fixed(width, visible))
+        layout(width, height) {
+            top.place(0, 0)
+            screen.place(0, top.height)
+            strip.place(0, height - bottom)
+            bar.place(0, height - bar.height)
+        }
+    }
+}
 
 @Composable internal fun MobileHeader(hostName: String?, showingHosts: Boolean, toggleHosts: () -> Unit, openTmux: () -> Unit,
     menu: @Composable () -> Unit, notification: @Composable () -> Unit, hostActions: @Composable RowScope.() -> Unit) {

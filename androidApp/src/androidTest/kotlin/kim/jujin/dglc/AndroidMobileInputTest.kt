@@ -11,13 +11,37 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kim.jujin.dglc.core.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import java.io.File
 
 /** Real Compose/WebView/IME; deterministic connection so failures and pending sends are reproducible. */
 class AndroidMobileInputTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private var restoreNotifications: (() -> Unit)? = null
+
+    @Before fun avoidNotificationPromptOverKeyboardTests() {
+        val context = instrumentation.targetContext
+        if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        instrumentation.runOnMainSync {
+            val app = (context.applicationContext as DglApplication).connections().app
+            val prefs = app.local.value.preferences
+            restoreNotifications = {
+                app.modify { it.copy(preferences = it.preferences.copy(keepConnectionsInBackground = prefs.keepConnectionsInBackground,
+                    agentNotifications = prefs.agentNotifications)) }
+            }
+            app.modify { it.copy(preferences = it.preferences.copy(keepConnectionsInBackground = false,
+                agentNotifications = prefs.agentNotifications.copy(os = false))) }
+        }
+    }
+
+    @After fun restoreNotificationSettings() {
+        restoreNotifications?.let { restore -> instrumentation.runOnMainSync { restore() } }
+    }
+
     internal open class Connection(id: String) : ClientConnection {
         override val host = HostProfile(id, "$id · 아주 긴 서버 이름 · 한글과 emoji 😀 production", "example.test", username = "test")
         override val refreshing = MutableStateFlow(false)
@@ -607,9 +631,7 @@ class AndroidMobileInputTest {
                 screenshot("mobile-light-portrait")
                 stage = "landscape and hidden shortcuts"
                 scenario.onActivity { activity ->
-                    // At 320dp height the expanded fixed chrome already exceeds the window
-                    // (tracked in TASKS.md). Isolate empty shortcut layout with pane tools folded.
-                    app.modify { it.copy(preferences = it.preferences.copy(theme = "dark", terminalShortcuts = emptyList(), mobilePaneToolbarVisible = false)) }
+                    app.modify { it.copy(preferences = it.preferences.copy(theme = "dark", terminalShortcuts = emptyList())) }
                     activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                 }
                 waitOrientation(scenario, true)
@@ -620,7 +642,7 @@ class AndroidMobileInputTest {
                 screenshot("mobile-dark-landscape")
                 scenario.onActivity {
                     assertSame(web, webView(it.window.decorView))
-                    app.modify { state -> state.copy(preferences = state.preferences.copy(mobilePaneToolbarVisible = true)) }
+                    assertTrue(app.local.value.preferences.mobilePaneToolbarVisible)
                     it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 }
                 waitOrientation(scenario, false)
@@ -1026,6 +1048,66 @@ class AndroidMobileInputTest {
     }
 
     /** Short app-window diagnostic, not a SurfaceFlinger presentation benchmark. */
+    @Test fun landscapeInputStaysAboveImeWithExpandedPaneTools() = runBlocking<Unit> {
+        withLauncherDisplay(animateIme = true, size = "411x800") {
+            val client = Connection("landscape")
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var app: AppModel
+                lateinit var previous: LocalState
+                var oldConnections = emptyList<ClientConnection>()
+                var oldSelected: ClientConnection? = null
+                scenario.onActivity {
+                    app = (it.application as DglApplication).connections().app
+                    previous = app.local.value; oldConnections = app.connections.value; oldSelected = app.selected.value
+                    app.modify { state -> state.copy(preferences = state.preferences.copy(language = "ko",
+                        mobilePaneToolbarVisible = true, mobileShortcutBarTwoRows = true, androidKeyboardMode = "pan",
+                        androidKeyboardAlwaysVisible = false)) }
+                    app.connections.value = listOf(client); app.selected.value = client
+                    it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
+                try {
+                    waitOrientation(scenario, true)
+                    awaitNode("tmux 패널 도구")
+                    checkBar()
+                    withTimeout(10_000) { while (client.surface == null || client.sizes.isEmpty()) delay(25) }
+                    delay(500)
+                    val renderer = client.surface as kim.jujin.dglc.ui.AndroidTerminal
+                    val originalSizes = client.sizes.toList()
+                    val height = renderer.view.height
+                    click("키보드 열기")
+                    waitIme(scenario, true)
+                    awaitNode("키보드 닫기")
+                    delay(500)
+                    checkBar()
+                    val bar = bounds(awaitNode("터미널 입력 도구"))
+                    scenario.onActivity {
+                        val root = it.window.decorView
+                        assertEquals(800, root.width)
+                        assertEquals(411, root.height)
+                        val imeTop = root.height - root.rootWindowInsets.getInsets(WindowInsets.Type.ime()).bottom
+                        assertTrue("Input tools $bar must fit above IME at $imeTop", bar.top >= 0 && bar.bottom <= imeTop + 2)
+                        assertSame(renderer.view, webView(root))
+                        assertTrue("Terminal must remain visible", renderer.view.getGlobalVisibleRect(Rect()))
+                        assertEquals(height, renderer.view.height)
+                        assertTrue(renderer.view.hasFocus())
+                    }
+                    click("키보드 닫기")
+                    waitIme(scenario, false)
+                    delay(500)
+                    checkBar()
+                    awaitNode("tmux 패널 도구")
+                    assertTrue(app.local.value.preferences.mobilePaneToolbarVisible)
+                    assertEquals("IME must preserve the pan grid", originalSizes, client.sizes.toList())
+                } finally {
+                    scenario.onActivity {
+                        app.connections.value = oldConnections; app.selected.value = oldSelected; app.update(previous)
+                        it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun imeTransitionsRecordFrameDurations() = runBlocking<Unit> { withLauncherDisplay(animateIme = true) {
         val client = Connection("ime-frames")
         val frames = java.util.Collections.synchronizedList(mutableListOf<Long>())
@@ -1257,7 +1339,7 @@ class AndroidMobileInputTest {
         }
     } }
 
-    private suspend fun withLauncherDisplay(animateIme: Boolean = false, test: suspend () -> Unit) {
+    private suspend fun withLauncherDisplay(animateIme: Boolean = false, size: String = "480x800", test: suspend () -> Unit) {
         fun shell(command: String) = instrumentation.uiAutomation.executeShellCommand(command).use {
             android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes().decodeToString().trim()
         }
@@ -1268,8 +1350,7 @@ class AndroidMobileInputTest {
             "global animator_duration_scale" to "1", "secure show_ime_with_hard_keyboard" to "1") else emptyMap()
         val oldSettings = settings.keys.associateWith { shell("settings get $it") }
         try {
-            // Landscape must leave room for the fixed header/tools, but less than four menu rows.
-            shell("wm density 160"); shell("wm size 480x800")
+            shell("wm density 160"); shell("wm size $size")
             settings.forEach { (key, value) -> shell("settings put $key $value") }
             test()
         } finally {

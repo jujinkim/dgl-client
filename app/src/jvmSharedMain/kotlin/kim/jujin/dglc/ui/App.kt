@@ -180,8 +180,8 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             }
             Column(Modifier.fillMaxSize().windowInsetsPadding(imeInsets)
                 .onGloballyPositioned { availableBounds = it.boundsInWindow() }) {
-                if (mobileLayout && !vibe) {
-                    MobileHeader(selected?.host?.alias, explorer || selected == null, { explorer = !explorer },
+                val header: @Composable () -> Unit = {
+                    if (mobileLayout && !vibe) MobileHeader(selected?.host?.alias, explorer || selected == null, { explorer = !explorer },
                         { selected?.let { explorer = false; tmuxNavigationClient = it } }, menu = {
                             key(selected) {
                                 val client = selected
@@ -214,9 +214,10 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                             }
                             if (files != null && client != null) OpenFilesButton(model, client, selectedFiles != null)
                         })
+                    val maintenanceError by model.backgroundConnectionError.collectAsState()
+                    maintenanceError?.let { Text(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
-                val maintenanceError by model.backgroundConnectionError.collectAsState()
-                maintenanceError?.let { Text(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (!mobileLayout || vibe || explorer || selected == null || selectedFiles != null) header()
                 if (vibe) Box(Modifier.weight(1f)) {
                     // Even the internal TextField/scroll savers must stay out of Android's saved state.
                     CompositionLocalProvider(androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides null) {
@@ -303,7 +304,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                                         Box(Modifier.weight(1f).fillMaxWidth()) { TabFilePanel(model, browser, back = true) }
                                         mobileTabs()
                                     } else ConnectionScreen(client, local.preferences, model, { agentDetails = client to it },
-                                        mobileTabs = mobileTabs,
+                                        mobileHeader = header, mobileTabs = mobileTabs,
                                         openNavigation = tmuxNavigationClient === client, onNavigationOpened = { tmuxNavigationClient = null },
                                         openShortcutSettings = { settings = SettingsLaunch(SettingsCategory.Shortcuts) }) {
                                         model.selected.value === client && (wide || !explorer) &&
@@ -379,7 +380,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun ConnectionScreen(client: ClientConnection, preferences: Preferences, model: AppModel, showAgents: (String) -> Unit, workspace: Boolean = false, sharedFocus: TerminalFocus? = null,
-    mobileTabs: @Composable () -> Unit = {},
+    mobileHeader: @Composable () -> Unit = {}, mobileTabs: @Composable () -> Unit = {},
     openNavigation: Boolean = false, onNavigationOpened: () -> Unit = {}, openShortcutSettings: () -> Unit = {}, inputAllowed: () -> Boolean) {
     // A workspace group on a wide screen, otherwise the narrow Android layout.
     val mobileLayout = !workspace
@@ -457,8 +458,9 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             PresetRows(model, client.host, client, treeRemote, presets, enabled = status.phase != Phase.Shell)
         }
     }
-    Column(Modifier.fillMaxSize()) {
+    val header: @Composable () -> Unit = {
         if (mobileLayout) {
+            mobileHeader()
             if (status.phase != Phase.Ready && !(status.phase == Phase.Restoring && !status.showsConnectionProgress)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(listOf(status.phase.displayLabel(), statusDetail).filter { it.isNotEmpty() }.distinct().joinToString(" · "),
@@ -480,7 +482,9 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             if (status.showsConnectionProgress) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         if (currentPane?.mode?.isNotBlank() == true) Text(tr("workspace.tmux_scroll_note", currentPane.mode), Modifier.padding(8.dp), style = MaterialTheme.typography.labelSmall)
-        Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xff11151b))) {
+    }
+    val terminal: @Composable () -> Unit = {
+        Box(Modifier.fillMaxSize().background(Color(0xff11151b))) {
             CompositionLocalProvider(LocalTerminalFocus provides terminalFocus) {
                 PlatformTerminal(client, preferences, Modifier.fillMaxSize())
             }
@@ -496,10 +500,14 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             }
             TimedSnackbar(client.inputNotice, Modifier.align(Alignment.BottomCenter))
         }
-        if (mobileLayout) mobileTabs()
-        if (!workspace) TerminalShortcutBar(client, preferences, terminalBaseAllowed, terminalFocus, mobileLayout, composer::open,
+    }
+    if (mobileLayout) MobileTerminalLayout(header, terminal, mobileTabs) {
+        TerminalShortcutBar(client, preferences, terminalBaseAllowed, terminalFocus, mobileLayout, composer::open,
             mobileShortcutBarTwoRows = preferences.mobileShortcutBarTwoRows, keyboardAlwaysVisible = preferences.androidKeyboardAlwaysVisible,
             inputGate = model, openShortcutSettings = openShortcutSettings)
+    } else Column(Modifier.fillMaxSize()) {
+        header()
+        Box(Modifier.weight(1f).fillMaxWidth()) { terminal() }
     }
     if (mobileLayout && composerOpen) {
         DisposableEffect(composer) { onDispose { model.blockInput(composerOwner, false); if (model.selected.value === client && inputAllowed()) terminalFocus.request() } }
