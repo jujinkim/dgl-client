@@ -101,6 +101,12 @@ internal class VibeMemory {
     val diffs = mutableStateMapOf<String,VibeDetail>()
     val comments = mutableStateMapOf<String,List<VibeReviewComment>>()
     val lists = mutableMapOf<String,LazyListState>()
+    private val tools = mutableStateMapOf<Pair<String, Long>, Boolean>()
+    fun toolExpanded(seq: Long) = tools[key to seq] == true
+    fun toggleTool(seq: Long) {
+        val item = key to seq
+        if (tools.remove(item) == null) tools[item] = true
+    }
     val terminals = mutableStateMapOf<String, List<ClientConnection>>()
     var terminal by mutableStateOf<ClientConnection?>(null)
     fun currentTerminal(tabs: List<ClientConnection>): ClientConnection? {

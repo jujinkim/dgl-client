@@ -297,7 +297,33 @@
       "task": "1",
       "agent": "Claude",
       "role": "assistant",
-      "links": []
+      "links": [],
+      "blocks": [
+        {
+          "kind": "text",
+          "spans": [
+            {
+              "text": "Recovery plan",
+              "bold": true
+            }
+          ]
+        },
+        {
+          "kind": "text",
+          "spans": [
+            {
+              "text": "The client can reuse a "
+            },
+            {
+              "text": "stale session",
+              "bold": true
+            },
+            {
+              "text": " after sleep. I will check the generation before restoring input."
+            }
+          ]
+        }
+      ]
     },
     {
       "seq": 3,
@@ -335,6 +361,16 @@
       "role": "assistant",
       "links": [
         "src/connection.rs"
+      ],
+      "blocks": [
+        {
+          "kind": "text",
+          "spans": [
+            {
+              "text": "The fix is in connection.rs. I am checking the UI and the retry tests in parallel."
+            }
+          ]
+        }
       ]
     }
   ],

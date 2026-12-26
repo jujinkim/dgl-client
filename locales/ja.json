@@ -824,6 +824,8 @@
   "vibe.connect": "プロジェクトを選択するかホストに接続してください。",
   "vibe.consent": "このホストの ~/.local/share/dgl-vibe に Python 3.9 以上のランナーをインストールしますか？会話、ツール履歴、結果はこのアカウントに保存され、切断後も処理が続きます。",
   "vibe.copy": "コピー",
+  "vibe.copy_code": "コードをコピー",
+  "vibe.copy_tool": "ツール出力をコピー",
   "vibe.criteria": "完了条件",
   "vibe.decline": "拒否",
   "vibe.default": "既定の推論レベル",

@@ -1,5 +1,6 @@
 //! The runner, native clients and isolated fixtures share this data contract.
 //! UI state (including unsent content) never enters the connection state stream.
+use super::VibeBlock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -43,11 +44,11 @@ record!(VibeAgent { agent:String, active:bool, version:String, path:String, inst
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
     access:String, target:String, done:String });
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, access:String, status:String, error:String,
-    files:Vec<String>, cwd:String, result:String, wait:String });
+    files:Vec<String>, cwd:String, result:String, wait:String, blocks:Vec<VibeBlock>, links:Vec<String> });
 record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String,
     truncated:bool, more_before:bool,
     project:String, conversation:String, conversation_name:String });
-record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, links:Vec<String> });
+record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, blocks:Vec<VibeBlock>, links:Vec<String> });
 record!(VibeApproval {
     id: String,
     task: String,
@@ -118,6 +119,12 @@ impl VibeHostOverview {
             .unwrap_or(&Value::Null)
     }
     pub fn build_messages(&mut self) {
+        self.rebuild_messages(&[]);
+    }
+    pub(super) fn rebuild_messages(&mut self, prior: &[VibeMessage]) {
+        // Both histories are ordered by event number. Reuse parsed messages on
+        // every stream tick and when an older page is inserted before them.
+        let mut history = prior.iter().take_while(|m| !m.streaming).peekable();
         self.messages = self
             .events
             .iter()
@@ -134,24 +141,43 @@ impl VibeHostOverview {
                         | "declined"
                 )
             })
-            .map(|e| VibeMessage {
-                role: e.kind.clone(),
-                body: e.body.clone(),
-                agent: e.agent.clone(),
-                seq: e.seq,
-                time: e.time,
-                links: links(&e.body),
-                streaming: false,
+            .map(|e| {
+                while history.next_if(|m| m.seq < e.seq).is_some() {}
+                if let Some(old) = history.next_if(|m| m.seq == e.seq)
+                    && old.body == e.body
+                    && old.role == e.kind
+                    && old.agent == e.agent
+                    && old.time == e.time
+                {
+                    return old.clone();
+                }
+                let (blocks, links) = if e.kind == "tool" {
+                    Default::default()
+                } else {
+                    super::markdown::parse(&e.body)
+                };
+                VibeMessage {
+                    role: e.kind.clone(),
+                    body: e.body.clone(),
+                    agent: e.agent.clone(),
+                    seq: e.seq,
+                    time: e.time,
+                    blocks,
+                    links,
+                    streaming: false,
+                }
             })
             .collect();
-        for task in &self.tasks {
+        for task in &mut self.tasks {
+            (task.blocks, task.links) = super::markdown::parse(&task.result);
             if task.kind == "main" && task.status == "running" && !task.result.is_empty() {
                 self.messages.push(VibeMessage {
                     role: "assistant".into(),
                     streaming: true,
                     agent: task.profile["agent"].as_str().unwrap_or_default().into(),
                     body: task.result.clone(),
-                    links: links(&task.result),
+                    blocks: task.blocks.clone(),
+                    links: task.links.clone(),
                     ..Default::default()
                 });
             }
@@ -172,15 +198,6 @@ pub(super) fn valid_path(name: &str) -> bool {
                         .eq_ignore_ascii_case(".git")
                     && !part.starts_with(".dgl-edit-")
             }))
-}
-fn links(text: &str) -> Vec<String> {
-    text.split("](")
-        .skip(1)
-        .filter_map(|s| s.split_once(')').map(|x| x.0.trim_start_matches("./")))
-        .filter(|name| valid_path(name))
-        .take(16)
-        .map(str::to_owned)
-        .collect()
 }
 pub fn diff_lines(text: &str) -> Vec<VibeDiffLine> {
     let (mut old, mut new) = (0, 0);

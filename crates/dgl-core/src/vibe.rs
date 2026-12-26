@@ -1,4 +1,6 @@
 //! Per-connection, opt-in Vibe channel. Chat never enters State, completions or sync.
+mod markdown;
+pub use markdown::{VibeAlignment, VibeBlock, VibeColumn, VibeSpan};
 mod model;
 pub use model::*;
 mod request;
@@ -156,7 +158,7 @@ struct Board {
     home_error: String,
     busy: bool,
     error: String,
-    task: String,
+    selected_tasks: std::collections::BTreeMap<String, String>,
 }
 impl Board {
     fn changed(&mut self) {
@@ -164,7 +166,24 @@ impl Board {
     }
     fn scope(&self) -> Value {
         let s = &self.snapshot;
-        json!({"op":"snapshot","project":s.project,"conversation":s.conversation,"task":self.task,"summary":self.summary})
+        let task = self
+            .selected_tasks
+            .get(&s.conversation)
+            .map_or("", String::as_str);
+        json!({"op":"snapshot","project":s.project,"conversation":s.conversation,"task":task,"summary":self.summary})
+    }
+    fn prepare(&self, input: &Value) -> Result<Value> {
+        let mut q = self.snapshot.prepare(input)?;
+        // Every action can return a new snapshot. Keep the selected report in
+        // that response too, without changing the target of an assignment.
+        if q.get("task").is_none()
+            && q["latest"] != true
+            && let Some(chat) = q["conversation"].as_str()
+            && let Some(task) = self.selected_tasks.get(chat)
+        {
+            q["resultTask"] = task.clone().into();
+        }
+        Ok(q)
     }
     fn invalidate(&mut self) {
         self.generation = None;
@@ -291,8 +310,19 @@ impl Board {
         if !moved && state.seq < prior.seq && state.installed {
             return Err(Error::StaleGeneration);
         }
-        if moved || (request["summary"] != true && state.run != prior.run) {
-            self.task.clear();
+        if !state.installed {
+            self.selected_tasks.clear();
+        } else if request["summary"] != true {
+            if request["op"] == "delete" && state.error.is_empty() {
+                self.selected_tasks.remove(&prior.conversation);
+            }
+            if self
+                .selected_tasks
+                .get(&state.conversation)
+                .is_some_and(|id| !state.tasks.iter().any(|task| task.id == *id))
+            {
+                self.selected_tasks.remove(&state.conversation);
+            }
         }
         if moved || !state.installed || self.generation != Some(generation) {
             self.references = None;
@@ -304,9 +334,13 @@ impl Board {
             }
             if let Some(task) = request["task"].as_str()
                 && state.error.is_empty()
-                && (task.is_empty() || state.tasks.iter().any(|t| t.id == task))
             {
-                self.task = task.to_owned();
+                if task.is_empty() {
+                    self.selected_tasks.remove(&state.conversation);
+                } else if state.tasks.iter().any(|t| t.id == task) {
+                    self.selected_tasks
+                        .insert(state.conversation.clone(), task.to_owned());
+                }
             }
         } else if !moved {
             state.ack = prior.ack.clone();
@@ -349,7 +383,7 @@ impl Board {
                     state.older,
                 );
             }
-            state.build_messages();
+            state.rebuild_messages(if moved { &[] } else { &prior.messages });
         }
         if let Some(d) = &mut state.detail {
             if !d.file.is_empty() {
@@ -553,7 +587,7 @@ impl Connection {
         if !state.browses_sessions() || state.checking || b.busy {
             return Err(Error::NotReady);
         }
-        let mut q = b.snapshot.prepare(&input)?;
+        let mut q = b.prepare(&input)?;
         let id = format!("{:032x}", rand::random::<u128>());
         if q["op"] == "terminal" {
             let directory = b.snapshot.selected().ok_or(Error::NotReady)?.path.clone();
@@ -608,6 +642,42 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_task_report_follows_the_chat_through_file_reads_and_navigation() {
+        let mut b = Board::default();
+        let a = json!({"installed":true,"project":"p","conversation":"first","run":"r",
+            "projects":[{"id":"p"}],"tasks":[{"id":"job"}]});
+        let mut other = a.clone();
+        other["conversation"] = "second".into();
+        other["tasks"] = json!([]);
+        b.accept(a.clone(), &b.scope(), 1).unwrap();
+        let select = json!({"op":"snapshot","task":"job","id":"accepted"});
+        b.accept(a.clone(), &select, 1).unwrap();
+        let file = json!({"op":"file","name":"file.rs"});
+        assert_eq!(b.prepare(&file).unwrap()["resultTask"], "job");
+        assert!(
+            b.prepare(&json!({"op":"references"}))
+                .unwrap()
+                .get("resultTask")
+                .is_none()
+        );
+        b.accept(other, &json!({"op":"snapshot","id":"next"}), 1)
+            .unwrap();
+        assert_eq!(b.scope()["task"], "");
+        assert!(b.prepare(&file).unwrap().get("resultTask").is_none());
+        let back = b
+            .prepare(&json!({"op":"snapshot","project":"p","conversation":"first"}))
+            .unwrap();
+        assert_eq!(back["resultTask"], "job");
+        b.accept(a.clone(), &back, 1).unwrap();
+        assert_eq!(b.scope()["task"], "job");
+        let clear = b.prepare(&json!({"op":"task","task":""})).unwrap();
+        assert!(clear.get("resultTask").is_none());
+        b.accept(a, &json!({"op":"snapshot","task":"","id":"clear"}), 1)
+            .unwrap();
+        assert_eq!(b.scope()["task"], "");
+    }
 
     #[test]
     fn task_picker_and_decisions_are_bound_to_the_displayed_plan_revision() {

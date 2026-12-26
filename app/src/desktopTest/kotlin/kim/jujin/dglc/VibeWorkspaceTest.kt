@@ -8,6 +8,68 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun chatAndTaskResultsDecodeTheSameNativeBlocks() {
+        val raw = checkNotNull(javaClass.getResourceAsStream("/vibe-message.json")).bufferedReader().use { it.readText() }
+        val message = vibeJson.decodeFromString<VibeMessage>(raw)
+        val job = vibeJson.decodeFromJsonElement<VibeTask>(JsonObject(
+            vibeJson.parseToJsonElement(raw).jsonObject + ("result" to JsonPrimitive(message.body))))
+        assertEquals(message.body, job.result)
+        assertEquals(message.blocks, job.blocks)
+        assertEquals(listOf("src/test.rs"), job.links)
+        val text = assertIs<VibeBlock.Text>(message.blocks.first())
+        val styled = styledSpans(text.spans, androidx.compose.material3.lightColorScheme())
+        assertEquals("• 한글 and 日本語 open", styled.text)
+        assertTrue(styled.spanStyles.any { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.SemiBold &&
+            styled.text.substring(it.start, it.end) == "한글" })
+        assertTrue(styled.spanStyles.any { it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic &&
+            styled.text.substring(it.start, it.end) == "日本語" })
+        val table = assertIs<VibeBlock.Table>(job.blocks[1])
+        assertTrue(table.rows.all { it.size == table.columns.size })
+        assertEquals(listOf("Left", "Center", "Right"), table.columns.map { it.alignment.toString() })
+        assertTrue(table.columns.sumOf { it.cellWidth.value.toInt() } > 390)
+        val code = assertIs<VibeBlock.Code>(message.blocks.last())
+        assertEquals("rust", code.language)
+        assertEquals("let x = \"[skip](ignore.rs)\";\n", code.text)
+        assertEquals(message.links, job.links)
+    }
+
+    @Test fun historyUpdatesKeepTheReaderDraftAndExpandedToolsScoped() {
+        val view = VibeMemory()
+        val path = "src/" + "日本語-한글-😀/".repeat(60) + "test.rs"
+        val profile = buildJsonObject { put("model", "long-model".repeat(100)) }
+        val history = (1L..1500L).map { VibeMessage(seq = it, role = "tool", body = "行 $it\n$path") }
+        val chat = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "chat",
+            conversations = listOf(VibeConversation(id = "chat", profile = profile)), messages = history)
+        view.host = "lab"
+        view.accept(view.host, chat)
+        view.go(VibeScreen.Chat)
+        val draft = TextFieldValue("이어 쓰기", TextRange(1, 3), TextRange(0, 2))
+        view.editDraft(view.key, draft)
+        val list = androidx.compose.foundation.lazy.LazyListState(400, 13)
+        view.lists[view.key] = list
+        view.toggleTool(401)
+        for (body in listOf("**未完", "[link]($path", "```txt\n[x](none.rs)")) {
+            val live = VibeMessage(streaming = true, role = "assistant", body = body)
+            view.accept(view.host, chat.copy(messages = history + live,
+                approvals = listOf(VibeApproval(id = "wait", kind = "permission"))))
+            assertTrue(view.toolExpanded(401))
+            assertEquals(draft, view.drafts[view.key])
+            assertSame(list, view.lists[view.key])
+            assertEquals(400, list.firstVisibleItemIndex)
+            assertEquals(13, list.firstVisibleItemScrollOffset)
+            assertEquals("long-model".repeat(100), view.composerProfile)
+            assertEquals(body, view.overview.messages.last().body)
+            assertTrue(view.overview.messages.last().links.isEmpty())
+        }
+        view.accept(view.host, chat.copy(conversation = "other"))
+        assertFalse(view.toolExpanded(401))
+        assertNull(view.lists[view.key])
+        view.accept(view.host, chat)
+        assertTrue(view.toolExpanded(401))
+        view.toggleTool(401)
+        assertFalse(view.toolExpanded(401))
+    }
+
     @Test fun taskGraphMapsPlanNamesWithinOneRoundAndFiltersByJobId() {
         val view = VibeMemory()
         val host = vibeJson.decodeFromString<VibeHostOverview>("""{

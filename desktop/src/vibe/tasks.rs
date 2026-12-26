@@ -1,4 +1,4 @@
-use super::activity::{goal, markdown, section};
+use super::activity::{goal, section};
 use super::*;
 
 const WIDTH: f32 = 136.;
@@ -299,7 +299,30 @@ impl Desktop {
                 }
             }
         }
-        let mut tasks = list("v-tasks-list")
+        // The graph and approvals are above the jobs. If their height changes
+        // while a result is being read, keep the same point within that job.
+        let scroll = v.task_scroll.clone();
+        let (top, inset) = scroll.logical_scroll_top();
+        let previous = scroll.offset();
+        let reading = top > 0 && state.tasks.get(top - 1).is_some_and(|t| t.id == current);
+        let mut tasks = column()
+            .flex_1()
+            .when(reading, |d| {
+                d.on_children_prepainted(move |_, window, _| {
+                    if let Some(job) = scroll.bounds_for_item(top)
+                        && scroll.offset() == previous
+                    {
+                        let y = (scroll.bounds().top() + inset - job.top())
+                            .clamp(-scroll.max_offset().height, px(0.));
+                        if y != previous.y {
+                            scroll.set_offset(point(previous.x, y));
+                            window.refresh();
+                        }
+                    }
+                })
+            })
+            .id("v-tasks-list")
+            .overflow_y_scroll()
             .track_scroll(&v.task_scroll)
             .child(header);
         let mut files = std::collections::BTreeSet::new();
@@ -409,7 +432,13 @@ impl Desktop {
                 if !task.result.is_empty() {
                     block = block
                         .child(section(p, t("vibe.result")))
-                        .child(markdown(p, &task.result));
+                        .child(self.markdown(
+                            &format!("v-result-{}", task.id),
+                            &task.result,
+                            &task.blocks,
+                            &task.links,
+                            cx,
+                        ));
                 }
                 if !task.error.is_empty() {
                     block = block.child(div().text_color(rgb(p.danger)).child(task.error.clone()));

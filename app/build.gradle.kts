@@ -68,6 +68,7 @@ kotlin {
         val desktopTest by getting {
             kotlin.srcDir("src/referenceTest/kotlin")
             resources.srcDir(rootProject.file("fixtures"))
+            resources.srcDir(rootProject.file("androidApp/src/androidTest/assets"))
             dependencies {
                 implementation(kotlin("test-junit"))
                 implementation("org.apache.sshd:sshd-core:2.20.0")

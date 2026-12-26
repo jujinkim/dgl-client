@@ -16,6 +16,222 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn chat_and_selected_result_share_table_scrolling_copy_and_file_actions(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(450.), px(920.)));
+    let sample: super::VibeMessage = serde_json::from_str(include_str!(
+        "../../../androidApp/src/androidTest/assets/vibe-message.json"
+    ))
+    .unwrap();
+    let output = "read src/foo.rs\n[raw](hidden.rs)\n**실행**\n";
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        let mut state = s.vibe.state().clone();
+        state.approvals.clear();
+        state.events = vec![
+            super::VibeEvent {
+                seq: 699,
+                kind: "tool".into(),
+                body: output.into(),
+                ..Default::default()
+            },
+            super::VibeEvent {
+                seq: 700,
+                kind: "assistant".into(),
+                body: sample.body,
+                ..Default::default()
+            },
+        ];
+        state.tasks[0].result = state.events[1].body.clone();
+        state.build_messages();
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    let table = ui.debug_bounds("v-msg-700-table-1").unwrap();
+    let header = ui.debug_bounds("v-msg-700-table-1-0-0").unwrap();
+    let cell = ui.debug_bounds("v-msg-700-table-1-1-0").unwrap();
+    assert_eq!(header.left(), cell.left());
+    assert_eq!(header.size.width, cell.size.width);
+    ui.simulate_event(gpui::ScrollWheelEvent {
+        position: table.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(-135.), px(0.))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    redraw(ui);
+    let scrolled = ui.debug_bounds("v-msg-700-table-1-0-0").unwrap().left();
+    assert!(
+        scrolled < header.left(),
+        "{table:?} {header:?} {scrolled:?}"
+    );
+    assert_eq!(
+        ui.debug_bounds("v-msg-700-table-1-1-0").unwrap().left(),
+        scrolled
+    );
+    assert!(ui.debug_bounds("v-msg-700-link-1").is_none());
+    click(ui, "v-msg-700-code-2-copy");
+    let code = "let x = \"[skip](ignore.rs)\";\n";
+    assert_eq!(
+        ui.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        code
+    );
+    assert!(ui.debug_bounds("v-tool-699-copy").is_none());
+    click(ui, "v-tool-699");
+    click(ui, "v-tool-699-copy");
+    assert_eq!(
+        ui.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        output
+    );
+    let expanded_top = ui.debug_bounds("v-tool-699").unwrap().top();
+    click(ui, "v-tool-699");
+    assert!(ui.debug_bounds("v-tool-699").unwrap().top() > expanded_top);
+    click(ui, "v-msg-700-link-0");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.here.screen, super::Files);
+        assert_eq!(s.vibe.files[&s.vibe.scope()], "src/test.rs");
+    });
+    click(ui, "v-back");
+    ui.simulate_resize(size(px(1440.), px(1100.)));
+    redraw(ui);
+    click(ui, "v-tasks");
+    click(ui, "v-job-0");
+    assert!(ui.debug_bounds("v-result-0-table-1").is_some());
+    click(ui, "v-result-0-code-2-copy");
+    assert_eq!(
+        ui.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        code
+    );
+    click(ui, "v-result-0-link-0");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.here.screen, super::Files);
+        assert_eq!(s.vibe.task(), "0");
+    });
+}
+
+#[gpui::test]
+fn paging_streaming_and_approvals_keep_the_same_chat_line_and_composer(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(420.), px(720.)));
+    let event = |seq| super::VibeEvent {
+        seq,
+        kind: "tool".into(),
+        body: format!("행 {seq} 日本語 😀\n{}", "src/長い/".repeat(80)),
+        ..Default::default()
+    };
+    let approval = view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        let mut state = s.vibe.state().clone();
+        let ticket = state.approvals.pop().unwrap();
+        state.conversations[0].profile = serde_json::json!({"model": "long-model".repeat(200)});
+        state.events = (101..=1600).map(event).collect();
+        state.tasks = vec![super::VibeTask {
+            kind: "main".into(),
+            status: "running".into(),
+            result: "**未完".into(),
+            ..Default::default()
+        }];
+        state.build_messages();
+        s.vibe.accept("Mac Studio", state, cx);
+        ticket
+    });
+    redraw(ui);
+    let (scroll, field) = view.read_with(ui, |s, _| {
+        let key = s.vibe.key();
+        (
+            s.vibe.chats[&key].scroll.clone(),
+            s.vibe.drafts[&key].clone(),
+        )
+    });
+    assert_eq!(scroll.item_count(), 1501);
+    assert!(ui.debug_bounds("v-tool-1600").is_some());
+    assert!(ui.debug_bounds("v-tool-501").is_none());
+    assert!(
+        ui.debug_bounds("v-model").unwrap().right() <= ui.debug_bounds("v-stop").unwrap().left()
+    );
+    scroll.scroll_to(gpui::ListOffset {
+        item_ix: 400,
+        offset_in_item: px(7.),
+    });
+    redraw(ui);
+    click(ui, "v-tool-502");
+    ui.update(|w, cx| w.focus(&field.focus_handle(cx)));
+    ui.simulate_input("이어 쓰기 · 続ける");
+    redraw(ui);
+    let y = ui.debug_bounds("v-tool-502").unwrap().top();
+    for (i, body) in [
+        "`[hidden](private.rs)",
+        "```rs\n[skip](inside)",
+        "완료 [file](src/test.rs)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        view.update(ui, |s, cx| {
+            let mut state = s.vibe.state().clone();
+            if i == 0 {
+                state.approvals.push(approval.clone());
+                state.events.push(event(1601));
+            } else if i == 1 {
+                state.events.splice(0..0, (1..=100).map(event));
+            } else {
+                state.approvals.clear();
+            }
+            state.tasks[0].result = body.to_string();
+            state.build_messages();
+            s.vibe.accept("Mac Studio", state, cx);
+            cx.notify();
+        });
+        redraw(ui);
+        assert!(ui.update(|w, cx| field.focus_handle(cx).is_focused(w)));
+        assert_eq!(
+            field.read_with(ui, |i, _| i.content.to_string()),
+            "이어 쓰기 · 続ける"
+        );
+        assert_eq!(scroll.logical_scroll_top().offset_in_item, px(7.));
+        assert_eq!(
+            scroll.logical_scroll_top().item_ix,
+            if i == 0 { 400 } else { 500 }
+        );
+        assert_eq!(ui.debug_bounds("v-tool-502").unwrap().top(), y);
+        assert!(ui.debug_bounds("v-tool-502-copy").is_some());
+    }
+}
+
+#[gpui::test]
+fn selected_task_keeps_the_reading_offset_when_a_permission_arrives(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1280.), px(880.)));
+    let (scroll, ticket) = view.update(ui, |s, cx| {
+        s.preview_vibe("tasks", cx);
+        let mut state = s.vibe.state().clone();
+        let ticket = state.approvals.pop().unwrap();
+        state.tasks[0].result = "처리 중 · 処理中\n".repeat(180);
+        state.build_messages();
+        s.vibe.accept("Mac Studio", state, cx);
+        (s.vibe.task_scroll.clone(), ticket)
+    });
+    redraw(ui);
+    click(ui, "v-job-0");
+    scroll.set_offset(gpui::point(px(0.), px(-930.)));
+    redraw(ui);
+    let before = scroll.logical_scroll_top();
+    assert_eq!(before.0, 1);
+    for approvals in [vec![ticket], Vec::new()] {
+        view.update(ui, |s, cx| {
+            let mut state = s.vibe.state().clone();
+            state.approvals = approvals;
+            state.tasks[0].result.push_str("追加\n");
+            state.build_messages();
+            s.vibe.accept("Mac Studio", state, cx);
+            cx.notify();
+        });
+        redraw(ui);
+        assert_eq!(scroll.logical_scroll_top(), before);
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.task(), "0"));
+    }
+}
+
+#[gpui::test]
 fn task_graph_list_tree_and_both_logs_select_the_same_job(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1520.), px(1160.)));

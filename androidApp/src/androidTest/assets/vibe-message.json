@@ -1,0 +1,20 @@
+{
+  "seq": 700,
+  "role": "assistant",
+  "agent": "Codex",
+  "body": "- **한글** and *日本語* [open](./src/test.rs)\n\n| Name | State | Total |\n| :--- | :---: | ---: |\n| very_long_component_name_for_horizontal_scroll | 완료 | 42 |\n\n```rust\nlet x = \"[skip](ignore.rs)\";\n```",
+  "links": ["src/test.rs"],
+  "blocks": [
+    {"kind": "text", "spans": [
+      {"text": "• "}, {"text": "한글", "bold": true}, {"text": " and "},
+      {"text": "日本語", "italic": true}, {"text": " open"}
+    ]},
+    {"kind": "table", "columns": [
+      {"align": "left", "width": 46}, {"align": "center", "width": 5}, {"align": "right", "width": 5}
+    ], "rows": [
+      [[{"text": "Name"}], [{"text": "State"}], [{"text": "Total"}]],
+      [[{"text": "very_long_component_name_for_horizontal_scroll"}], [{"text": "완료"}], [{"text": "42"}]]
+    ]},
+    {"kind": "code", "language": "rust", "text": "let x = \"[skip](ignore.rs)\";\n"}
+  ]
+}

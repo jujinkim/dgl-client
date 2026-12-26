@@ -824,6 +824,8 @@
   "vibe.connect": "Choose a project or connect a host to get started.",
   "vibe.consent": "Install the Python 3.9+ runner in ~/.local/share/dgl-vibe on this host? Chats, tool activity and results stay in this account. Tasks continue when you disconnect.",
   "vibe.copy": "Copy",
+  "vibe.copy_code": "Copy code",
+  "vibe.copy_tool": "Copy tool output",
   "vibe.criteria": "Completion criteria",
   "vibe.decline": "Decline",
   "vibe.default": "Default effort",

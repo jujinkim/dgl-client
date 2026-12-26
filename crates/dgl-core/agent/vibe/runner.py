@@ -382,15 +382,16 @@ def snapshot(db, q):
     if not run:
         return state
     state.update(run=run['id'], status=run['status'], target=json.loads(run['settings']).get('target', '.'))
+    # A suffix can start halfway through a code block. Send the complete main
+    # stream and selected result, and defer other large reports until selected.
     state['tasks'] = rows(db, """SELECT id,coalesce(round,0) AS round,kind,spec,profile,status,error,files,cwd,
-                            substr(result,-8192) AS result
-                            FROM task WHERE run=? ORDER BY rowid""", run['id'])
+                            CASE WHEN id=? OR (kind='main' AND status='running') OR length(result)<=8192
+                                 THEN result ELSE '' END AS result
+                            FROM task WHERE run=? ORDER BY rowid""", q.get('task', q.get('resultTask')), run['id'])
     plans = {}
     for t in state['tasks']:
         for field in ('spec', 'profile', 'files'):
             t[field] = json.loads(t[field])
-        if t['id'] == q.get('task'):
-            t['result'] = one(db, 'SELECT result FROM task WHERE id=?', t['id'])['result']
         if t['kind'] == 'work':
             spec = t['spec']
             plans.setdefault(t['round'], {})[spec['id']] = set(spec['depends'])

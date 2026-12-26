@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 mod activity;
 mod code;
 mod logs;
+mod markdown;
 mod provider;
 mod references;
 #[cfg(debug_assertions)]
@@ -69,7 +70,6 @@ pub(super) struct Panel {
     search: bool,
     sort: bool,
     filter: usize,
-    expanded: HashSet<u64>,
     task_scroll: ScrollHandle,
     graph_open: Option<bool>,
     assignment: Option<VibeApproval>,
@@ -92,7 +92,7 @@ pub(super) struct Panel {
     pub(super) creating: HashMap<(u64, u64), (String, u64)>,
     terminals: HashMap<String, Vec<TabId>>,
     terminal: Option<TabId>,
-    scrolls: HashMap<String, ScrollHandle>,
+    chats: HashMap<String, activity::ChatList>,
     auto: HashMap<String, u64>,
     #[cfg(debug_assertions)]
     sample: bool,
@@ -299,15 +299,6 @@ impl Panel {
                     doc.saving = None;
                 }
             }
-        }
-        if let Some(scroll) = self.scrolls.get(&key)
-            && scroll.max_offset().height + scroll.offset().y < px(12.)
-            && self
-                .hosts
-                .get(host)
-                .is_none_or(|prev| prev.messages != s.messages)
-        {
-            scroll.scroll_to_bottom();
         }
         if let Some(d) = &s.detail
             && !s.busy

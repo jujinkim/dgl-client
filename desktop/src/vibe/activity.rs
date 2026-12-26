@@ -38,79 +38,59 @@ pub(super) fn goal(task: &VibeTask) -> String {
     }
     .into()
 }
-fn display_body(message: &VibeMessage) -> String {
-    let mut body = message.body.clone();
-    for path in &message.links {
-        for link in [format!("]({path})"), format!("](./{path})")] {
-            while let Some(end) = body.find(&link) {
-                let Some(start) = body[..end].rfind('[') else {
-                    break;
-                };
-                body.replace_range(end..end + link.len(), "");
-                body.remove(start);
-            }
+#[derive(PartialEq)]
+enum ChatRow {
+    More,
+    Start,
+    Message { seq: u64, index: usize },
+    Approval(String),
+    Restart,
+}
+
+pub(super) struct ChatList {
+    pub(super) scroll: ListState,
+    rows: Vec<ChatRow>,
+    expanded: HashSet<u64>,
+}
+
+impl Default for ChatList {
+    fn default() -> Self {
+        Self {
+            scroll: ListState::new(0, ListAlignment::Bottom, px(120.)),
+            rows: Vec::new(),
+            expanded: HashSet::new(),
         }
     }
-    body
 }
-pub(super) fn markdown(p: theme::Palette, body: &str) -> Div {
-    let mut out = column().gap_1().text_size(px(14.));
-    let mut code = false;
-    for line in body.lines() {
-        if line.starts_with("```") {
-            code = !code;
-            continue;
+
+impl ChatList {
+    // ListState follows the end until the user scrolls up. Re-anchor by
+    // event number when paging or filtering changes indices above the reader.
+    fn sync(&mut self, rows: Vec<ChatRow>) {
+        let keep = self
+            .rows
+            .iter()
+            .zip(&rows)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if keep == self.rows.len() && keep == rows.len() {
+            return;
         }
-        let heading = line.starts_with('#') && !code;
-        let mono = code || line.starts_with('|');
-        let mut value = String::new();
-        let mut highlights = Vec::new();
-        if mono {
-            value.push_str(line);
-        } else {
-            let line = if heading {
-                line.trim_start_matches('#').trim_start()
-            } else {
-                line
-            };
-            let line = if let Some(item) = line.strip_prefix("- ") {
-                value.push_str("• ");
-                item
-            } else {
-                line
-            };
-            for (bold, segment) in line.split("**").enumerate() {
-                for (inline, span) in segment.split('`').enumerate() {
-                    let start = value.len();
-                    value.push_str(span);
-                    if !span.is_empty() && (bold % 2 == 1 || inline % 2 == 1) {
-                        highlights.push((
-                            start..value.len(),
-                            HighlightStyle {
-                                font_weight: (bold % 2 == 1).then_some(FontWeight::SEMIBOLD),
-                                color: (inline % 2 == 1).then_some(rgb(p.accent).into()),
-                                background_color: (inline % 2 == 1).then_some(rgb(p.input).into()),
-                                ..Default::default()
-                            },
-                        ));
-                    }
-                }
-            }
+        let top = self.scroll.logical_scroll_top();
+        self.scroll.splice(keep..self.rows.len(), rows.len() - keep);
+        if top.item_ix >= keep
+            && let Some(old) = self.rows.get(top.item_ix)
+            && let Some(item_ix) = rows.iter().position(|new| match (old, new) {
+                (ChatRow::Message { seq: a, .. }, ChatRow::Message { seq: b, .. }) => a == b,
+                _ => old == new,
+            })
+        {
+            self.scroll.scroll_to(ListOffset { item_ix, ..top });
         }
-        out = out.child(
-            div()
-                .w_full()
-                .when(mono, |d| {
-                    d.font_family(platform::TERMINAL_FONT)
-                        .bg(rgb(p.input))
-                        .text_size(px(12.))
-                })
-                .when(heading, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .child(StyledText::new(value).with_highlights(highlights)),
-        );
+        self.rows = rows;
     }
-    out
 }
+
 impl Desktop {
     pub(super) fn host_label(&self, host: &str) -> String {
         if host == local_host::ID {
@@ -574,12 +554,122 @@ impl Desktop {
         let value = i.content.to_string();
         self.dispatch(s.version, json!({"op":"send","text":value}), cx);
     }
+    fn chat_row(&self, key: &str, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let chat = &self.vibe.chats[key];
+        let v = &self.vibe;
+        let state = v.state();
+        let p = self.palette;
+        let item = column().w_full().gap_1().px_2().py_1();
+        match &chat.rows[index] {
+            ChatRow::More => {
+                item.child(self.cmd("v-more", t("vibe.more"), json!({"op":"older"}), cx))
+            }
+            ChatRow::Start => {
+                let hint = if profile(v.composer_profile()).is_empty() {
+                    "vibe.start"
+                } else {
+                    "vibe.first_message"
+                };
+                item.child(t(hint))
+                    .child(self.vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
+                        s.vibe.go(Settings)
+                    }))
+            }
+            ChatRow::Restart => item.child(self.ask(
+                "v-restart",
+                t("vibe.restart"),
+                "",
+                json!({"op":"restart"}),
+                cx,
+            )),
+            ChatRow::Approval(id) => {
+                if let Some(a) = state.approvals.iter().find(|a| a.id == *id) {
+                    item.child(self.approval(a, cx))
+                } else {
+                    item
+                }
+            }
+            ChatRow::Message { seq, index } => {
+                let seq = *seq;
+                let m = &state.messages[*index];
+                if m.role == "tool" {
+                    let opened = chat.expanded.contains(&seq);
+                    let summary: String = m
+                        .body
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(180)
+                        .collect();
+                    let target = key.to_owned();
+                    let mut tool = item.child(
+                        self.vbtn(
+                            format!("v-tool-{seq}"),
+                            format!(
+                                "{}  {}  {summary}",
+                                if opened { "▾" } else { "▸" },
+                                t("vibe.tools")
+                            ),
+                            cx,
+                            move |s, _, _| {
+                                if let Some(chat) = s.vibe.chats.get_mut(&target)
+                                    && !chat.expanded.insert(seq)
+                                {
+                                    chat.expanded.remove(&seq);
+                                }
+                            },
+                        )
+                        .w_full()
+                        .font_family(platform::TERMINAL_FONT)
+                        .text_color(rgb(p.muted)),
+                    );
+                    if opened {
+                        tool = tool.child(self.output_block(
+                            &format!("v-tool-{seq}"),
+                            t("vibe.tools"),
+                            &m.body,
+                            true,
+                            cx,
+                        ));
+                    }
+                    tool
+                } else {
+                    let who = if m.role == "user" {
+                        t("vibe.you")
+                    } else if m.agent.is_empty() {
+                        t("vibe.main")
+                    } else {
+                        &m.agent
+                    };
+                    item.child(
+                        row()
+                            .text_size(px(12.))
+                            .text_color(rgb(if m.role == "user" { p.muted } else { p.accent }))
+                            .child(title(format!(
+                                "{who} {}",
+                                if m.streaming { "…" } else { "" }
+                            )))
+                            .child(stamp(m.time)),
+                    )
+                    .child(self.markdown(
+                        &format!("v-msg-{seq}"),
+                        &m.body,
+                        &m.blocks,
+                        &m.links,
+                        cx,
+                    ))
+                }
+            }
+        }
+        .into_any_element()
+    }
+
     pub(super) fn chat_view(&mut self, cx: &mut Context<Self>) -> Div {
         let key = self.vibe.key();
         let p = self.palette;
         let draft = self.composer(cx);
         draft.update(cx, |i, _| i.palette = p);
-        let scroll = self.vibe.scrolls.entry(key).or_default().clone();
         let v = &self.vibe;
         let state = v.state();
         if state.selected().is_none()
@@ -636,100 +726,27 @@ impl Desktop {
                 ));
         }
         let query = v.query(cx);
-        let mut chat = list("v-messages")
-            .track_scroll(&scroll)
-            .px_2()
-            .gap_2()
-            .py_2();
-        if state.older {
-            chat = chat.child(self.cmd("v-more", t("vibe.more"), json!({"op":"older"}), cx));
-        }
         let model = profile(v.composer_profile());
+        let mut rows = Vec::with_capacity(state.messages.len() + state.approvals.len() + 2);
+        if state.older {
+            rows.push(ChatRow::More);
+        }
         if state.messages.is_empty() {
-            let hint = if model.is_empty() {
-                "vibe.start"
-            } else {
-                "vibe.first_message"
-            };
-            chat =
-                chat.child(t(hint))
-                    .child(self.vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
-                        s.vibe.go(Settings)
-                    }));
+            rows.push(ChatRow::Start);
         }
-        for m in state
-            .messages
-            .iter()
-            .filter(|m| m.body.to_lowercase().contains(&query))
-        {
-            if m.role == "tool" {
-                let seq = m.seq;
-                chat = chat.child(
-                    self.vbtn(
-                        format!("v-tool-{seq}"),
-                        format!("›  {}  {}", t("vibe.tools"), m.body),
-                        cx,
-                        move |s, _, _| {
-                            if !s.vibe.expanded.insert(seq) {
-                                s.vibe.expanded.remove(&seq);
-                            }
-                        },
-                    )
-                    .font_family(platform::TERMINAL_FONT)
-                    .text_color(rgb(p.muted)),
-                );
-                if v.expanded.contains(&seq) {
-                    chat = chat.child(div().flex_shrink_0().child(m.body.clone()));
-                }
-                continue;
+        for (index, m) in state.messages.iter().enumerate() {
+            if query.is_empty() || m.body.to_lowercase().contains(&query) {
+                rows.push(ChatRow::Message { seq: m.seq, index });
             }
-            let who = if m.role == "user" {
-                t("vibe.you")
-            } else if m.agent.is_empty() {
-                t("vibe.main")
-            } else {
-                &m.agent
-            };
-            let mut item = column()
-                .gap_1()
-                .flex_shrink_0()
-                .py_1()
-                .child(
-                    row()
-                        .text_size(px(12.))
-                        .text_color(rgb(if m.role == "user" { p.muted } else { p.accent }))
-                        .child(title(format!(
-                            "{who} {}",
-                            if m.streaming { "…" } else { "" }
-                        )))
-                        .child(stamp(m.time)),
-                )
-                .child(markdown(p, &display_body(m)));
-            for (i, link) in m.links.iter().enumerate() {
-                let name = link.clone();
-                item = item.child(
-                    self.vbtn(
-                        format!("v-link-{}-{i}", m.seq),
-                        name.clone(),
-                        cx,
-                        move |s, _, cx| s.open_document(&name, cx),
-                    )
-                    .text_color(rgb(p.accent)),
-                );
-            }
-            chat = chat.child(item);
         }
-        for a in &state.approvals {
-            chat = chat.child(self.approval(a, cx));
-        }
+        rows.extend(
+            state
+                .approvals
+                .iter()
+                .map(|a| ChatRow::Approval(a.id.clone())),
+        );
         if matches!(state.status.as_str(), "failed" | "stopped") {
-            chat = chat.child(self.ask(
-                "v-restart",
-                t("vibe.restart"),
-                "",
-                json!({"op":"restart"}),
-                cx,
-            ));
+            rows.push(ChatRow::Restart);
         }
         let controls = strip("v-compose-controls")
             .child(self.vbtn("v-attach", "@", cx, Self::start_reference))
@@ -773,6 +790,19 @@ impl Desktop {
         } else {
             self.vbtn("v-send", t("vibe.send"), cx, |s, _, cx| s.send_vibe(cx))
         };
+        let chat = self.vibe.chats.entry(key.clone()).or_default();
+        chat.sync(rows);
+        let chat = div()
+            .id(SharedString::from(format!("v-messages-{key}")))
+            .flex_1()
+            .min_h_0()
+            .child(
+                gpui::list(
+                    chat.scroll.clone(),
+                    cx.processor(move |s, i, _, cx| s.chat_row(&key, i, cx)),
+                )
+                .size_full(),
+            );
         column().flex_1().child(bar).child(chat).child(
             column()
                 .flex_shrink_0()

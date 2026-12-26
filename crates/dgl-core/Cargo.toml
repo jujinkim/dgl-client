@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 base64 = "=0.22.1"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+unicode-width = "=0.2.2"
 serde.workspace = true
 sha2 = "=0.11.1"
 serde_json.workspace = true

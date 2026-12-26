@@ -198,7 +198,7 @@ internal fun VibeTask.details(target: String) = buildList {
                             if (job.error.isNotEmpty()) Text(job.error, color = colors.error)
                             if (job.result.isNotEmpty()) {
                                 VHeading(t("vibe.result"))
-                                Markdown(job.result)
+                                Markdown(job.result, job.blocks, job.links)
                             }
                         }
                     }

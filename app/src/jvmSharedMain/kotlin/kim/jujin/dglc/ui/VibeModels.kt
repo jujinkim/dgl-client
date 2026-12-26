@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 // Native snapshots are intentionally separate from the persistent settings schema.
-internal val vibeJson = Json { ignoreUnknownKeys = true }
+internal val vibeJson = Json { ignoreUnknownKeys = true; classDiscriminator = "kind" }
 
 @Serializable internal data class VibeHostOverview(
     val version: Long = 0,
@@ -115,6 +115,8 @@ internal val vibeJson = Json { ignoreUnknownKeys = true }
     val cwd: String = "",
     val result: String = "",
     val wait: String = "",
+    val links: List<String> = emptyList(),
+    val blocks: List<VibeBlock> = emptyList(),
 )
 
 @Serializable internal data class VibeEvent(
@@ -137,6 +139,7 @@ internal val vibeJson = Json { ignoreUnknownKeys = true }
     val agent: String = "",
     val time: Double? = null,
     val streaming: Boolean = false,
+    val blocks: List<VibeBlock> = emptyList(),
     val links: List<String> = emptyList(),
 )
 

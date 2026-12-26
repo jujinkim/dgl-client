@@ -109,6 +109,8 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 `AndroidVibeTest#homeLogsOpenTheSourceChatOnTwoHosts`는 같은 이벤트 번호를 보내는 두 모의 호스트에서 문제·기록 탭, 미리보기 이후 본문 검색, 전체 보기·복사, 조건 초기화와 이전 페이지를 검사합니다. 각 행에서 원래 대화로 이동한 뒤 뒤로 돌아옵니다. 390dp에서는 전체 목록을, 900×700dp에서는 `-e dgl.vibe.dock true`로 패널 접기와 다시 펼치기도 검사합니다.
 `AndroidVibeTest#fileReferencesKeepTheDraftLocalAndRespectIme`는 모의 호스트에 검색어가 전달되지 않는지 확인합니다. 선택 영역의 취소와 복원, 방향키와 Enter, 공백 경로, Android 입력 연결을 통한 한글·일본어 조합, 프로젝트 전환 시 늦은 응답을 검사합니다. 실제 키보드 앱별 조작은 별도 인수 대상입니다.
 `AndroidVibeTest#taskGraphAndListUseTheSameDetailsLogsAndApproval`은 모의 호스트에서 그래프와 목록을 차례로 선택하고 작업별 로그와 모델 재배정 뒤 승인 ID·리비전을 대조합니다. 390dp에서는 접힌 그래프를 펼치고 900×700dp에서는 열린 그래프에서 시작합니다. GPUI는 `task_graph_list_tree_and_both_logs_select_the_same_job`과 `reassignment_tracks_the_selected_job_and_rejects_a_superseded_plan`으로 같은 선택과 승인 변경을 검사합니다.
+`AndroidVibeTest#messageAndTaskBlocksKeepScrollAndFocusDuringApproval`은 390dp와 900×700dp에서 대화와 선택한 작업 결과의 표·코드 복사·파일 열기, 도구 출력 펼침·복사를 확인합니다. 메시지 1,500건을 넣고 과거 행을 읽을 때 새 출력과 승인이 도착해도 행의 화면 좌표와 입력 초안·포커스가 유지되는지 대조합니다.
+`androidApp/src/androidTest/assets/vibe-message.json`은 코어 파싱 결과와 GPUI·JVM·Android 표시를 대조하는 공통 표본입니다. GPUI에서는 이전 페이지를 추가할 때와 작업 결과 위에 승인 카드가 나타날 때도 읽던 위치를 검사합니다.
 720dp에서는 `AndroidVibeTest`에 `-e dgl.vibe.sheet true`를 지정해 프로젝트 시트를 열고 Activity 재생성 전후의 대화 초안과 미저장 편집본을 대조할 수 있습니다.
 900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 오케스트레이션 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 화면을 비교합니다. 실제 계정이나 사용자 대화는 캡처하지 않습니다.

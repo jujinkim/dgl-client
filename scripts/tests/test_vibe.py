@@ -362,6 +362,20 @@ class HostTest(unittest.TestCase):
             jobs.finish_main(db, dict(job, path=str(self.path)), store.encode(dict(tasks=tasks, parallel=parallel)))
         return runner.snapshot(db, scope)
 
+    def test_large_stream_and_selected_result_keep_the_opening_fence(self):
+        scope = self.start_plan()
+        task = runner.snapshot(self.db, scope)['tasks'][0]['id']
+        body = '```text\n' + '한' * 9000 + '\n[example](inside.rs)\n```'
+        with self.db:
+            self.db.execute("UPDATE task SET kind='main',status='running',result=? WHERE id=?", (body, task))
+        self.assertEqual(runner.snapshot(self.db, scope)['tasks'][0]['result'], body)
+        with self.db:
+            self.db.execute("UPDATE task SET status='done' WHERE id=?", (task,))
+        self.assertEqual(runner.snapshot(self.db, scope)['tasks'][0]['result'], '')
+        self.assertEqual(runner.snapshot(self.db, dict(scope, task=task))['tasks'][0]['result'], body)
+        self.assertEqual(runner.snapshot(self.db, dict(scope, resultTask=task))['tasks'][0]['result'], body)
+        self.assertEqual(runner.snapshot(self.db, dict(scope, resultTask=task, task=''))['tasks'][0]['result'], '')
+
     def test_parallel_branches_wait_for_both_reports_and_ignore_previous_round_names(self):
         scope = self.start_plan()
         db, key = self.db, scope['project']

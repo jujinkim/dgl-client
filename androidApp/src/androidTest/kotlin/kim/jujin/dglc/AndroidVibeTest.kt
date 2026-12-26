@@ -18,6 +18,8 @@ import org.junit.Test
 /** Uses the product Compose hierarchy and a memory-only host on the instrumentation APK. */
 class AndroidVibeTest {
     private companion object {
+        val longModel = "model-日本語-".repeat(50)
+        const val toolOutput = "Read fixture\n[raw](private.rs)\n결과 日本語\n"
         val fullEntry = "Release log\n" + "한".repeat(270) + "\nHidden result"
     }
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
@@ -26,6 +28,7 @@ class AndroidVibeTest {
         override val host = HostProfile(id, alias, "example.test", username = "test")
         @Volatile var lastSend: JSONObject? = null
         @Volatile var selection: JSONObject? = null
+        @Volatile var file: String? = null
         @Volatile var selectedJob: String? = null
         @Volatile var assignment: JSONObject? = null
         @Volatile var decision: JSONObject? = null
@@ -35,6 +38,13 @@ class AndroidVibeTest {
         @Volatile var edits = 0
         @Volatile var referenceReads = 0
         @Volatile var delayList = false
+        @Synchronized fun publishWhileReading() {
+            fixture.put("version", fixture.getLong("version") + 1)
+            fixture.getJSONArray("messages").put(JSONObject().put("role", "assistant")
+                .put("streaming", true).put("body", "**未完 " + "src/한글/".repeat(80) + " [link](path"))
+            fixture.getJSONArray("approvals").put(JSONObject().put("id", "new").put("kind", "permission")
+                .put("body", "Read file?").put("revision", 1))
+        }
         @Synchronized fun switchWithLateList() {
             fixture.put("version",fixture.getLong("version") + 1).put("project","1").put("conversation","3")
             fixture.getJSONObject("references").put("loading", false)
@@ -70,6 +80,10 @@ class AndroidVibeTest {
                     fixture.put("homeEvents",org.json.JSONArray().put(old).put(events[0]).put(events[1]))
                         .put("homeOlder",false)
                     pages++
+                }
+                "file" -> {
+                    file = q.getString("name")
+                    fixture.getJSONObject("detail").getJSONObject("document").put("file", file)
                 }
                 "task" -> selectedJob = q.getString("task")
                 "decide" -> {
@@ -450,12 +464,101 @@ class AndroidVibeTest {
         assertTrue(sample.writes.isEmpty())
     }
 
+    private fun prepareMessages(data: JSONObject) {
+        val sample = instrumentation.context.assets.open("vibe-message.json").bufferedReader().use { JSONObject(it.readText()) }
+        val rows = org.json.JSONArray()
+        for (i in 1..1500) rows.put(JSONObject().put("seq", i).put("role", "user").put("body", "History $i 한글 日本語"))
+        rows.put(JSONObject().put("seq", 1501).put("role", "tool").put("body", toolOutput))
+        rows.put(sample.put("seq", 1502))
+        data.put("messages", rows).put("approvals", org.json.JSONArray())
+        data.getJSONArray("conversations").getJSONObject(0).put("profile", JSONObject().put("model", longModel))
+        val job = JSONObject().put("id", "body-job").put("kind", "main").put("status", "done")
+            .put("blocks", sample.getJSONArray("blocks")).put("links", sample.getJSONArray("links"))
+            .put("result", sample.getString("body"))
+        data.put("tasks", org.json.JSONArray().put(job))
+    }
+
+    private fun checkMessages(scenario: ActivityScenario<MainActivity>, sample: Sample) {
+        val automation = instrumentation.uiAutomation
+        fun root(): AccessibilityNodeInfo {
+            automation.clearCache()
+            return checkNotNull(automation.rootInActiveWindow)
+        }
+        fun scroll(node: AccessibilityNodeInfo, action: AccessibilityNodeInfo.AccessibilityAction): Boolean {
+            val container = generateSequence(node) { it.parent }.firstOrNull { it.actionList.contains(action) }
+            if (container?.performAction(action.id) != true) return false
+            instrumentation.waitForIdleSync()
+            Thread.sleep(420)
+            return true
+        }
+        fun visibleHistory(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.isVisibleToUser && node.text?.startsWith("History ") == true) return node
+            for (i in 0 until node.childCount) node.getChild(i)?.let { visibleHistory(it)?.let { item -> return item } }
+            return null
+        }
+        fun bounds(node: AccessibilityNodeInfo) = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+        val clipboard = instrumentation.targetContext.getSystemService(android.content.ClipboardManager::class.java)
+        fun copy(label: String, value: String) {
+            awaitNode(t(label), true)
+            assertEquals(value, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        }
+
+        awaitNode(longModel)
+        awaitNode("• 한글 and 日本語 open")
+        capture("body")
+        val header = checkNotNull(find(root(), "Name"))
+        if (find(root(), "Total")?.isVisibleToUser != true) {
+            assertTrue(scroll(header, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT))
+        }
+        awaitNode("Total")
+        awaitNode("42")
+        assertNull(find(root(), "ignore.rs"))
+        val code = "let x = \"[skip](ignore.rs)\";\n"
+        copy("vibe.copy_code", code)
+        awaitNode("▸  ${t("vibe.tools")}  Read fixture", true)
+        copy("vibe.copy_tool", toolOutput)
+        awaitNode("▾  ${t("vibe.tools")}  Read fixture", true)
+        assertNull(find(root(), t("vibe.copy_tool")))
+
+        val draft = "작성 중 · 続ける"
+        typeInEditor(draft)
+        scenario.onActivity { it.window.insetsController?.hide(android.view.WindowInsets.Type.ime()) }
+        Thread.sleep(450)
+        val up = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP
+        assertTrue(scroll(checkNotNull(find(root(), "src/test.rs")), up))
+        val previous = checkNotNull(visibleHistory(root()))
+        assertTrue(scroll(previous, up))
+        val anchor = checkNotNull(visibleHistory(root()))
+        val label = anchor.text.toString()
+        val y = bounds(anchor).top
+        assertTrue(checkNotNull(editable(root())).isFocused)
+        sample.publishWhileReading()
+        awaitNode("${t("vibe.approval")} 1")
+        instrumentation.waitForIdleSync()
+        val after = root()
+        assertEquals(y, bounds(checkNotNull(find(after, label))).top)
+        val field = checkNotNull(editable(after))
+        assertTrue(field.isFocused)
+        assertEquals(draft, field.text.toString())
+        assertNull(sample.lastSend)
+
+        awaitNode("${t("vibe.tasks")} 1/1", true)
+        awaitNode(t("vibe.main"), true)
+        assertEquals("body-job", sample.selectedJob)
+        awaitNode(t("vibe.result"))
+        copy("vibe.copy_code", code)
+        awaitNode("src/test.rs", true)
+        assertEquals("src/test.rs", sample.file)
+        assertTrue(sample.writes.isEmpty())
+    }
+
+    @Test fun messageAndTaskBlocksKeepScrollAndFocusDuringApproval() = runSample(logs = false, messages = true)
     @Test fun taskGraphAndListUseTheSameDetailsLogsAndApproval() = runSample(logs = false, tasks = true)
     @Test fun fileReferencesKeepTheDraftLocalAndRespectIme() = runSample(logs = false, references = true)
     @Test fun homeLogsOpenTheSourceChatOnTwoHosts() = runSample(logs = true)
     @Test fun overviewApprovalAndReadOnlyEditor() = runSample(logs = false)
 
-    private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false) {
+    private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false, messages: Boolean = false) {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
         if (tasks) {
             data.put("status", "waiting")
@@ -464,6 +567,7 @@ class AndroidVibeTest {
             val jobs = data.getJSONArray("tasks")
             for (i in 0 until jobs.length()) jobs.getJSONObject(i).put("status", "proposed").remove("wait")
         }
+        if (messages) prepareMessages(data)
         val sample = Sample(data)
         val build = if (logs) {
             val other = JSONObject(data.toString())
@@ -503,6 +607,11 @@ class AndroidVibeTest {
                 }
                 capture("home")
                 awaitNode("Reconnect after sleep",true)
+                if (messages) {
+                    awaitNode(t("vibe.approval")+" 0")
+                    checkMessages(scenario, sample)
+                    return@use
+                }
                 awaitNode(t("vibe.approval")+" 1")
                 if (tasks) {
                     checkTasks(sample)

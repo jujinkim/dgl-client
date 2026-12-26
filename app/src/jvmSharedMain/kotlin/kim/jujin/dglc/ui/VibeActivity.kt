@@ -9,7 +9,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.style.TextOverflow
@@ -22,38 +21,6 @@ import kotlinx.coroutines.launch
 
 private val VibeMemory.running get() = overview.status in listOf("running","waiting","stopping")
 private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
-
-private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
-@Composable internal fun Markdown(body: String, links: List<String> = emptyList()) {
-    val colors = MaterialTheme.colorScheme
-    SelectionContainer {
-        Text(remember(body, colors, links) {
-            buildAnnotatedString {
-                var code = false
-                for (source in body.lines()) {
-                    val line = if (code || links.isEmpty()) source else fileLink.replace(source) { link ->
-                        if (link.groupValues[2].removePrefix("./") in links) link.groupValues[1] else link.value
-                    }
-                    if (line.startsWith("```")) { code = !code; continue }
-                    if (length > 0) append("\n")
-                    when {
-                        code || line.startsWith('|') -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp, background = colors.surfaceContainer)) { append(line) }
-                        line.startsWith('#') -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(line.trimStart('#',' ')) }
-                        else -> (if (line.startsWith("- ")) "• "+line.drop(2) else line).split("**").forEachIndexed { i, part ->
-                            withStyle(SpanStyle(fontWeight = if (i % 2 == 1) FontWeight.Bold else FontWeight.Normal)) {
-                                part.split('`').forEachIndexed { j, piece ->
-                                    if (j % 2 == 1) withStyle(SpanStyle(fontFamily=FontFamily.Monospace,color=colors.primary)) { append(piece) }
-                                    else append(piece)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }, fontSize = 15.sp, lineHeight = 22.sp)
-    }
-}
 
 @Composable internal fun VibeMemory.ApprovalRequest(a: VibeApproval) {
     val label = when (a.kind) { "question" -> "vibe.question"; "plan" -> "vibe.plan"; "limit" -> "vibe.limit"; else -> "vibe.permission" }
@@ -83,16 +50,20 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
         VAction("${t("vibe.diff")} ${maxOf(s.git.str("count").toIntOrNull() ?: 0, s.workspaces.count { it.status=="review" })}",modifier=Modifier.weight(1f)) { showScreen(Changes) }
     }
     Column(Modifier.fillMaxSize()) {
-        val messages = s.messages.filter { it.body.contains(query,true) }
-        val tail = messages.size + pending + (if(s.older) 1 else 0) - 1
+        val messages = remember(s.messages, query) {
+            if (query.isEmpty()) s.messages else s.messages.filter { it.body.contains(query, true) }
+        }
+        val actions = !running && chat != null
+        val tail = messages.size + pending + listOf(s.older, s.messages.isEmpty(), actions).count { it }
         var following by remember(key) { mutableStateOf(!list.canScrollForward) }
         LaunchedEffect(list) {
             snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling,more) ->
                 if (scrolling || !more) following = !more
             }
         }
-        LaunchedEffect(key,tail,messages.lastOrNull()?.body) {
-            if (following && tail >= 0) list.scrollToItem(tail)
+        // Follow the end marker even when the final block is taller than the viewport.
+        LaunchedEffect(list, tail, messages.lastOrNull(), s.approvals) {
+            if (following && !list.isScrollInProgress) list.scrollToItem(tail)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(vertical=4.dp)) {
             if (s.older) item { VAction(t("vibe.more")) { following=false;submit(command("older")) } }
@@ -102,18 +73,24 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
             }
             items(messages, key={ it.seq }) { msg ->
                 if (msg.role=="tool") {
-                    var expanded by remember { mutableStateOf(false) }
-                    Text("›  ${msg.body}",Modifier.fillMaxWidth().heightIn(min=48.dp).clickable { expanded = !expanded }.padding(10.dp),
-                        fontSize=12.sp,fontFamily=FontFamily.Monospace,maxLines=if(expanded) Int.MAX_VALUE else 1,overflow=TextOverflow.Ellipsis)
+                    val expanded = toolExpanded(msg.seq)
+                    val summary = msg.body.lineSequence().first().take(180)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Text("${if (expanded) "▾" else "▸"}  ${t("vibe.tools")}  $summary",
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) { toggleTool(msg.seq) }.padding(vertical = 12.dp),
+                            fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (expanded) OutputBlock(t("vibe.tools"), msg.body, tool = true)
+                    }
                 } else Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp)) {
                     VLabel((if (msg.role=="user") t("vibe.you") else msg.agent.ifEmpty { t("vibe.main") }) +
                         "  " + timeOf(msg.time) + if (msg.streaming) " …" else "",accent=msg.role!="user")
-                    Markdown(msg.body, msg.links)
-                    msg.links.forEach { link -> VAction(link,true) { go(Files);openFile(link) } }
+                    Markdown(msg.body, msg.blocks, msg.links)
                 }
             }
             items(s.approvals,key={it.id}) { ApprovalRequest(it) }
-            if (!running && chat!=null) item {
+            if (actions) item {
                 VStrip {
                     if (s.status in listOf("failed","stopped")) VAction(t("vibe.restart")) { confirm("vibe.restart",command("restart")) }
                     VAction(t("vibe.rename")) { confirm("vibe.rename",command("rename"),hint=t("vibe.name")) }
@@ -121,6 +98,7 @@ private val fileLink = Regex("""\[([^]\n]+)]\(([^)\n]+)\)""")
                     VAction(t("vibe.delete")) { confirm("vibe.delete",command("delete"),chat?.name.orEmpty()) }
                 }
             }
+            item { Spacer(Modifier.height(1.dp)) }
         }
         val focus = remember(key) { FocusRequester() }
         key(key) { DraftField(focus) }

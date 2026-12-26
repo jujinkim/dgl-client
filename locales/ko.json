@@ -824,6 +824,8 @@
   "vibe.connect": "프로젝트를 선택하거나 호스트를 연결하세요.",
   "vibe.consent": "이 호스트의 ~/.local/share/dgl-vibe에 Python 3.9 이상 실행기를 설치할까요? 대화, 도구 사용 내역, 결과를 이 계정에 저장하며 연결이 끊겨도 작업을 계속합니다.",
   "vibe.copy": "복사",
+  "vibe.copy_code": "코드 복사",
+  "vibe.copy_tool": "도구 출력 복사",
   "vibe.criteria": "완료 조건",
   "vibe.decline": "거부",
   "vibe.default": "기본 추론 수준",
