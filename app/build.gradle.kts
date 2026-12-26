@@ -50,7 +50,7 @@ kotlin {
         androidMain {
             dependsOn(jvmSharedMain)
             dependencies {
-                implementation("androidx.activity:activity-compose:1.13.0")
+                implementation("androidx.activity:activity-compose:1.13.1")
                 implementation("androidx.webkit:webkit:1.14.0")
             }
         }
@@ -62,7 +62,7 @@ kotlin {
                 implementation("org.jetbrains.jediterm:jediterm-ui:3.59")
                 implementation("org.jetbrains.jediterm:jediterm-core:3.59")
                 // JediTerm asks for slf4j-api 2.0.9; keep the version listed in verification-metadata.xml.
-                implementation("org.slf4j:slf4j-api:2.0.17")
+                implementation("org.slf4j:slf4j-api:2.0.20")
             }
         }
         val desktopTest by getting {
@@ -72,10 +72,10 @@ kotlin {
             dependencies {
                 implementation(kotlin("test-junit"))
                 implementation("org.apache.sshd:sshd-core:2.20.0")
-                implementation("com.hierynomus:sshj:0.40.0")
-                implementation("org.bouncycastle:bcprov-jdk18on:1.86")
-                implementation("org.bouncycastle:bcpkix-jdk18on:1.86")
-                implementation("org.slf4j:slf4j-nop:2.0.17")
+                implementation("com.hierynomus:sshj:0.50.0")
+                implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+                implementation("org.bouncycastle:bcpkix-jdk18on:1.87")
+                implementation("org.slf4j:slf4j-nop:2.0.20")
             }
         }
     }

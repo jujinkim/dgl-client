@@ -60,7 +60,11 @@ Grok Build 실계정·원격 SSH·다른 계정 유형과 OS 알림 클릭은 �
 
 Android 물리 기기, VoiceOver·TalkBack 낭독과 Windows Local·OpenSSH의 psmux 15분 유휴 종료는 미검증입니다. macOS·Windows·Ubuntu의 [기능 인수](../TASKS.md#기능-인수)도 남아 있습니다.
 
-Android lint 보고서에 경고 12건이 있었고 기존 검토와 일치한 항목은 6건입니다. `verify_lint.py`는 만료된 검토, `audit_dependencies.py`는 재검토일을 넘긴 예외에서 실패했습니다. Gradle·npm 런타임 라이선스 자료 122건과 네이티브 고지는 검사했으나 Rust 및 최종 전달물 고지, 플랫폼별 서명과 실기 인수는 [배포 전 목록](../TASKS.md#배포-전)에 남아 있습니다.
+0.4.5.432의 Android lint 보고서에 경고 12건이 있었고 기존 검토와 일치한 항목은 6건입니다. `verify_lint.py`는 만료된 검토, `audit_dependencies.py`는 재검토일을 넘긴 예외에서 실패했습니다. Gradle·npm 런타임 라이선스 자료 122건과 네이티브 고지는 검사했으나 Rust 및 최종 전달물 고지, 플랫폼별 서명과 실기 인수는 [배포 전 목록](../TASKS.md#배포-전)에 남아 있습니다.
+
+### 배포 검사 재검토
+
+2026년 12월 27일 AndroidX Activity와 계측 러너, SSHJ·Bouncy Castle·SLF4J 참조 테스트 의존성을 갱신해 lint 경고를 12건에서 4건으로 줄였습니다. targetSdk와 Kotlin 라이브러리 3건은 [개별 검토 조건](../security/lint-reviews.json)을 확인했습니다. 격리 OpenSSH·tmux 3.7c에서 JVM 참조 검사 178개가 통과했습니다.
 
 ## 과거 파일 찾기
 

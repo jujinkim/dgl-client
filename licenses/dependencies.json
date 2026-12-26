@@ -4,11 +4,11 @@
     {
       "ecosystem": "Maven",
       "name": "androidx.activity:activity-compose",
-      "version": "1.13.0",
+      "version": "1.13.1",
       "artifacts": [
         {
-          "name": "activity-compose-1.13.0.aar",
-          "sha256": "2b5da3033d4924e833868e140c3edfc0c03208710b6b9fb2c9d9a47560ba55fa"
+          "name": "activity-compose-1.13.1.aar",
+          "sha256": "a1de0b76e75b941a5db5e7dd5308b855c3302c4a8a5aba4210d9aae17e8da883"
         }
       ],
       "licenses": [
@@ -19,15 +19,15 @@
       ],
       "evidence": [
         {
-          "path": "licenses/evidence/cb6a8ff89ffb7f107f214050e9fb32b0d0b0f665d8de7c9e4e2a4d5fea9951e9.txt",
-          "sha256": "cb6a8ff89ffb7f107f214050e9fb32b0d0b0f665d8de7c9e4e2a4d5fea9951e9",
-          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.0/activity-compose-1.13.0.pom",
+          "path": "licenses/evidence/224699ed95abf07ad3e9e395f27eaff82bf39d67e596cab7fda0e2713d7b3388.txt",
+          "sha256": "224699ed95abf07ad3e9e395f27eaff82bf39d67e596cab7fda0e2713d7b3388",
+          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.1/activity-compose-1.13.1.pom",
           "kind": "pom"
         },
         {
           "path": "licenses/evidence/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0",
-          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.0/activity-compose-1.13.0.aar!/META-INF/androidx/activity/activity-compose/LICENSE.txt",
+          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.1/activity-compose-1.13.1.aar!/META-INF/androidx/activity/activity-compose/LICENSE.txt",
           "kind": "embedded-notice"
         }
       ],
@@ -41,11 +41,11 @@
     {
       "ecosystem": "Maven",
       "name": "androidx.activity:activity-ktx",
-      "version": "1.13.0",
+      "version": "1.13.1",
       "artifacts": [
         {
-          "name": "activity-ktx-1.13.0.aar",
-          "sha256": "b5541dc5f74e35389f1e9fdca8b5770c49d2c1360de16f398ce5c1e07a003244"
+          "name": "activity-ktx-1.13.1.aar",
+          "sha256": "193a7f28bfb54b8b7b39c241452b136c6c3bdaf68f2953c1176de4a05a2d1783"
         }
       ],
       "licenses": [
@@ -56,15 +56,15 @@
       ],
       "evidence": [
         {
-          "path": "licenses/evidence/79d63d7b13c43f92faf63ade9fc6a4ab45e8e42493dbaa138c7a736184a4c775.txt",
-          "sha256": "79d63d7b13c43f92faf63ade9fc6a4ab45e8e42493dbaa138c7a736184a4c775",
-          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/1.13.0/activity-ktx-1.13.0.pom",
+          "path": "licenses/evidence/dd8aef10a79f25906da3a886ddbab09d6272787ee4dc6337ba2c0578b25422fd.txt",
+          "sha256": "dd8aef10a79f25906da3a886ddbab09d6272787ee4dc6337ba2c0578b25422fd",
+          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/1.13.1/activity-ktx-1.13.1.pom",
           "kind": "pom"
         },
         {
           "path": "licenses/evidence/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0",
-          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/1.13.0/activity-ktx-1.13.0.aar!/META-INF/androidx/activity/activity-ktx/LICENSE.txt",
+          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/1.13.1/activity-ktx-1.13.1.aar!/META-INF/androidx/activity/activity-ktx/LICENSE.txt",
           "kind": "embedded-notice"
         }
       ],
@@ -78,11 +78,11 @@
     {
       "ecosystem": "Maven",
       "name": "androidx.activity:activity",
-      "version": "1.13.0",
+      "version": "1.13.1",
       "artifacts": [
         {
-          "name": "activity-1.13.0.aar",
-          "sha256": "bd4f19a5f00effed0eecad0a310b1f2169b9fc66236a3ba743a222eb77747ee1"
+          "name": "activity-1.13.1.aar",
+          "sha256": "b54d282c7e9a8ea2d4af398113f024aa3d21ff56fa6b3ce7dbc51af49126eb4c"
         }
       ],
       "licenses": [
@@ -93,15 +93,15 @@
       ],
       "evidence": [
         {
-          "path": "licenses/evidence/a5c53e074754835d30621618616e783b5b71875c2e7988ab06082348152e314e.txt",
-          "sha256": "a5c53e074754835d30621618616e783b5b71875c2e7988ab06082348152e314e",
-          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.13.0/activity-1.13.0.pom",
+          "path": "licenses/evidence/5f667b7bb8e5e13aa96a09d1b3a03024f565d475e5a98d323a66ab9250466e6e.txt",
+          "sha256": "5f667b7bb8e5e13aa96a09d1b3a03024f565d475e5a98d323a66ab9250466e6e",
+          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.13.1/activity-1.13.1.pom",
           "kind": "pom"
         },
         {
           "path": "licenses/evidence/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0",
-          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.13.0/activity-1.13.0.aar!/META-INF/androidx/activity/activity/LICENSE.txt",
+          "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.13.1/activity-1.13.1.aar!/META-INF/androidx/activity/activity/LICENSE.txt",
           "kind": "embedded-notice"
         }
       ],

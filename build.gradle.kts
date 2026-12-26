@@ -4,7 +4,7 @@ buildscript {
         resolutionStrategy.activateDependencyLocking()
         resolutionStrategy.eachDependency {
             when {
-                requested.group == "org.bouncycastle" && requested.name in setOf("bcprov-jdk18on", "bcpkix-jdk18on", "bcutil-jdk18on") -> useVersion("1.86")
+                requested.group == "org.bouncycastle" && requested.name in setOf("bcprov-jdk18on", "bcpkix-jdk18on", "bcutil-jdk18on") -> useVersion("1.87")
                 requested.group == "org.bitbucket.b_c" && requested.name == "jose4j" -> useVersion("0.9.7")
                 requested.group == "org.jdom" && requested.name == "jdom2" -> useVersion("2.0.6.1")
                 requested.group == "org.apache.commons" && requested.name == "commons-lang3" -> useVersion("3.18.0")
@@ -47,7 +47,7 @@ subprojects {
     configurations.matching { it.name == "androidLintTool" }.configureEach {
         resolutionStrategy.eachDependency {
             when {
-                requested.group == "org.bouncycastle" && requested.name in setOf("bcprov-jdk18on", "bcpkix-jdk18on", "bcutil-jdk18on") -> useVersion("1.86")
+                requested.group == "org.bouncycastle" && requested.name in setOf("bcprov-jdk18on", "bcpkix-jdk18on", "bcutil-jdk18on") -> useVersion("1.87")
                 requested.group == "org.apache.commons" && requested.name == "commons-lang3" -> useVersion("3.18.0")
                 requested.group == "org.apache.httpcomponents" && requested.name == "httpclient" -> useVersion("4.5.14")
             }

@@ -73,7 +73,7 @@ gradle.projectsEvaluated {
             def parts = allprojects.collect { new groovy.json.JsonSlurper().parse(it.layout.buildDirectory.file('dependency-inventory.json').get().asFile, 'UTF-8') }
             def inputs = fileTree(rootDir) {
                 include '*.gradle.kts', 'app/*.gradle.kts', 'androidApp/*.gradle.kts', 'coreBindings/*.gradle.kts', 'mobileUi/*.gradle.kts', '**/gradle.lockfile', '*gradle.lockfile', 'gradle.properties', 'gradle/dependency-inventory.gradle', 'web/package-lock.json'
-                exclude '**/build/**', '.tools/**', '.gradle/**', 'licenses/**'
+                exclude '**/build/**', '.tools/**', '.gradle/**', 'licenses/**', 'target/**', 'web/node_modules/**'
             }.files.sort().collectEntries { [(rootDir.toPath().relativize(it.toPath()).toString().replace('\\', '/')): digest(it)] }
             def output = file('artifacts/dependency-inventory.json')
             output.parentFile.mkdirs()

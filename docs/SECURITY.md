@@ -94,7 +94,9 @@ JediTerm·JVM 고지는 참조 테스트의 의존성 자료이며 Rust 앱이 J
 [제3자 고지](../THIRD_PARTY_NOTICES.md)를 따릅니다.
 
 lint 검토는 `security/lint-reviews.json`에서 진단 ID·메시지 해시·위치·조건·재검토/만료일을 관리합니다.
-`verify_lint.py`는 변경·미검토·만료된 진단을 실패 처리합니다. 경고 수는 실제 실행 기록에만 기재합니다.
+`verify_lint.py`는 변경·미검토·만료된 진단을 실패 처리합니다. 보고서의 경고마다 파일 경계까지 확인하며 중복 검토를 거부합니다.
+가장 이른 재검토일과 만료일은 목록에서 계산합니다. SDK 변경 전에는 [Android 17의 로컬 네트워크 권한](https://developer.android.com/privacy-and-security/local-network-permission)이
+LAN의 SSH·SFTP에 미치는 영향을 확인합니다. 라이브러리 업데이트 경고의 검토와 OSV 감사는 독립적으로 수행합니다.
 
 재현 명령은 [개발 안내](DEVELOPMENT.md)에 있습니다. 기본 CI와 수동 배포 검사의 범위는 다르며,
 기본 CI 성공을 서명·실기·공개 배포 완료로 해석하지 않습니다.

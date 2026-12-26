@@ -10,6 +10,11 @@ Retrieved on 2026-10-23; these texts are redistributed unmodified. The versioned
 - `GPL-3.0-or-later.txt`: https://raw.githubusercontent.com/spdx/license-list-data/main/text/GPL-3.0-or-later.txt
 - `CC0-1.0.txt`: https://raw.githubusercontent.com/spdx/license-list-data/main/text/CC0-1.0.txt
 
+The reference tests use [SSHJ 0.50.0](https://raw.githubusercontent.com/hierynomus/sshj/v0.50.0/LICENSE),
+[Bouncy Castle 1.87](https://raw.githubusercontent.com/bcgit/bc-java/r1rv87/LICENSE.html) and
+[SLF4J 2.0.20](https://raw.githubusercontent.com/qos-ch/slf4j/v_2.0.20/LICENSE.txt).
+Their license files match the preserved texts byte for byte.
+
 The JediTerm source JARs for **3.59** must be supplied to the reference rebuild recipe and checked against the source artifact hashes in `gradle/verification-metadata.xml`. The licence text from upstream's current tree does not assert that the current upstream dual-licence declaration applies retroactively to 3.59; the notices conservatively retain the 3.59 POM's LGPL declaration.
 
 The xterm.js notice is copied directly from the npm integrity-verified package into Android assets by `web/bundle.mjs`. DGL's own code is licensed under Apache-2.0 by the root `LICENSE`, not by these third-party notices.

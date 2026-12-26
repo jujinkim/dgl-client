@@ -25,6 +25,18 @@
       "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.0/activity-compose-1.13.0.module"
     },
     {
+      "coordinate": "androidx.activity:activity-compose:1.13.1",
+      "artifact": "activity-compose-1.13.1.aar",
+      "sha256": "a1de0b76e75b941a5db5e7dd5308b855c3302c4a8a5aba4210d9aae17e8da883",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.1/activity-compose-1.13.1.aar"
+    },
+    {
+      "coordinate": "androidx.activity:activity-compose:1.13.1",
+      "artifact": "activity-compose-1.13.1.module",
+      "sha256": "6442838673d3a1d18334d2de4622e2708325e8af0e3587aacc1c803a8592d804",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.1/activity-compose-1.13.1.module"
+    },
+    {
       "coordinate": "androidx.activity:activity-compose:1.8.2",
       "artifact": "activity-compose-1.8.2.aar",
       "sha256": "5a67e984f14ed2afc585aa3a23edff1c1791c80caa2bf68a0f799c1b11a39038",
@@ -53,6 +65,18 @@
       "artifact": "activity-ktx-1.13.0.module",
       "sha256": "f34b5f8747deb0a2a5bdb1359666d914cf32708596249659ee168e8ca6102f13",
       "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/1.13.0/activity-ktx-1.13.0.module"
+    },
+    {
+      "coordinate": "androidx.activity:activity-ktx:1.13.1",
+      "artifact": "activity-ktx-1.13.1.aar",
+      "sha256": "193a7f28bfb54b8b7b39c241452b136c6c3bdaf68f2953c1176de4a05a2d1783",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/1.13.1/activity-ktx-1.13.1.aar"
+    },
+    {
+      "coordinate": "androidx.activity:activity-ktx:1.13.1",
+      "artifact": "activity-ktx-1.13.1.module",
+      "sha256": "ef4725bbec0049c4708ac30f649b33d59ab5670314a75ef08f5d659846f00f6f",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/1.13.1/activity-ktx-1.13.1.module"
     },
     {
       "coordinate": "androidx.activity:activity-ktx:1.7.0",
@@ -89,6 +113,18 @@
       "artifact": "activity-1.13.0.module",
       "sha256": "ab8d1e8159df971570558abb84e2a93ce82ec4f2871983f0ec32078eef08b299",
       "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.13.0/activity-1.13.0.module"
+    },
+    {
+      "coordinate": "androidx.activity:activity:1.13.1",
+      "artifact": "activity-1.13.1.aar",
+      "sha256": "b54d282c7e9a8ea2d4af398113f024aa3d21ff56fa6b3ce7dbc51af49126eb4c",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.13.1/activity-1.13.1.aar"
+    },
+    {
+      "coordinate": "androidx.activity:activity:1.13.1",
+      "artifact": "activity-1.13.1.module",
+      "sha256": "c6254955d64d97afb4862d6d1fa489c69b63e83b7163f297bf2ffadf6d8a75c0",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.13.1/activity-1.13.1.module"
     },
     {
       "coordinate": "androidx.activity:activity:1.8.2",
@@ -625,10 +661,34 @@
       "source": "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures-ktx/1.1.0/concurrent-futures-ktx-1.1.0-sources.jar"
     },
     {
+      "coordinate": "androidx.concurrent:concurrent-futures-ktx:1.2.0",
+      "artifact": "concurrent-futures-ktx-1.2.0.jar",
+      "sha256": "e1f3e17bb4358ccd6c77ca45f70635c9aba237261f19eaa4f64a0218c00e2a3e",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures-ktx/1.2.0/concurrent-futures-ktx-1.2.0.jar"
+    },
+    {
+      "coordinate": "androidx.concurrent:concurrent-futures-ktx:1.2.0",
+      "artifact": "concurrent-futures-ktx-1.2.0.module",
+      "sha256": "823f469acd984adfd30b3d0a577eb4f7796a03742a526ef70c1583b594b43b80",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures-ktx/1.2.0/concurrent-futures-ktx-1.2.0.module"
+    },
+    {
       "coordinate": "androidx.concurrent:concurrent-futures:1.1.0",
       "artifact": "concurrent-futures-1.1.0-sources.jar",
       "sha256": "cc06fb6045a6c066f50e237a3c2126bc88c16d358a57b3612ba633c9f530b0a0",
       "source": "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/1.1.0/concurrent-futures-1.1.0-sources.jar"
+    },
+    {
+      "coordinate": "androidx.concurrent:concurrent-futures:1.2.0",
+      "artifact": "concurrent-futures-1.2.0.jar",
+      "sha256": "4810315a798690b5d3bb40c92bcd41c045fd2c36bbfc50b27cbac3d6a0eda190",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/1.2.0/concurrent-futures-1.2.0.jar"
+    },
+    {
+      "coordinate": "androidx.concurrent:concurrent-futures:1.2.0",
+      "artifact": "concurrent-futures-1.2.0.module",
+      "sha256": "afd7094d3a07422be2e991bc87048542ae9724a5c42bd54b5cae3029c7970a1d",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/1.2.0/concurrent-futures-1.2.0.module"
     },
     {
       "coordinate": "androidx.core:core-ktx:1.18.0",
@@ -1183,10 +1243,34 @@
       "source": "https://dl.google.com/dl/android/maven2/androidx/test/ext/junit/1.2.1/junit-1.2.1-sources.jar"
     },
     {
+      "coordinate": "androidx.test.ext:junit:1.3.0",
+      "artifact": "junit-1.3.0.aar",
+      "sha256": "3363df84da4540ba8daff02c3f7cd65471037a6a5370591a7e6deba377b36e7f",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/ext/junit/1.3.0/junit-1.3.0.aar"
+    },
+    {
+      "coordinate": "androidx.test.ext:junit:1.3.0",
+      "artifact": "junit-1.3.0.pom",
+      "sha256": "92af7f253e5eabe2caec5c56f308312653d123042b22754d6ff664e1752dcf3f",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/ext/junit/1.3.0/junit-1.3.0.pom"
+    },
+    {
       "coordinate": "androidx.test.services:storage:1.5.0",
       "artifact": "storage-1.5.0-sources.jar",
       "sha256": "f736724b562eb3568f558f3cfa1e49be9504db6f849ae52e0854646a61b4a101",
       "source": "https://dl.google.com/dl/android/maven2/androidx/test/services/storage/1.5.0/storage-1.5.0-sources.jar"
+    },
+    {
+      "coordinate": "androidx.test.services:storage:1.6.0",
+      "artifact": "storage-1.6.0.aar",
+      "sha256": "f97e3cf6aaf4e3fb97ef219d37a9c0a0720183c1f6db87b37642521e26fb6d30",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/services/storage/1.6.0/storage-1.6.0.aar"
+    },
+    {
+      "coordinate": "androidx.test.services:storage:1.6.0",
+      "artifact": "storage-1.6.0.pom",
+      "sha256": "8e5d72e2bceef6ef807bc38834dbc7aa53177fd20da349f53dce5a4f2a028bbf",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/services/storage/1.6.0/storage-1.6.0.pom"
     },
     {
       "coordinate": "androidx.test:core:1.6.1",
@@ -1195,16 +1279,52 @@
       "source": "https://dl.google.com/dl/android/maven2/androidx/test/core/1.6.1/core-1.6.1-sources.jar"
     },
     {
+      "coordinate": "androidx.test:core:1.7.0",
+      "artifact": "core-1.7.0.aar",
+      "sha256": "f4dacd8edceeec48e0c76ecf28339b28f4b4f6b74f8e34e9e59b472c27d9eb81",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/core/1.7.0/core-1.7.0.aar"
+    },
+    {
+      "coordinate": "androidx.test:core:1.7.0",
+      "artifact": "core-1.7.0.pom",
+      "sha256": "b97dd112cd684ad3686f5ccf581b92b106ca76565cf02ccfece060af3bc50743",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/core/1.7.0/core-1.7.0.pom"
+    },
+    {
       "coordinate": "androidx.test:monitor:1.7.2",
       "artifact": "monitor-1.7.2-sources.jar",
       "sha256": "4cbd87234d2067023107a22d92dee7a13adf6e66366f57a04838704ebe14c6da",
       "source": "https://dl.google.com/dl/android/maven2/androidx/test/monitor/1.7.2/monitor-1.7.2-sources.jar"
     },
     {
+      "coordinate": "androidx.test:monitor:1.8.0",
+      "artifact": "monitor-1.8.0.aar",
+      "sha256": "56cb7496a06d9f2dca7d3ff76c50a8a30bd18e00a24a3b267d5a31437b278e67",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/monitor/1.8.0/monitor-1.8.0.aar"
+    },
+    {
+      "coordinate": "androidx.test:monitor:1.8.0",
+      "artifact": "monitor-1.8.0.pom",
+      "sha256": "681cf08c41700c73b146953867c0ac826da9c2a810bd2a4a8f878ea11c64d40c",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/monitor/1.8.0/monitor-1.8.0.pom"
+    },
+    {
       "coordinate": "androidx.test:runner:1.6.2",
       "artifact": "runner-1.6.2-sources.jar",
       "sha256": "44ae9da39c4bdf12f010a83081322f07e1ca48cf48bdf441affffc2233d55e7c",
       "source": "https://dl.google.com/dl/android/maven2/androidx/test/runner/1.6.2/runner-1.6.2-sources.jar"
+    },
+    {
+      "coordinate": "androidx.test:runner:1.7.0",
+      "artifact": "runner-1.7.0.aar",
+      "sha256": "970311c47119928a2e406a88892a3d270387cc5a49a181a1c44511105b41b818",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/runner/1.7.0/runner-1.7.0.aar"
+    },
+    {
+      "coordinate": "androidx.test:runner:1.7.0",
+      "artifact": "runner-1.7.0.pom",
+      "sha256": "622831c6d31666fb3438cb0d2ee1fbbbc78cabcd49717699578d92550062207f",
+      "source": "https://dl.google.com/dl/android/maven2/androidx/test/runner/1.7.0/runner-1.7.0.pom"
     },
     {
       "coordinate": "androidx.tracing:tracing:1.1.0",
@@ -2497,6 +2617,18 @@
       "source": "https://repo.maven.apache.org/maven2/com/hierynomus/asn-one/0.6.0/asn-one-0.6.0-sources.jar"
     },
     {
+      "coordinate": "com.hierynomus:asn-one:0.8.0",
+      "artifact": "asn-one-0.8.0.jar",
+      "sha256": "9077467e27d52e39343384624e3916131b9b184de3485eab9a45e8c0fbb41638",
+      "source": "https://repo.maven.apache.org/maven2/com/hierynomus/asn-one/0.8.0/asn-one-0.8.0.jar"
+    },
+    {
+      "coordinate": "com.hierynomus:asn-one:0.8.0",
+      "artifact": "asn-one-0.8.0.module",
+      "sha256": "515b2bec4fa221344ccf924da9f3d62330075e65b8a1a6bbe76f63ce55804fee",
+      "source": "https://repo.maven.apache.org/maven2/com/hierynomus/asn-one/0.8.0/asn-one-0.8.0.module"
+    },
+    {
       "coordinate": "com.hierynomus:sshj:0.40.0",
       "artifact": "sshj-0.40.0-javadoc.jar",
       "sha256": "4a56d7838e3dbbbdee44c8ce235cb4924fe8a57de9fe2fc4a20a628d1ca48c20",
@@ -2507,6 +2639,18 @@
       "artifact": "sshj-0.40.0-sources.jar",
       "sha256": "c5bdc6bffa6999a6bef42efc1b24dd909fd3defbb234bc36cd9d621ebb8165a9",
       "source": "https://repo.maven.apache.org/maven2/com/hierynomus/sshj/0.40.0/sshj-0.40.0-sources.jar"
+    },
+    {
+      "coordinate": "com.hierynomus:sshj:0.50.0",
+      "artifact": "sshj-0.50.0.jar",
+      "sha256": "9fa5aef244caa567f74281cc3280d7de0cb5dfdef1d53dcb5e39b2820e66ed2e",
+      "source": "https://repo.maven.apache.org/maven2/com/hierynomus/sshj/0.50.0/sshj-0.50.0.jar"
+    },
+    {
+      "coordinate": "com.hierynomus:sshj:0.50.0",
+      "artifact": "sshj-0.50.0.module",
+      "sha256": "b561ded426a21a1781905c408b48dc1c2ab3aeec2c4e41d886d21d5a358667a4",
+      "source": "https://repo.maven.apache.org/maven2/com/hierynomus/sshj/0.50.0/sshj-0.50.0.module"
     },
     {
       "coordinate": "com.squareup:javapoet:1.13.0",
@@ -2809,6 +2953,18 @@
       "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcpkix-jdk18on/1.86/bcpkix-jdk18on-1.86-sources.jar"
     },
     {
+      "coordinate": "org.bouncycastle:bcpkix-jdk18on:1.87",
+      "artifact": "bcpkix-jdk18on-1.87.jar",
+      "sha256": "a44be2660d72ed88673372b8cc2d53a25a5aaf27122fb803ed93f07147536aa1",
+      "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcpkix-jdk18on/1.87/bcpkix-jdk18on-1.87.jar"
+    },
+    {
+      "coordinate": "org.bouncycastle:bcpkix-jdk18on:1.87",
+      "artifact": "bcpkix-jdk18on-1.87.pom",
+      "sha256": "885903ce260189835347570ee4074d94d8fe5b37a28d27125d74809d6550bc7e",
+      "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcpkix-jdk18on/1.87/bcpkix-jdk18on-1.87.pom"
+    },
+    {
       "coordinate": "org.bouncycastle:bcprov-jdk18on:1.86",
       "artifact": "bcprov-jdk18on-1.86-javadoc.jar",
       "sha256": "c5fe86ad9bdd5296f389d4447414cd5c375e51eb91884629afa2430334c1b0c3",
@@ -2821,6 +2977,18 @@
       "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/1.86/bcprov-jdk18on-1.86-sources.jar"
     },
     {
+      "coordinate": "org.bouncycastle:bcprov-jdk18on:1.87",
+      "artifact": "bcprov-jdk18on-1.87.jar",
+      "sha256": "12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa",
+      "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/1.87/bcprov-jdk18on-1.87.jar"
+    },
+    {
+      "coordinate": "org.bouncycastle:bcprov-jdk18on:1.87",
+      "artifact": "bcprov-jdk18on-1.87.pom",
+      "sha256": "5f47acac9808ce09227323c51fb0d2301b1a985bfb8fb8eefdfd3c0dd9825a0c",
+      "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/1.87/bcprov-jdk18on-1.87.pom"
+    },
+    {
       "coordinate": "org.bouncycastle:bcutil-jdk18on:1.86",
       "artifact": "bcutil-jdk18on-1.86-javadoc.jar",
       "sha256": "f9dc98b921942913b058da977422e3581e0c18a8e12bd0e9d92001512618b33c",
@@ -2831,6 +2999,18 @@
       "artifact": "bcutil-jdk18on-1.86-sources.jar",
       "sha256": "a79e8cdbc04a24aecf64503eda9a4aa61019132484c64f7ce32a68ac30ef6df7",
       "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcutil-jdk18on/1.86/bcutil-jdk18on-1.86-sources.jar"
+    },
+    {
+      "coordinate": "org.bouncycastle:bcutil-jdk18on:1.87",
+      "artifact": "bcutil-jdk18on-1.87.jar",
+      "sha256": "af46dd381553fdc466cd0c18f8bf2144c7dbcb7337eee3e16cab15e96613ddf0",
+      "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcutil-jdk18on/1.87/bcutil-jdk18on-1.87.jar"
+    },
+    {
+      "coordinate": "org.bouncycastle:bcutil-jdk18on:1.87",
+      "artifact": "bcutil-jdk18on-1.87.pom",
+      "sha256": "0216c10db1dba65ba7c0296b5fccdf500a1658857a4922d71fa467d9e3bfe534",
+      "source": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcutil-jdk18on/1.87/bcutil-jdk18on-1.87.pom"
     },
     {
       "coordinate": "org.checkerframework:checker-qual:3.43.0",
@@ -4891,6 +5071,24 @@
       "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17-sources.jar"
     },
     {
+      "coordinate": "org.slf4j:slf4j-api:2.0.20",
+      "artifact": "slf4j-api-2.0.20.jar",
+      "sha256": "7e1446499b359675d8aabe6af2de86b85e72ae8a2a932c0b40d0e5ba57097439",
+      "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.20/slf4j-api-2.0.20.jar"
+    },
+    {
+      "coordinate": "org.slf4j:slf4j-api:2.0.20",
+      "artifact": "slf4j-api-2.0.20.pom",
+      "sha256": "2e625c3f553cddd49f8554cea9926cbf70673b3d6833464f0c5a02f4d9130594",
+      "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.20/slf4j-api-2.0.20.pom"
+    },
+    {
+      "coordinate": "org.slf4j:slf4j-bom:2.0.20",
+      "artifact": "slf4j-bom-2.0.20.pom",
+      "sha256": "351a3d34f0886942268efcf291708c48dfadce7f2643837efdb4a6954d4e6c62",
+      "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-bom/2.0.20/slf4j-bom-2.0.20.pom"
+    },
+    {
       "coordinate": "org.slf4j:slf4j-nop:2.0.17",
       "artifact": "slf4j-nop-2.0.17-javadoc.jar",
       "sha256": "9607b503f221c43677b9fbee25c3b3c7f6ae3318149d75973f99c2be7fdb94df",
@@ -4901,6 +5099,24 @@
       "artifact": "slf4j-nop-2.0.17-sources.jar",
       "sha256": "8a7beeaa6ab09b8f90ca8658eb3a0a14188bd6fe9dc827dcfc56acc95c9ceab8",
       "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-nop/2.0.17/slf4j-nop-2.0.17-sources.jar"
+    },
+    {
+      "coordinate": "org.slf4j:slf4j-nop:2.0.20",
+      "artifact": "slf4j-nop-2.0.20.jar",
+      "sha256": "6522080396fb339e99bae40d329a06d18d3190dc864020ac4ca943519d0fd85b",
+      "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-nop/2.0.20/slf4j-nop-2.0.20.jar"
+    },
+    {
+      "coordinate": "org.slf4j:slf4j-nop:2.0.20",
+      "artifact": "slf4j-nop-2.0.20.pom",
+      "sha256": "3cee6394352190ba1cdde7bf3704532434d5563d5343e4f3016c977acd0162ee",
+      "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-nop/2.0.20/slf4j-nop-2.0.20.pom"
+    },
+    {
+      "coordinate": "org.slf4j:slf4j-parent:2.0.20",
+      "artifact": "slf4j-parent-2.0.20.pom",
+      "sha256": "d931cf99cfd3554d322809df03c43ef897082cd480d6ff91b44d8f067ca324c8",
+      "source": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-parent/2.0.20/slf4j-parent-2.0.20.pom"
     },
     {
       "coordinate": "org.tensorflow:tensorflow-lite-metadata:0.2.0",

@@ -4,157 +4,66 @@
       "id": "OldTargetApi",
       "messageSha256": "ac38446f130b0e7c2de7700aae1b1599f9a9104cbb22975b11b4078073268e2f",
       "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "SDK 36 and existing app/test dependency versions are explicitly retained for this migration; complete selected graph separately passes OSV.",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "Keep targetSdk 36 with compileSdk 37. Target 37 enforces local network permissions and could block connections to SSH hosts on a LAN.",
       "evidence": [
         "androidApp/build.gradle.kts",
-        "docs/SECURITY.md"
+        "androidApp/src/main/AndroidManifest.xml",
+        "https://developer.android.com/privacy-and-security/local-network-permission"
       ],
-      "condition": "Only this exact lint diagnostic; dependency/source/API changes require review. No OSV runtime waiver."
-    },
-    {
-      "id": "GradleDependency",
-      "messageSha256": "ac642d18be0f6b224d8162e93571a35af521fc4aa287ff991c4b3540bc61b309",
-      "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "SDK 36 and existing app/test dependency versions are explicitly retained for this migration; complete selected graph separately passes OSV.",
-      "evidence": [
-        "androidApp/build.gradle.kts",
-        "docs/SECURITY.md"
-      ],
-      "condition": "Only this exact lint diagnostic; dependency/source/API changes require review. No OSV runtime waiver."
-    },
-    {
-      "id": "GradleDependency",
-      "messageSha256": "5d1cefa8e4167181c60bd9b660a62e0d7043a9f07ab23f7de0b24285b230ea37",
-      "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "SDK 36 and existing app/test dependency versions are explicitly retained for this migration; complete selected graph separately passes OSV.",
-      "evidence": [
-        "androidApp/build.gradle.kts",
-        "docs/SECURITY.md"
-      ],
-      "condition": "Only this exact lint diagnostic; dependency/source/API changes require review. No OSV runtime waiver."
-    },
-    {
-      "id": "GradleDependency",
-      "messageSha256": "c5ddae601cd544f5df1f4a2f0c18cac5e42803753efdbb587fe75418bb5948a0",
-      "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "SDK 36 and existing app/test dependency versions are explicitly retained for this migration; complete selected graph separately passes OSV.",
-      "evidence": [
-        "androidApp/build.gradle.kts",
-        "docs/SECURITY.md"
-      ],
-      "condition": "Only this exact lint diagnostic; dependency/source/API changes require review. No OSV runtime waiver."
-    },
-    {
-      "id": "GradleDependency",
-      "messageSha256": "f27dc020a6c6351c0e990746d8f926ec3af764aea41d52a4a67eaffc4e61bc41",
-      "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "SDK 36 and existing app/test dependency versions are explicitly retained for this migration; complete selected graph separately passes OSV.",
-      "evidence": [
-        "androidApp/build.gradle.kts",
-        "docs/SECURITY.md"
-      ],
-      "condition": "Only this exact lint diagnostic; dependency/source/API changes require review. No OSV runtime waiver."
+      "condition": "Review before changing targetSdk. Verify LAN SSH, reconnect and SFTP with the permission granted and denied, and remote hosts without it."
     },
     {
       "id": "NewerVersionAvailable",
       "messageSha256": "5ed3f440bd72129209163d00b154fffe676b5dda561c9d25b197bc212fe08c14",
       "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "SDK 36 and existing app/test dependency versions are explicitly retained for this migration; complete selected graph separately passes OSV.",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "Core, the UniFFI bridge and the reference test schedulers share coroutines 1.10.2. An Android-only upgrade would leave the JVM test and Swing artifacts behind.",
       "evidence": [
         "androidApp/build.gradle.kts",
-        "docs/SECURITY.md"
+        "app/build.gradle.kts",
+        "mobileUi/build.gradle.kts",
+        "coreBindings/build.gradle.kts",
+        "https://github.com/Kotlin/kotlinx.coroutines/releases/tag/1.11.0"
       ],
-      "condition": "Only this exact lint diagnostic; dependency/source/API changes require review. No OSV runtime waiver."
+      "condition": "Upgrade core, test and Swing together. Run the JVM reconnect and cancellation tests and verify Android session switching before adoption."
     },
     {
       "id": "NewerVersionAvailable",
-      "messageSha256": "0bdb7a486907b2062bfb5d6f8ec15071d0fa61fe741b662bac79b430fd25233f",
+      "messageSha256": "4ffe8c6da4a1537108dc0903613265639d034bf8ce51af8ed43b859dbd5bcc8a",
       "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "SDK 36 and existing app/test dependency versions are explicitly retained for this migration; complete selected graph separately passes OSV.",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "The Android declaration matches the Compose Multiplatform 1.9.3 plugin and reference renderer. A runtime-only change also alters the selected AndroidX runtime.",
       "evidence": [
         "androidApp/build.gradle.kts",
-        "docs/SECURITY.md"
-      ],
-      "condition": "Only this exact lint diagnostic; dependency/source/API changes require review. No OSV runtime waiver."
-    },
-    {
-      "id": "ObsoleteSdkInt",
-      "messageSha256": "cc5cde8542fee330d4123b7c9503a78772e76125e6f6bcf6b95e79ec6a3dc1b6",
-      "locationSuffix": "androidApp/src/main/res/mipmap-anydpi-v26",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "Adaptive icon resource qualifier guidance; minSdk 34 is preserved and APK resource resolution is validated.",
-      "evidence": [
-        "androidApp/src/main/res/mipmap-anydpi/ic_launcher.xml"
-      ],
-      "condition": "Only this exact lint diagnostic; dependency/source/API changes require review. No OSV runtime waiver."
-    },
-    {
-      "id": "NewerVersionAvailable",
-      "messageSha256": "1cc64c17583ad22d394e895a612bf16e3e3606a3e4b5aa9c8c2ba05d408305b8",
-      "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-23",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "The opt-in resource instrumentation uses the same serialization 1.9.0 already locked and verified in app runtime. Only androidTest visibility changes; application runtime versions are unchanged.",
-      "evidence": [
+        "build.gradle.kts",
         "app/build.gradle.kts",
         "androidApp/gradle.lockfile",
-        "docs/VALIDATION.md"
+        "https://github.com/JetBrains/compose-multiplatform/releases/tag/v1.13.0"
       ],
-      "condition": "Only this exact version advisory for the test dependency. No vulnerability waiver; OSV continues to cover the selected graph."
+      "condition": "Review the plugin and runtime together. Check Android rotation, IME focus and the reference renderer after updating the locked graphs."
     },
     {
       "id": "NewerVersionAvailable",
-      "messageSha256": "a40554c9042247d123123d34f8bd2ab7d55543568c65261c980c3290ec270334",
+      "messageSha256": "8f647c5e9df76ad2364dc2b5ae0b9e34c614350484a132a0f617af774acb80e4",
       "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-24",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "Existing pinned SSH fixture dependencies moved from production runtime to androidTestImplementation. The Rust app APK excludes SSHJ and SLF4J; this change does not upgrade test dependency versions.",
+      "reviewed": "2026-12-27",
+      "recheck": "2027-01-10",
+      "expires": "2027-01-27",
+      "reason": "The instrumentation fixture and the shared app both decode JSON using 1.9.0. Updating the test classpath alone would exercise a different decoder from the shipped app.",
       "evidence": [
         "androidApp/build.gradle.kts",
-        "app/src/referenceTest/README.md",
-        "scripts/collect_rust_android.py"
+        "app/build.gradle.kts",
+        "mobileUi/build.gradle.kts",
+        "https://github.com/Kotlin/kotlinx.serialization/releases/tag/v1.13.0"
       ],
-      "condition": "Only this exact newer-version advisory for the test dependency. No vulnerability waiver; the selected graph remains subject to OSV audit."
-    },
-    {
-      "id": "NewerVersionAvailable",
-      "messageSha256": "f99c0d0b4ca5aa6ab0d068bb92fb9ad49dbea99df2cbdb5c22dee316c78022f4",
-      "locationSuffix": "androidApp/build.gradle.kts",
-      "reviewed": "2026-10-24",
-      "recheck": "2026-11-22",
-      "expires": "2026-12-22",
-      "reason": "Existing pinned SSH fixture dependencies moved from production runtime to androidTestImplementation. The Rust app APK excludes SSHJ and SLF4J; this change does not upgrade test dependency versions.",
-      "evidence": [
-        "androidApp/build.gradle.kts",
-        "app/src/referenceTest/README.md",
-        "scripts/collect_rust_android.py"
-      ],
-      "condition": "Only this exact newer-version advisory for the test dependency. No vulnerability waiver; the selected graph remains subject to OSV audit."
+      "condition": "Move the app, mobile UI and instrumentation together. Recheck persisted settings, unknown fields and invalid JSON handling against the same version."
     }
   ]
 }

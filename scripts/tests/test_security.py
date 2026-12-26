@@ -195,6 +195,14 @@ class InventoryTests(unittest.TestCase):
 
 
 class LintTests(unittest.TestCase):
+    def test_summary_reports_earliest_deadlines_from_reviews(self):
+        import verify_lint as lint
+        self.assertEqual(lint.summary(0, []), 'Lint: 0 exact diagnostics reviewed')
+        reviews = [{'recheck': '2027-01-15', 'expires': '2027-01-20'},
+                   {'recheck': '2027-01-10', 'expires': '2027-01-30'}]
+        self.assertEqual(lint.summary(2, reviews),
+                         'Lint: 2 exact diagnostics reviewed, next recheck 2027-01-10, earliest expiry 2027-01-20')
+
     def test_changed_and_expired_diagnostics_fail(self):
         import verify_lint as lint
         import xml.etree.ElementTree as ET
@@ -204,8 +212,17 @@ class LintTests(unittest.TestCase):
                   'reviewed': '2026-10-23', 'recheck': '2026-11-22', 'expires': '2026-12-22',
                   'reason': 'Fixture', 'evidence': ['source.kt'], 'condition': 'Fixture'}
         self.assertEqual(1, lint.verify(report, [review], date(2026, 10, 23)))
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            lint.verify(report, [review, review], date(2026, 10, 23))
+        with self.assertRaisesRegex(ValueError, 'overdue'):
+            lint.verify(report, [review], date(2026, 11, 23))
         with self.assertRaises(ValueError):
             lint.verify(report, [review], date(2026, 12, 23))
+        report.find('issue/location').set('file', '/root/othersource.kt')
+        with self.assertRaisesRegex(ValueError, 'Unreviewed'):
+            lint.verify(report, [review], date(2026, 10, 23))
+        report.find('issue/location').set('file', r'C:\root\source.kt')
+        self.assertEqual(1, lint.verify(report, [review], date(2026, 10, 23)))
         report.find('issue').set('message', 'new warning')
         with self.assertRaises(ValueError):
             lint.verify(report, [review], date(2026, 10, 23))
