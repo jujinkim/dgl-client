@@ -190,7 +190,9 @@ def discovery(agent, cwd, mux, *, inspection=None):
         detail['installer'] = installation(agent)
         info = observer.inspect(mux, agents=[agent]) if inspection is None else inspection
         c = next(c for c in info['configs'] if c['agent'] == agent)
-        detail.update(version=c['version'][:100], installed=c['installed'], path=c['path'])
+        # Both entry points review the very same inspection. Do not invoke the
+        # other providers or copy the contents of any configuration file.
+        detail.update(version=c['version'][:100], installed=c['installed'], path=c['path'], config=c)
         require(not c.get('error'), c.get('error'))
         detail['token'] = info['token']
         routes = config(agent, mux, inspected=c)

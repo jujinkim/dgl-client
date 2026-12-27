@@ -186,6 +186,16 @@ impl VibeHostOverview {
                     )?;
                     q["token"] = input["token"].clone();
                     q["install"] = input["install"].clone();
+                    if let Some(detailed) = input.get("detailed") {
+                        require(
+                            input["install"] == true
+                                && detailed.is_boolean()
+                                && info.config["agent"] == agent
+                                && info.config["supported"] == true
+                                && info.config["status_collection"]["supported"] == true,
+                        )?;
+                        q["detailed"] = detailed.clone();
+                    }
                 }
             }
             "decide" | "revise" => {

@@ -13,7 +13,7 @@ macro_rules! record {
     };
 }
 record!(VibeHostOverview {
-    version:u64, connected:bool, installed:bool, busy:bool, error:String, ack:String,
+    version:u64, connected:bool, installed:bool, busy:bool, busy_agent:String, error:String, ack:String,
     projects:Vec<VibeProject>, project:String, summaries:Vec<VibeSummary>,
     conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>,
     home_older:bool, home_loading:bool, home_error:String,
@@ -67,7 +67,7 @@ record!(VibeSummary { project:String, conversation:String, name:String, agent:St
 record!(VibeConversation { id:String, name:String, archived:u8, revision:u64, orchestrate:u8,
     status:Option<String>, profile:Value });
 record!(VibeAgent { agent:String, active:bool, version:String, path:String, installed:bool,
-    can_install:bool, token:Option<String>, installer:Option<String>, error:Option<String>, models:BTreeMap<String,Vec<String>> });
+    config:Value, can_install:bool, token:Option<String>, installer:Option<String>, error:Option<String>, models:BTreeMap<String,Vec<String>> });
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
     access:String, target:String, done:String });
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, access:String, status:String, error:String,

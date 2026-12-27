@@ -251,6 +251,10 @@ impl Desktop {
         }
         // Second-level settings pages return to their category; settings close.
         match self.dialog {
+            Some(Dialog::AgentHooks(..)) if self.agents.hud.choices.take().is_some() => {
+                cx.notify();
+                return;
+            }
             Some(Dialog::Preset(ref edit)) if edit.settings => {
                 self.dialog = Some(Dialog::Settings);
                 cx.notify();

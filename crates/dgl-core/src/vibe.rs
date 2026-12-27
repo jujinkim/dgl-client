@@ -109,6 +109,9 @@ fn error(value: &str) -> &str {
 }
 
 fn localize_agent(agent: &mut VibeAgent) {
+    if agent.config.is_object() {
+        agent::localize_config(&mut agent.config);
+    }
     let code = agent.error.as_deref().unwrap_or_default();
     // A valid preview is required for removal, even if the CLI is now
     // missing. Offer installation or repair only when it can help.
@@ -241,6 +244,7 @@ struct Board {
     reading_home: bool,
     home_error: String,
     busy: bool,
+    busy_agent: String,
     error: String,
     selected_tasks: std::collections::BTreeMap<String, String>,
 }
@@ -662,6 +666,11 @@ impl Client {
         state.folders = b.folders.clone();
         state.version = b.version;
         state.busy = b.busy;
+        state.busy_agent = if b.busy {
+            b.busy_agent.clone()
+        } else {
+            String::new()
+        };
         state.home_loading = b.reading_home;
         state.home_error = error(&b.home_error).into();
         state.connected = b.generation.is_some();
@@ -919,6 +928,7 @@ impl Connection {
             b.folders = None;
             b.error.clear();
             b.busy = true;
+            b.busy_agent = q["agent"].as_str().unwrap_or_default().to_owned();
         }
         b.pending = Some(q);
         b.changed();
@@ -965,6 +975,48 @@ mod tests {
         assert_eq!(board.snapshot.messages[1].role, "approved");
         assert!(board.snapshot.messages[1].body.is_empty());
         assert!(board.snapshot.events[2].body.is_empty());
+    }
+
+    #[test]
+    fn hook_review_pins_the_agent_and_rejects_unavailable_collection() {
+        let mut state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true, "project":"p", "projects":[{"id":"p"}],
+            "agents":[{"agent":"Claude","token":"checked","version":"2.1.358","error":"hook",
+                "config":{"agent":"Claude","path":"settings.json","detail_path":"settings.json",
+                "version":"2.1.358","supported":true,"installed":false,"events":["SessionStart"],
+                "status_collection":{"supported":true,"installed":false,"kind":"mod"}}}]
+        }))
+        .unwrap();
+        let mut view = state.agents[0].clone();
+        localize_agent(&mut view);
+        assert!(view.can_install);
+        assert_eq!(view.config["hook_status"], t("agent.not_installed"));
+        assert!(
+            view.config["detail_notice"]
+                .as_str()
+                .unwrap()
+                .contains("settings.json")
+        );
+        let mut q =
+            json!({"op":"hook","agent":"Claude","install":true,"confirmed":true,"token":"checked"});
+        assert!(state.prepare(&q).unwrap().get("detailed").is_none());
+        for value in [true, false] {
+            q["detailed"] = value.into();
+            assert_eq!(state.prepare(&q).unwrap()["detailed"], value);
+        }
+        for (key, value) in [
+            ("token", json!("stale")),
+            ("confirmed", json!(false)),
+            ("install", json!(false)),
+            ("agent", json!("Agy")),
+            ("detailed", json!("true")),
+        ] {
+            let mut invalid = q.clone();
+            invalid[key] = value;
+            assert!(state.prepare(&invalid).is_err(), "{key}");
+        }
+        state.agents[0].config["status_collection"]["supported"] = false.into();
+        assert!(state.prepare(&q).is_err());
     }
 
     #[test]

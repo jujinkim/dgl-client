@@ -1692,6 +1692,43 @@ class LiveRunner(unittest.TestCase):
         self.assertEqual(self.call('probe', agent='Agy')['agents'][0]['error'], 'hook')
         self.assertTrue(next(a for a in self.call('probe', agent='Claude')['agents'] if a['agent'] == 'Claude')['active'])
 
+    def test_host_and_project_share_hooks_and_explicit_plugin_consent(self):
+        self.call('register', text=str(self.path))
+        self.install('Agy')
+        def claude(state):
+            return next(a for a in state['agents'] if a['agent'] == 'Claude')
+        def host(action, *args):
+            return json.loads(subprocess.check_output(
+                [sys.executable, str(SOURCE / 'observer.py'), action, '--tmux', self.mux[0], *args],
+                env=self.env, timeout=20))
+
+        before = claude(self.call('probe', agent='Claude'))
+        self.assertEqual(before['error'], 'hook')
+        self.assertFalse(before['config']['status_collection']['installed'])
+        manual = host('inspect')
+        host('install', '--token', manual['token'], '--change-agent', 'Claude', '--status-agent', 'Claude')
+        # No duplicate install or stale "missing" card. Only this profile expires.
+        self.assertEqual([a['agent'] for a in self.call()['agents']], ['Agy'])
+        linked = claude(self.call('probe', agent='Claude'))
+        self.assertTrue(linked['active'] and linked['config']['status_collection']['installed'])
+        settings = self.home / '.claude/settings.json'
+        self.assertIn('CLAUDE_CODE_PLUGIN_DIRS', settings.read_text())
+        change = dict(agent='Claude', confirmed=True, install=True, token=linked['token'])
+        self.assertIn('error', self.call('hook', **change, detailed='true'))
+        self.assertIn('CLAUDE_CODE_PLUGIN_DIRS', settings.read_text())
+        basic = claude(self.call('hook', **change, detailed=False))
+        self.assertTrue(basic['active'] and basic['installed'])
+        self.assertNotIn('CLAUDE_CODE_PLUGIN_DIRS', settings.read_text())
+        detailed = claude(self.call('hook', agent='Claude', confirmed=True, install=True,
+                                    token=basic['token'], detailed=True))
+        self.assertTrue(detailed['active'] and detailed['config']['status_collection']['installed'])
+        check = host('inspect')
+        self.assertEqual({c['agent'] for c in check['configs'] if c['status_collection']['installed']}, {'Claude'})
+        host('remove', '--token', check['token'], '--change-agent', 'Claude')
+        self.assertEqual([a['agent'] for a in self.call()['agents']], ['Agy'])
+        self.assertEqual(claude(self.call('probe', agent='Claude'))['error'], 'hook')
+        self.assertEqual(self.records('prompts'), [])
+
     def test_first_send_with_only_a_draft_model_survives_reconnection(self):
         self.call('register', text=str(self.path))
         self.install('Agy')

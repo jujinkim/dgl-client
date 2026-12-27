@@ -73,6 +73,7 @@ TESTS = {
                       'aShownTabOnTheSelectedTabsServerWindowDoesNotClaim',
                       'aWaitingClaimOfATabNowOnTheSelectedServerWindowDoesNotFire',
                       'vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges',
+                      'agentReviewSharesSettingsAndRejectsAReplacedConnection',
                       'vibeProjectPickerKeepsDraftAndRegistersOnlyTheConfirmedHostFolder',
                       'vibeImportsSessionOnceAndKeepsItsSelectedPane',
                       'vibeImportsFromAHostListingWithoutCreatingAnotherTmuxSession',

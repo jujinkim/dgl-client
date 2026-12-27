@@ -292,6 +292,13 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
             m.SessionImportDialog(model, prompt.sessions)
             return@let
         }
+        if (prompt.hooks != null) {
+            HookReviewDialog(prompt.hooks, prompt.context, { m.prompt = null }) {
+                m.prompt = null
+                prompt.confirm("")
+            }
+            return@let
+        }
         if (folders?.request != null) {
             m.ProjectFolderDialog(folders)
             return@let

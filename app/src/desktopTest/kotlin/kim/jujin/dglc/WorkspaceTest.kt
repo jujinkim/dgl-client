@@ -363,6 +363,54 @@ class WorkspaceTest {
         val model = AppModel(LocalRepository(directory), credentials, "test", keys, inbox) { host, _, _, _ -> Connection(host).also { created += it } }
         try { test(model, created) } finally { model.close(); directory.deleteRecursively() }
     }
+    @Test fun agentReviewSharesSettingsAndRejectsAReplacedConnection() {
+        val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        val state = vibeJson.decodeFromString<VibeHostOverview>("""{
+            "version":5,"connected":true,"installed":true,"agents":[
+              {"agent":"Claude","token":"checked","config":{"agent":"Claude","supported":true,
+                "status_collection":{"supported":true,"installed":false}}},
+              {"agent":"Codex","config":{"agent":"Codex","supported":true,"removable":true,
+                "status_collection":{"supported":true,"installed":true}}},
+              {"agent":"Agy","config":{"agent":"Agy","supported":false,"removable":true}}
+            ]}""")
+        val configs = state.agents.map { assertNotNull(it.config) }
+        val host = HookReview("host", true, configs.first(), configs)
+        assertEquals(setOf("Claude"), host.targets)
+        assertTrue(host.statusAgents.isEmpty())
+        host.select("Agy", true)
+        host.select("Codex", true)
+        assertEquals(setOf("Claude", "Codex"), host.targets)
+        assertEquals(setOf("Codex"), host.statusAgents)
+        host.select("Codex", false)
+        assertTrue(host.statusAgents.isEmpty())
+        val removal = HookReview("host", false, configs[1], configs)
+        assertNull(removal.detailChoice)
+        assertTrue(removal.statusAgents.isEmpty())
+        view.accept(view.host, state)
+        val review = HookReview("checked", true, configs.first())
+        view.reviewHooks(review)
+        assertTrue(client.requests.isEmpty())
+        assertEquals(false, review.detailChoice)
+        review.collect("Claude", true)
+        val prompt = assertNotNull(view.prompt)
+        assertSame(review, prompt.hooks)
+        prompt.confirm("")
+        assertEquals(command("hook", "agent" to "Claude", "install" to true, "token" to "checked",
+            "confirmed" to true, "detailed" to true).toString(), client.requests.single())
+        assertEquals("Claude", view.overview.busyAgent)
+        view.accept(view.host, state)
+        view.reviewHooks(review)
+        val stale = assertNotNull(view.prompt)
+        client.connect()
+        view.bind(client)
+        view.accept(view.host, state)
+        stale.confirm("")
+        assertEquals(1, client.requests.size)
+        assertEquals(t("vibe.stale"), view.warning)
+    }
     @Test fun vibeProjectPickerKeepsDraftAndRegistersOnlyTheConfirmedHostFolder() {
         val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
         val view = VibeMemory()

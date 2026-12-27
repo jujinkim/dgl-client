@@ -313,11 +313,13 @@ impl Desktop {
             return None;
         }
         let op = text(&q["op"]).to_string();
+        let agent = text(&q["agent"]).to_owned();
         match conn.vibe_request(version, q) {
             Ok(id) => {
                 if let Some(s) = self.vibe.hosts.get_mut(&host) {
                     if !matches!(op.as_str(), "references" | "folders" | "sessionFolder") {
                         s.busy = true;
+                        s.busy_agent = agent;
                     }
                 }
                 self.vibe.tick = 0;
@@ -555,95 +557,7 @@ impl Desktop {
                         cx,
                     )),
             );
-            for agent in dgl_core::agent::Agent::ALL {
-                let key = agent.key();
-                let agent_state = s.agents.iter().find(|a| a.agent == key);
-                let mut header = row().gap_2().child(self.agent_icon(agent, 16.)).child(
-                    div()
-                        .flex_shrink_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(agent.label()),
-                );
-                if let Some(a) = agent_state.filter(|a| !a.version.is_empty()) {
-                    header = header.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .id(SharedString::from(format!("v-agent-version-{key}")))
-                            .native_tooltip(a.version.clone())
-                            .child(a.version.clone()),
-                    );
-                }
-                let mut card =
-                    group(p)
-                        .gap_1()
-                        .child(header.child(div().flex_1()).child(self.cmd(
-                            format!("v-probe-{key}"),
-                            t("vibe.check"),
-                            json!({"op":"probe","agent":key}),
-                            cx,
-                        )));
-                if let Some(a) = agent_state {
-                    let mut tools = row().flex_wrap();
-                    let status = cli_status(a);
-                    if !status.is_empty() {
-                        card = card.child(
-                            div()
-                                .text_color(rgb(if a.active {
-                                    p.accent
-                                } else if a.error.as_deref() == Some("") {
-                                    p.muted
-                                } else {
-                                    p.caution
-                                }))
-                                .child(status.to_owned()),
-                        );
-                    }
-                    if !a.path.is_empty() {
-                        card = card.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(p.muted))
-                                .truncate()
-                                .id(SharedString::from(format!("v-agent-path-{key}")))
-                                .native_tooltip(a.path.clone())
-                                .child(a.path.clone()),
-                        );
-                    }
-                    if a.token.is_some() {
-                        for (install, available) in [(true, a.can_install), (false, a.installed)] {
-                            if !available {
-                                continue;
-                            }
-                            let (label, hint) = if !install {
-                                (t("vibe.unhook"), tr!("vibe.unhook_confirm", agent.label()))
-                            } else if a.installed {
-                                (t("vibe.repair"), tr!("vibe.repair_confirm", agent.label()))
-                            } else {
-                                (t("vibe.hook"), tr!("vibe.hook_confirm", agent.label()))
-                            };
-                            let context = format!("{hint}\n{}", a.path);
-                            tools = tools.child(self.ask(
-                                format!("v-hook-{key}-{install}"), label, "",
-                                json!({"op":"hook","agent":key,"token":a.token,"install":install,"context":context}), cx,
-                            ));
-                        }
-                    }
-                    if a.installer.as_ref().is_some_and(|s| !s.is_empty()) {
-                        tools = tools.child(self.ask(
-                            format!("v-update-{key}"),
-                            t("vibe.update"),
-                            "",
-                            json!({"op":"update","agent":key,"context":tr!("vibe.update_confirm", agent.label())}),
-                            cx,
-                        ));
-                    }
-                    card = card.child(tools);
-                }
-                out = out.child(card);
-            }
+            out = out.child(self.agent_connections(agents::Source::Project(s), cx));
             out = out.child(section(p, t("vibe.model")));
             let settings = &project.settings;
             for (picker, label) in [

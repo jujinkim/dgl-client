@@ -5,6 +5,7 @@ use dgl_core::vibe::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod activity;
+mod agents;
 mod code;
 mod folders;
 mod logs;
@@ -47,6 +48,7 @@ struct Place {
 }
 #[derive(Clone)]
 struct Prompt {
+    hooks: Option<crate::agent_status_ui::HookChoices>,
     host: String,
     version: u64,
     generation: Option<u64>,
@@ -83,6 +85,7 @@ pub(super) struct Panel {
     prompt: Option<Prompt>,
     confirmation: modal::Modal,
     setup: Option<Setup>,
+    expanded_agent: Option<dgl_core::agent::Agent>,
     setup_modal: modal::Modal,
     project_host: Option<String>,
     registration: Option<(String, String)>,
@@ -564,15 +567,23 @@ impl Desktop {
             "v-attach" => t("vibe.reference").into(),
             key if key.starts_with("v-probe-") => {
                 let name = key.trim_start_matches("v-probe-");
-                let status = self
+                let info = self
                     .vibe
-                    .state()
+                    .target_state()
                     .agents
                     .iter()
-                    .find(|a| a.agent == name)
-                    .map(cli_status)
-                    .unwrap_or_default();
-                format!("{name}  {label}  {status}").into()
+                    .find(|a| a.agent == name);
+                let hooks = info.map_or(t("agent.unchecked"), |a| text(&a.config["hook_status"]));
+                let status = info.map(cli_status).unwrap_or_default();
+                format!("{name}  {label}  {hooks}  {status}").into()
+            }
+            key if key.starts_with("v-hook-")
+                || key.starts_with("v-update-")
+                || key.starts_with("agent-more-")
+                || key.starts_with("agent-events-") =>
+            {
+                let name = key.split('-').nth(2).unwrap_or_default();
+                format!("{name}  {label}").into()
             }
             "v-yes" => self
                 .vibe
@@ -741,6 +752,7 @@ impl Desktop {
             _ => text(&command["context"]).to_owned(),
         };
         self.vibe.prompt = Some(Prompt {
+            hooks: None,
             host: self.vibe.target_host().to_owned(),
             version: self.vibe.target_state().version,
             generation: self
@@ -771,6 +783,22 @@ impl Desktop {
             return;
         }
         let mut q = f.command;
+        if let Some(review) = f.hooks {
+            if f.generation
+                != self
+                    .vibe
+                    .connections
+                    .get(&f.host)
+                    .map(|c| c.state().generation.connection)
+            {
+                self.vibe.prompt = None;
+                self.snackbar.show_snackbar(t("vibe.stale"));
+                return;
+            }
+            if let Some(detailed) = review.detail_choice() {
+                q["detailed"] = detailed.into();
+            }
+        }
         if !f.hint.is_empty() {
             q["text"] = input.content.to_string().into();
         }
@@ -1213,7 +1241,7 @@ impl Desktop {
                 .border_1()
                 .border_color(rgb(p.line))
                 .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(
-                    if register || sessions {
+                    if register || sessions || f.hooks.is_some() {
                         let label = if sessions {
                             t("vibe.import_session")
                         } else if picking {
@@ -1226,7 +1254,17 @@ impl Desktop {
                         f.label.clone()
                     },
                 ));
-            if !f.context.is_empty() {
+            if let Some(review) = &f.hooks {
+                prompt = prompt.child(
+                    self.vibe
+                        .list("v-hook-review")
+                        .flex_initial()
+                        .flex_shrink_0()
+                        .debug_selector(|| "v-hook-review".into())
+                        .max_h(px((height - 165.).clamp(80., 430.)))
+                        .child(self.hook_review(review, true, cx)),
+                );
+            } else if !f.context.is_empty() {
                 prompt = prompt.child(
                     div()
                         .id("v-prompt-context")
@@ -1270,7 +1308,10 @@ impl Desktop {
                         )
                         .child(
                             self.vbtn("v-yes", f.label.clone(), cx, |s, _, cx| s.confirm_vibe(cx))
-                                .bg(rgb(p.selection)),
+                                .bg(rgb(p.selection))
+                                .when(f.hooks.as_ref().is_some_and(|h| !h.install), |button| {
+                                    button.text_color(rgb(p.danger))
+                                }),
                         ),
                 );
             }

@@ -1325,7 +1325,7 @@ class AgentObserverTest(unittest.TestCase):
         with run as fake, which:
             def repair(token):
                 return observer.configure('tmux', token, True, SOURCE.read_text(),
-                                          change_agents=['Claude'], preserve_status=True)
+                                          change_agents=['Claude'], scoped=True, preserve_status=True)
             preview = observer.inspect('tmux', agents=['Claude'])
             self.assertEqual([c['agent'] for c in preview['configs']], ['Claude'])
             installed = repair(preview['token'])

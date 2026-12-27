@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 
 # Installed through python -I. Only load siblings from this private, versioned bundle.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -124,6 +125,10 @@ def maintain(db, key, q, mux):
     require(agent in adapters.AGENTS)
     project = one(db, 'SELECT * FROM project WHERE id=?', key)
     op = q['op']
+    if op == 'hook':
+        require(isinstance(q.get('install'), bool))
+        if 'detailed' in q:
+            require(q['install'] and isinstance(q['detailed'], bool))
     if op != 'probe':
         with db:
             db.execute('BEGIN IMMEDIATE')
@@ -141,7 +146,9 @@ def maintain(db, key, q, mux):
             try:
                 inspection = observer.configure(mux[0], q['token'], q['install'] is True,
                                                 Path(observer.__file__).read_text(encoding='utf8'),
-                                                change_agents=[agent], preserve_status=True)
+                                                change_agents=[agent], scoped=True,
+                                                status_agents=[agent] if q.get('detailed') else [],
+                                                preserve_status='detailed' not in q)
             except observer.Problem as exc:
                 raise Problem('setup_' + exc.code) from None
             except (OSError, ValueError):
@@ -438,6 +445,23 @@ def home_bodies(db, seqs):
     return dict(installed=True, events=events, missing=missing)
 
 
+def checked_agents(db, key):
+    profiles = [json.loads(r[0]) for r in db.execute('SELECT details FROM agent_profile WHERE project=?', (key,))]
+    if not any('token' in p for p in profiles):
+        return profiles
+    # The host dialog can change hooks while this runner is connected. Never
+    # launch any CLI on a refresh or claim readiness from an obsolete check.
+    revisions = {}
+    if observer.DB.is_file():
+        try:
+            with closing(sqlite3.connect(observer.DB.as_uri() + '?mode=ro', uri=True, timeout=0.1)) as settings:
+                revisions = observer.setup_revisions(settings)
+        except sqlite3.Error:
+            return [p for p in profiles if 'token' not in p]
+    return [p for p in profiles if 'token' not in p or
+            p.get('config', {}).get('revision') == revisions.get(p['agent'], '')]
+
+
 def snapshot(db, q):
     key, cid = q.get('project', ''), q.get('conversation', '')
     projects = rows(db, 'SELECT id,name,path,settings,revision FROM project ORDER BY name')
@@ -454,7 +478,7 @@ def snapshot(db, q):
         return state
     if not key:
         return state
-    state['agents'] = [json.loads(r[0]) for r in db.execute('SELECT details FROM agent_profile WHERE project=?', (key,))]
+    state['agents'] = checked_agents(db, key)
     state['conversations'] = rows(db, """SELECT c.id,c.name,c.archived,c.revision,c.orchestrate,c.profile,
         (SELECT status FROM run WHERE conversation=c.id ORDER BY rowid DESC LIMIT 1) AS status
         FROM conversation c WHERE c.project=? ORDER BY c.archived,

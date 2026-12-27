@@ -2561,6 +2561,10 @@ def cli_versions(agents=EVENTS):
         return dict(zip(agents, pool.map(cli_version, agents)))
 
 
+def setup_revisions(db):
+    return {key[6:]: value for key, value in db.execute("SELECT key,value FROM meta WHERE key LIKE 'setup:%'")}
+
+
 def inspect(tmux, versions=None, *, agents=EVENTS):
     if sys.version_info < (3, 9):
         raise Problem('python', 'Python 3.9 or newer required')
@@ -2598,7 +2602,9 @@ def inspect(tmux, versions=None, *, agents=EVENTS):
                             events=hook_events(agent, version) if supported else [],
                             status_collection=status_collection(agent, data, supported)))
         token_parts.append(str(path) + ':' + digest(raw.hex()))
-    for path in list(status_paths().values()) + [saved_path('Claude'), saved_path('Agy')]:
+    paths = [path for agent, path in status_paths().items() if agent in versions]
+    paths += [saved_path(agent) for agent in ('Claude', 'Agy') if agent in versions]
+    for path in paths:
         try:
             raw = path.read_bytes() if path.is_file() and not path.is_symlink() else b''
         except OSError:
@@ -2606,10 +2612,13 @@ def inspect(tmux, versions=None, *, agents=EVENTS):
         token_parts.append(str(path) + ':' + digest(raw.hex()))
     helper_hash = digest(HELPER.read_bytes().hex()) if HELPER.exists() else ''
     limits = frozenset()
+    revisions = {}
     if DB.is_file():
         with closing(sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True)) as db:
             limits = account_providers(db)
+            revisions = setup_revisions(db)
     for c in configs:
+        c['revision'] = revisions.get(c['agent'], '')
         if c['agent'] in ACCOUNT_PROVIDERS:
             c['status_collection'].update(supported=c['supported'], installed=c['agent'] in limits)
     token = digest('|'.join(token_parts) + helper_hash + str(configs))
@@ -2662,15 +2671,15 @@ def take_lock():
 
 
 def configure(tmux, token, install, source, status=False, status_agents=(), change_agents=(),
-              *, preserve_status=False):
+              *, scoped=False, preserve_status=False):
     allowed = set(change_agents)
     if not allowed or not allowed.issubset(EVENTS) or not set(status_agents).issubset(allowed):
         raise ValueError('select the CLI settings to change')
     lock, fd = take_lock()
     try:
-        # Match the scope of the preview token. Vibe repairs one CLI and
-        # preserves status choices. The observer settings preview covers all.
-        versions = cli_versions(allowed if preserve_status else EVENTS)
+        # The scope of the original inspection is independent of whether the
+        # user also edited detailed collection in the confirmation dialog.
+        versions = cli_versions(allowed if scoped else EVENTS)
         preview = inspect(tmux, versions)
         if token != preview['token']:
             raise Problem('changed', 'configuration changed; inspect again')
@@ -2681,8 +2690,11 @@ def configure(tmux, token, install, source, status=False, status_agents=(), chan
         configs = {c['agent']: c for c in targets}
         selected = (allowed if status else set(status_agents)) if install else set()
         if install and preserve_status:
-            # Vibe repairs only the mandatory hooks. Keep the HUD choices from the validated preview.
+            # A repair without an explicit choice keeps the validated HUD settings.
             selected = {c['agent'] for c in targets if c['status_collection']['installed']}
+        if install and scoped and selected and not preserve_status:
+            if any(not configs[a]['status_collection']['supported'] for a in selected):
+                raise Problem('unsupported', 'detailed status unavailable')
         for c in targets:
             if c['error'] or (install and not c['supported']):
                 continue
@@ -2753,6 +2765,10 @@ def configure(tmux, token, install, source, status=False, status_agents=(), chan
             remove_mod()
         if install or DB.exists():
             with database() as db:
+                # A change from either UI invalidates only this agent's cached
+                # project checks, including checks on other devices.
+                for agent in allowed:
+                    db.execute('INSERT OR REPLACE INTO meta VALUES(?,?)', ('setup:' + agent, uuid.uuid4().hex))
                 limits = account_providers(db) - allowed
                 limits |= {a for a in ACCOUNT_PROVIDERS if a in selected and configs.get(a, {}).get('supported')}
                 # Old observers recognize only '1'. A single-CLI selection grants them no access.

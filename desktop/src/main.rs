@@ -1402,6 +1402,9 @@ impl Render for Desktop {
                 ),
                 Dialog::TerminalFont => ("terminal-font", vec![]),
                 Dialog::Agents(..) => ("agents", vec![]),
+                Dialog::AgentHooks(..) if self.agents.hud.choices.is_some() => {
+                    ("agent-review", vec![])
+                }
                 Dialog::AgentHooks(..) => ("agent-hooks", vec![]),
                 Dialog::Notifications => ("notifications", vec![]),
                 Dialog::GeneralNotifications => ("general-notifications", vec![]),
@@ -1442,6 +1445,10 @@ impl Render for Desktop {
                     "cancel-dialog",
                     match &dialog {
                         Dialog::Settings | Dialog::Preview(_) => t("common.close"),
+                        Dialog::AgentHooks(..) if self.agents.hud.choices.is_some() => {
+                            t("common.back")
+                        }
+                        Dialog::AgentHooks(..) => t("common.close"),
                         Dialog::TerminalFont => t("common.back"),
                         Dialog::Compose(id) => self.composers[id].dismiss_label(),
                         Dialog::LaunchEditor(_) => t("common.cancel"),
@@ -1605,7 +1612,11 @@ impl Render for Desktop {
                             body.child(self.agent_details(connection, alias, pane.as_deref(), cx));
                     }
                     Dialog::AgentHooks(connection, alias) => {
-                        body = body.child(self.agent_hook_settings(connection, alias, cx));
+                        body = body.child(self.agent_hook_settings(connection.clone(), alias, cx));
+                        if let Some(choices) = &self.agents.hud.choices {
+                            footer =
+                                footer.child(self.confirm_agent_hooks(connection, choices, cx));
+                        }
                     }
                     Dialog::Notifications
                     | Dialog::GeneralNotifications

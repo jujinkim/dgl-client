@@ -895,31 +895,69 @@ fn localize_setup(mut value: serde_json::Value) -> serde_json::Value {
     }
     if let Some(configs) = value.get_mut("configs").and_then(|v| v.as_array_mut()) {
         for c in configs.iter_mut().filter(|c| c.is_object()) {
-            let detail_path = c["detail_path"].as_str().unwrap_or("");
-            let notice = match c["agent"].as_str() {
-                Some("Claude") => tr!("agent.changes.claude", detail_path),
-                Some("Agy") => tr!("agent.changes.agy", detail_path),
-                Some("Codex" | "Grok") => t("agent.changes.quota").to_owned(),
-                _ => String::new(),
-            };
-            c["detail_notice"] = notice.into();
-            let limitations = limitations(c["agent"].as_str().unwrap_or(""));
-            c["limitations"] = limitations.into();
-            c["support_notice"] = support_notice(c).into();
-            if c["version"].as_str().is_none_or(str::is_empty) {
-                c["version"] = t("agent.unknown").into();
-            }
-            if let Some(code) = c["error"].as_str().filter(|e| !e.is_empty()) {
-                c["error"] = match code {
-                    "symlink" => t("agent.error.config_symlink"),
-                    "json" => t("agent.error.config_json"),
-                    _ => t("agent.error.config_unreadable"),
-                }
-                .into();
-            }
+            localize_config(c);
         }
     }
     value
+}
+
+/// One review model for the host inspector and the per-project CLI check.
+pub(crate) fn localize_config(c: &mut serde_json::Value) {
+    let detail_path = c["detail_path"].as_str().unwrap_or("");
+    let notice = match c["agent"].as_str() {
+        Some("Claude") => tr!("agent.changes.claude", detail_path),
+        Some("Agy") => tr!("agent.changes.agy", detail_path),
+        Some("Codex" | "Grok") => t("agent.changes.quota").to_owned(),
+        _ => String::new(),
+    };
+    c["detail_notice"] = notice.into();
+    let limitations = limitations(c["agent"].as_str().unwrap_or(""));
+    c["limitations"] = limitations.into();
+    c["support_notice"] = support_notice(c).into();
+    if c["version"].as_str().is_none_or(str::is_empty) {
+        c["version"] = t("agent.unknown").into();
+    }
+    if let Some(code) = c["error"].as_str().filter(|e| !e.is_empty()) {
+        c["error"] = match code {
+            "symlink" => t("agent.error.config_symlink"),
+            "json" => t("agent.error.config_json"),
+            _ => t("agent.error.config_unreadable"),
+        }
+        .into();
+    }
+    let installed = c["installed"] == true;
+    let status = &c["status_collection"];
+    c["removable"] =
+        (installed || status["installed"] == true || status["replaced"] == true).into();
+    c["hook_status"] = t(if installed {
+        if c["status_collection"]["installed"] == true {
+            "agent.hooks_detailed"
+        } else {
+            "agent.hooks_installed"
+        }
+    } else if c["supported"] == true {
+        "agent.not_installed"
+    } else {
+        "agent.unavailable"
+    })
+    .into();
+    let capabilities = c["capabilities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|kind| serde_json::from_value::<Kind>(kind.clone()).ok())
+        .map(|kind| {
+            t(match kind {
+                Kind::Activity => "agent.event_activity",
+                Kind::Approval => "vibe.approval",
+                Kind::Question => "vibe.question",
+                Kind::Response => "agent.response_end_signals",
+                Kind::Error => "common.error",
+                Kind::Ended => "agent.event_end",
+            })
+        })
+        .collect::<Vec<_>>();
+    c["capability_labels"] = capabilities.join(" · ").into();
 }
 
 /// The helper started once per connection; each poll is one request line and one reply.

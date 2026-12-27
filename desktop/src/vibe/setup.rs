@@ -31,6 +31,7 @@ impl Panel {
 
     pub(super) fn close_setup(&mut self) {
         self.setup = None;
+        self.expanded_agent = None;
         self.project_host = None;
         self.registration = None;
     }

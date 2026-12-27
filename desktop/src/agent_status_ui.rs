@@ -26,6 +26,9 @@ pub(crate) struct Hud {
     pub right: bool,
     /// Pending choices belong to a single inspection, never to a host preference.
     pub choices: Option<HookChoices>,
+    pub expanded_agent: Option<Agent>,
+    pub environment: bool,
+    pub applying: bool,
     /// Supplies the selected session, pane and server-wide poll in UI tests.
     #[cfg(test)]
     pub snapshot: Option<(String, String, Snapshot)>,
@@ -34,6 +37,10 @@ pub(crate) struct Hud {
 #[derive(Clone)]
 pub(super) struct HookChoices {
     pub token: String,
+    pub generation: u64,
+    pub install: bool,
+    pub configs: Vec<serde_json::Value>,
+    pub events: Option<Agent>,
     pub changes: Vec<Agent>,
     pub detailed: Vec<Agent>,
 }
@@ -42,6 +49,10 @@ impl HookChoices {
     pub fn new(token: &str, preview: &serde_json::Value) -> Self {
         Self {
             token: token.into(),
+            generation: 0,
+            install: true,
+            configs: preview["configs"].as_array().cloned().unwrap_or_default(),
+            events: None,
             changes: vec![],
             detailed: installed_collections(preview),
         }

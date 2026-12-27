@@ -36,7 +36,8 @@ internal fun JsonElement?.getField(key: String) = (this as? JsonObject)?.get(key
 internal fun JsonElement?.str(key: String) = (getField(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 internal fun JsonElement?.profile() = listOf("agent","model","effort").map(::str).filter(String::isNotEmpty).joinToString(" · ")
 internal data class VibePrompt(val label: String, val hint: String, val context: String, val confirm: (String) -> Unit,
-                              val folders: ProjectFolders? = null, val sessions: SessionImport? = null)
+                              val folders: ProjectFolders? = null, val sessions: SessionImport? = null,
+                              val hooks: HookReview? = null)
 internal data class VibePlace(
     val screen: VibeScreen,
     val host: String,
@@ -364,12 +365,12 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                 pendingDrafts[host] = PendingDraft(id, key, text, initial)
             }
             // Lock controls before the next frame can deliver another click.
-            hosts[host] = overview.copy(busy = true)
+            hosts[host] = overview.copy(busy = true, busyAgent = q.str("agent"))
             refresh++
         }
         return id
     }
-    fun confirm(label: String, q: JsonObject, context: String = "", hint: String = "") {
+    fun confirm(label: String, q: JsonObject, context: String = "", hint: String = "", hooks: HookReview? = null) {
         val version = overview.version
         val selected = host
         val client = source(host)
@@ -381,9 +382,11 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             }
             submit(buildJsonObject {
                 q.forEach { (k,v) -> put(k,v) }; put("confirmed", true)
+                hooks?.detailChoice?.let { put("detailed", it) }
                 if (hint.isNotEmpty()) put("text", value)
             }, version)
         }
+        if (hooks != null) prompt = prompt?.copy(hooks = hooks)
     }
     fun send() {
         val draft = drafts[key] ?: return

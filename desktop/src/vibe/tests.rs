@@ -41,6 +41,86 @@ fn connection_status_distinguishes_deferred_hooks_and_intentional_removal() {
 }
 
 #[gpui::test]
+fn agent_connection_review_keeps_changes_local_and_controls_visible(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(480.), px(480.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("settings", cx);
+        let mut state = s.vibe.state().clone();
+        state.agents[0] = super::VibeAgent {
+            agent: "Codex".into(), token: Some("inspected".into()), can_install: true,
+            version: "codex-cli 0.180.0".into(), path: "/home/test/.codex/hooks.json".into(),
+            error: Some(super::t("vibe.hook_missing").into()),
+            config: serde_json::json!({"agent":"Codex", "supported":true, "installed":false,
+                "hook_status":super::t("agent.not_installed"), "path":"/home/test/.codex/hooks.json",
+                "detail_notice":super::t("agent.changes.quota"),
+                "status_collection":{"supported":true,"installed":false},
+                "events":["SessionStart","UserPromptSubmit","PreToolUse","PostToolUse","PermissionRequest","Stop","SubagentStart","SubagentStop","SessionEnd","Interrupt"]}),
+            ..Default::default()
+        };
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    let panel = ui.debug_bounds("v-setup-panel").unwrap();
+    for id in ["v-probe-Codex", "v-hook-Codex-true", "agent-more-Codex"] {
+        let rect = ui.debug_bounds(id).unwrap();
+        assert!(
+            panel.contains(&rect.center()) && rect.right() <= panel.right(),
+            "{id}: {rect:?}"
+        );
+    }
+    assert!(ui.debug_bounds("v-hook-Codex-false").is_none());
+    click(ui, "v-hook-Codex-true");
+    let value = |s: &Desktop, _: &gpui::App| {
+        let prompt = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(prompt.command["token"], "inspected");
+        prompt.hooks.as_ref().unwrap().detail_choice()
+    };
+    assert_eq!(view.read_with(ui, value), Some(false));
+    let check = ui.debug_bounds("agent-status-collect-Codex").unwrap();
+    let confirm = ui.debug_bounds("v-yes").unwrap();
+    assert!(
+        check.size.height >= px(28.) && check.bottom() <= confirm.top(),
+        "{check:?} and {confirm:?}"
+    );
+    click(ui, "agent-status-collect-Codex");
+    assert_eq!(view.read_with(ui, value), Some(true));
+    ui.simulate_resize(size(px(540.), px(680.)));
+    redraw(ui);
+    click(ui, "agent-events-Codex");
+    view.read_with(ui, |s, _| {
+        let prompt = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(prompt.label, super::t("agent.save_hooks"));
+        assert_eq!(
+            prompt.hooks.as_ref().unwrap().events,
+            Some(dgl_core::agent::Agent::Codex)
+        );
+    });
+    assert_eq!(view.read_with(ui, value), Some(true));
+    assert!(ui.debug_bounds("v-yes").unwrap().bottom() <= px(680.));
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.is_none());
+        assert_eq!(s.vibe.setup, Some(super::Settings));
+        assert_eq!(s.vibe.state().version, 1);
+    });
+    click(ui, "v-hook-Codex-true");
+    assert_eq!(view.read_with(ui, value), Some(false));
+    ui.simulate_resize(size(px(380.), px(300.)));
+    redraw(ui);
+    for id in ["v-no", "v-yes"] {
+        let rect = ui.debug_bounds(id).unwrap();
+        assert!(rect.bottom() <= px(300.) && rect.right() <= px(380.));
+    }
+    click(ui, "v-no");
+    click(ui, "agent-more-Codex");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.expanded_agent, Some(dgl_core::agent::Agent::Codex))
+    });
+}
+
+#[gpui::test]
 fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1440.), px(900.)));
