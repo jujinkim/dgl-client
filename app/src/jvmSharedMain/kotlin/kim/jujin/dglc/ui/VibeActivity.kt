@@ -214,27 +214,36 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             item { Text(t("vibe.check_hint"), fontSize = 14.sp, lineHeight = 20.sp) }
             items(listOf("Codex", "Claude", "Agy", "Grok")) { name ->
                 val agent = overview.agents.find { it.agent == name }
+                val displayName = agentName(name)
                 VGroup {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (name == "Agy") "AGY" else name, Modifier.weight(1f),
+                        Text(displayName, Modifier.weight(1f),
                             fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         VLabel(agent?.version.orEmpty())
                     }
                     if (agent?.active == true) {
-                        VLabel(if (name == "Codex") t("vibe.codex_ready") else t("vibe.ready"), accent = true)
+                        Text(if (name == "Codex" || name == "Agy") t("vibe.turn_ready") else t("vibe.ready"),
+                            color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, lineHeight = 18.sp)
+                    } else if (agent?.canInstall == true && !agent.installed && agent.error == "") {
+                        Text(t("vibe.hook_removed"), fontSize = 13.sp, lineHeight = 18.sp)
                     } else if (!agent?.error.isNullOrEmpty()) Text(agent.error.orEmpty(),
                         color = MaterialTheme.colorScheme.error, fontSize = 13.sp, lineHeight = 18.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
                         VAction(t("vibe.check")) { submit(command("probe", "agent" to name)) }
-                        if (agent?.token != null && agent.version.isNotEmpty()) for (install in listOf(true, false)) {
-                            if (!install && !agent.installed) continue
-                            val label = if (install) "vibe.hook" else "vibe.unhook"
+                        if (agent?.token != null) for (install in listOf(true, false)) {
+                            if (install && !agent.canInstall || !install && !agent.installed) continue
+                            val (label, hint) = when {
+                                !install -> "vibe.unhook" to "vibe.unhook_confirm"
+                                agent.installed -> "vibe.repair" to "vibe.repair_confirm"
+                                else -> "vibe.hook" to "vibe.hook_confirm"
+                            }
                             VAction(t(label)) {
-                                confirm(label, command("hook", "agent" to name, "install" to install, "token" to agent.token), agent.path)
+                                confirm(label, command("hook", "agent" to name, "install" to install, "token" to agent.token),
+                                    "${tr(hint, displayName)}\n${agent.path}")
                             }
                         }
                         if (!agent?.installer.isNullOrEmpty()) VAction(t("vibe.update")) {
-                            confirm("vibe.update", command("update", "agent" to name), name)
+                            confirm("vibe.update", command("update", "agent" to name), tr("vibe.update_confirm", displayName))
                         }
                     }
                 }
@@ -283,11 +292,16 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
         return
     }
     LazyColumn(Modifier.fillMaxWidth()) {
+        if (overview.agents.none { it.active && it.models.isNotEmpty() }) {
+            item { Text(t("vibe.empty_models"), Modifier.padding(VibeInset)) }
+        }
         for (a in overview.agents.filter { it.active }) for ((model,levels) in a.models) {
             item {
-                VHeading("${a.agent} · $model")
+                VHeading("${agentName(a.agent)} · $model")
                 VStrip {
-                    for (level in listOf("")+levels) VAction(level.ifEmpty { t("vibe.default") }) {
+                    for (level in listOf("")+levels) VAction(level.ifEmpty {
+                        if (levels.isEmpty()) t("vibe.use_model") else t("vibe.default")
+                    }) {
                         chooseProfile(buildJsonObject {
                             put("agent",a.agent);put("model",model);put("effort",level)
                         })

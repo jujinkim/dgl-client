@@ -824,7 +824,7 @@ class HostTest(unittest.TestCase):
         client.answer = lambda *_: self.fail('unverified permission')
         client.proof.parent.mkdir()
         client.proof.write_text('Claude:active')
-        client.codex_start_deadline = time.monotonic() + 25
+        client.hook_deadline = time.monotonic() + 25
         scope = dict(threadId='thread', turnId='turn')
         with patch.object(client, 'send') as send:
             for message in (
@@ -836,9 +836,49 @@ class HostTest(unittest.TestCase):
                     client.handle(message)
             send.assert_not_called()
         self.assertFalse(client.done)
-        client.codex_start_deadline = time.monotonic() - 1
+        client.hook_deadline = time.monotonic() - 1
         with self.assertRaisesRegex(Problem, 'codex_session'):
             client.receive()
+
+    def test_agy_accepts_only_the_hook_for_the_current_session_before_output_or_approval(self):
+        client = adapters.Protocol('Agy', self.path, session='thread')
+        client.events = lambda *_: self.fail('unverified output')
+        client.answer = lambda *_: self.fail('unverified permission')
+        client.proof.parent.mkdir()
+        client.hook_deadline = time.monotonic() + 25
+
+        def record(event, actual=None):
+            subprocess.run([sys.executable, str(SOURCE / 'observer.py'), 'record', '--agent', 'Agy',
+                            '--tmux', self.mux[0], '--event', event], check=True, stdout=subprocess.DEVNULL,
+                           input=json.dumps(dict(hookEventName=actual or event)).encode(),
+                           env=dict(os.environ, HOME=str(self.home), DGL_VIBE_CHALLENGE=client.proof.name))
+
+        client.proof.write_text('Agy')
+        record('PreInvocation')
+        self.assertEqual(client.proof.read_text(), 'Agy')
+        client.proof.write_text('Agy:resume')
+        record('SessionStart')
+        record('PreInvocation', 'PostInvocation')
+        self.assertEqual(client.proof.read_text(), 'Agy:resume')
+        with patch.object(client, 'send') as send:
+            for message in (
+                dict(id=1, method='session/request_permission', params=dict(sessionId='thread')),
+                dict(id=2, method='elicitation/create', params=dict(sessionId='thread')),
+                dict(method='session/update', params=dict(sessionId='thread', update=dict(sessionUpdate='tool_call'))),
+                dict(method='session/update', params=dict(sessionId='thread', update=dict(sessionUpdate='agent_message_chunk')))
+            ):
+                with self.assertRaisesRegex(Problem, 'agy_session'):
+                    client.handle(message)
+            send.assert_not_called()
+        client.hook_deadline = time.monotonic() - 1
+        with self.assertRaisesRegex(Problem, 'agy_session'):
+            client.receive()
+        client.hook_deadline = time.monotonic() + 25
+        record('PreInvocation')
+        client.check_turn_hook(required=True)
+        self.assertFalse(client.proof.exists())
+        record('PreInvocation')
+        self.assertFalse(client.proof.exists())
 
     def test_codex_grants_only_the_reviewed_change_and_turn_permissions(self):
         client = adapters.Protocol('Codex', self.path, session='session')
@@ -940,6 +980,31 @@ class HostTest(unittest.TestCase):
             protocol.return_value.__enter__.return_value.start.side_effect = KeyError('private')
             self.assertEqual(probe()['error'], 'protocol')
 
+    def test_every_provider_distinguishes_absent_incomplete_and_disabled_hooks_from_an_old_helper(self):
+        observer = adapters.observer
+        helper = self.home / 'observer.py'
+        config = self.home / 'settings.json'
+        versions = {'Codex': '0.180.0', 'Claude': '2.1.358', 'Agy': '1.6.0', 'Grok': '2.0.25'}
+        for agent, version in versions.items():
+            with self.subTest(agent=agent), patch.object(observer, 'HELPER', helper), \
+                    patch.object(observer, 'config_paths', return_value={agent: config}), \
+                    patch.object(observer, 'cli_version', return_value=(version, '')):
+                events = observer.hook_events(agent, version)
+                full = observer.transformed({}, agent, self.mux[0], True, events)
+                partial = observer.transformed({}, agent, self.mux[0], True, events[1:])
+                disabled = json.loads(json.dumps(full))
+                if agent == 'Agy':
+                    disabled['dgl-observer-v1']['enabled'] = False
+                else:
+                    disabled['disableAllHooks'] = True
+                helper.write_text('# old helper')
+                for data, code in [({}, 'hook'), (partial, 'repair'), (disabled, 'hooks_disabled'), (full, 'helper')]:
+                    config.write_text(json.dumps(data))
+                    with self.assertRaisesRegex(Problem, '^' + code + '$'):
+                        adapters.config(agent, self.mux[0])
+                helper.write_bytes((SOURCE / 'observer.py').read_bytes())
+                adapters.config(agent, self.mux[0])
+
     def test_native_update_requires_confirmation_and_no_active_cli_before_reprobe(self):
         key = self.register()
         request = dict(op='update', id=store.uid(), agent='Claude')
@@ -959,6 +1024,11 @@ class HostTest(unittest.TestCase):
             runner.maintain(self.db, key, dict(request, confirmed=True), self.mux)
             command.assert_called_once()
             self.assertEqual(command.call_args.args[0], ['claude', 'update'])
+            probe.assert_called_once()
+            for error in [subprocess.TimeoutExpired('update', 100), subprocess.CalledProcessError(1, 'update')]:
+                command.side_effect = error
+                with self.assertRaisesRegex(Problem, 'update_failed'):
+                    runner.maintain(self.db, key, dict(request, confirmed=True), self.mux)
             probe.assert_called_once()
 
     def test_codex_nullable_file_fields_still_require_the_exact_card_and_one_turn(self):
@@ -1402,7 +1472,7 @@ class LiveRunner(unittest.TestCase):
                         self.assertEqual(self.records('answers').count(exe + ' ' + label), turn + 1)
                 self.assertEqual(self.records('sessions').count(exe + ' resume'), 1)
                 self.assertEqual(self.records('sessions').count(exe + ' new'), 2)  # probe and first turn
-                self.assertEqual(self.records('starts').count(exe), 2 if agent == 'Codex' else 3)
+                self.assertEqual(self.records('starts').count(exe), 2 if agent in ('Codex', 'Agy') else 3)
 
     def test_expired_login_and_inactive_hook_prevent_prompts_for_every_provider(self):
         self.call('register', text=str(self.path))
@@ -1420,10 +1490,15 @@ class LiveRunner(unittest.TestCase):
                 self.assertFalse(info['login'] or info['active'] or info['models'])
                 self.assertEqual(self.call('send', text='again', conversationRevision=1)['error'], 'login')
                 self.scenario('disabled')
+                if agent == 'Agy':
+                    path = self.home / '.gemini/config/hooks.json'
+                    data = json.loads(path.read_text())
+                    data['dgl-observer-v1']['enabled'] = False
+                    path.write_text(json.dumps(data))
                 check = self.call('probe', agent=agent)
                 self.scenario('')
                 info = next(a for a in check['agents'] if a['agent'] == agent)
-                self.assertEqual(info['error'], 'codex_hooks' if agent == 'Codex' else 'inactive')
+                self.assertEqual(info['error'], {'Codex': 'codex_hooks', 'Agy': 'hooks_disabled'}.get(agent, 'startup_hook'))
                 self.assertFalse(info['active'])
                 self.assertFalse(self.records('prompts'))
 
@@ -1578,6 +1653,44 @@ class LiveRunner(unittest.TestCase):
         self.assertFalse(state['agents'][0]['active'] or state['tasks'][0]['result'] or state['approvals'])
         self.assertEqual(self.records('prompts'), ['codex'])
         self.assertFalse(list((self.home / '.local/share/dgl-vibe/v1/probes').iterdir()))
+
+    def test_agy_probe_never_prompts_and_missing_receipt_stops_the_first_turn(self):
+        self.call('register', text=str(self.path))
+        info = self.install('Agy')
+        self.assertEqual(info['models'], {'acp-test': []})
+        self.assertFalse(self.records('starts') or self.records('prompts'))
+        self.scenario('silent-start')
+        sent = self.call('send', conversation='', projectRevision=0, text='once',
+                         initial=dict(profile=dict(agent='Agy', model='acp-test', effort='')))
+        self.assertNotIn('error', sent)
+        state = self.wait(lambda s: s['status'] == 'failed')
+        self.assertEqual(state['tasks'][0]['error'], 'agy_session')
+        self.assertFalse(state['agents'][0]['active'] or state['tasks'][0]['result'] or state['approvals'])
+        self.assertEqual(self.records('prompts'), ['agy'])
+        self.assertFalse(list((self.home / '.local/share/dgl-vibe/v1/probes').iterdir()))
+
+    def test_hook_repair_removal_and_changed_settings_have_distinct_outcomes(self):
+        self.call('register', text=str(self.path))
+        self.install('Claude')
+        info = self.install('Agy')
+        helper = self.home / '.local/share/dgl-agent/v1/observer.py'
+        helper.write_text('# old helper')
+        stale = self.call('hook', confirmed=True, agent='Agy', install=True, token=info['token'])
+        self.assertEqual(stale['error'], 'setup_changed')
+        self.assertEqual(helper.read_text(), '# old helper')
+        self.call('probe', agent='Claude')
+        blocked = self.call('probe', agent='Agy')['agents']
+        self.assertEqual({a['agent']: a['error'] for a in blocked}, {'Claude': 'helper', 'Agy': 'helper'})
+        repair = next(a for a in blocked if a['agent'] == 'Agy')
+        self.assertTrue(repair['installed'])
+        agents = self.call('hook', confirmed=True, agent='Agy', install=True, token=repair['token'])['agents']
+        self.assertEqual([a['agent'] for a in agents], ['Agy'])
+        fixed = agents[0]
+        self.assertTrue(fixed['active'])
+        removed = self.call('hook', confirmed=True, agent='Agy', install=False, token=fixed['token'])['agents'][0]
+        self.assertFalse(removed['active'] or removed['installed'] or removed['error'])
+        self.assertEqual(self.call('probe', agent='Agy')['agents'][0]['error'], 'hook')
+        self.assertTrue(next(a for a in self.call('probe', agent='Claude')['agents'] if a['agent'] == 'Claude')['active'])
 
     def test_first_send_with_only_a_draft_model_survives_reconnection(self):
         self.call('register', text=str(self.path))

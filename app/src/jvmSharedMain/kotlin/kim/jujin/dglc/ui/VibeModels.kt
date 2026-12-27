@@ -105,6 +105,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val version: String = "",
     val path: String = "",
     val installed: Boolean = false,
+    val canInstall: Boolean = false,
     val token: String? = null,
     val installer: String? = null,
     val error: String? = null,

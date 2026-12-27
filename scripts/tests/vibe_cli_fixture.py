@@ -59,13 +59,15 @@ hook = (data['dgl-observer-v1']['SessionStart'][0] if exe == 'agy'
 
 def start(resume):
     log('sessions', exe + (' resume' if resume else ' new'))
-    if exe != 'codex' and scenario != 'disabled':
+    if exe in ('claude', 'grok') and scenario != 'disabled':
         session_start()
 
 
-def session_start():
+def session_start(event='SessionStart'):
     log('starts', exe)
-    subprocess.run(shlex.split(hook), input=b'{"hook_event_name":"SessionStart"}', check=True,
+    command = data['dgl-observer-v1'][event][0]['command'] if exe == 'agy' else hook
+    payload = dict(hookEventName=event) if exe == 'agy' else dict(hook_event_name=event)
+    subprocess.run(shlex.split(command), input=json.dumps(payload).encode(), check=True,
                    stdout=subprocess.DEVNULL)
 
 
@@ -280,7 +282,8 @@ for line in sys.stdin:
                 send(id=ident, error=dict(code=-32001, message='redacted'))
                 continue
             chunk('prior history')
-        start(method == 'session/load')
+        resumed = method == 'session/load'
+        start(resumed)
         if method == 'session/new':
             result['sessionId'] = session
         if exe == 'agy':
@@ -297,6 +300,12 @@ for line in sys.stdin:
     elif method == 'session/prompt':
         assert model_set and params['sessionId'] == session
         prompt_id = ident
+        if exe == 'agy':
+            send(method='session/update', params=dict(sessionId=session,
+                 update=dict(sessionUpdate='available_commands_update', availableCommands=[])))
+            # AGY 1.6 runs SessionStart only for a new conversation.
+            if scenario != 'silent-start':
+                session_start('PreInvocation' if resumed else 'SessionStart')
         prompt(params['prompt'][0]['text'])
         continue
     else:

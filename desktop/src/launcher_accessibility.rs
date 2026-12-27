@@ -427,7 +427,7 @@ mod tests {
                 .any(|(_, key, spoken)| key == id && spoken.contains(label))
         };
         assert!(exposed("v-probe-Codex", "Codex"));
-        assert!(exposed("v-probe-Codex", super::t("vibe.codex_ready")));
+        assert!(exposed("v-probe-Codex", super::t("vibe.turn_ready")));
         assert!(exposed("v-probe-Claude", super::t("vibe.ready")));
         assert!(!exposed("v-nav-Home", ""));
         let rename = ui.debug_bounds("v-project-name").unwrap().center();

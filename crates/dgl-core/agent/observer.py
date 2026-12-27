@@ -865,13 +865,17 @@ def record(agent, tmux, explicit_event=None):
         event = next((e for e in EVENTS[agent] if re.sub(r'(?<!^)(?=[A-Z])', '_', e).lower() == payload.get('hookEventName')), None)
     if explicit_event and payload.get('hook_event_name', explicit_event) != explicit_event:
         return explicit_event
-    # A Vibe CLI inherits a single-use challenge. Only acknowledge SessionStart.
+    # AGY resumes a conversation without another SessionStart. Only a
+    # challenge issued for session/load may use PreInvocation instead.
     # Never put managed traffic or prompts in the manual observation database.
     challenge = os.environ.get('DGL_VIBE_CHALLENGE', '')
     if re.fullmatch('[a-f0-9]{32}', challenge):
-        if event == 'SessionStart':
+        if event == 'SessionStart' or (agent == 'Agy' and event == 'PreInvocation'):
+            if agent == 'Agy' and payload.get('hookEventName', event) != event:
+                return event
+            expected = agent if event == 'SessionStart' else 'Agy:resume'
             path = Path.home() / '.local/share/dgl-vibe/v1/probes' / challenge
-            if path.is_file() and not path.is_symlink() and path.read_text() == agent:
+            if path.is_file() and not path.is_symlink() and path.read_text() == expected:
                 write_private(path, (agent + ':active').encode())
         return event
     try:

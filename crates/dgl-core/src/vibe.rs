@@ -59,24 +59,40 @@ async fn open(transport: &Transport, install: bool) -> Result<Option<Observer>> 
 fn error(value: &str) -> &str {
     match value {
         "" => "",
-        "missing" | "old" => t("vibe.missing"),
+        "missing" => t("vibe.missing"),
+        "old" => t("vibe.old"),
+        "runner_missing" => t("vibe.runner_missing"),
         "version_failed" => t("agent.version_failed"),
         "version_timeout" => t("agent.version_timeout"),
         "version_timeout_macos" => t("agent.version_timeout_macos"),
         "inspection" => t("agent.error.integration_check_failed"),
-        "config" => t("agent.error.config_unreadable"),
-        "json" => t("agent.error.config_json"),
-        "symlink" => t("agent.error.config_symlink"),
+        "config" | "setup_config" => t("agent.error.config_unreadable"),
+        "json" | "setup_json" => t("agent.error.config_json"),
+        "symlink" | "setup_symlink" => t("agent.error.config_symlink"),
+        "setup_changed" | "setup_unsupported" => t("vibe.setup_changed"),
+        "setup_locked" => t("agent.error.setup_locked"),
+        "setup_python" => t("agent.error.python_version"),
+        "setup_failed" => t("vibe.setup_failed"),
+        "installer" => t("vibe.installer"),
+        "update_failed" => t("vibe.update_failed"),
         "codex_hooks" => t("vibe.codex_hooks"),
-        "codex_session" => t("vibe.codex_session"),
-        "inactive" | "hook" => t("vibe.inactive"),
+        "codex_session" | "agy_session" => t("vibe.turn_hook"),
+        "permission_mode" => t("vibe.permission_mode"),
+        "inactive" | "unchecked" => t("vibe.unchecked"),
+        "hook" => t("vibe.hook_missing"),
+        "repair" => t("vibe.hook_repair"),
+        "helper" => t("vibe.helper_repair"),
+        "hooks_disabled" => t("vibe.hooks_disabled"),
+        "startup_hook" => t("vibe.startup_hook"),
         "login" => t("vibe.login"),
         "model" => t("vibe.model_error"),
+        "no_models" => t("vibe.no_models"),
         "path" => t("vibe.path_error"),
         "owner" | "mux" => t("vibe.owner"),
         "conflict" | "git" => t("vibe.conflict"),
         "busy" => t("vibe.busy"),
-        "duplicate" | "stale" => t("vibe.stale"),
+        "duplicate" => t("vibe.duplicate"),
+        "stale" => t("vibe.stale"),
         "interrupted" => t("vibe.interrupted"),
         "uncertain" => t("vibe.uncertain"),
         "protocol" => t("vibe.protocol"),
@@ -91,6 +107,44 @@ fn error(value: &str) -> &str {
         _ => t("vibe.error"),
     }
 }
+
+fn localize_agent(agent: &mut VibeAgent) {
+    let code = agent.error.as_deref().unwrap_or_default();
+    // A valid preview is required for removal, even if the CLI is now
+    // missing. Offer installation or repair only when it can help.
+    agent.can_install = !agent.active
+        && agent.token.is_some()
+        && !agent.version.is_empty()
+        && matches!(
+            code,
+            "" | "hook" | "repair" | "helper" | "startup_hook" | "codex_session" | "agy_session"
+        );
+    agent.error = agent.error.as_deref().map(|code| {
+        if matches!(
+            code,
+            "version_timeout" | "version_timeout_macos" | "version_failed"
+        ) && let Some(cli) = agent::Agent::ALL
+            .iter()
+            .find(|cli| cli.key() == agent.agent)
+        {
+            let command = format!("{} --version", cli.key().to_ascii_lowercase());
+            return if code == "version_timeout_macos" {
+                crate::tr!("vibe.version_check_mac", command)
+            } else {
+                crate::tr!("vibe.version_check", command)
+            };
+        }
+        match code {
+            // Older runners cached "protocol" even before a version was read.
+            "protocol" if agent.version.is_empty() && agent.path.is_empty() => error("inspection"),
+            "hook" if agent.installed => error("repair"),
+            "provider" | "interrupted" => t("vibe.setup_session"),
+            _ => error(code),
+        }
+        .into()
+    });
+}
+
 // Only localize runner status codes and empty decision receipts on the view
 // copy. Provider output and user answers must stay verbatim, even on replay.
 fn localize_event(kind: &str, body: &mut String) {
@@ -348,7 +402,7 @@ impl Board {
         self.reading_home = false;
         self.home_error = reply["error"].as_str().unwrap_or_default().into();
         if reply["installed"] != true {
-            self.home_error = "missing".into();
+            self.home_error = "runner_missing".into();
         } else if self.home_error.is_empty() {
             let mut events: Vec<VibeEvent> =
                 serde_json::from_value(reply["events"].clone()).map_err(|_| Error::Protocol)?;
@@ -613,15 +667,7 @@ impl Client {
         state.connected = b.generation.is_some();
         state.error = error(&b.error).into();
         for agent in &mut state.agents {
-            // Older runners also cached "protocol" when inspection failed
-            // before a version was read or a provider session was started.
-            agent.error = agent.error.as_deref().map(|code| {
-                if code == "protocol" && agent.version.is_empty() && agent.path.is_empty() {
-                    error("inspection").into()
-                } else {
-                    error(code).into()
-                }
-            });
+            localize_agent(agent);
         }
         for task in &mut state.tasks {
             task.error = error(&task.error).into();
@@ -919,6 +965,53 @@ mod tests {
         assert_eq!(board.snapshot.messages[1].role, "approved");
         assert!(board.snapshot.messages[1].body.is_empty());
         assert!(board.snapshot.events[2].body.is_empty());
+    }
+
+    #[test]
+    fn hook_actions_and_messages_match_the_connection_check() {
+        for (code, installed, key, can_install) in [
+            ("hook", false, "vibe.hook_missing", true),
+            ("hook", true, "vibe.hook_repair", true), // cached by an older runner
+            ("repair", true, "vibe.hook_repair", true),
+            ("helper", true, "vibe.helper_repair", true),
+            ("hooks_disabled", true, "vibe.hooks_disabled", false),
+            ("startup_hook", true, "vibe.startup_hook", true),
+            ("codex_hooks", true, "vibe.codex_hooks", false),
+            ("login", true, "vibe.login", false),
+            ("old", false, "vibe.old", false),
+            ("provider", true, "vibe.setup_session", false),
+            ("no_models", true, "vibe.no_models", false),
+            ("permission_mode", true, "vibe.permission_mode", false),
+        ] {
+            let mut agent = VibeAgent {
+                installed,
+                token: Some("preview".into()),
+                version: "1.0".into(),
+                error: Some(code.into()),
+                ..Default::default()
+            };
+            localize_agent(&mut agent);
+            assert_eq!(agent.error.as_deref(), Some(t(key)), "{code}");
+            assert_eq!(agent.can_install, can_install, "{code}");
+        }
+        assert_ne!(error("provider"), t("vibe.setup_session"));
+        assert_ne!(error("missing"), error("runner_missing"));
+        assert_ne!(error("setup_changed"), error("stale"));
+        assert_ne!(error("startup_hook"), error("agy_session"));
+        assert_eq!(error("agy_session"), t("vibe.turn_hook"));
+        let mut grok = VibeAgent {
+            agent: "Grok".into(),
+            installed: true,
+            token: Some("preview".into()),
+            error: Some("version_timeout_macos".into()),
+            ..Default::default()
+        };
+        localize_agent(&mut grok);
+        assert!(!grok.can_install);
+        assert_eq!(
+            grok.error,
+            Some(crate::tr!("vibe.version_check_mac", "grok --version"))
+        );
     }
 
     #[test]

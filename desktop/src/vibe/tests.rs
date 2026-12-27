@@ -15,6 +15,31 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
     redraw(ui);
 }
 
+#[test]
+fn connection_status_distinguishes_deferred_hooks_and_intentional_removal() {
+    for name in ["Codex", "Agy", "Claude", "Grok"] {
+        let mut agent = super::VibeAgent {
+            agent: name.into(),
+            active: true,
+            installed: true,
+            ..Default::default()
+        };
+        let expected = if matches!(name, "Codex" | "Agy") {
+            "vibe.turn_ready"
+        } else {
+            "vibe.ready"
+        };
+        assert_eq!(super::cli_status(&agent), super::t(expected));
+        agent.active = false;
+        agent.installed = false;
+        agent.can_install = true;
+        agent.error = Some(String::new());
+        assert_eq!(super::cli_status(&agent), super::t("vibe.hook_removed"));
+        agent.error = Some("check failed".into());
+        assert_eq!(super::cli_status(&agent), "check failed");
+    }
+}
+
 #[gpui::test]
 fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);

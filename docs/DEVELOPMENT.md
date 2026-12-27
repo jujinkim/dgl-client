@@ -89,10 +89,12 @@ python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux
 
 첫 명령은 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
 `scripts/tests/vibe_cli_fixture.py`는 [Codex App Server](https://developers.openai.com/codex/app-server/), [Claude Code의 질문과 권한](https://code.claude.com/docs/en/agent-sdk/user-input), ACP의 [도구 권한](https://agentclientprotocol.com/protocol/v1/tool-calls)과 [질문 양식](https://agentclientprotocol.com/protocol/v1/elicitation)을 모의합니다.
-`LiveRunner`는 네 실행 파일의 초기화·모델 선택·SessionStart, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. 질문 대기 중 클라이언트를 종료하고 다시 연결해 실행·작업·질문 ID가 유지되는지 확인합니다. 같은 답변을 원래 요청 ID로 다시 보내면 이전 결과가 돌아오고, 새 요청 ID로 중복 제출하면 거절돼야 합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
+`LiveRunner`는 네 실행 파일의 초기화·모델 선택·훅 실행 시점, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. 질문 대기 중 클라이언트를 종료하고 다시 연결해 실행·작업·질문 ID가 유지되는지 확인합니다. 같은 답변을 원래 요청 ID로 다시 보내면 이전 결과가 돌아오고, 새 요청 ID로 중복 제출하면 거절돼야 합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
 `HostTest`에서는 동시에 같은 작업 토큰을 소비하는 경우와 이전 토큰의 쓰기, 잘못된 턴·권한 범위, 중단된 작업의 늦은 답변을 검사합니다. 장시간 대기 없이 임시 DB의 상태 갱신 시각을 옮겨 관리자 복구를 확인합니다.
 
 Codex 0.180.0은 스레드를 시작하거나 복원할 때 [시작 훅을 예약](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/session.rs#L2369-L2406)하고 [첫 턴에서 실행](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs#L412-L418)합니다. 모의 CLI도 `turn/start`까지 훅을 실행하지 않습니다. `LiveRunner`에서 설치·검사만으로는 턴을 보내지 않는지, 훅의 신뢰를 철회하면 작업이 차단되는지, 실제 훅 응답이 빠지면 결과를 버리는지 확인합니다.
+
+AGY 1.6.0은 [새 대화의 시작 훅과 매번 실행하는 모델 호출 직전 훅](https://antigravity.google/docs/hooks/?tab=cli)을 구분합니다. 모의 CLI는 세션 생성과 복원에는 훅을 보내지 않고 `session/prompt` 뒤에 각각 `SessionStart`와 `PreInvocation`을 보냅니다. 연결 확인 시 요청이 없는지, 다른 대화 유형의 훅이나 이전 대화의 출력으로 검사를 통과할 수 없는지 확인합니다.
 
 Codex 파일 권한 형식은 `codex app-server generate-json-schema --experimental --out <임시 폴더>`가 생성한 `PermissionsRequestApprovalParams.json`에서 확인할 수 있습니다. `test_codex_nullable_file_fields_still_require_the_exact_card_and_one_turn`은 명시적인 파일 경로와 함께 전달된 `entries: null` 또는 `globScanMaxDepth: null`을 검사합니다. 경로가 없거나 알 수 없는 필드, glob 또는 탐색 깊이가 지정된 파일 권한은 부여하지 않습니다.
 
@@ -141,7 +143,7 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 `AndroidVibeTest#messageAndTaskBlocksKeepScrollAndFocusDuringApproval`은 390dp와 900×700dp에서 대화와 선택한 작업 결과의 표·코드 복사·파일 열기, 도구 출력 펼침·복사를 확인합니다. 메시지 1,500건을 넣고 과거 행을 읽을 때 새 출력과 승인이 도착해도 행의 화면 좌표와 입력 초안·포커스가 유지되는지 대조합니다.
 `androidApp/src/androidTest/assets/vibe-message.json`은 코어 파싱 결과와 GPUI·JVM·Android 표시를 대조하는 공통 표본입니다. GPUI에서는 이전 페이지를 추가할 때와 작업 결과 위에 승인 카드가 나타날 때도 읽던 위치를 검사합니다.
 샘플만 실행할 때 320·390dp에서는 `-e dgl.vibe.ime true -e dgl.vibe.rotate true`로 회전을, 720dp에서는 `-e dgl.vibe.sheet true`로 시트·Activity 재생성·저장 충돌을 검사합니다.
-900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 오케스트레이션 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
+900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 협업 여부 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 화면을 비교합니다. 실제 계정이나 사용자 대화는 캡처하지 않습니다.
 
 #### 데스크톱에서 Android로 질문 인계
@@ -158,7 +160,7 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 
 실기 인수에서는 사용자가 허용한 계정과 CLI만 대상으로 합니다.
 
-- 제공자별 버전, 설치 방식, 로그인 확인, SessionStart와 Codex 신뢰, 모델 선택, 질문·권한의 거절과 한 번 승인, 결과 수신을 구분합니다. 업데이트는 별도 승인 후 실행하고 변경된 버전에서 다시 검사합니다.
+- 제공자별 버전, 설치 방식, 로그인 확인, 훅 실행과 Codex 신뢰, 모델 선택, 질문·권한의 거절과 한 번 승인, 결과 수신을 구분합니다. 업데이트는 별도 승인 후 실행하고 변경된 버전에서 다시 검사합니다.
 - 질문 대기 중 데스크톱을 종료하고 Android 실기에서 같은 호스트 계정으로 접속해 답합니다. 데스크톱을 다시 열어 양쪽 모두 원래 작업에 답변과 최종 결과가 한 번씩만 보이는지 확인합니다.
 - 계정·세션 식별자, 경로, 대화, CLI 진단 원문은 남기지 않습니다. Windows는 [관리자 인수](WINDOWS.md#바이브-관리자-인수)를 따릅니다.
 

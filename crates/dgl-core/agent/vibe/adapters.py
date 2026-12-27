@@ -135,8 +135,11 @@ def update(agent):
                 ('Codex', 'npm'): ['npm', 'install', '-g', '@openai/codex@latest']}
     require((agent, kind) in commands, 'installer')
     require(not any(agent in (p['agent'], p['daemon']) for p in observer.processes().values()), 'busy')
-    subprocess.run(commands[agent, kind], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, check=True, timeout=100, cwd=Path.home())
+    try:
+        subprocess.run(commands[agent, kind], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=True, timeout=100, cwd=Path.home())
+    except (subprocess.SubprocessError, OSError):
+        raise Problem('update_failed') from None
 
 
 def config(agent, mux, *, inspected=None):
@@ -147,15 +150,27 @@ def config(agent, mux, *, inspected=None):
     require(version and not why, 'version_failed' if why == 'failed' else why or 'missing')
     require(agent not in observer.MINIMUM or observer.release_supported(agent, version), 'old')
     adapter = observer.ADAPTERS[agent]
-    _, data = adapter.load(observer.config_paths()[agent])
-    require(observer.HELPER.is_file() and not observer.HELPER.is_symlink() and
-            observer.HELPER.read_text(encoding='utf8') == Path(observer.__file__).read_text(encoding='utf8'), 'hook')
+    try:
+        _, data = adapter.load(observer.config_paths()[agent])
+    except observer.Problem as exc:
+        raise Problem(exc.code) from None
+    except (OSError, ValueError):
+        raise Problem('config') from None
+    require(any(observer.owned(h) for h in adapter.handlers(data)), 'hook')
     require(not data.get('disableAllHooks') and data.get('enabled', True) is not False and
-            data.get('dgl-observer-v1', {}).get('enabled', True) is not False, 'inactive')
+            data.get('dgl-observer-v1', {}).get('enabled', True) is not False, 'hooks_disabled')
     # Verify every required route, not merely one DGL handler.
     events = observer.hook_events(agent, version)
-    expected = observer.transformed(data, agent, mux, True, events)
-    require(data == expected, 'hook')
+    try:
+        expected = observer.transformed(data, agent, mux, True, events)
+    except ValueError:
+        raise Problem('config') from None
+    require(data == expected, 'repair')
+    try:
+        require(observer.HELPER.is_file() and not observer.HELPER.is_symlink() and
+                observer.HELPER.read_text(encoding='utf8') == Path(observer.__file__).read_text(encoding='utf8'), 'helper')
+    except (OSError, UnicodeError):
+        raise Problem('helper') from None
     if agent == 'Codex':
         command = observer.hook_command(agent, mux)
         return {(event[0].lower() + event[1:], command) for event in events}
@@ -191,7 +206,7 @@ def discovery(agent, cwd, mux, *, inspection=None):
 
 
 class Protocol:
-    """One authenticated session and one single-use SessionStart challenge per job."""
+    """One authenticated session and one single-use hook challenge per job."""
     def __init__(self, agent, cwd, profile=None, session='', readonly=False, tick=lambda: None):
         self.agent = agent
         self.cwd = str(cwd)
@@ -201,7 +216,7 @@ class Protocol:
         self.tick = tick
         self.messages = queue.Queue(128)
         self.deadline = time.monotonic() + 25
-        self.codex_start_deadline = None
+        self.hook_deadline = None
         self.serial = 0
         self.proof = ROOT / 'probes' / uid()
         self.proc = None
@@ -240,7 +255,7 @@ class Protocol:
         self.proof.parent.mkdir(mode=0o700, exist_ok=True)
         require(not self.proof.parent.is_symlink(), 'storage')
         with self.proof.open('x') as f:
-            f.write(self.agent)
+            f.write('Agy:resume' if self.agent == 'Agy' and self.session else self.agent)
         env = dict(os.environ, DGL_VIBE_CHALLENGE=self.proof.name, DISABLE_AUTOUPDATER='1')
         for key in ('TMUX', 'TMUX_PANE', 'CLAUDECODE'):
             env.pop(key, None)
@@ -319,8 +334,7 @@ class Protocol:
     def receive(self):
         while True:
             self.tick()
-            if self.codex_start_deadline:
-                self.check_codex_start()
+            self.check_turn_hook()
             require(not self.deadline or time.monotonic() < self.deadline, 'timeout')
             try:
                 message = self.messages.get(timeout=.2)
@@ -363,28 +377,32 @@ class Protocol:
         self.proof.unlink()
         return True
 
-    def check_codex_start(self, *, required=False):
+    def check_turn_hook(self, *, required=False):
+        if self.hook_deadline is None:
+            return
         if self.consume_start():
-            self.codex_start_deadline = None
+            self.hook_deadline = None
         else:
-            require(not required and time.monotonic() < self.codex_start_deadline, 'codex_session')
+            require(not required and time.monotonic() < self.hook_deadline,
+                    'codex_session' if self.agent == 'Codex' else 'agy_session')
 
     def start(self, routes):
         if self.agent == 'Codex':
-            # thread/start and thread/resume queue SessionStart. A discovery
-            # probe must not submit a turn just to trigger the hook.
             models = self.codex_start(routes)
         else:
             models = self.claude_start() if self.agent == 'Claude' else self.acp_start()
+        # Codex and AGY defer their hooks until the first prompt. Discovery
+        # must never submit a turn just to trigger a hook.
+        if self.agent in ('Claude', 'Grok'):
             end = time.monotonic() + 5
             while not self.consume_start():
                 self.check_open()
-                require(time.monotonic() < end, 'inactive')
+                require(time.monotonic() < end, 'startup_hook')
                 self.tick()
                 time.sleep(.05)
         models = {k: [e for e in v if isinstance(e, str) and MODEL.fullmatch(e)]
                   for k, v in models.items() if isinstance(k, str) and MODEL.fullmatch(k)}
-        require(models, 'model')
+        require(models, 'no_models')
         if self.profile:
             matching(self.profile, models)
         return models
@@ -442,7 +460,7 @@ class Protocol:
             if m.get('type') == 'control_response' and m['response'].get('request_id') == 'init':
                 require(m['response'].get('subtype') == 'success', 'protocol')
                 data = m['response']['response']
-                require(data.get('current_permission_mode', 'manual') in ('manual', 'default'), 'inactive')
+                require(data.get('current_permission_mode', 'manual') in ('manual', 'default'), 'permission_mode')
                 return {x['value']: x.get('supportedEffortLevels', []) for x in data['models']}
             self.handle(m)
 
@@ -487,9 +505,13 @@ class Protocol:
             self.turn = identifier(result['turn']['id'])
             # Drain startup notices (including MCP) while waiting for the
             # hook. The first turn item or request must already have proof.
-            self.codex_start_deadline = time.monotonic() + 25
+            self.hook_deadline = time.monotonic() + 25
         else:
+            # ACP streams output and permission requests inside session/prompt.
+            if self.agent == 'Agy':
+                self.hook_deadline = time.monotonic() + 25
             result = self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text=prompt)])
+            self.check_turn_hook(required=True)
             require(result.get('stopReason') == 'end_turn', 'provider')
             self.done = True
         while not self.done:
@@ -533,6 +555,7 @@ class Protocol:
                 result = self.codex_request(method, p)
             elif self.agent in ('Agy', 'Grok') and method in ACP_REQUESTS:
                 require(p.get('sessionId') == self.session, 'protocol')
+                self.check_turn_hook(required=True)
                 result = self.acp_request(method, p)
             else:
                 self.send(id=m['id'], error=dict(code=-32601, message='Unsupported'))
@@ -546,6 +569,8 @@ class Protocol:
         elif method == 'session/update':
             require(p.get('sessionId') == self.session, 'protocol')
             update = p['update']
+            if update['sessionUpdate'] in ('agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update'):
+                self.check_turn_hook(required=True)
             if update['sessionUpdate'] == 'agent_message_chunk':
                 if update['content']['type'] == 'text':
                     self.delta(update['content']['text'])
@@ -587,8 +612,7 @@ class Protocol:
     def codex_scope(self, p, completed=False):
         turn = p['turn']['id'] if completed else p.get('turnId')
         require(self.turn and p.get('threadId') == self.session and turn == self.turn, 'protocol')
-        if self.codex_start_deadline:
-            self.check_codex_start(required=True)
+        self.check_turn_hook(required=True)
 
     def codex_request(self, method, p):
         key = identifier(p['itemId'])

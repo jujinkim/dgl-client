@@ -67,7 +67,7 @@ record!(VibeSummary { project:String, conversation:String, name:String, agent:St
 record!(VibeConversation { id:String, name:String, archived:u8, revision:u64, orchestrate:u8,
     status:Option<String>, profile:Value });
 record!(VibeAgent { agent:String, active:bool, version:String, path:String, installed:bool,
-    token:Option<String>, installer:Option<String>, error:Option<String>, models:BTreeMap<String,Vec<String>> });
+    can_install:bool, token:Option<String>, installer:Option<String>, error:Option<String>, models:BTreeMap<String,Vec<String>> });
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
     access:String, target:String, done:String });
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, access:String, status:String, error:String,

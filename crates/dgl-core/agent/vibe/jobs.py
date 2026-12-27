@@ -28,9 +28,9 @@ def validate_profile(db, project, profile):
     agent = profile.get('agent')
     require(agent in adapters.AGENTS and set(profile) <= {'agent', 'model', 'effort'}, 'model')
     row = db.execute('SELECT details FROM agent_profile WHERE project=? AND agent=?', (project, agent)).fetchone()
-    require(row, 'hook')
+    require(row, 'unchecked')
     details = json.loads(row[0])
-    require(details['active'] and details['login'], details.get('error') or 'inactive')
+    require(details['active'] and details['login'], details.get('error') or 'unchecked')
     require(not db.execute('SELECT 1 FROM maintenance WHERE agent=?', (agent,)).fetchone(), 'busy')
     adapters.matching(profile, details['models'])
 
@@ -467,7 +467,10 @@ def worker(task, token):
             db.execute('BEGIN IMMEDIATE')
             if db.execute("SELECT 1 FROM task WHERE id=? AND token=? AND status='running'", (task, claim)).fetchone():
                 code = str(exc) if isinstance(exc, Problem) else 'protocol'
-                if owner and code in ('login', 'inactive', 'hook', 'codex_hooks', 'codex_session', 'missing', 'old', 'model'):
+                if owner and code in ('login', 'inactive', 'hook', 'repair', 'helper', 'hooks_disabled', 'startup_hook',
+                                     'permission_mode', 'codex_hooks', 'codex_session', 'agy_session',
+                                     'missing', 'old', 'model', 'no_models', 'config', 'json', 'symlink',
+                                     'version_failed', 'version_timeout', 'version_timeout_macos'):
                     owner.invalidate_profile(code)
                 fail(db, task, code)
     finally:

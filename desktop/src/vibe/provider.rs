@@ -499,6 +499,9 @@ impl Desktop {
                     },
                 ));
             }
+            if !s.agents.iter().any(|a| a.active && !a.models.is_empty()) {
+                out = out.child(t("vibe.empty_models"));
+            }
             for a in s.agents.iter().filter(|a| a.active) {
                 for (name, levels) in &a.models {
                     let mut group = group(p).child(
@@ -514,7 +517,9 @@ impl Desktop {
                             q["revision"] = ticket.revision.into();
                         }
                         let id = format!("v-model-{}-{name}-{effort}", a.agent);
-                        let label = if effort.is_empty() {
+                        let label = if levels.is_empty() {
+                            t("vibe.use_model")
+                        } else if effort.is_empty() {
                             t("vibe.default")
                         } else {
                             effort
@@ -586,7 +591,13 @@ impl Desktop {
                     if !status.is_empty() {
                         card = card.child(
                             div()
-                                .text_color(rgb(if a.active { p.accent } else { p.caution }))
+                                .text_color(rgb(if a.active {
+                                    p.accent
+                                } else if a.error.as_deref() == Some("") {
+                                    p.muted
+                                } else {
+                                    p.caution
+                                }))
                                 .child(status.to_owned()),
                         );
                     }
@@ -601,22 +612,31 @@ impl Desktop {
                                 .child(a.path.clone()),
                         );
                     }
-                    if a.token.is_some() && !a.version.is_empty() {
-                        for (install, label) in [(true, "vibe.hook"), (false, "vibe.unhook")] {
-                            if install || a.installed {
-                                tools = tools.child(self.ask(
-                                    format!("v-hook-{key}-{install}"), t(label), "",
-                                    json!({"op":"hook","agent":key,"token":a.token,"install":install,"context":a.path}), cx,
-                                ));
+                    if a.token.is_some() {
+                        for (install, available) in [(true, a.can_install), (false, a.installed)] {
+                            if !available {
+                                continue;
                             }
+                            let (label, hint) = if !install {
+                                (t("vibe.unhook"), tr!("vibe.unhook_confirm", agent.label()))
+                            } else if a.installed {
+                                (t("vibe.repair"), tr!("vibe.repair_confirm", agent.label()))
+                            } else {
+                                (t("vibe.hook"), tr!("vibe.hook_confirm", agent.label()))
+                            };
+                            let context = format!("{hint}\n{}", a.path);
+                            tools = tools.child(self.ask(
+                                format!("v-hook-{key}-{install}"), label, "",
+                                json!({"op":"hook","agent":key,"token":a.token,"install":install,"context":context}), cx,
+                            ));
                         }
                     }
-                    if let Some(installer) = a.installer.as_ref().filter(|s| !s.is_empty()) {
+                    if a.installer.as_ref().is_some_and(|s| !s.is_empty()) {
                         tools = tools.child(self.ask(
                             format!("v-update-{key}"),
                             t("vibe.update"),
                             "",
-                            json!({"op":"update","agent":key,"context":installer}),
+                            json!({"op":"update","agent":key,"context":tr!("vibe.update_confirm", agent.label())}),
                             cx,
                         ));
                     }

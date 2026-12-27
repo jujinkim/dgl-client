@@ -138,14 +138,29 @@ def maintain(db, key, q, mux):
     try:
         inspection = None
         if op == 'hook':
-            inspection = observer.configure(mux[0], q['token'], q['install'] is True,
-                                            Path(observer.__file__).read_text(encoding='utf8'),
-                                            change_agents=[agent], preserve_status=True)
+            try:
+                inspection = observer.configure(mux[0], q['token'], q['install'] is True,
+                                                Path(observer.__file__).read_text(encoding='utf8'),
+                                                change_agents=[agent], preserve_status=True)
+            except observer.Problem as exc:
+                raise Problem('setup_' + exc.code) from None
+            except (OSError, ValueError):
+                raise Problem('setup_failed') from None
         elif op == 'update':
             adapters.update(agent)
         details = adapters.discovery(agent, project['path'], mux[0], inspection=inspection)
+        if op == 'hook' and not q['install'] and not details['installed'] and details['error'] == 'hook':
+            # Intentional removal is a successful action, not a request to reinstall.
+            details['error'] = ''
         with db:
             db.execute('INSERT OR REPLACE INTO agent_profile VALUES(?,?,?)', (key, agent, encode(details)))
+            if op == 'hook' and q['install'] and details.get('error') != 'helper':
+                # All CLIs use the same helper. Discard obsolete repair prompts
+                # without running any other CLI or claiming it is ready.
+                for cached in rows(db, 'SELECT project,agent,details FROM agent_profile WHERE agent<>?', agent):
+                    if json.loads(cached['details']).get('error') == 'helper':
+                        db.execute('DELETE FROM agent_profile WHERE project=? AND agent=?',
+                                   (cached['project'], cached['agent']))
     finally:
         with db:
             db.execute('DELETE FROM maintenance WHERE token=?', (q['id'],))

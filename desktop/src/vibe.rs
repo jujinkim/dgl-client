@@ -185,10 +185,12 @@ fn profile(v: &Value) -> String {
         .join(" · ")
 }
 fn cli_status(agent: &VibeAgent) -> &str {
-    if agent.active && agent.agent == "Codex" {
-        t("vibe.codex_ready")
+    if agent.active && matches!(agent.agent.as_str(), "Codex" | "Agy") {
+        t("vibe.turn_ready")
     } else if agent.active {
         t("vibe.ready")
+    } else if agent.can_install && !agent.installed && agent.error.as_deref() == Some("") {
+        t("vibe.hook_removed")
     } else {
         agent.error.as_deref().unwrap_or_default()
     }
