@@ -1,4 +1,3 @@
-use super::tasks::task_name;
 use super::*;
 pub(super) fn stamp(time: Option<f64>) -> String {
     time.filter(|n| n.is_finite())
@@ -102,7 +101,7 @@ impl Desktop {
             .map(|h| h.alias.clone())
             .unwrap_or_else(|| host.into())
     }
-    fn projects_list(&self, popup: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn projects_list(&self, popup: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let v = &self.vibe;
         let prefix = if popup { "v-setup" } else { "v" };
@@ -230,37 +229,21 @@ impl Desktop {
                         move |s, _, cx| s.open_vibe(h.clone(), k.clone(), Some(String::new()), cx),
                     )));
                 }
-                tree = tree.child(div().flex_shrink_0().h(px(1.)).bg(rgb(p.line)));
             }
         }
         tree
     }
     pub(super) fn vibe_tree(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut tree = self.vibe.list("v-tree");
-        if self.vibe.switching_page() {
-            return tree.child(self.projects_list(false, cx));
-        }
-        match self.vibe.here.screen {
-            Files | Changes => tree = tree.child(self.file_tree(cx)),
-            Tasks => {
-                let selected = self.vibe.task();
-                for task in &self.vibe.state().tasks {
-                    let id = task.id.clone();
-                    tree = tree.child(
-                        self.vrow(
-                            format!("v-task-{id}"),
-                            task_name(task),
-                            cx,
-                            move |s, _, cx| {
-                                s.select_task(&id, cx);
-                            },
-                        )
-                        .when(selected == task.id, |d| d.bg(rgb(self.palette.selection)))
-                        .w_full(),
-                    )
-                }
+        let mut tree = self.vibe.list(match self.vibe.explorer() {
+            Explorer::Projects => "v-tree",
+            Explorer::Files => "v-files-tree",
+            Explorer::Changes => "v-changes-tree",
+        });
+        match self.vibe.explorer() {
+            Explorer::Files | Explorer::Changes => {
+                tree = tree.child(self.file_tree(self.vibe.explorer(), cx))
             }
-            _ => {
+            Explorer::Projects => {
                 tree = tree.child(self.projects_list(false, cx)).child(
                     row().p_2().child(
                         self.vbtn("v-add-host", t("vibe.register"), cx, |s, _, _| {
@@ -289,8 +272,6 @@ impl Desktop {
                 row()
                     .h(px(40.))
                     .pr_2()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
                     .child(
                         self.vrow(format!("v-host-{id}"), h.alias, cx, move |s, _, cx| {
                             s.vibe.project_host = Some(id.clone());
@@ -598,10 +579,20 @@ impl Desktop {
         column().flex_1().child(bar).child(panel)
     }
     pub(super) fn approval(&self, a: &VibeApproval, cx: &mut Context<Self>) -> Div {
+        self.approval_row(a, false, cx)
+    }
+
+    pub(super) fn approval_row(
+        &self,
+        a: &VibeApproval,
+        details: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prefix = if details { "v-popup" } else { "v" };
         let p = self.palette;
         let mut q = json!({"op":"decide","approval":a.id,"revision":a.revision,"answer":false});
         let mut buttons = row().flex_wrap().gap_2().child(self.cmd(
-            format!("v-deny-{}", a.id),
+            format!("{prefix}-deny-{}", a.id),
             t("vibe.decline"),
             q.clone(),
             cx,
@@ -625,14 +616,19 @@ impl Desktop {
         buttons = buttons.child(
             if a.kind == "question" {
                 self.ask(
-                    format!("v-answer-{}", a.id),
+                    format!("{prefix}-answer-{}", a.id),
                     t("vibe.answer"),
                     t("vibe.answer"),
                     q,
                     cx,
                 )
             } else {
-                self.cmd(format!("v-approve-{}", a.id), t("vibe.approve"), q, cx)
+                self.cmd(
+                    format!("{prefix}-approve-{}", a.id),
+                    t("vibe.approve"),
+                    q,
+                    cx,
+                )
             }
             .bg(rgb(p.selection))
             .border_color(rgb(p.accent))
@@ -641,7 +637,7 @@ impl Desktop {
         );
         if matches!(a.kind.as_str(), "plan" | "limit") {
             buttons = buttons.child(self.ask(
-                format!("v-revise-{}", a.id),
+                format!("{prefix}-revise-{}", a.id),
                 t("vibe.revise"),
                 t("vibe.message"),
                 json!({"op":"revise","approval":a.id,"revision":a.revision}),
@@ -653,9 +649,27 @@ impl Desktop {
             .border_color(rgb(p.caution))
             .gap_1()
             .child(
-                div()
+                row()
+                    .gap_1()
                     .text_color(rgb(p.caution))
-                    .child(format!("◆  {}  {agent}", t(label))),
+                    .child(
+                        if a.kind == "question" {
+                            UiIcon::Question
+                        } else {
+                            UiIcon::Approval
+                        }
+                        .render(p.caution),
+                    )
+                    .child(title(format!("{}  {agent}", t(label))))
+                    .when(!details, |bar| {
+                        bar.child(self.vicon(
+                            format!("v-request-{}", a.id),
+                            UiIcon::Expand,
+                            t("vibe.approval"),
+                            cx,
+                            |s, _, _| s.vibe.open_setup(Requests),
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -761,13 +775,9 @@ impl Desktop {
                         .collect();
                     let target = key.to_owned();
                     let mut tool = item.py(px(1.)).child(
-                        self.vrow(
-                            format!("v-tool-{seq}"),
-                            format!(
-                                "{}  {}  {summary}",
-                                if opened { "▾" } else { "▸" },
-                                t("vibe.tools")
-                            ),
+                        self.vbutton(
+                            format!("v-tool-{seq}").into(),
+                            format!("{}  {summary}", t("vibe.tools")).into(),
                             cx,
                             move |s, _, _| {
                                 if let Some(chat) = s.vibe.chats.get_mut(&target)
@@ -780,7 +790,20 @@ impl Desktop {
                         .w_full()
                         .h(px(30.))
                         .bg(rgb(p.panel))
-                        .border_color(rgb(p.line))
+                        .child(
+                            if opened {
+                                UiIcon::ChevronDown
+                            } else {
+                                UiIcon::ChevronRight
+                            }
+                            .render(p.muted),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{}  {summary}", t("vibe.tools"))),
+                        )
                         .text_size(px(12.))
                         .font_family(platform::TERMINAL_FONT)
                         .text_color(rgb(p.muted)),
@@ -862,59 +885,40 @@ impl Desktop {
                     }),
                 );
         }
-        let mut bar = self
-            .vstrip("v-chat-bar")
-            .when(!side && width >= 560., |bar| {
-                bar.child(
-                    title(
-                        state
-                            .chat()
-                            .map(|c| c.name.clone())
-                            .unwrap_or_else(|| t("vibe.new").into()),
-                    )
-                    .min_w(px(125.)),
-                )
-            })
-            .child(self.vbtn(
-                "v-review",
-                format!("± {}", t("vibe.diff")),
-                cx,
-                |s, _, cx| s.navigate(Changes, cx),
-            ))
-            .child(self.vbtn("v-tasks", t("vibe.tasks"), cx, |s, _, cx| {
-                s.navigate(Tasks, cx)
-            }));
-        if let Some(c) = state.chat().filter(|_| state.connected) {
-            bar = bar
-                .child(separator(p))
-                .child(self.ask(
-                    "v-rename",
-                    t("vibe.rename"),
-                    t("vibe.name"),
-                    json!({"op":"rename"}),
-                    cx,
+        let bar = (!side).then(|| {
+            self.vstrip("v-chat-bar")
+                .child(title(
+                    state
+                        .chat()
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| t("vibe.new").into()),
                 ))
-                .child(self.cmd(
-                    "v-archive",
-                    t(if c.archived > 0 {
-                        "vibe.resume"
-                    } else {
-                        "vibe.archive"
-                    }),
-                    json!({"op":"archive"}),
-                    cx,
-                ))
-                .child(
-                    self.ask(
-                        "v-delete",
-                        t("vibe.delete"),
-                        "",
-                        json!({"op":"delete","context":c.name}),
+                .when(!side && width >= 480., |bar| {
+                    bar.child(self.vicon(
+                        "v-review",
+                        UiIcon::Changes,
+                        t("vibe.diff"),
                         cx,
-                    )
-                    .text_color(rgb(p.danger)),
-                );
-        }
+                        |s, w, cx| {
+                            s.explore(Explorer::Changes, f32::from(w.viewport_size().width), cx)
+                        },
+                    ))
+                    .child(self.vicon(
+                        "v-tasks",
+                        UiIcon::Tasks,
+                        t("vibe.tasks"),
+                        cx,
+                        |s, _, cx| s.navigate(Tasks, cx),
+                    ))
+                })
+                .child(self.vicon(
+                    "v-chat-menu",
+                    UiIcon::More,
+                    t("vibe.chat_actions"),
+                    cx,
+                    |s, _, _| s.vibe.open_setup(ChatMenu),
+                ))
+        });
         let query = v.query(cx);
         let model = profile(v.composer_profile());
         let model = if model.is_empty() {
@@ -958,6 +962,7 @@ impl Desktop {
                     s.vibe.picker = "chat".into();
                     s.vibe.open_setup(Models);
                 })
+                .child(UiIcon::ChevronDown.render(p.muted))
                 .native_tooltip(model)
                 .max_w(relative(0.48)),
             )
@@ -1007,7 +1012,10 @@ impl Desktop {
         let chat = self.vibe.chats.entry(key.clone()).or_default();
         chat.sync(rows);
         let chat = div()
+            .debug_selector(|| "v-chat-body".into())
             .id(SharedString::from(format!("v-messages-{key}")))
+            .w_full()
+            .max_w(px(840.))
             .flex_1()
             .min_h_0()
             .child(
@@ -1020,10 +1028,13 @@ impl Desktop {
         column()
             .flex_1()
             .bg(rgb(p.bg))
-            .child(bar)
+            .items_center()
+            .children(bar)
             .child(chat)
             .child(
                 column()
+                    .w_full()
+                    .max_w(px(840.))
                     .flex_shrink_0()
                     .bg(rgb(p.panel))
                     .border_t_1()
@@ -1080,7 +1091,8 @@ impl Desktop {
                 })
                 .when(n == v.tool, |d| {
                     d.text_color(rgb(p.accent))
-                        .bg(rgb(p.selection))
+                        .border_b_2()
+                        .border_color(rgb(p.accent))
                         .font_weight(FontWeight::SEMIBOLD)
                 }),
             );

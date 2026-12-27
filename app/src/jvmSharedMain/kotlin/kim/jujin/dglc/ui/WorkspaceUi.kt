@@ -240,6 +240,7 @@ private data class TabDrag(val tab: String, val position: Offset)
     tabLabel: @Composable (String) -> String?,
     tabContent: @Composable RowScope.(String, String, Boolean) -> Unit,
     tabActions: (String) -> List<Pair<String, () -> Unit>>,
+    underlineTabs: Boolean = false,
     content: @Composable BoxScope.(String, WorkspaceGroup, WindowInsets) -> Unit,
 ) {
     var drag by remember { mutableStateOf<TabDrag?>(null) }
@@ -313,7 +314,9 @@ private data class TabDrag(val tab: String, val position: Offset)
                         layout(child.width, child.height) { child.place(visible.x.dp.roundToPx(), visible.y.dp.roundToPx()) }
                     }
                         .clipToBounds()
-                        .border(if (active) 2.dp else 1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+                        .then(if (underlineTabs && workspace.groups.size == 1) Modifier else
+                            Modifier.border(if (active && !underlineTabs) 2.dp else 1.dp,
+                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant))
                         .semantics { contentDescription = tr(groupLabel, workspace.root.leaves().indexOfFirst { it.id == groupId } + 1); selected = active }) {
                         Row(Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
@@ -323,9 +326,9 @@ private data class TabDrag(val tab: String, val position: Offset)
                                     val reveal = remember { BringIntoViewRequester() }
                                     LaunchedEffect(group.selected == tab) { if (group.selected == tab) reveal.bringIntoView() }
                                     Row(Modifier.bringIntoViewRequester(reveal).onGloballyPositioned { bounds = it.boundsInRoot(); tabBounds[tab] = bounds }
-                                        .background(if (group.selected == tab) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer)
-                                        // Only the active group's selected tab is the current one and gets the frame.
-                                        .currentFrame(active && group.selected == tab)
+                                        .then(if (underlineTabs) Modifier.activeTab(group.selected == tab, MaterialTheme.colorScheme.primary)
+                                            else Modifier.background(if (group.selected == tab) MaterialTheme.colorScheme.secondaryContainer
+                                                else MaterialTheme.colorScheme.surfaceContainer).currentFrame(active && group.selected == tab))
                                         .workspaceTabDrag(tab, { bounds.topLeft }, { drag = TabDrag(tab, it) }, { drag = drag?.copy(position = it) }, {
                                             val moving = currentDrag; val target = currentCandidate
                                             if (moving != null && target != null) change { it.drop(moving.tab, target, width, logicalHeight) }

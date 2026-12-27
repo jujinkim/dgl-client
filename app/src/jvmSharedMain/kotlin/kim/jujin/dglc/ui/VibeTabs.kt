@@ -92,6 +92,14 @@ internal class VibeTabs(private val geometry: WorkspaceRepository? = null) {
         }
     }
 
+    fun closeFiles(scope: String) {
+        for ((id, page) in pages.toMap()) {
+            if (page.scope != scope || page.screen != Code) continue
+            workspace = workspace.close(id)
+            pages.remove(id)
+        }
+    }
+
     fun sent(key: String, conversation: String) {
         for ((id, page) in pages.toMap()) {
             if (page.screen != Home && page.key == key && page.conversation == "")
@@ -170,7 +178,7 @@ private fun VibeMemory.tabTitle(page: VibeTab): String {
     DisposableEffect(tabs) { onDispose { tabs.showing(emptySet()) } }
     WorkspaceGroups(workspace, ::change, "workspace.group", visibleGroups = { ids ->
         SideEffect { tabs.showing(ids) }
-    }, tabLabel = { tab -> tabs.page(tab)?.let { view.tabTitle(it) } },
+    }, underlineTabs = true, tabLabel = { tab -> tabs.page(tab)?.let { view.tabTitle(it) } },
         tabContent = { tab, label, chosen ->
             TextButton({ change { it.select(tab) } }, Modifier.widthIn(max = 208.dp).height(48.dp)
                 .semantics { selected = chosen }, contentPadding = PaddingValues(horizontal = 8.dp)) {

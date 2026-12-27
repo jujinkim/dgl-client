@@ -111,7 +111,6 @@ internal fun styledSpans(spans: List<VibeSpan>, colors: ColorScheme) = buildAnno
         for (link in links) {
             Text(link, Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
                 if (key == target) {
-                    if (screen != VibeScreen.Files) go(VibeScreen.Files)
                     openFile(link)
                 }
             }.padding(vertical = 12.dp), color = colors.primary, fontSize = 14.sp, lineHeight = 20.sp)

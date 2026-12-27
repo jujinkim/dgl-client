@@ -15,6 +15,101 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
     redraw(ui);
 }
 
+#[gpui::test]
+fn ide_resizes_restores_docks_and_expands_the_same_chat_after_close(cx: &mut TestAppContext) {
+    use super::{Chat, Files, Inspector};
+    use gpui::{MouseButton, point};
+    let (view, ui) = setup(cx);
+    for theme in ["light", "dark"] {
+        ui.simulate_resize(size(px(1440.), px(900.)));
+        view.update(ui, |s, cx| {
+            s.local.preferences.theme = theme.into();
+            s.preview_vibe("chat", cx);
+            s.vibe.docs.clear();
+            s.vibe.files.clear();
+            s.vibe.docks = Default::default();
+            s.vibe.hide_left = false;
+        });
+        redraw(ui);
+        let key = view.update(ui, |s, cx| {
+            assert_eq!(s.vibe.tool, 0);
+            assert!(!s.vibe.right_visible(1440.));
+            assert!(s.vibe.left_visible(1440.));
+            let key = s.vibe.key();
+            s.vibe.drafts[&key].update(cx, |i, cx| i.set_content("draft", cx));
+            key
+        });
+        let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
+        let expanded = bounds(ui, "v-chat-body").size.width;
+        assert!(expanded <= px(840.));
+        click(ui, "v-entry-0");
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.here.screen, Files);
+            assert!(s.vibe.right_visible(1440.));
+            assert_eq!(s.vibe.inspector(), Some(Inspector::Chat));
+        });
+        assert!(bounds(ui, "v-chat-body").size.width < expanded);
+        let origin = bounds(ui, "v-divider-1").center();
+        let dest = point(origin.x - px(42.), origin.y);
+        ui.simulate_mouse_down(origin, MouseButton::Left, Modifiers::default());
+        ui.simulate_mouse_move(dest, MouseButton::Left, Modifiers::default());
+        ui.simulate_mouse_up(dest, MouseButton::Left, Modifiers::default());
+        redraw(ui);
+        let resized = bounds(ui, "v-chat-body").size.width;
+        assert!(resized > px(340.));
+        click(ui, "v-nav-Tasks");
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.inspector(), Some(Inspector::Tasks))
+        });
+        click(ui, "v-max-1");
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.maximized, Some(1)));
+        click(ui, "v-max-1");
+        click(ui, "v-nav-Tasks");
+        view.read_with(ui, |s, _| assert!(!s.vibe.right_visible(1440.)));
+        click(ui, "v-nav-Chat");
+        click(ui, "v-tray-2");
+        for (w, h, left, right) in [
+            (840., 600., false, true),
+            (400., 300., false, false),
+            (1440., 900., true, true),
+        ] {
+            ui.simulate_resize(size(px(w), px(h)));
+            redraw(ui);
+            view.read_with(ui, |s, _| {
+                assert_eq!(s.vibe.left_visible(w), left);
+                assert_eq!(s.vibe.right_visible(w), right);
+                assert_eq!(s.vibe.here.screen, Files);
+                assert_eq!(s.vibe.tool, if h < 420. { 0 } else { 2 });
+            });
+            assert!(bounds(ui, "v-doc-edit").right() <= px(w));
+            if right {
+                assert!(bounds(ui, "v-stop").right() <= px(w));
+            }
+            if w == 840. {
+                click(ui, "v-nav-Files");
+                view.read_with(ui, |s, _| {
+                    assert!(s.vibe.left_visible(w));
+                    assert!(!s.vibe.right_visible(w));
+                });
+                click(ui, "v-nav-Chat");
+                view.read_with(ui, |s, _| {
+                    assert!(!s.vibe.left_visible(w));
+                    assert!(s.vibe.right_visible(w));
+                });
+            }
+        }
+        assert_eq!(bounds(ui, "v-chat-body").size.width, resized);
+        click(ui, "v-tray-2");
+        click(ui, "v-close-doc-src/connection.rs");
+        view.read_with(ui, |s, cx| {
+            assert_eq!(s.vibe.here.screen, Chat);
+            assert!(s.vibe.docs.is_empty());
+            assert_eq!(s.vibe.drafts[&key].read(cx).content.as_ref(), "draft");
+        });
+        assert_eq!(bounds(ui, "v-chat-body").size.width, expanded);
+    }
+}
+
 #[test]
 fn connection_status_distinguishes_deferred_hooks_and_intentional_removal() {
     for name in ["Codex", "Agy", "Claude", "Grok"] {
@@ -62,6 +157,9 @@ fn agent_connection_review_keeps_changes_local_and_controls_visible(cx: &mut Tes
     });
     redraw(ui);
     let panel = ui.debug_bounds("v-setup-panel").unwrap();
+    click(ui, "v-category-0");
+    assert!(ui.debug_bounds("v-hook-Codex-true").is_none());
+    click(ui, "agent-more-Codex");
     for id in ["v-probe-Codex", "v-hook-Codex-true", "agent-more-Codex"] {
         let rect = ui.debug_bounds(id).unwrap();
         assert!(
@@ -115,6 +213,8 @@ fn agent_connection_review_keeps_changes_local_and_controls_visible(cx: &mut Tes
     }
     click(ui, "v-no");
     click(ui, "agent-more-Codex");
+    view.read_with(ui, |s, _| assert!(s.vibe.expanded_agent.is_none()));
+    click(ui, "agent-more-Codex");
     view.read_with(ui, |s, _| {
         assert_eq!(s.vibe.expanded_agent, Some(dgl_core::agent::Agent::Codex))
     });
@@ -137,7 +237,7 @@ fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext
     redraw(ui);
     let popup = bounds(ui, "v-setup-panel");
     assert_eq!(popup.center(), gpui::point(px(720.), px(450.)));
-    assert!(popup.size.width <= px(600.) && popup.size.height <= px(660.));
+    assert!(popup.size.width <= px(744.) && popup.size.height <= px(720.));
     assert_eq!(bounds(ui, "v-doc-save"), save);
     assert!(popup.contains(&bounds(ui, "v-probe-Grok").center()));
     let close = focus(ui, "v-setup-close");
@@ -152,8 +252,8 @@ fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext
         assert!(s.vibe.dirty(cx) && !s.vibe.saving());
         assert_eq!(s.vibe.state().version, 1);
     });
-    // The reverse traversal scrolled the last option into view.
-    ui.simulate_keystrokes("tab");
+    // The four categories precede the detail controls in the focus ring.
+    ui.simulate_keystrokes("tab tab tab tab tab");
     redraw(ui);
     assert!(popup.contains(&bounds(ui, "v-project-name").center()));
     ui.simulate_keystrokes("enter");
@@ -165,11 +265,14 @@ fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext
         assert!(s.vibe.prompt.is_none());
         assert_eq!(s.vibe.setup, Some(super::Settings));
     });
+    click(ui, "v-category-1");
     click(ui, "v-picker-main");
     assert!(bounds(ui, "v-setup-panel").size.width < popup.size.width);
     ui.simulate_keystrokes("escape");
     redraw(ui);
     view.read_with(ui, |s, _| assert_eq!(s.vibe.setup, Some(super::Settings)));
+    let picker = focus(ui, "v-picker-main");
+    assert!(ui.update(|w, _| picker.is_focused(w)));
     click(ui, "v-picker-main");
     click(ui, "v-model-Claude-Sonnet-low");
     view.read_with(ui, |s, _| {
@@ -190,6 +293,31 @@ fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn browsing_another_host_keeps_the_selected_terminal(cx: &mut TestAppContext) {
+    use crate::ui_tests::ordered_host;
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| {
+        let work = ordered_host("work", None);
+        let lab = ordered_host("lab", None);
+        s.local.hosts = vec![work.clone(), lab.clone()];
+        s.create_tab(lab, Credential::default(), None, cx);
+        let selected = s.create_tab(work, Credential::default(), None, cx);
+        s.local.preferences.vibe_mode = true;
+        s.vibe.here.host = "work".into();
+        s.vibe.here.screen = super::Chat;
+        s.vibe.open_setup(Projects);
+        s.vibe.project_host = Some("lab".into());
+        s.connect_vibe_host("lab".into(), cx);
+        assert_eq!(s.workspace.selected(), Some(selected));
+        assert_eq!(s.vibe.target_host(), "lab");
+        assert!(s.vibe.connections.contains_key("work"));
+        s.vibe.close_setup();
+        assert_eq!(s.vibe.target_host(), "work");
+        assert_eq!(s.workspace.selected(), Some(selected));
+    });
+}
+
+#[gpui::test]
 fn project_popup_switches_hosts_only_after_a_confirmed_registration(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1280.), px(800.)));
@@ -205,7 +333,8 @@ fn project_popup_switches_hosts_only_after_a_confirmed_registration(cx: &mut Tes
         s.vibe.drafts[&key].update(cx, |i, cx| i.set_content("unsent", cx));
         key
     });
-    click(ui, "v-add");
+    click(ui, "v-switch");
+    click(ui, "v-manage");
     let panel = ui.debug_bounds("v-setup-panel").unwrap();
     assert!(panel.size.width <= px(520.) && panel.size.height <= px(500.));
     click(ui, "v-host-:local");
@@ -248,15 +377,8 @@ fn vibe_controls_share_baselines_and_reserve_space_for_send_and_stop(cx: &mut Te
     view.update(ui, |s, cx| s.preview_vibe("chat", cx));
     redraw(ui);
     let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
-    let baseline = bounds(ui, "v-review").center().y;
-    for id in [
-        "v-add",
-        "v-close-0",
-        "v-rename",
-        "v-delete",
-        "v-max-1",
-        "v-close-1",
-    ] {
+    let baseline = bounds(ui, "v-chat-menu").center().y;
+    for id in ["v-reload-tree", "v-close-0", "v-review", "v-tasks"] {
         let button = bounds(ui, id);
         assert_eq!(button.center().y, baseline, "{id}");
         assert!(
@@ -264,8 +386,16 @@ fn vibe_controls_share_baselines_and_reserve_space_for_send_and_stop(cx: &mut Te
             "{id}"
         );
     }
+    assert!(bounds(ui, "v-chat-body").size.width <= px(840.));
+    click(ui, "v-nav-List");
     assert!(bounds(ui, "v-project-Mac Studio-0").size.height >= px(44.));
     assert!(bounds(ui, "v-deny-qa").right() + px(8.) <= bounds(ui, "v-approve-qa").left());
+    click(ui, "v-request-qa");
+    assert!(bounds(ui, "v-setup-panel").size.height <= px(720.));
+    assert!(ui.debug_bounds("v-popup-approve-qa").is_some());
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    view.read_with(ui, |s, _| assert!(s.vibe.setup.is_none()));
 
     for (w, h) in [(1440., 900.), (1020., 680.), (700., 520.), (400., 300.)] {
         ui.simulate_resize(size(px(w), px(h)));
@@ -303,6 +433,7 @@ fn compact_tray_and_confirmation_restore_keyboard_focus(cx: &mut TestAppContext)
         ui.debug_bounds("v-stop").unwrap().bottom() <= ui.debug_bounds("v-tray-1").unwrap().top()
     );
 
+    click(ui, "v-chat-menu");
     let rename = button(ui, "v-rename");
     let delete = button(ui, "v-delete");
     ui.update(|w, _| w.focus(&rename));
@@ -348,7 +479,7 @@ fn compact_tray_and_confirmation_restore_keyboard_focus(cx: &mut TestAppContext)
     }
     redraw(ui);
     assert!(ui.update(|w, _| save.is_focused(w)));
-    assert!(ui.debug_bounds("v-doc-save").unwrap().left() >= px(40.));
+    assert!(ui.debug_bounds("v-doc-save").unwrap().left() >= px(super::RAIL));
 }
 
 #[gpui::test]
@@ -791,6 +922,7 @@ fn task_graph_list_tree_and_both_logs_select_the_same_job(cx: &mut TestAppContex
     assert!(ui.debug_bounds("v-job-logs-1").is_some());
     assert!(ui.debug_bounds("v-job-logs-2").is_none());
     assert!(ui.debug_bounds("v-side-log-Mac Studio-5").is_some());
+    click(ui, "v-tray-2");
     click(ui, "v-log-full-Mac Studio-5");
     click(ui, "v-job-2");
     view.read_with(ui, |s, _| {
@@ -799,10 +931,10 @@ fn task_graph_list_tree_and_both_logs_select_the_same_job(cx: &mut TestAppContex
         assert_eq!(rows.iter().map(|e| e.seq).collect::<Vec<_>>(), [6, 3]);
     });
     assert!(ui.debug_bounds("v-log-Mac Studio-3").is_some());
-    click(ui, "v-task-3");
+    click(ui, "v-job-3");
     view.read_with(ui, |s, _| assert_eq!(s.vibe.task(), "3"));
     assert!(ui.debug_bounds("v-logs-empty").is_some());
-    click(ui, "v-task-0");
+    click(ui, "v-job-0");
     click(ui, "v-job-logs-0");
     assert!(ui.debug_bounds("v-log-Mac Studio-4").is_some());
     ui.simulate_resize(size(px(400.), px(600.)));
@@ -899,6 +1031,7 @@ fn home_log_rows_open_the_exact_conversation_on_each_host(cx: &mut TestAppContex
         s.vibe.accept("Lab", other, cx);
     });
     redraw(ui);
+    click(ui, "v-tray-2");
     click(ui, "v-home-log-Lab-7");
     view.read_with(ui, |s, _| {
         assert_eq!(s.vibe.here.screen, super::Chat);
@@ -976,6 +1109,16 @@ fn log_filters_full_copy_and_live_scroll_are_scoped(cx: &mut TestAppContext) {
             st.home_events.last_mut().unwrap().truncated = false;
         }
     });
+    click(ui, "v-log-filter-0");
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    assert!(ui.update(|w, cx| {
+        view.read(cx)
+            .vibe
+            .navigation
+            .button(&"v-log-filter-0".into(), cx)
+            .is_focused(w)
+    }));
     for (index, choice) in [
         ("v-log-filter-0", "v-log-choose-0-Lab:1"),
         ("v-log-filter-1", "v-log-choose-1-Codex"),
@@ -1249,6 +1392,7 @@ fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContex
     ui.simulate_resize(size(px(1440.), px(900.)));
     view.update(ui, |s, cx| s.preview_vibe("chat", cx));
     redraw(ui);
+    click(ui, "v-nav-List");
     click(ui, "v-new");
     let (key, version) = view.update(ui, |s, cx| {
         let v = &s.vibe;
@@ -1831,8 +1975,11 @@ fn split_chat_tabs_keep_their_own_target_and_restore_only_geometry(cx: &mut Test
         assert_eq!(s.vibe.tabs.workspace.active, 2);
         assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [1, 2]);
     });
-    // The active group occupies the full viewport after the 40px navigation rail.
-    assert_eq!(ui.debug_bounds("v-group-2").unwrap().size.width, px(560.));
+    // The active group occupies the viewport between the two narrow toolbars.
+    assert_eq!(
+        ui.debug_bounds("v-group-2").unwrap().size.width,
+        px(600. - 2. * super::RAIL)
+    );
     assert!(ui.debug_bounds("v-send").is_some());
     ui.simulate_resize(size(px(1440.), px(900.)));
     redraw(ui);

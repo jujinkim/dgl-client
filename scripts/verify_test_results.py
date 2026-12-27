@@ -5,7 +5,9 @@ import xml.etree.ElementTree as ET
 from evidence import ROOT, context, write_report
 
 TESTS = {
-    'VibeWorkspaceTest': ['splitTabsKeepChatTargetsDraftsAndLocalGeometrySeparate',
+    'VibeWorkspaceTest': ['ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups',
+                          'popupAndFileLifecycleKeepTargetSelectionAndHistory',
+                          'splitTabsKeepChatTargetsDraftsAndLocalGeometrySeparate',
                           'splitPagesReuseTheRightGroupAndFollowFirstSendReceipts',
                           'chatAndTaskResultsDecodeTheSameNativeBlocks',
                           'failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun',
@@ -74,6 +76,8 @@ TESTS = {
                       'aWaitingClaimOfATabNowOnTheSelectedServerWindowDoesNotFire',
                       'vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges',
                       'agentReviewSharesSettingsAndRejectsAReplacedConnection',
+                      'vibeSetupOnAnotherHostDoesNotSelectOrAttachATerminal',
+                      'vibeHostBrowsingKeepsTheActiveChatUntilRegistrationIsAcknowledged',
                       'vibeProjectPickerKeepsDraftAndRegistersOnlyTheConfirmedHostFolder',
                       'vibeImportsSessionOnceAndKeepsItsSelectedPane',
                       'vibeImportsFromAHostListingWithoutCreatingAnotherTmuxSession',

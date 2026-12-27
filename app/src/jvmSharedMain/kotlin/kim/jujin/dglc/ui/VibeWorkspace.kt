@@ -40,19 +40,41 @@ internal fun VibeMemory.openProject(id: String, project: String, conversation: S
     tabs.show(this)
     refresh++
 }
+internal fun VibeMemory.loadChanges() {
+    submit(command("git","workspace" to overview.workspaces.firstOrNull { it.status=="review" }?.id))
+}
+
 internal fun VibeMemory.showScreen(target: VibeScreen) {
     if (target == Files) submit(command("file", "name" to "."))
-    if (target == Changes) submit(command("git", "workspace" to overview.workspaces.firstOrNull { it.status=="review" }?.id))
-    go(target)
+    if (target == Changes) loadChanges()
+    when {
+        tabs.wide && target in listOf(Files, Changes) -> {
+            docks.explore(target, null)
+        }
+        tabs.wide && target == Tasks && screen!=Tasks -> {
+            docks.inspect(Tasks,null,tabs.multiple)
+        }
+        tabs.wide && target in listOf(Logs,Terminal) -> docks.openBottom(target)
+        else -> go(target)
+    }
 }
+// A host opened only for setup must not replace the selected terminal.
+// The existing probe can be promoted when a session is explicitly opened.
+internal fun AppModel.connectVibeHost(profile: HostProfile) {
+    if (vibe.popup == Projects && vibe.browseHost == profile.id) expandHost(profile)
+    else open(profile.copy(lastSession = null, lastPane = null))
+}
+
 @Composable private fun VibeMemory.Subscribe(model: AppModel, edit: (HostProfile?) -> Unit) {
     val tabs by model.connections.collectAsState()
     val probes by model.hostProbes.collectAsState()
     val local by model.local.collectAsState()
     val visible by model.appVisible.collectAsState()
     val editHost by rememberUpdatedState(edit)
-    // The full-screen list on a phone has the same summary lease as the home panel.
-    val onHome = this.onHome && !(screen == Home && this.tabs.multiple && this.tabs.selected == null)
+    // Keep polling the active project while a different host is open in the picker.
+    val browsing = popup == Projects
+    val target = projectHost
+    val onHome = this.onHome && !browsing && !(screen == Home && this.tabs.multiple && this.tabs.selected == null)
     LaunchedEffect(tabs) {
         for ((scope, previous) in terminals.toMap()) {
             val open = previous.filter { it in tabs }
@@ -78,17 +100,17 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
             delay(5000)
         }
     }
-    LaunchedEffect(visible, host, onHome, refresh, saved[host]?.endpoint) {
-        if (!visible || onHome || host.isEmpty()) return@LaunchedEffect
-        val h = saved[host] ?: return@LaunchedEffect
-        if (connections[host]==null) {
+    LaunchedEffect(visible, target, onHome, refresh, saved[target]?.endpoint) {
+        if (!visible || onHome || target.isEmpty()) return@LaunchedEffect
+        val h = saved[target] ?: return@LaunchedEffect
+        if (connections[target]==null) {
             val missing = withContext(Dispatchers.IO) { runCatching { model.credentials.read(h.credentialRef)==null }.getOrDefault(true) }
-            if (!model.appVisible.value || !model.local.value.preferences.vibeMode || h.id != host ||
+            if (!model.appVisible.value || !model.local.value.preferences.vibeMode || h.id != projectHost ||
                 model.connections.value.any { it.host.id == h.id } || model.hostProbes.value[h.id]?.live == true) return@LaunchedEffect
-            if (missing) editHost(h) else model.open(h.copy(lastSession=null,lastPane=null))
+            if (missing) editHost(h) else model.connectVibeHost(h)
         }
     }
-    LaunchedEffect(visible,connections,host,onHome,refresh) {
+    LaunchedEffect(visible,connections,host,onHome,refresh,target,browsing) {
         clients.keys.toList().filter { it !in connections }.forEach { id ->
             unbind(id)
             if (id !in saved) hosts.remove(id)
@@ -99,9 +121,9 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                 bind(client)
                 if (source(id) !== client) continue
                 val watching = this@Subscribe.tabs.background.any { it.host == id }
-                if (!watching && id!=host && !onHome && id !in pendingDrafts && hosts[id]?.busy!=true) continue
-                val selected = id==host && !onHome
-                if ((selected || watching) && model.appVisible.value) model.touchProbe(id)
+                if (!watching && id!=host && id!=target && !onHome && id !in pendingDrafts && hosts[id]?.busy!=true) continue
+                val selected = id==host && !this@Subscribe.onHome
+                if ((selected || watching || browsing && id==target) && model.appVisible.value) model.touchProbe(id)
                 val before = hosts[id]
                 val snapshot = withContext(Dispatchers.Default) {
                     runCatching { client.vibeOverview(before?.version ?: 0,onHome && before?.busy!=true)
@@ -119,12 +141,11 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                                     value.copy(preferences=value.preferences.copy(vibeRecent=all+(id to items)))
                                 } }.onFailure { warning=t("connection.recent_save_failed") }
                             }
-                            if (screen==Projects && prompt?.sessions == null && before?.project!=p.id && state.ack.isNotEmpty()) go(Chat)
                         }
                     }
                 }
                 if (selected && source(id) === client && overview.connected && !overview.busy) submitSelection()
-                if (selected) advanceSessionImport(model)
+                if (id == projectHost) advanceSessionImport(model)
                 if (watching && source(id) === client) this@Subscribe.tabs.refresh(this@Subscribe, client)
             }
             delay(250)
@@ -135,157 +156,20 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun VibeWorkspace(model: AppModel, manual: () -> Unit, settings: () -> Unit, edit: (HostProfile?) -> Unit) {
     val m = model.vibe
-    val local by model.local.collectAsState()
-    val s = m.overview
     m.Subscribe(model,edit)
     m.LogFilters()
-    val client = m.clients[m.host]
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val exit = rememberVibeExit()
-    VibeBack(m.prompt == null && (m.screen != Home || m.dirty)) {
-        if (m.screen != Home) { focus.clearFocus(); m.back() }
+    VibeBack(m.prompt == null && m.popup == null && (m.screen != Home || m.dirty || m.docks.bottom!=null || m.docks.maximized!=null || m.search)) {
+        if (m.search) { m.query="";m.search=false }
+        else if (m.screen != Home || m.docks.bottom!=null || m.docks.maximized!=null) { focus.clearFocus(); m.back() }
         else m.ask(t("editor.discard"),context=t("editor.discard_note")) {
             m.documents.clear()
             m.active.clear()
             exit()
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 840.dp
-        SideEffect { m.tabs.resize(wide, m) }
-        val grouped = wide && m.screen !in listOf(Terminal, HomeLogs, Projects, Settings)
-        val split = grouped && m.tabs.multiple
-        val medium = !wide && maxWidth >= 600.dp
-        val triple = maxWidth >= 1200.dp
-        val openingLog = m.openingLog
-        val switching = grouped && m.loadingPage && !m.onHome
-        val projectMode = !switching && openingLog == null && !m.onHome && m.screen !in listOf(Projects,Settings) && m.project != null
-        val code = m.screen in listOf(Code,Diff)
-        val compact = maxHeight < 420.dp
-        val showNavigation = !compact || (projectMode && maxHeight >= 240.dp)
-        val dock = !split && triple && maxHeight >= 620.dp && projectMode && m.screen !in listOf(Terminal, Logs)
-        val sideChat = wide && !switching && !split && code
-        val searchable = m.screen in listOf(Home, Projects, Chat, Changes, Files) ||
-            (m.screen == Tasks && m.project == null) || sideChat
-        val sideProjects = wide && (!code || triple || split) && m.screen !in listOf(Terminal,Logs,HomeLogs,Settings,Projects)
-        Column(Modifier.fillMaxSize()) {
-            if (!compact || !projectMode) Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
-                .background(MaterialTheme.colorScheme.surfaceContainer).padding(end = VibeInset),
-                verticalAlignment = Alignment.CenterVertically) {
-                if (m.screen == Home) VIcon(UiIcons.projects, t("vibe.projects")) { m.go(Projects) }
-                else VIcon(UiIcons.arrowLeft, t("vibe.previous")) { focus.clearFocus(); m.back() }
-                Column(Modifier.weight(1f).padding(start=6.dp)) {
-                    val title = if (switching) t("vibe.projects") else when (m.screen) {
-                        Home -> "DGL · ${t("vibe.home")}"
-                        HomeLogs -> t("vibe.home_logs")
-                        Projects -> t("vibe.projects")
-                        Tasks -> t("vibe.tasks")
-                        Files -> t("vibe.files")
-                        Code -> m.current?.base?.file ?: t("vibe.code")
-                        Changes, Diff -> t("vibe.changes")
-                        Logs -> t("vibe.logs")
-                        Terminal -> t("vibe.shell")
-                        Settings -> t("vibe.setup")
-                        else -> m.chat?.name ?: t("vibe.new")
-                    }
-                    Text(openingLog?.source ?: title,fontSize = 14.sp,fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (!switching && !m.onHome && openingLog == null) VLabel(listOfNotNull(m.project?.name, client?.host?.alias).joinToString(" · "))
-                }
-                if (searchable) VIcon(UiIcons.search, t("vibe.search"), m.search) {
-                    m.search = !m.search
-                    m.query = ""
-                }
-                VAction(t("vibe.manual")) { manual() }
-            }
-            if (!compact || !projectMode) HorizontalDivider()
-            if (m.search && searchable) OutlinedTextField(m.query, { m.query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                placeholder = { Text(t("vibe.search")) })
-            if (s.busy || openingLog != null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (openingLog != null) return@Column
-            val error = m.warning.ifEmpty { if (m.onHome || s.error == t("vibe.offline")) "" else s.error }
-            if (projectMode && !s.connected) VAction(t("vibe.offline"),true) { m.go(Projects) }
-            if (error.isNotEmpty()) Text(error,Modifier.padding(horizontal = 8.dp),fontSize = 13.sp,color = MaterialTheme.colorScheme.error)
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (sideProjects) {
-                    Column(Modifier.width(232.dp).background(MaterialTheme.colorScheme.surfaceContainer)) {
-                        if (switching) m.ProjectList(model, edit) else when (m.screen) {
-                            Code -> m.FilesView()
-                            Diff -> m.ChangeList()
-                            else -> m.ProjectList(model, edit)
-                        }
-                    }
-                    VerticalDivider()
-                }
-                val page: @Composable ColumnScope.() -> Unit = {
-                    if (switching) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(t("vibe.connect")) }
-                    } else when (m.screen) {
-                        Home -> {
-                            val dockHome = wide && !compact
-                            val expanded = dockHome && m.homeLogPanel
-                            Column(Modifier.weight(1f)) { m.Overview(model,edit,sideProjects) }
-                            HorizontalDivider()
-                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .semantics { selected = expanded }
-                                .clickable(role = Role.Button) {
-                                    if (dockHome) m.homeLogPanel = !m.homeLogPanel else m.go(HomeLogs)
-                                }.padding(horizontal=12.dp), verticalAlignment=Alignment.CenterVertically) {
-                                Text(t("vibe.home_logs"), Modifier.weight(1f), fontSize=14.sp, fontWeight=FontWeight.SemiBold)
-                                Text(if (!dockHome) "›" else if (expanded) "▾" else "▴", Modifier.clearAndSetSemantics {})
-                            }
-                            if (expanded) Column(Modifier.weight(0.8f)) { m.LogView(docked = true) }
-                        }
-                        HomeLogs -> m.LogView()
-                        Projects -> m.ProjectList(model,edit)
-                        Chat, Models, Approval -> if (m.project != null && m.pending==null) m.Conversation() else m.ProjectList(model,edit)
-                        Tasks -> if (m.project != null) m.TaskList() else m.Overview(model,edit,sideProjects)
-                        Files -> m.FilesView()
-                        Code -> m.Editor()
-                        Changes -> m.ChangeList()
-                        Diff -> m.DiffView()
-                        Settings -> m.AgentSettings(settings)
-                        Logs -> m.LogView()
-                        Terminal -> m.TerminalPane(model,local.preferences)
-                    }
-                }
-                Column(Modifier.weight(1f)) {
-                    if (grouped) VibeGroups(m, page) else page()
-                }
-                if (sideChat || (!switching && !split && triple && m.screen == Chat)) {
-                    VerticalDivider()
-                    Column(Modifier.width(336.dp)) {
-                        if (sideChat) m.Conversation() else m.TaskList()
-                    }
-                }
-            }
-            if (dock && m.logPanel) {
-                HorizontalDivider()
-                Column(Modifier.fillMaxWidth().height(180.dp)) {
-                    m.LogView(docked = true)
-                }
-            }
-            // A short landscape or split window still needs a route out of the project.
-            // Reserve the last few rows for editing when the keyboard covers most of it.
-            if (showNavigation && !switching && m.screen !in listOf(Terminal,HomeLogs)) {
-                HorizontalDivider()
-                m.Navigation(this@BoxWithConstraints.maxWidth, projectMode, compact, dock, manual) {
-                    focus.clearFocus()
-                    m.back()
-                }
-            }
-        }
-        if (medium && m.projectSheet) {
-            ModalBottomSheet(onDismissRequest = { m.projectSheet = false }) {
-                m.ProjectList(model,edit)
-            }
-        }
-    }
-    if (m.screen in listOf(Models,Approval)) ModalBottomSheet(onDismissRequest = m::back) {
-        if (m.screen == Models) m.ModelPicker() else LazyColumn {
-            items(s.approvals, key = { it.id }) { m.ApprovalRequest(it) }
-        }
-    }
+    m.Ide(model,manual,settings,edit)
     m.prompt?.let { prompt ->
         val folders = prompt.folders
         if (prompt.sessions != null) {
@@ -335,15 +219,17 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
     }
 }
 
-@Composable private fun VibeMemory.ProjectList(model: AppModel, edit: (HostProfile?) -> Unit) {
+@Composable internal fun VibeMemory.ProjectList(model: AppModel, edit: (HostProfile?) -> Unit) {
     val local by model.local.collectAsState()
     val state = overview
-    val client = clients[host]
+    val target = projectHost
+    val setup = projectState
+    val client = clients[target]
     val trust = client?.trustRequest?.collectAsState()?.value
     val status = client?.status?.collectAsState()?.value
     val colors = MaterialTheme.colorScheme
     LazyColumn(Modifier.fillMaxSize().background(colors.surface)) {
-        if (screen != Projects) item { VHeading(t("vibe.projects")) }
+        if (popup != Projects && !tabs.wide) item { VHeading(t("vibe.projects")) }
         for (id in (local.preferences.vibeRecent.keys + hosts.keys).distinct()
             .filter { id -> id in clients || local.hosts.any { it.id == id } }) {
             val alias = local.hosts.find { it.id == id }?.alias ?: clients[id]?.host?.alias ?: id
@@ -358,11 +244,13 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                         .background(if (active) colors.surfaceContainer else colors.surface)
                         .semantics { selected = active }.clickable(role = Role.Button) { openProject(id, p.id) }
                         .padding(horizontal = VibeInset, vertical = 6.dp)) {
-                        Text((if (active) "▾  " else "▸  ") + p.name, fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            UiGlyph(if (active) UiIcons.chevronDown else UiIcons.chevronRight)
+                            Text(p.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         VLabel(alias, Modifier.padding(start = 16.dp))
                     }
-                    if (!active) HorizontalDivider()
                 }
                 if (active) {
                     items(state.conversations) { c ->
@@ -372,18 +260,21 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                     item {
                         VAction("＋ ${t("vibe.new")}", modifier = Modifier.fillMaxWidth()
                             .padding(start = VibeInset + 16.dp, end = VibeInset)) { openProject(id, p.id, "") }
-                        HorizontalDivider()
                     }
                 }
             }
+        }
+        if (popup != Projects && tabs.wide) {
+            item { VAction(t("vibe.manage_projects"),modifier=Modifier.fillMaxWidth()) { go(Projects) } }
+            return@LazyColumn
         }
         item { VHeading(t("common.hosts")) }
         items(local.hosts) { h ->
             Row(Modifier.fillMaxWidth().padding(end = VibeInset), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
-                ProjectRow(h.alias, h.id == host, Modifier.weight(1f)) {
+                ProjectRow(h.alias, h.id == target, Modifier.weight(1f)) {
                     if (runCatching { model.credentials.read(h.credentialRef) }.getOrNull() == null) edit(h)
-                    else { if (screen != Projects) go(Projects); host = h.id; pending = null; refresh++ }
+                    else { if (popup != Projects) go(Projects); browseHost = h.id; refresh++ }
                 }
                 val auto = h.id in local.preferences.vibeAuto
                 VAction(t("vibe.auto"),auto) {
@@ -392,26 +283,25 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                     if (auto) change() else ask(t("vibe.auto"),context = t("vibe.confirm_auto")) { change() }
                 }
             }
-            HorizontalDivider()
         }
         item { VAction(t("host.add_short"), modifier = Modifier.fillMaxWidth().padding(horizontal = VibeInset)) { edit(null) } }
         item {
-            if (host.isNotEmpty()) VHeading(local.hosts.find { it.id == host }?.alias ?: client?.host?.alias ?: host)
+            if (target.isNotEmpty()) VHeading(local.hosts.find { it.id == target }?.alias ?: client?.host?.alias ?: target)
             Column(Modifier.fillMaxWidth().padding(horizontal = VibeInset, vertical = 4.dp)) {
                 when {
                     trust != null -> {
                         Text(tr("workspace.first_connection_prompt", trust.endpoint, trust.fingerprint))
                         VAction(t("workspace.trust_after_verify"), true, Modifier.fillMaxWidth()) { client.trust() }
                     }
-                    host.isEmpty() -> Text(t("vibe.connect"), fontSize = 14.sp)
-                    !state.connected -> {
+                    target.isEmpty() -> Text(t("vibe.connect"), fontSize = 14.sp)
+                    !setup.connected -> {
                         Text(status?.message?.ifBlank { null } ?: t("vibe.offline"))
                         VAction(t("workspace.retry_refresh")) {
                             if (client != null) client.retryNow() else refresh++
                         }
                     }
-                    !state.installed -> VAction(t("vibe.install"), true, Modifier.fillMaxWidth()) {
-                        confirm("vibe.install", command("install"), t("vibe.consent"))
+                    !setup.installed -> VAction(t("vibe.install"), true, Modifier.fillMaxWidth()) {
+                        confirmInstall()
                     }
                     else -> VAction(t("vibe.register"), modifier = Modifier.fillMaxWidth(), style = VActionStyle.Primary) {
                         registerProject()
@@ -422,7 +312,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
     }
 }
 
-@Composable private fun VibeMemory.Overview(model: AppModel,edit: (HostProfile?) -> Unit, projectsVisible: Boolean) {
+@Composable internal fun VibeMemory.Overview(model: AppModel,edit: (HostProfile?) -> Unit, projectsVisible: Boolean) {
     var sort by remember { mutableStateOf(false) }
     var filter by remember { mutableIntStateOf(0) }
     val labels = listOf("vibe.all","vibe.attention","vibe.failed","vibe.running","vibe.recent")

@@ -139,6 +139,18 @@ impl Tabs {
             );
         }
     }
+    pub(super) fn close_files(&mut self, scope: &str) {
+        let ids: Vec<_> = self
+            .pages
+            .iter()
+            .filter_map(|(&id, page)| {
+                (page.place.screen == Files && page.place.scope() == scope).then_some(id)
+            })
+            .collect();
+        for id in ids {
+            self.remove(id);
+        }
+    }
     fn remove(&mut self, tab: TabId) {
         self.workspace.close(tab);
         self.pages.remove(&tab);
@@ -507,7 +519,6 @@ impl Desktop {
                     .gap_0()
                     .border_b_2()
                     .border_color(rgb(if selected { p.accent } else { p.line }))
-                    .when(selected, |d| d.bg(rgb(p.selection)))
                     .child(button)
                     .when(g.tabs.len() > 1 || tabs.multiple(), |d| {
                         d.child(self.vicon(
@@ -689,6 +700,12 @@ impl Desktop {
                 match screen {
                     Home => self.overview(width, cx),
                     Chat => self.chat_view(width, false, cx),
+                    Files
+                        if !self.vibe.files.contains_key(&self.vibe.scope())
+                            && !self.vibe.tabs.multiple() =>
+                    {
+                        self.chat_view(width, false, cx)
+                    }
                     Files => self.code_view(cx),
                     Tasks => self.task_view(false, width >= 520., cx),
                     Changes => self.review_view(cx),

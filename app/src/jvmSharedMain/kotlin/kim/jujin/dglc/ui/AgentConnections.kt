@@ -114,7 +114,6 @@ internal class HookReview(
 
 @Composable internal fun VibeMemory.ProjectAgentConnections() {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(t("vibe.check_hint"), fontSize = 14.sp, lineHeight = 20.sp)
         AgentConnections(project = this@ProjectAgentConnections, onReview = ::reviewHooks)
     }
 }
@@ -167,47 +166,38 @@ private fun connectionHint(config: JsonObject?, info: VibeAgent?): String = when
             val checked = config ?: buildJsonObject { put("agent", name); put("path", path) }
             onReview(HookReview(receipt, install, checked, configs))
         }
-        VGroup {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(LauncherIcons.agent(name), null, Modifier.size(18.dp))
-                    Text(displayName, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Column(Modifier.fillMaxWidth()) {
+            val checked = config != null || info?.active == true || installed || !info?.error.isNullOrEmpty()
+            Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),verticalAlignment = Alignment.CenterVertically) {
+                Icon(LauncherIcons.agent(name), null, Modifier.size(20.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(displayName, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(if (info?.active == true && !waiting) t("vibe.available") else status,
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium,
+                        color = if (installed || waiting || info?.active == true) colors.primary else colors.onSurfaceVariant)
                 }
-                Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (installed || waiting || info?.active == true) colors.primary else colors.onSurfaceVariant)
-            }
-            if (version.isNotEmpty() && version != t("agent.unknown")) VLabel(version)
-            if (waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else connectionHint(config, info).takeIf(String::isNotEmpty)?.let { hint ->
-                Text(hint, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp, lineHeight = 18.sp,
-                    color = when {
-                        info?.active == true -> colors.primary
-                        !canSetup || (!info?.error.isNullOrEmpty() && !needsSetup) -> colors.error
-                        else -> colors.onSurfaceVariant
-                    })
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
-                if (project != null) VAction(t("vibe.check"), enabled = enabled,
-                    modifier = Modifier.semantics { contentDescription = "$displayName · ${t("vibe.check")}"; stateDescription = status },
-                    style = if (info?.active == true || needsSetup) VActionStyle.Outline else VActionStyle.Primary) {
+                if (project != null && (!checked || open)) VAction(t("vibe.check"), enabled = enabled,
+                    modifier = Modifier.semantics { contentDescription = "$displayName · ${t("vibe.check")}"; stateDescription = status }) {
                     project.submit(command("probe", "agent" to name))
                 }
-                if (needsSetup) VAction(t(if (installed) "vibe.repair" else "vibe.hook"),
-                    style = VActionStyle.Primary, enabled = enabled) { review(true) }
-                if (config != null || path.isNotEmpty() || !info?.installer.isNullOrEmpty()) {
-                    val label = t(when {
-                        open -> "common.collapse"
-                        installed || config.flag("removable") -> "agent.manage"
-                        else -> "agent.details"
-                    })
+                if (checked) {
+                    val label = t(if (open) "common.collapse" else if (installed || info?.active == true ||
+                        config.flag("removable")) "agent.manage" else "agent.details")
                     VAction(label, selected = open, modifier = Modifier.semantics { contentDescription = "$displayName · $label" }) {
                         expanded = if (open) null else name
                     }
                 }
             }
+            if (waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (open) {
-                HorizontalDivider()
+                if (version.isNotEmpty() && version != t("agent.unknown")) VLabel(version)
+                connectionHint(config, info).takeIf(String::isNotEmpty)?.let { hint ->
+                    Text(hint, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp, lineHeight = 18.sp,
+                        color = if (info?.error.isNullOrEmpty() || needsSetup) colors.onSurfaceVariant else colors.error)
+                }
+                if (needsSetup) VAction(t(if (installed) "vibe.repair" else "vibe.hook"),
+                    style = VActionStyle.Primary, enabled = enabled) { review(true) }
                 if (path.isNotEmpty()) SelectionContainer { Text(path, style = MaterialTheme.typography.bodySmall) }
                 if (project != null) Text(t("vibe.probe_hint"), style = MaterialTheme.typography.bodySmall)
                 config?.collection?.let { sc ->

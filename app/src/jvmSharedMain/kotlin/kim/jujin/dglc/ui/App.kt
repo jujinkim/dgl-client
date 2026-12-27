@@ -163,7 +163,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             val workspaceMode = maxWidth >= 840.dp
             val mobileLayout = !workspaceMode
             val vibe = local.preferences.vibeMode
-            val shell = vibe && model.vibe.screen == VibeScreen.Terminal && selected != null &&
+            val shell = vibe && model.vibe.terminalInputAllowed && selected != null &&
                 selected === model.vibe.currentTerminal(connections)
             val toggleMode = {
                 if (!vibe && !model.vibe.tabs.wide) model.vibe.go(VibeScreen.Home)

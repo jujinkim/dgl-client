@@ -21,7 +21,10 @@ import kim.jujin.dglc.ui.VibeScreen.*
     val model = LocalAppModel.current
     val folder = trees[scope]
     VStrip {
-        if (folder != null && folder.folder != ".") VAction("↑  ${folder.folder}") { openFile(folder.parent) }
+        if (folder != null && folder.folder != ".") {
+            VIcon(UiIcons.arrowUp, t("vibe.previous")) { openFile(folder.parent) }
+            VLabel(folder.folder)
+        }
         VAction(t("vibe.refresh")) { openFile(folder?.folder ?: ".") }
         VAction("SFTP") {
             val source = source(host)
@@ -32,10 +35,15 @@ import kim.jujin.dglc.ui.VibeScreen.*
     }
     LazyColumn(Modifier.fillMaxSize(), state = lists.getOrPut("tree:$scope:${folder?.folder}") { LazyListState() }) {
         items(folder?.entries.orEmpty().filter { it.name.contains(query,true) }) { item ->
-            Text((if (item.directory) "▸  " else "   ") + item.name.substringAfterLast('/'),
-                Modifier.fillMaxWidth().heightIn(min=48.dp).clickable { openFile(item.name) }.padding(10.dp),
-                fontSize = 14.sp)
-            HorizontalDivider()
+            val path = item.name
+            val selected = path == active[scope]
+            Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
+                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+                .semantics { this.selected = selected }.clickable { openFile(path) }
+                .padding(horizontal = VibeInset), verticalAlignment = Alignment.CenterVertically) {
+                if (item.directory) UiGlyph(UiIcons.folder) else Spacer(Modifier.width(20.dp))
+                Text(path.substringAfterLast('/'), Modifier.padding(start = VibeGap), fontSize = 14.sp)
+            }
         }
     }
 }
@@ -86,16 +94,14 @@ private data class EditorTool(
         if (editor.saving) return
         fun clear() {
             if (close) {
-                documents.remove(k)
-                val next = documents.keys.firstOrNull { it.first == scope }
-                if (next == null) { active.remove(scope); go(Files) } else active[scope] = next.second
+                closeFile(k)
             } else documents[k] = VibeBuffer(buffer.latest ?: doc)
         }
         if (editor.dirty) ask(t("editor.discard"),context = t("editor.discard_note")) { clear() } else clear()
     }
     val prefix = editor.value.text.take(editor.value.selection.min)
     val line = prefix.count { it=='\n' }+1
-    if (documents.keys.count { it.first == scope } > 1) VStrip {
+    if (tabs.wide || documents.keys.count { it.first == scope } > 1) VStrip {
         documents.filterKeys { it.first==scope }.forEach { (id,b) ->
             VTab((if(b.editor.dirty) "● " else "")+id.second.substringAfterLast('/'),id==k) { active[scope]=id.second }
         }
@@ -162,7 +168,7 @@ private data class EditorTool(
             submit(command("git","workspace" to w.id))
         }
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = lists.getOrPut("changes:$key") { LazyListState() }) {
         if (git==null) item { VLabel(t("vibe.empty")) }
         else {
             item { VHeading(git.base.take(12).ifEmpty { t("vibe.changes") }) }
@@ -173,7 +179,6 @@ private data class EditorTool(
                     Text("${file.status}  ${file.name}",Modifier.weight(1f),fontSize=13.sp,fontFamily=FontFamily.Monospace)
                     VLabel("+${file.added} −${file.removed}",accent=true)
                 }
-                HorizontalDivider()
             }
             items(git.modules) { m ->
                 val path=m.str("path")
@@ -220,7 +225,7 @@ private data class EditorTool(
     }
     VHeading(d.file)
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f), state = lists.getOrPut("diff:$key:${d.file}:${d.digest}") { LazyListState() }) {
             items(d.lines) { line ->
                 val scheme=MaterialTheme.colorScheme
                 val color=when(line.kind) { "+"->scheme.secondaryContainer;"-"->scheme.errorContainer;else->scheme.surface }

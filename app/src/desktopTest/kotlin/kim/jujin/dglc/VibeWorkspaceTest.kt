@@ -8,6 +8,111 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups() {
+        assertEquals(listOf("vibe.chat","vibe.files","vibe.diff","vibe.shell","common.more"), phoneLabels)
+        val d = VibeDocks()
+        fun layout(width: Int, screen: VibeScreen = VibeScreen.Code, keyboard: Boolean = false,
+                   split: Boolean = false) = d.layout(width,680,screen,split,keyboard)
+        for (w in listOf(320,390,600,839)) {
+            val single = layout(w)
+            assertTrue(single.center && single.phoneNav && !single.wide)
+            assertNull(single.left)
+            assertNull(single.right)
+            assertFalse(layout(w,keyboard=true).phoneNav)
+        }
+        for (w in listOf(840,900,1199,1200,1240)) {
+            assertNull(layout(w,VibeScreen.Chat).right)
+            assertEquals(VibeScreen.Chat,layout(w).right)
+            assertEquals(if (w>=1200) VibeScreen.Files else null,layout(w).left)
+            assertNull(layout(w,split=true).right)
+            assertNull(layout(w).bottom)
+        }
+        d.leftWidth = 213f
+        d.explore(VibeScreen.Changes,null)
+        d.inspect(VibeScreen.Tasks,layout(900).right,false)
+        d.openBottom(VibeScreen.Logs)
+        assertNull(layout(900).left)
+        assertEquals(VibeScreen.Tasks, layout(900).right)
+        d.explore(VibeScreen.Changes, layout(900).left)
+        assertEquals(VibeScreen.Changes, layout(900).left)
+        assertNull(layout(900).right)
+        val previous = layout(1240)
+        assertEquals(VibeScreen.Changes,previous.left)
+        assertEquals(VibeScreen.Tasks,previous.right)
+        assertEquals(VibeScreen.Logs,previous.bottom)
+        assertNull(layout(900,keyboard=true).bottom)
+        assertNull(layout(900,keyboard=true).left)
+        for (dock in Dock.entries) {
+            d.maximize(dock)
+            assertFalse(layout(900).center)
+            assertTrue(layout(390).center)
+            d.maximize(dock)
+            assertEquals(previous,layout(1240))
+        }
+        d.inspect(VibeScreen.Tasks,previous.right,false)
+        assertNull(layout(1240).right)
+        d.revealChat()
+        assertNull(layout(900).right)
+        d.close(Dock.Left)
+        assertEquals(VibeScreen.Chat,layout(900).right)
+        assertFalse(d.layout(852,115,VibeScreen.Chat,false,true,windowHeight=390).wide)
+        assertTrue(d.layout(900,250,VibeScreen.Code,false,true,windowHeight=700).wide)
+        assertEquals(213f,d.leftWidth)
+    }
+
+    @Test fun popupAndFileLifecycleKeepTargetSelectionAndHistory() {
+        val view = VibeMemory()
+        view.host = "work"
+        val doc = VibeDocument(file="src/a.kt",text="first line")
+        view.accept("work",VibeHostOverview(project="p",conversation="c",detail=VibeDetail(document=doc)))
+        view.accept("lab",VibeHostOverview(project="other"))
+        view.go(VibeScreen.Chat)
+        view.tabs.resize(true,view)
+        view.go(VibeScreen.Code)
+        val tab = view.tabs.selected
+        val buffer = assertNotNull(view.current)
+        buffer.editor.change(TextFieldValue(doc.text,TextRange(2,4)))
+        val draft = TextFieldValue("unsent",TextRange(2))
+        view.drafts[view.key]=draft
+        view.go(VibeScreen.Projects)
+        view.browseHost="lab"
+        assertEquals("other",view.projectState.project)
+        assertEquals("work:p:c",view.key)
+        view.back()
+        assertEquals("work",view.projectHost)
+        view.go(VibeScreen.Settings)
+        view.category=VibeCategory.ModelsRoles
+        view.go(VibeScreen.Models)
+        assertTrue(view.modelsOverSettings)
+        view.back()
+        assertEquals(VibeScreen.Settings,view.popup)
+        assertEquals(VibeCategory.ModelsRoles,view.category)
+        view.back()
+        assertNull(view.popup)
+        assertEquals(tab,view.tabs.selected)
+        assertSame(buffer,view.current)
+        assertEquals(TextRange(2,4),buffer.editor.value.selection)
+        view.back()
+        assertEquals(VibeScreen.Chat,view.screen)
+        view.next()
+        assertEquals(VibeScreen.Code,view.screen)
+        view.docks.openBottom(VibeScreen.Logs)
+        view.previousPage()
+        assertEquals(VibeScreen.Chat,view.screen)
+        assertEquals(VibeScreen.Logs,view.docks.bottom)
+        view.next()
+        view.closeFile(view.scope to doc.file)
+        assertEquals(VibeScreen.Chat,view.screen)
+        assertNull(view.current)
+        assertTrue(view.tabs.workspace.groups.values.flatMap { it.tabs }.none { view.tabs.page(it)?.screen == VibeScreen.Code })
+        assertEquals(draft,view.drafts[view.key])
+        view.go(VibeScreen.Diff)
+        assertTrue(view.attach("review"))
+        assertEquals(VibeScreen.Diff,view.screen)
+        assertEquals("unreviewsent",view.drafts[view.key]?.text)
+    }
+
+
     @Test fun splitTabsKeepChatTargetsDraftsAndLocalGeometrySeparate() {
         val directory = java.nio.file.Files.createTempDirectory("dgl-vibe-tabs").toFile()
         try {
@@ -354,7 +459,8 @@ class VibeWorkspaceTest {
             assertTrue(view.attachLines(view.key, buffer, code))
             val insert = if (code) "$label\n한글\n日本語\n" else label
             assertEquals("앞 $insert 뒤", view.drafts[view.key]?.text)
-            assertEquals(VibeScreen.Chat, view.screen)
+            assertEquals(VibeScreen.Code, view.screen)
+            assertSame(buffer, view.current)
             assertEquals(selected, buffer.editor.value)
         }
         buffer.editor.change(selected.copy(composition = TextRange(8, 10)))

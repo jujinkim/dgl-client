@@ -8,9 +8,25 @@ pub(super) struct Navigation {
     buttons: RefCell<HashMap<SharedString, (FocusHandle, bool)>>,
     scrolls: RefCell<HashMap<&'static str, ScrollHandle>>,
     reveal: RefCell<Option<FocusHandle>>,
+    anchors: std::rc::Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
 }
 
 impl Navigation {
+    pub(super) fn anchor(&self, id: &str) -> Option<Bounds<Pixels>> {
+        self.anchors.borrow().get(id).copied()
+    }
+    pub(super) fn marker(&self, id: SharedString) -> impl IntoElement {
+        let anchors = self.anchors.clone();
+        canvas(
+            move |bounds, _, _| {
+                anchors.borrow_mut().insert(id, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     pub(super) fn reset_scroll(&self, id: &'static str) {
         self.scrolls.borrow_mut().remove(id);
     }

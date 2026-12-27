@@ -65,6 +65,7 @@ internal fun settingsClusters(): List<List<SettingsCategory>> =
     }
 
 @Composable internal fun SettingsScreen(model: AppModel, mobileLayout: Boolean, initial: SettingsCategory?, dismiss: () -> Unit) {
+    val bounded = model.local.value.preferences.vibeMode
     val twoPane = !mobileLayout
     var route by remember { mutableStateOf(initial) }
     var restoreEntry by remember { mutableStateOf<SettingsCategory?>(null) }
@@ -95,7 +96,8 @@ internal fun settingsClusters(): List<List<SettingsCategory>> =
         SettingsActionButton(t("common.close"), { leave(shown); dismiss() })
     }
     Dialog(back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        if (!twoPane) Surface(Modifier.fillMaxSize()) {
+        if (!twoPane) Surface(if (bounded) Modifier.fillMaxWidth().padding(horizontal=12.dp).fillMaxHeight(0.8f)
+            else Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                 if (shown == null) {
                     Text(t("common.settings"), Modifier.padding(horizontal = SettingsSpacing.page, vertical = 12.dp).semantics { heading() },
@@ -128,7 +130,7 @@ internal fun settingsClusters(): List<List<SettingsCategory>> =
             }
         } else BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(24.dp), contentAlignment = Alignment.Center) {
             val category = shown ?: SettingsCategory.General
-            Surface(Modifier.widthIn(max = 960.dp).fillMaxWidth().height(minOf(maxHeight, 760.dp)), shape = RoundedCornerShape(16.dp)) {
+            Surface(Modifier.widthIn(max = 960.dp).fillMaxWidth().height(minOf(if (bounded) maxHeight * 0.8f else maxHeight, 760.dp)), shape = RoundedCornerShape(if (bounded) 4.dp else 16.dp)) {
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                         Column(Modifier.width(SettingsSpacing.navWidth).fillMaxHeight().verticalScroll(navScroll).padding(12.dp)) {

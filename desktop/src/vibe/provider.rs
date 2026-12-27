@@ -59,7 +59,12 @@ impl Desktop {
         for host in hosts {
             let id = &host.id;
             let selected = visible && !home && id == self.vibe.target_host();
-            let watching = visible && self.vibe.tabs.background().any(|page| &page.host == id);
+            // The project picker may be observing a second host. Keep the working
+            // project's lease and receipts alive without treating the picker as a visit.
+            let active = self.vibe.here.screen != Home && id == &self.vibe.here.host;
+            let watching = visible
+                && (active && !selected
+                    || self.vibe.tabs.background().any(|page| &page.host == id));
             let pending =
                 self.vibe.sent.contains_key(id) || self.vibe.hosts.get(id).is_some_and(|s| s.busy);
             if !home && !selected && !pending && !watching {
@@ -133,6 +138,7 @@ impl Desktop {
             };
             if let Some(s) = conn.vibe().overview(after, home && !pending) {
                 if selected
+                    && active
                     && s.connected
                     && !s.busy
                     && let Some(project) = s.selected()
@@ -316,11 +322,11 @@ impl Desktop {
         let agent = text(&q["agent"]).to_owned();
         match conn.vibe_request(version, q) {
             Ok(id) => {
-                if let Some(s) = self.vibe.hosts.get_mut(&host) {
-                    if !matches!(op.as_str(), "references" | "folders" | "sessionFolder") {
-                        s.busy = true;
-                        s.busy_agent = agent;
-                    }
+                if let Some(s) = self.vibe.hosts.get_mut(&host)
+                    && !matches!(op.as_str(), "references" | "folders" | "sessionFolder")
+                {
+                    s.busy = true;
+                    s.busy_agent = agent;
                 }
                 self.vibe.tick = 0;
                 cx.notify();
@@ -342,7 +348,7 @@ impl Desktop {
         self.vibe.close_setup();
         self.vibe.back.push(self.vibe.here.clone());
         self.vibe.forward.clear();
-        self.vibe.maximized = None;
+        self.vibe.reveal_chat();
         self.vibe.here = Place {
             host: host.clone(),
             project: project.clone(),
@@ -393,10 +399,19 @@ impl Desktop {
             return;
         };
         self.vibe.auto.remove(&host);
+        let browsing = self.vibe.project_host.is_some();
         if let Some(id) = self.host_tab(&host) {
-            self.activate_tab(id);
+            if !browsing {
+                self.activate_tab(id);
+            }
         } else {
-            self.start_tab(host_tree::probe_host(&h), cx);
+            let previous = self.workspace.selected();
+            if self.start_tab(host_tree::probe_host(&h), cx).is_some()
+                && browsing
+                && let Some(id) = previous
+            {
+                self.activate_tab(id);
+            }
         }
         self.vibe.tick = 0;
         self.poll_vibe(cx);
@@ -442,8 +457,7 @@ impl Desktop {
                         }
                         s.local.trust.insert(endpoint.clone(), fp.clone());
                         if s.save() {
-                            s.activate_tab(tid);
-                            s.reconnect(cx);
+                            s.reconnect_tab(tid, cx);
                         }
                     },
                 ));
@@ -463,8 +477,7 @@ impl Desktop {
                 t("workspace.retry_refresh"),
                 cx,
                 move |s, _, cx| {
-                    s.activate_tab(tid);
-                    s.reconnect(cx);
+                    s.reconnect_tab(tid, cx);
                 },
             ))
     }
@@ -544,21 +557,22 @@ impl Desktop {
             out = out.child(self.vbtn("v-back-setup", t("vibe.setup"), cx, |s, _, _| {
                 s.vibe.open_setup(Settings)
             }));
-        } else {
-            out = out.child(
-                row()
-                    .flex_wrap()
-                    .child(div().flex_1().min_w(px(160.)).child(t("vibe.check_hint")))
-                    .child(self.ask(
-                        "v-project-name",
-                        t("vibe.rename"),
-                        t("vibe.name"),
-                        json!({"op":"renameProject"}),
-                        cx,
-                    )),
-            );
-            out = out.child(self.agent_connections(agents::Source::Project(s), cx));
-            out = out.child(section(p, t("vibe.model")));
+        } else if v.category.unwrap_or_default() == 0 {
+            out = out
+                .child(
+                    row()
+                        .child(title(t("vibe.agent_connections")))
+                        .child(self.ask(
+                            "v-project-name",
+                            t("vibe.rename"),
+                            t("vibe.name"),
+                            json!({"op":"renameProject"}),
+                            cx,
+                        )),
+                )
+                .child(self.agent_connections(agents::Source::Project(s), cx));
+        } else if v.category == Some(1) {
+            out = out.child(section(p, t("vibe.models_roles")));
             let settings = &project.settings;
             for (picker, label) in [
                 (
@@ -604,13 +618,26 @@ impl Desktop {
                 }
                 out = out.child(line);
             }
-            let mut options = group(p);
+        } else {
+            let settings = &project.settings;
+            let git = v.category == Some(3);
+            let mut options = group(p).child(section(
+                p,
+                t(if git {
+                    "vibe.git_work"
+                } else {
+                    "vibe.collaboration"
+                }),
+            ));
             for (key, label) in [
                 ("orchestrate", "vibe.orchestrate"),
                 ("isolate", "vibe.isolate"),
                 ("autoPlan", "vibe.auto_plan"),
                 ("autoApply", "vibe.auto_apply"),
             ] {
+                if git != matches!(key, "isolate" | "autoApply") {
+                    continue;
+                }
                 let enabled = settings[key] == true;
                 options = options.child(
                     row().child(div().flex_1().min_w_0().child(t(label))).child(

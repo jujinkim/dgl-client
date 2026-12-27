@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -14,16 +16,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kim.jujin.dglc.core.t
 
-internal val VibeInset = 10.dp
-internal val VibeGap = 6.dp
+internal val VibeInset = 12.dp
+internal val VibeGap = 4.dp
 internal val VibeTarget = 48.dp
 
-internal enum class VActionStyle { Outline, Primary, Danger }
+internal enum class VActionStyle { Flat, Primary, Danger }
 
-// Keep the 48dp hit area outside the 40dp outline, including with the IME open.
+// Keep the full hit area even when the visual fill is inset.
 @Composable internal fun VAction(
     label: String, selected: Boolean = false, modifier: Modifier = Modifier,
-    style: VActionStyle = VActionStyle.Outline, enabled: Boolean = true, maxLines: Int = 1, click: () -> Unit,
+    style: VActionStyle = VActionStyle.Flat, enabled: Boolean = true, maxLines: Int = 1, click: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val (fill, onFill) = LocalAccentFill.current
@@ -35,22 +37,17 @@ internal enum class VActionStyle { Outline, Primary, Danger }
         selected -> colors.primary
         else -> colors.onSurface
     }
-    val edge = when {
-        !enabled -> colors.outlineVariant
-        style == VActionStyle.Danger || selected -> foreground
-        else -> colors.outline
-    }
     val background = when {
         !enabled -> colors.surfaceContainer
         primary -> fill
         selected -> colors.secondaryContainer
-        else -> colors.surface
+        else -> Color.Transparent
     }
     Box(modifier.sizeIn(minWidth = VibeTarget, minHeight = VibeTarget)
         .semantics { if (selected) this.selected = true }
         .clickable(enabled = enabled, role = Role.Button, onClick = click)
         .padding(vertical = 4.dp)
-        .background(background).border(1.dp, edge)
+        .background(background)
         .padding(horizontal = if (maxLines > 1) 6.dp else 9.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center) {
         Text(label, fontSize = if (maxLines > 1) 13.sp else 14.sp, lineHeight = 17.sp,
@@ -69,11 +66,18 @@ internal enum class VActionStyle { Outline, Primary, Danger }
     }
 }
 
-@Composable internal fun VTab(label: String, selected: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
+internal fun Modifier.activeTab(active: Boolean, accent: Color) = drawBehind {
+    if (active) {
+        val y = size.height - 1.dp.toPx()
+        drawLine(accent, Offset(0f, y), Offset(size.width, y), 2.dp.toPx())
+    }
+}
+
+@Composable internal fun VTab(label: String, selected: Boolean, modifier: Modifier = Modifier, toggle: Boolean = false, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Box(modifier.heightIn(min = VibeTarget).widthIn(min = VibeTarget)
-        .background(if (selected) colors.secondaryContainer else Color.Transparent)
-        .semantics { this.selected = selected }.clickable(role = Role.Tab, onClick = click)
+        .activeTab(selected, colors.primary)
+        .semantics { this.selected = selected }.clickable(role = if (toggle) Role.Button else Role.Tab, onClick = click)
         .padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
         Text(label, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = if (selected) colors.primary else colors.onSurface,
@@ -91,11 +95,12 @@ internal enum class VActionStyle { Outline, Primary, Danger }
 }
 
 @Composable internal fun VGroup(
-    modifier: Modifier = Modifier, edge: Color = MaterialTheme.colorScheme.outlineVariant,
+    modifier: Modifier = Modifier, edge: Color = Color.Transparent,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
-        .border(1.dp, edge).padding(horizontal = VibeInset, vertical = 8.dp),
+        .drawBehind { drawLine(edge, Offset.Zero, Offset(0f, size.height), 4.dp.toPx()) }
+        .padding(horizontal = VibeInset, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
 }
 

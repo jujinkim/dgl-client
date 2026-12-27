@@ -160,8 +160,8 @@ internal fun VibeTask.details(target: String) = buildList {
         LazyColumn(Modifier.fillMaxSize(), state = list) {
             items(s.approvals, key = { it.id }) { ApprovalRequest(it) }
             item {
-                if (round != null && screen == Tasks) {
-                    val label = "${if (open) "▾" else "▸"} ${t("vibe.graph")}  ·  ${t("vibe.round")} $round"
+                if (round != null) {
+                    val label = "${t("vibe.graph")}  ·  ${t("vibe.round")} $round"
                     VAction(label, open, Modifier.fillMaxWidth().padding(horizontal = VibeInset)) { open = !open }
                     if (open) key(s.run, round) {
                         DependencyGraph(remember(s.tasks) { taskGraph(s.tasks, round) }, task, ::choose)
@@ -178,7 +178,7 @@ internal fun VibeTask.details(target: String) = buildList {
                         .padding(VibeInset, 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         VStatus(job.status)
                         Text(job.label, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
-                        Text(job.summary(next[job.round to job.spec.id].orEmpty()), fontSize = 13.sp,
+                        if (active) Text(job.summary(next[job.round to job.spec.id].orEmpty()), fontSize = 13.sp,
                             lineHeight = 18.sp, color = if (active) colors.onSurface else colors.onSurfaceVariant)
                     }
                     if (active) {
@@ -186,7 +186,7 @@ internal fun VibeTask.details(target: String) = buildList {
                             VAction(t("vibe.logs")) {
                                 if (job.id == task) {
                                     logState.tab = 0
-                                    go(Logs)
+                                    showScreen(Logs)
                                 }
                             }
                             if (job.status == "proposed" && planApproval != null) {
@@ -204,12 +204,11 @@ internal fun VibeTask.details(target: String) = buildList {
                         }
                     }
                 }
-                HorizontalDivider()
             }
             items(s.workspaces) { w ->
                 VAction("${t("vibe.changes")} · ${w.base.take(8)}", modifier = Modifier.padding(horizontal = VibeInset)) {
                     submit(command("git","workspace" to w.id))
-                    go(Changes)
+                    if (tabs.wide) { docks.explorer=Changes;docks.hideExplorer=false;docks.maximized=null } else go(Changes)
                 }
             }
         }

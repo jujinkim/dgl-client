@@ -131,6 +131,14 @@ psmux 응답 fixture, 실제 Windows 실행, 실제 로그인·유료 모델 호
 `DGL_VIBE_WIDTH`, `DGL_VIBE_HEIGHT`, `DGL_VIBE_LANG`, `DGL_VIBE_THEME`로 크기와 언어·테마를 지정합니다. 샘플 공급자는 릴리스에서 제외합니다.
 400×300에서 터미널과 로그를 열고 닫아 전송·중지 버튼을 확인합니다. Tab과 Shift+Tab으로 도구 모음 양 끝까지 이동하고 삭제 확인창에서 초기 선택이 취소인지, Esc로 원래 버튼에 돌아오는지 확인합니다. GPUI의 `compact_` 검사와 `vibe_confirmation_exposes_only_its_actions_and_follows_keyboard_focus`는 위치·포커스와 AccessKit의 버튼 이름·동작을 확인합니다.
 
+IDE 배치만 확인하려면 실행 중인 전용 API 36 AVD에서 메모리 표본 검사를 선택합니다. 이 경로는 격리 SSH나 실제 CLI를 사용하지 않습니다. 원본 Debug APK와 계측 APK가 필요합니다.
+
+```sh
+ANDROID_SERIAL=emulator-5580 python3 scripts/vibe_android_smoke.py --sample-only --width 390 --theme dark
+```
+
+`--theme light` 또는 `--theme dark`와 아래 폭을 조합할 수 있습니다. 결과는 `artifacts/vibe-ux/android/ide/`에 저장합니다. 휴대폰 하단 다섯 항목과 더보기, 설정을 닫은 뒤 초안, IME 위 포커스, 파일 참조 후 편집기, 넓은 화면의 도구 창 접기와 복원, 마지막 파일을 닫은 뒤 대화 초안을 확인합니다.
+
 이미 빌드된 원본 Debug APK와 계측 APK, 실행 중인 전용 `Dgl_API36`에서 다음 검사를 실행합니다. 실제 에뮬레이터 일련번호로 `ANDROID_SERIAL`을 지정하세요.
 
 ```sh
@@ -148,7 +156,7 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 | 390×852 | 영어 다크 | 회전, 질문 답변, 오프라인에서 재실행 차단, 복구 후 취소와 명시적 재실행 |
 | 720×900 | 영어 다크 | 프로젝트 시트, 화면 재생성, 미저장 편집본과 외부 변경 비교 |
 | 900×700 | 일본어 다크 | 코드와 대화 나란히 표시 |
-| 1240×860 | 한국어 라이트 | 프로젝트 탐색·코드·대화와 로그 패널 |
+| 1240×860 | 한국어 라이트 | 파일 탐색·코드·대화와 로그 패널 |
 
 전용 AVD의 표시 크기·밀도와 키보드 설정은 종료 시 복원합니다. Android 표본만 확인하려면 `AndroidVibeTest`를 단독 실행하고 `language`에 `ko`, `en`, `ja` 중 하나를 전달합니다.
 분할 화면에서는 `overviewApprovalAndReadOnlyEditor`에 `-e dgl.vibe.ime true`를 전달하고 샘플 홈에서 시스템 설정과 화면을 나눕니다. 앱이 분할 상태인 동안 대화 입력과 중지 버튼, 승인·변경·편집 화면을 확인합니다. Android 접근성 노드와 GPUI AccessKit 트리 검사는 실제 TalkBack·VoiceOver 음성 확인과 구분합니다.

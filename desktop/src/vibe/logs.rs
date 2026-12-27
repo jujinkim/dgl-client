@@ -144,6 +144,32 @@ impl Panel {
             self.key()
         }
     }
+    pub(super) fn dismiss_log_popup(&mut self, width: f32, window: &mut Window, cx: &App) -> bool {
+        for side in [false, true] {
+            let visible = if side {
+                self.right_visible(width) && self.inspector() == Some(Inspector::Logs)
+            } else {
+                self.tool >= 2 && self.maximized.is_none_or(|i| i == 2)
+            };
+            if !visible {
+                continue;
+            }
+            let log = self.log_mut(side);
+            if let Some(index) = log.picking.take() {
+                let prefix = if side { "v-side-log" } else { "v-log" };
+                let trigger = self
+                    .navigation
+                    .button(&format!("{prefix}-filter-{index}").into(), cx);
+                window.focus(&trigger);
+                return true;
+            }
+            if log.detail.take().is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn log_mut(&mut self, side: bool) -> &mut LogState {
         self.logs
             .entry(self.log_key(side))
@@ -474,16 +500,17 @@ impl Desktop {
         for (i, field) in FIELDS.iter().enumerate() {
             let selected = &state.filters[i];
             let label = if selected.is_empty() {
-                format!("{} ▾", t(field))
+                t(field).to_owned()
             } else {
                 let name = self.filter_label(i, selected);
-                format!("{} · {name} ▾", t(field))
+                format!("{} · {name}", t(field))
             };
             bar = bar.child(
                 self.vbtn(format!("{prefix}-filter-{i}"), label, cx, move |s, _, _| {
                     let log = s.vibe.log_mut(side);
                     log.picking = (log.picking != Some(i)).then_some(i);
                 })
+                .child(UiIcon::ChevronDown.render(p.muted))
                 .max_w(px(185.))
                 .when(!selected.is_empty() || state.picking == Some(i), |d| {
                     d.text_color(rgb(p.accent))
@@ -608,7 +635,15 @@ impl Desktop {
                     .w_full(),
                 );
             }
-            return panel.child(choices);
+            return panel.child(
+                choices
+                    .flex_initial()
+                    .max_h(px(200.))
+                    .w(px(320.))
+                    .max_w_full()
+                    .bg(rgb(p.panel))
+                    .shadow_md(),
+            );
         }
         let entries = self.log_rows(state, &query);
         let height = if home { 44. } else { 30. };

@@ -29,8 +29,8 @@ internal class SessionImport(val client: ClientConnection, target: RemoteSession
         preview = null
     }
 
-    fun current(view: VibeMemory) = view.prompt?.sessions === this && view.host == client.host.id &&
-        view.source(view.host) === client && generation == client.generation
+    fun current(view: VibeMemory) = view.prompt?.sessions === this && view.projectHost == client.host.id &&
+        view.source(view.projectHost) === client && generation == client.generation
 }
 
 internal fun AppModel.openVibeSession(client: ClientConnection, generation: Long, session: String, name: String) {
@@ -62,22 +62,23 @@ internal fun VibeMemory.pickSession(picker: ProjectFolders) {
 // connection or a different generation must never receive the previous import.
 internal fun VibeMemory.advanceSessionImport(model: AppModel) {
     val dialog = prompt?.sessions ?: return
-    if (!dialog.current(this) || (dialog.preview != null && !overview.connected)) {
+    if (!dialog.current(this) || (dialog.preview != null && !projectState.connected)) {
         prompt = null
-        warning = overview.error.ifEmpty { t("vibe.session_error") }
+        warning = projectState.error.ifEmpty { t("vibe.session_error") }
         return
     }
     val target = dialog.target ?: return
-    val state = overview
+    val state = projectState
     if (state.busy || pending != null) return
     val submitted = dialog.submitted
     if (submitted != null) {
         prompt = null
         val matched = state.connected && !dialog.client.status.value.checking &&
-            state.ack == submitted.first && project?.path == submitted.second &&
+            state.ack == submitted.first && state.projects.find { it.id == state.project }?.path == submitted.second &&
             dialog.client.remote.value.sessions.any { it.id == target.id && it.name == target.name }
         val tab = if (matched) model.openSession(dialog.client, target.id, expectedGeneration = dialog.generation) else null
         if (tab != null) {
+            host = dialog.client.host.id
             attachTerminal(scope, tab)
             go(VibeScreen.Terminal)
         } else warning = state.error.ifEmpty { t("vibe.session_error") }
@@ -89,16 +90,16 @@ internal fun VibeMemory.advanceSessionImport(model: AppModel) {
 
 internal fun VibeMemory.importSession(dialog: SessionImport, page: VibeFolders, path: String) {
     val tmux = page.tmux ?: return
-    if (!dialog.current(this) || dialog.submitted != null || dialog.preview != page.id || page != overview.folders ||
+    if (!dialog.current(this) || dialog.submitted != null || dialog.preview != page.id || page != projectState.folders ||
         page.loading || page.failed || tmux.session != dialog.target?.id || tmux.name != dialog.target?.name ||
         path.isEmpty() || (path != tmux.root && path != page.path)) return
     val q = command("importSession", "preview" to page.id, "path" to path, "confirmed" to true)
-    submit(q)?.let { dialog.submitted = it to path }
+    projectRequest(q)?.let { dialog.submitted = it to path }
 }
 
 @Composable internal fun VibeMemory.SessionImportDialog(model: AppModel, dialog: SessionImport) {
     val remote by dialog.client.remote.collectAsState()
-    val state = overview
+    val state = projectState
     val target = dialog.target
     val page = state.folders?.takeIf { it.id == dialog.preview && !it.loading }
     val cancel = {
@@ -150,7 +151,7 @@ internal fun VibeMemory.importSession(dialog: SessionImport, page: VibeFolders, 
         },
         confirmButton = {
             if (state.connected && !state.busy && !state.installed) {
-                BorderedButton({ if (dialog.current(this)) submit(command("install", "confirmed" to true), state.version) }) {
+                BorderedButton({ if (dialog.current(this)) projectRequest(command("install", "confirmed" to true), state.version) }) {
                     Text(t("vibe.install"))
                 }
             } else if (target != null && dialog.submitted == null) {

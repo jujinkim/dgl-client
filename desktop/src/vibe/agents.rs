@@ -236,7 +236,7 @@ impl Desktop {
 
     pub(super) fn agent_connections(&self, source: Source<'_>, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut list = column().flex_shrink_0().gap_2();
+        let mut list = column().flex_shrink_0().gap_1();
         for agent in Agent::ALL {
             let key = agent.key();
             let (config, info, token, expanded, waiting, locked) = match source {
@@ -274,7 +274,9 @@ impl Desktop {
             let open = expanded == Some(agent);
             let check = config.is_object();
             let version = info.map_or(text(&config["version"]), |a| &a.version);
-            let status = if waiting {
+            let status = if ready && !waiting && project {
+                t("vibe.available")
+            } else if waiting {
                 t("agent.inspecting")
             } else if check {
                 text(&config["hook_status"])
@@ -299,28 +301,10 @@ impl Desktop {
                 )
                 .child(
                     div()
-                        .min_w_0()
                         .flex_1()
+                        .min_w_0()
                         .truncate()
                         .text_size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .id(SharedString::from(format!("agent-version-{key}")))
-                        .native_tooltip(version.to_owned())
-                        .child(
-                            if version == t("agent.unknown") {
-                                ""
-                            } else {
-                                version
-                            }
-                            .to_owned(),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .px_1()
-                        .rounded_sm()
-                        .bg(rgb(p.bg))
                         .text_color(rgb(color))
                         .child(status.to_owned()),
                 );
@@ -344,7 +328,7 @@ impl Desktop {
                     button
                 });
             }
-            if needs_setup {
+            if needs_setup && (open || !project) {
                 let label = if installed {
                     t("vibe.repair")
                 } else {
@@ -360,6 +344,8 @@ impl Desktop {
                 };
             }
             if check
+                || ready
+                || needs_setup
                 || info.is_some_and(|a| {
                     !a.path.is_empty() || a.installer.as_ref().is_some_and(|i| !i.is_empty())
                 })
@@ -387,8 +373,8 @@ impl Desktop {
                 ));
             }
             header = header.flex_wrap().child(tools);
-            let mut card = group(p).gap_1().child(header);
-            if !waiting {
+            let mut card = column().flex_shrink_0().py_1().gap_1().child(header);
+            if !waiting && (open || !project) {
                 let hint = if let Some(a) = info {
                     cli_status(a)
                 } else if config["error"].as_str().is_some_and(|e| !e.is_empty()) {
@@ -425,6 +411,9 @@ impl Desktop {
                     .pt_1()
                     .border_t_1()
                     .border_color(rgb(p.line));
+                if !version.is_empty() && version != t("agent.unknown") {
+                    details = details.child(note(version.to_owned(), p.muted));
+                }
                 if !path.is_empty() {
                     details = details.child(note(path.to_owned(), p.fg));
                 }

@@ -388,9 +388,7 @@ mod tests {
         };
         cx.update(|w, cx| view.update(cx, |s, cx| action(s, w, cx)));
         crate::ui_tests::redraw(cx);
-        assert!(
-            cx.debug_bounds("v-show-tree").is_some() || cx.debug_bounds("v-doc-edit").is_some()
-        );
+        assert!(cx.debug_bounds("v-entry-0").is_some());
         view.update(cx, |s, cx| s.preview_vibe("chat", cx));
         crate::ui_tests::redraw(cx);
         {

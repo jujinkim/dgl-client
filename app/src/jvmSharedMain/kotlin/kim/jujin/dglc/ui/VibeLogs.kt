@@ -228,17 +228,12 @@ internal fun logBlocks(body: String): List<String> = buildList {
             }
         }
     }
-    VStrip {
+    if (!docked) VStrip {
         listOf("vibe.logs","vibe.problems","vibe.history").forEachIndexed { i, label ->
             VTab(t(label), state.tab == i) { state.tab = i }
         }
-        if (docked) {
-            VAction(t("vibe.expand")) { go(if (home) HomeLogs else Logs) }
-            VAction(t("vibe.close_panel")) { if (home) homeLogPanel = false else logPanel = false }
-            controls()
-        }
     }
-    if (!docked) VStrip { controls() }
+    VStrip { controls() }
     LazyColumn(Modifier.fillMaxSize(), state = list) {
         if (matches.isEmpty() && !loading) item { Text(t("vibe.logs_empty"), Modifier.padding(12.dp), fontSize = 14.sp) }
         items(matches, key = { it.key }) { row ->

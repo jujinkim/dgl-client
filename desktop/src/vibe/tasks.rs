@@ -368,45 +368,36 @@ impl Desktop {
                     task.result.clone(),
                 ]);
             }
-            let mut block = column()
-                .flex_shrink_0()
-                .bg(rgb(p.bg))
-                .border_b_1()
-                .border_color(rgb(p.line))
+            let mut block = column().flex_shrink_0().bg(rgb(p.bg)).child(
+                self.vbutton(
+                    format!("v-job-{id}").into(),
+                    spoken.join("\n").into(),
+                    cx,
+                    move |s, _, cx| s.select_task(&id, cx),
+                )
+                .w_full()
+                .h_auto()
+                .min_h(px(36.))
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .py_2()
+                .px(px(GUTTER))
+                .when(selected, |d| d.bg(rgb(p.selection)))
                 .child(
-                    self.vbutton(
-                        format!("v-job-{id}").into(),
-                        spoken.join("\n").into(),
-                        cx,
-                        move |s, _, cx| s.select_task(&id, cx),
-                    )
-                    .w_full()
-                    .h_auto()
-                    .min_h(px(48.))
-                    .flex_col()
-                    .items_start()
-                    .gap_1()
-                    .py_2()
-                    .px(px(GUTTER))
-                    .when(selected, |d| d.bg(rgb(p.selection)))
-                    .child(
-                        row()
-                            .w_full()
-                            .gap_2()
-                            .child(badge(p, &task.status).max_w(relative(0.45)))
-                            .child(title(label)),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_size(px(12.))
-                            .text_color(rgb(if selected { p.fg } else { p.muted }))
-                            .child(summary),
-                    )
-                    .when(!wait.is_empty(), |d| {
-                        d.child(div().text_color(rgb(p.caution)).child(wait.to_owned()))
-                    }),
-                );
+                    row()
+                        .w_full()
+                        .gap_2()
+                        .child(badge(p, &task.status).max_w(relative(0.45)))
+                        .child(title(label)),
+                )
+                .when(selected, |d| {
+                    d.child(div().w_full().text_size(px(12.)).child(summary))
+                })
+                .when(selected && !wait.is_empty(), |d| {
+                    d.child(div().text_color(rgb(p.caution)).child(wait.to_owned()))
+                }),
+            );
             if selected {
                 let mut actions = row().px(px(GUTTER)).py_2().flex_wrap().child(self.vbtn(
                     format!("v-job-logs-{}", task.id),

@@ -77,7 +77,9 @@ impl Desktop {
         if v.here.screen != Files {
             v.go(Files)
         }
-        v.maximized = None;
+        v.reveal_chat();
+        v.docks.left = Some(Explorer::Files);
+        v.docks.opened_left = false;
         let key = v.scope();
         if v.docs.contains_key(&(key.clone(), name.into())) {
             v.files.insert(key, name.into());
@@ -113,10 +115,25 @@ impl Desktop {
             return;
         };
         if q["close"] == true {
+            if self.vibe.files.get(&key.0) != Some(&key.1) {
+                return;
+            }
             if let Some(next) = self.vibe.docs.keys().find(|k| k.0 == key.0) {
                 self.vibe.files.insert(key.0, next.1.clone());
             } else {
                 self.vibe.files.remove(&key.0);
+                self.vibe.tabs.close_files(&key.0);
+                if self.vibe.here.screen == Files {
+                    self.vibe.here.screen = Chat;
+                    self.vibe.tabs.open(&self.vibe.here, false);
+                    self.vibe.reveal_chat();
+                }
+                self.vibe
+                    .back
+                    .retain(|place| place.screen != Files || place.scope() != key.0);
+                self.vibe
+                    .forward
+                    .retain(|place| place.screen != Files || place.scope() != key.0);
             }
         } else {
             self.vibe.docs.insert(
@@ -140,17 +157,17 @@ impl Desktop {
             self.discard_vibe(&q, cx)
         }
     }
-    pub(super) fn file_tree(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn file_tree(&self, tool: Explorer, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let key = v.key();
         let mut tree = column().flex_shrink_0().py_1().gap(px(2.));
-        if v.here.screen == Changes {
+        if tool == Explorer::Changes {
             tree = tree.child(self.cmd("v-original", t("vibe.original"), json!({"op":"git"}), cx));
             for w in &v.state().workspaces {
                 tree = tree.child(self.cmd(
                     format!("v-workspace-{}", w.id),
                     format!(
-                        "▾ {} · {}",
+                        "{} · {}",
                         w.task.chars().take(6).collect::<String>(),
                         w.base.chars().take(7).collect::<String>()
                     ),
@@ -159,7 +176,13 @@ impl Desktop {
                 ));
             }
             if let Some(git) = v.changes.get(&key) {
-                for (i, file) in git.changes.iter().enumerate() {
+                let filter = v.query(cx);
+                for (i, file) in git
+                    .changes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, file)| file.name.to_lowercase().contains(&filter))
+                {
                     let q = json!({"op":"diff","workspace":git.workspace,"target":git.target,"name":file.name});
                     tree = tree.child(
                         self.vrow(
@@ -172,6 +195,9 @@ impl Desktop {
                             move |s, _, cx| {
                                 s.vibe.maximized = None;
                                 s.vibe.start = None;
+                                s.vibe.docks.opened_left = false;
+                                s.vibe.go(Changes);
+                                s.vibe.reveal_chat();
                                 s.dispatch(s.vibe.state().version, q.clone(), cx);
                             },
                         )
@@ -223,12 +249,22 @@ impl Desktop {
             let filter = v.query(cx);
             if let Some(folder) = v.trees.get(&v.scope()) {
                 if folder.folder != "." {
-                    tree = tree.child(self.cmd(
-                        "v-parent",
-                        format!("↑  {}", folder.folder),
-                        json!({"op":"file","name":folder.parent}),
-                        cx,
-                    ));
+                    let parent = folder.parent.clone();
+                    let version = v.state().version;
+                    tree = tree.child(
+                        self.vbutton(
+                            "v-parent".into(),
+                            folder.folder.clone().into(),
+                            cx,
+                            move |s, _, cx| {
+                                s.dispatch(version, json!({"op":"file","name":parent}), cx);
+                            },
+                        )
+                        .px(px(GUTTER))
+                        .gap_1()
+                        .child(UiIcon::ArrowUp.render(self.palette.muted))
+                        .child(div().min_w_0().truncate().child(folder.folder.clone())),
+                    );
                 }
                 for (i, item) in folder
                     .entries
@@ -239,18 +275,42 @@ impl Desktop {
                     let name = item.name.clone();
                     let active = v.document().1 == name;
                     tree = tree.child(
-                        self.vrow(
-                            format!("v-entry-{i}"),
-                            format!(
-                                "{}  {}",
-                                if item.directory { "▸" } else { " " },
-                                name.rsplit(['/', '\\']).next().unwrap_or("")
-                            ),
+                        self.vbutton(
+                            format!("v-entry-{i}").into(),
+                            item.name.clone().into(),
                             cx,
-                            move |s, _, cx| s.open_document(&name, cx),
+                            {
+                                let directory = item.directory;
+                                move |s, _, cx| {
+                                    if directory {
+                                        s.dispatch(
+                                            s.vibe.state().version,
+                                            json!({"op":"file","name":name}),
+                                            cx,
+                                        );
+                                    } else {
+                                        s.open_document(&name, cx);
+                                    }
+                                }
+                            },
                         )
                         .w_full()
                         .h(px(30.))
+                        .px(px(GUTTER))
+                        .gap_1()
+                        .when(item.directory, |d| {
+                            d.child(UiIcon::Folder.render(self.palette.muted))
+                        })
+                        .when(!item.directory, |d| d.pl(px(GUTTER + 20.)))
+                        .child(
+                            div().min_w_0().truncate().child(
+                                item.name
+                                    .rsplit(['/', '\\'])
+                                    .next()
+                                    .unwrap_or("")
+                                    .to_owned(),
+                            ),
+                        )
                         .when(active, |d| {
                             d.bg(rgb(self.palette.selection))
                                 .text_color(rgb(self.palette.accent))
@@ -279,7 +339,15 @@ impl Desktop {
         let v = &self.vibe;
         let p = self.palette;
         let key = v.document();
-        let mut tabs = self.vstrip("v-docs");
+        let mut tabs = self.vstrip("v-docs").when(v.hide_left, |bar| {
+            bar.child(self.vicon(
+                "v-show-tree",
+                UiIcon::Folder,
+                t("vibe.open_tree"),
+                cx,
+                |s, w, cx| s.explore(Explorer::Files, f32::from(w.viewport_size().width), cx),
+            ))
+        });
         for ((scope, name), d) in &v.docs {
             if scope != &key.0 {
                 continue;
@@ -302,7 +370,9 @@ impl Desktop {
                     .max_w(px(240.))
                     .native_tooltip(name.clone())
                     .when(name == &key.1, |d| {
-                        d.bg(rgb(p.selection)).text_color(rgb(p.accent))
+                        d.border_b_2()
+                            .border_color(rgb(p.accent))
+                            .text_color(rgb(p.accent))
                     }),
                 )
                 .child(self.vicon(
@@ -314,9 +384,11 @@ impl Desktop {
                 ));
         }
         let Some(d) = v.docs.get(&key) else {
-            return column()
-                .flex_1()
-                .child(self.vibe.list("v-empty-files").child(self.file_tree(cx)));
+            return column().flex_1().child(
+                self.vibe
+                    .list("v-empty-files")
+                    .child(self.file_tree(Explorer::Files, cx)),
+            );
         };
         let input = d.input.clone();
         input.update(cx, |i, _| {
@@ -556,7 +628,9 @@ impl Desktop {
             i.replace_range(range, text, cx)
         });
         self.vibe.reference = None;
-        if self.vibe.here.screen != Chat {
+        if matches!(self.vibe.here.screen, Files | Changes) {
+            self.vibe.reveal_chat();
+        } else if self.vibe.here.screen != Chat {
             self.vibe.go(Chat);
         }
         true
@@ -614,7 +688,11 @@ impl Desktop {
             .get(&key)
             .filter(|d| d.workspace == git.workspace && d.target == git.target)
         else {
-            return body.child(self.vibe.list("v-choose-change").child(self.file_tree(cx)));
+            return body.child(
+                self.vibe
+                    .list("v-choose-change")
+                    .child(self.file_tree(Explorer::Changes, cx)),
+            );
         };
         body = body.child(
             div()
@@ -665,7 +743,7 @@ impl Desktop {
                     },
                 )
                 .font_family(platform::TERMINAL_FONT)
-                .h(px(24.))
+                .h(px(CONTROL_HEIGHT))
                 .text_size(px(12.))
                 .w_full()
                 .text_color(rgb(color))

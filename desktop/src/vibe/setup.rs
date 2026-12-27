@@ -12,7 +12,7 @@ impl Panel {
     }
 
     pub(super) fn open_setup(&mut self, panel: Setup) {
-        let panel = if self.state().selected().is_none() {
+        let panel = if panel != Switcher && self.state().selected().is_none() {
             Projects
         } else {
             panel
@@ -31,6 +31,8 @@ impl Panel {
 
     pub(super) fn close_setup(&mut self) {
         self.setup = None;
+        self.category = None;
+        self.restore_picker = false;
         self.expanded_agent = None;
         self.project_host = None;
         self.registration = None;
@@ -40,6 +42,7 @@ impl Panel {
         if self.setup == Some(Models) && self.picker != "chat" && !self.picker.starts_with("task:")
         {
             self.open_setup(Settings);
+            self.restore_picker = true;
         } else {
             self.close_setup();
         }
@@ -58,7 +61,8 @@ impl Panel {
             screen: Chat,
         };
         self.tabs.open(&self.here, false);
-        self.maximized = None;
+        self.reveal_chat();
+        self.docks.left = None;
         self.terminal = self
             .terminals
             .get(&self.scope())
@@ -68,6 +72,105 @@ impl Panel {
 }
 
 impl Desktop {
+    fn chat_menu(&self, cx: &mut Context<Self>) -> Div {
+        let mut menu = column().flex_1().p_1();
+        if let Some(chat) = self
+            .vibe
+            .state()
+            .chat()
+            .filter(|_| self.vibe.state().connected)
+        {
+            menu = menu
+                .child(
+                    self.ask(
+                        "v-rename",
+                        t("vibe.rename"),
+                        t("vibe.name"),
+                        json!({"op":"rename"}),
+                        cx,
+                    )
+                    .w_full()
+                    .justify_start(),
+                )
+                .child(
+                    self.vbtn(
+                        "v-archive",
+                        t(if chat.archived > 0 {
+                            "vibe.resume"
+                        } else {
+                            "vibe.archive"
+                        }),
+                        cx,
+                        |s, _, cx| {
+                            s.vibe.close_setup();
+                            s.dispatch(s.vibe.state().version, json!({"op":"archive"}), cx);
+                        },
+                    )
+                    .w_full()
+                    .justify_start(),
+                )
+                .child(
+                    self.ask(
+                        "v-delete",
+                        t("vibe.delete"),
+                        "",
+                        json!({"op":"delete","context":chat.name}),
+                        cx,
+                    )
+                    .text_color(rgb(self.palette.danger))
+                    .w_full()
+                    .justify_start(),
+                );
+        }
+        menu.child(
+            self.vrow("v-chat-settings", t("vibe.setup"), cx, |s, _, _| {
+                s.vibe.open_setup(Settings)
+            })
+            .w_full(),
+        )
+    }
+
+    fn settings_categories(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let mut nav = self.vibe.list("v-categories").p_1();
+        let current = self.vibe.category.or((!narrow).then_some(0));
+        for (i, label) in [
+            "vibe.agent_connections",
+            "vibe.models_roles",
+            "vibe.collaboration",
+            "vibe.git_work",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            nav = nav.child(
+                self.vrow(format!("v-category-{i}"), t(label), cx, move |s, _, _| {
+                    s.vibe.category = Some(i);
+                    s.vibe.navigation.reset_scroll("v-settings");
+                })
+                .w_full()
+                .h(px(36.))
+                .when(current == Some(i), |d| {
+                    d.bg(rgb(self.palette.selection))
+                        .font_weight(FontWeight::SEMIBOLD)
+                }),
+            );
+        }
+        let mut body = div().flex().min_h_0().flex_1();
+        if !narrow || current.is_none() {
+            body = body.child(
+                column()
+                    .bg(rgb(self.palette.panel))
+                    .when(narrow, |d| d.flex_1())
+                    .when(!narrow, |d| d.w(px(164.)).flex_shrink_0())
+                    .child(nav),
+            );
+        }
+        if current.is_some() {
+            body = body.child(self.vibe_settings(cx));
+        }
+        body
+    }
+
     pub(super) fn setup_panel(
         &mut self,
         w: &mut Window,
@@ -75,11 +178,69 @@ impl Desktop {
     ) -> Option<Stateful<Div>> {
         let panel = self.vibe.setup?;
         let p = self.palette;
-        let (name, width, height) = match panel {
-            Projects => ("vibe.projects", 500., 480.),
-            Settings => ("vibe.setup", 584., 640.),
-            Models => ("vibe.choose", 500., 480.),
+        let size = w.viewport_size();
+        let (vw, vh) = (f32::from(size.width), f32::from(size.height));
+        let narrow = vw < 680.;
+        let v = &self.vibe;
+        let rows = v
+            .state()
+            .agents
+            .iter()
+            .filter(|a| a.active)
+            .map(|a| a.models.len())
+            .sum::<usize>();
+        let roles = v
+            .state()
+            .selected()
+            .and_then(|p| p.settings["roles"].as_object())
+            .map_or(0, |r| r.len());
+        let (name, width, height, anchor): (&str, f32, f32, Option<&str>) = match panel {
+            Projects => ("vibe.projects", 520., 480., None),
+            Requests => ("vibe.approval", 560., 400., None),
+            Switcher => ("vibe.projects", 340., 400., Some("v-switch")),
+            ChatMenu => (
+                "vibe.chat_actions",
+                238.,
+                if v.state().chat().is_some() {
+                    126.
+                } else {
+                    42.
+                },
+                Some("v-chat-menu"),
+            ),
+            Settings => (
+                "vibe.setup",
+                744.,
+                match v.category {
+                    None if narrow => 198.,
+                    Some(1) => (194. + roles as f32 * 40.).max(232.),
+                    Some(2 | 3) => 224.,
+                    _ if v.expanded_agent.is_some() => 656.,
+                    _ => {
+                        154. + (dgl_core::agent::Agent::ALL.len() as f32)
+                            * if narrow { 70. } else { 48. }
+                    }
+                },
+                None,
+            ),
+            Models => (
+                "vibe.choose",
+                420.,
+                (116. + rows as f32 * 92.).min(520.),
+                (v.picker == "chat").then_some("v-model"),
+            ),
         };
+        let width = width.min(vw - 24.);
+        let height = height.min(vh * 0.8);
+        let pos = anchor.and_then(|id| v.navigation.anchor(id)).map(|b| {
+            let x = f32::from(b.left()).clamp(8., (vw - width - 8.).max(8.));
+            let y = if panel == Models {
+                f32::from(b.top()) - height - 4.
+            } else {
+                f32::from(b.bottom()) + 4.
+            };
+            (x, y.clamp(8., (vh - height - 8.).max(8.)))
+        });
         // A confirmation or the app's host editor owns focus while on top.
         let active = self.vibe.prompt.is_none() && self.dialog.is_none();
         if active {
@@ -95,28 +256,66 @@ impl Desktop {
             ),
             None => t(name).to_owned(),
         };
-        let header = toolbar(p)
-            .when(panel == Models, |bar| {
-                bar.child(self.vicon(
-                    "v-setup-back",
-                    UiIcon::ArrowLeft,
-                    t("common.back"),
+        let header = anchor.is_none().then(|| {
+            toolbar(p)
+                .when(
+                    panel == Settings && narrow && self.vibe.category.is_some(),
+                    |bar| {
+                        bar.child(self.vicon(
+                            "v-category-back",
+                            UiIcon::ArrowLeft,
+                            t("common.back"),
+                            cx,
+                            |s, _, _| s.vibe.category = None,
+                        ))
+                    },
+                )
+                .when(panel == Models && anchor.is_none(), |bar| {
+                    bar.child(self.vicon(
+                        "v-setup-back",
+                        UiIcon::ArrowLeft,
+                        t("common.back"),
+                        cx,
+                        |s, _, _| s.vibe.back_setup(),
+                    ))
+                })
+                .child(title(heading))
+                .when(state.busy, |bar| bar.child("…"))
+                .child(self.vicon(
+                    "v-setup-close",
+                    UiIcon::Close,
+                    t("common.close"),
                     cx,
-                    |s, _, _| s.vibe.back_setup(),
+                    |s, _, _| s.vibe.close_setup(),
                 ))
-            })
-            .child(title(heading))
-            .when(state.busy, |bar| bar.child("…"))
-            .child(self.vicon(
-                "v-setup-close",
-                UiIcon::Close,
-                t("common.close"),
-                cx,
-                |s, _, _| s.vibe.close_setup(),
-            ));
+        });
         let content = match panel {
             Projects => self.projects(cx),
-            Settings | Models => self.vibe_settings(cx),
+            Settings => self.settings_categories(narrow, cx),
+            Switcher => column()
+                .flex_1()
+                .child(
+                    self.vibe
+                        .list("v-switch-list")
+                        .child(self.projects_list(true, cx)),
+                )
+                .child(
+                    self.vrow("v-manage", t("vibe.manage_projects"), cx, |s, _, _| {
+                        s.vibe.open_setup(Projects)
+                    })
+                    .w_full()
+                    .h(px(36.)),
+                ),
+            ChatMenu => self.chat_menu(cx),
+            Requests => column().flex_1().child(
+                self.vibe.list("v-request-list").p_3().gap_2().children(
+                    state
+                        .approvals
+                        .iter()
+                        .map(|a| self.approval_row(a, true, cx)),
+                ),
+            ),
+            Models => self.vibe_settings(cx),
         };
         let popup = column()
             .debug_selector(|| "v-setup-panel".into())
@@ -130,7 +329,9 @@ impl Desktop {
             .border_1()
             .border_color(rgb(p.line))
             .shadow_lg()
-            .child(header)
+            .when_some(pos, |d, (x, y)| d.absolute().left(px(x)).top(px(y)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(header)
             .child(content)
             .when(!state.error.is_empty(), |d| {
                 d.child(
@@ -146,6 +347,12 @@ impl Desktop {
             });
         if active {
             self.vibe.setup_modal.finish(w);
+            if panel == Settings && std::mem::take(&mut self.vibe.restore_picker) {
+                let id = format!("v-picker-{}", self.vibe.picker);
+                let focus = self.vibe.navigation.button(&id.into(), cx);
+                w.focus(&focus);
+                self.vibe.navigation.reveal(Some(focus));
+            }
         }
         Some(
             div()
@@ -156,10 +363,17 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .justify_center()
-                .px_4()
-                .py_6()
-                .bg(rgba(0x00000066))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(anchor.is_none(), |d| d.bg(rgba(0x00000066)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, _, cx| {
+                        if anchor.is_some() {
+                            s.vibe.back_setup();
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }),
+                )
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .child(popup),

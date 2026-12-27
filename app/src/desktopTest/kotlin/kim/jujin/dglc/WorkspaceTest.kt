@@ -411,6 +411,67 @@ class WorkspaceTest {
         assertEquals(1, client.requests.size)
         assertEquals(t("vibe.stale"), view.warning)
     }
+    @Test fun vibeSetupOnAnotherHostDoesNotSelectOrAttachATerminal() = runBlocking {
+        withModel { model, created ->
+            val work = HostProfile("work", "Work", "work.test", username = "test")
+            val lab = HostProfile("lab", "Lab", "lab.test", username = "test", lastSession = "editor")
+            model.modify { it.copy(hosts = listOf(work, lab), preferences = it.preferences.copy(vibeMode = true)) }
+            model.appVisible.value = true
+            model.open(work)
+            val terminal = created.single()
+            val view = model.vibe
+            view.host = work.id
+            view.go(VibeScreen.Chat)
+            view.go(VibeScreen.Projects)
+            view.browseHost = lab.id
+            model.connectVibeHost(lab)
+            val probe = assertNotNull(model.hostProbes.value[lab.id])
+            assertTrue(probe.live)
+            assertNull(probe.client.host.lastSession)
+            assertSame(terminal, model.connections.value.single())
+            assertSame(terminal, model.selected.value)
+            view.back()
+            assertSame(terminal, model.selected.value)
+            assertEquals(work.id, view.projectHost)
+        }
+    }
+
+    @Test fun vibeHostBrowsingKeepsTheActiveChatUntilRegistrationIsAcknowledged() {
+        val view = VibeMemory()
+        val work = Connection(HostProfile("work", "Work", "work.test", username = "test"))
+        val lab = Connection(HostProfile("lab", "Lab", "lab.test", username = "test"))
+        view.bind(work)
+        view.bind(lab)
+        view.host = work.host.id
+        val state = VibeHostOverview(version = 5, connected = true, installed = true)
+        view.accept("work", state.copy(project = "original", conversation = "chat"))
+        view.accept("lab", state)
+        view.go(VibeScreen.Chat)
+        view.tabs.resize(true, view)
+        val tab = view.tabs.selected
+        val draft = TextFieldValue("original draft")
+        view.drafts[view.key] = draft
+        view.go(VibeScreen.Projects)
+        view.browseHost = "lab"
+        view.registerProject()
+        assertNotNull(view.prompt).confirm("/my-project")
+        assertEquals(command("register", "text" to "/my-project", "confirmed" to true).toString(), lab.requests.single())
+        assertTrue(work.requests.isEmpty())
+        val registered = state.copy(version = 6, project = "new", projects = listOf(VibeProject(id = "new")))
+        view.accept("lab", registered.copy(ack = "other-request"))
+        assertEquals("work:original:chat", view.key)
+        assertEquals(tab, view.tabs.selected)
+        assertEquals(draft, view.drafts[view.key])
+        view.registerProject()
+        assertNotNull(view.prompt).confirm("/another")
+        view.accept("lab", registered.copy(version = 7, ack = "request-2"))
+        assertNull(view.popup)
+        assertEquals("lab", view.host)
+        assertEquals("new", view.pending.str("project"))
+        assertEquals(draft, view.drafts["work:original:chat"])
+        assertTrue(work.requests.isEmpty())
+    }
+
     @Test fun vibeProjectPickerKeepsDraftAndRegistersOnlyTheConfirmedHostFolder() {
         val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
         val view = VibeMemory()

@@ -11,6 +11,10 @@ Start a remote build from your laptop, then open the same tmux session on your p
 
 **Vibe** brings SSH projects and desktop Local folders into one dashboard. Open a project to chat with agents, approve tools, edit code or start a project terminal. On large screens, drag tabs to view two chats or compare code and task progress side by side. Review Git diffs line by line and apply a whole isolated task. Reopen the same host account on another device to continue. [Setup and safeguards (Korean)](docs/VIBE.md)
 
+Use the project menu to switch projects or manage hosts. On wide screens, chat fills the workspace until you open a file. It moves beside the editor and expands again when you close the last file. Use the left toolbar for files, projects and Git changes, and the right toolbar for chat and tasks. Select a tool again to hide it. Drag a divider to resize a panel. In **Agents & settings**, expand an agent to manage hooks or choose **Models and roles** to edit defaults.
+
+On phones, use **Chat**, **Files**, **Changes**, **Terminal** and **More**. Open **More** for projects, tasks, the run log, settings and the overview. Adding selected lines to a draft keeps the editor open.
+
 [Website · ddal.ggak.life](https://ddal.ggak.life) · [Desktop downloads](#downloads-and-platforms) · [User guide (Korean)](docs/USAGE.md)
 
 ## Getting started
@@ -51,7 +55,7 @@ Change the interface language under **Settings → General → Language**. DGL s
 ## Downloads and platforms
 
 Download desktop packages and SHA-256 checksums from the [v0.4.3.403 pre-release](https://github.com/jujinkim/dgl-client/releases/tag/v0.4.3.403).
-The source version is **0.4.5.444**. Check your installed version under **Settings → About app**.
+The source version is **0.4.5.448**. Check your installed version under **Settings → About app**.
 
 | Platform | Package and installation | Testing status |
 |---|---|---|

@@ -62,6 +62,73 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     var screen by mutableStateOf(VibeScreen.Home)
     val onHome get() = screen == VibeScreen.Home || screen == VibeScreen.HomeLogs
     private val history = mutableListOf<VibePlace>()
+    private val forward = mutableListOf<VibePlace>()
+    val docks = VibeDocks()
+    var popup by mutableStateOf<VibeScreen?>(null)
+        private set
+    var category by mutableStateOf<VibeCategory?>(null)
+    private var modelParent: VibeScreen? = null
+    val modelsOverSettings get() = popup == VibeScreen.Models && modelParent == VibeScreen.Settings
+    var browseHost by mutableStateOf<String?>(null)
+    val projectHost get() = browseHost ?: host
+    val projectState get() = hosts[projectHost] ?: VibeHostOverview()
+    private var registration: Pair<String,String>? = null
+    private data class FileRequest(val chat: String, val receipt: String, val path: String)
+    private var openingFile: FileRequest? = null
+    var dockedTerminal by mutableStateOf(false)
+    var workingFocus by mutableStateOf(false)
+    val terminalInputAllowed get() = terminalVisible && !search && (screen == VibeScreen.Terminal || !workingFocus)
+    val terminalVisible get() = (screen == VibeScreen.Terminal || dockedTerminal) &&
+        popup == null && prompt == null && !loadingPage
+
+    fun closePopup() {
+        popup = null
+        modelParent = null
+        category = null
+        browseHost = null
+        registration = null
+    }
+
+    fun dismissPopup() {
+        if (popup == VibeScreen.Models && modelParent != null) {
+            popup = modelParent
+            modelParent = null
+        } else closePopup()
+    }
+
+    // Project setup is addressed independently of the editor and terminal.
+    // Only these commands are allowed to use a browsed host.
+    fun projectRequest(q: JsonObject, expected: Long = projectState.version): String? {
+        val id = projectHost
+        val state = projectState
+        val op = q.str("op")
+        val client = source(id)
+        if (op !in listOf("install","register","importSession") || state.busy || !state.connected ||
+            state.version != expected || client == null || (id == host && pending != null)) {
+            warning = t("vibe.stale")
+            return null
+        }
+        val receipt = runCatching { client.vibeRequest(expected,q.toString()) }.getOrNull()
+        if (receipt == null) warning = t("vibe.stale") else {
+            if (op == "register") registration = id to receipt
+            hosts[id] = state.copy(busy = true)
+            refresh++
+        }
+        return receipt
+    }
+
+    fun confirmInstall() {
+        val id = projectHost
+        val source = source(id) ?: return
+        val generation = source.generation
+        val version = projectState.version
+        ask(t("vibe.install"), context = t("vibe.consent")) {
+            if (id == projectHost && source(id) === source && source.generation == generation)
+                projectRequest(command("install","confirmed" to true),version)
+            else warning = t("vibe.stale")
+        }
+    }
+
     val hosts = mutableStateMapOf<String, VibeHostOverview>()
     val clients = mutableStateMapOf<String, ClientConnection>()
     private val generations = mutableMapOf<String, Long>()
@@ -180,9 +247,6 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val attached = terminals[scope].orEmpty().filter { it in tabs }
         return terminal?.takeIf { it in attached } ?: attached.lastOrNull()
     }
-    var projectSheet by mutableStateOf(false)
-    var logPanel by mutableStateOf(true)
-    var homeLogPanel by mutableStateOf(false)
     private val logs = mutableMapOf<String, LogState>()
     val logState get() = logs.getOrPut(if (onHome) "home" else key) { LogState() }
     var prompt by mutableStateOf<VibePrompt?>(null)
@@ -280,26 +344,45 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         }
     }
 
+    private fun place() = VibePlace(screen, host, overview.project, overview.conversation, active[scope])
+
     fun go(to: VibeScreen, switching: Boolean = false) {
-        if (switching || screen != to) reference = null
+        if (to in listOf(VibeScreen.Projects,VibeScreen.Settings,VibeScreen.Approval,VibeScreen.Models)) {
+            if (to == VibeScreen.Models) modelParent = popup
+            if (to == VibeScreen.Projects && popup != to) browseHost = null
+            popup = to
+            return
+        }
+        closePopup()
+        docks.revealChat()
+        if (switching || screen != to) {
+            reference = null
+            openingFile = null
+        }
         openingLog = null
-        projectSheet = false
         if (to == VibeScreen.Home) {
+            docks.explorer = null
+            docks.bottom = null
+            forward.clear()
             history.clear()
             pending = null
             warning = ""
         } else if (screen != to || switching) {
-            history.add(VibePlace(screen, host, overview.project, overview.conversation, active[scope]))
+            history.add(place())
+            forward.clear()
         }
+        if (to == VibeScreen.Code || to == VibeScreen.Diff) docks.explorer = null
         screen = to
         if (to == VibeScreen.Home || switching) selecting = null
         if (!switching) tabs.show(this)
     }
 
     fun activatePage(page: VibeTab?) {
+        openingFile = null
         reference = null
         openingLog = null
-        projectSheet = false
+        closePopup()
+        docks.revealChat()
         warning = ""
         search = false
         query = ""
@@ -319,30 +402,45 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     }
 
     fun back() {
+        if (popup != null) { dismissPopup(); return }
+        if (docks.maximized != null) { docks.maximized = null; return }
+        if (tabs.wide && docks.bottom != null) { docks.close(Dock.Bottom); return }
+        previousPage()
+    }
+
+    fun previousPage() {
+        val previous = history.removeLastOrNull() ?: run { go(VibeScreen.Home); return }
+        forward.add(place())
+        restore(previous)
+    }
+
+    fun next() {
+        val next = forward.removeLastOrNull() ?: return
+        history.add(place())
+        restore(next)
+    }
+
+    private fun restore(place: VibePlace) {
+        openingFile = null
         reference = null
         openingLog = null
         selecting = null
-        val place = history.removeLastOrNull()
         pending = null
         warning = ""
-        if (place == null || place.screen == VibeScreen.Home) {
-            go(VibeScreen.Home)
-            return
-        }
-        if (place.screen == VibeScreen.HomeLogs) {
-            screen = place.screen
-            return
-        }
+        docks.revealChat()
         host = place.host
-        if (place.project.isNotEmpty()) {
-            place.file?.let { active["$host:${place.project}"] = it }
+        if (place.project.isNotEmpty() && place.screen !in listOf(VibeScreen.Home, VibeScreen.HomeLogs)) {
+            val project = "$host:${place.project}"
+            place.file?.takeIf { documents.containsKey(project to it) }?.let { active[project] = it }
             if (overview.project != place.project || overview.conversation != place.conversation) {
                 pending = command("snapshot", "project" to place.project, "conversation" to place.conversation)
             }
         }
-        screen = place.screen
+        screen = if (place.screen == VibeScreen.Code && active["$host:${place.project}"] == null)
+            VibeScreen.Chat else place.screen
         tabs.show(this)
     }
+
     fun ask(label: String, hint: String = "", context: String = "", confirm: (String) -> Unit) {
         response = TextFieldValue()
         prompt = VibePrompt(label, hint, context, confirm)
@@ -398,7 +496,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (pending != null || old.composition != null) return false
         reference = null
         drafts[key] = old.insertDraft(value)
-        go(VibeScreen.Chat)
+        if (screen == VibeScreen.Code || screen == VibeScreen.Diff) docks.revealChat()
+        else go(VibeScreen.Chat)
         return true
     }
     fun save(buffer: VibeBuffer) {
@@ -411,8 +510,29 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     }
     fun openFile(name: String) {
         if (documents.containsKey(scope to name)) { active[scope] = name; go(VibeScreen.Code) }
-        submit(command("file", "name" to name))
+        val receipt = submit(command("file", "name" to name)) ?: return
+        openingFile = FileRequest(key,receipt,name)
     }
+
+    fun closeFile(target: Pair<String,String>) {
+        if (target.first != scope || documents[target]?.editor?.saving != false) return
+        documents.remove(target)
+        if (openingFile?.path == target.second) openingFile = null
+        fun closed(place: VibePlace) = place.screen == VibeScreen.Code &&
+            "${place.host}:${place.project}" == target.first && place.file == target.second
+        history.removeAll(::closed)
+        forward.removeAll(::closed)
+        if (active[scope] != target.second) return
+        val next = documents.keys.firstOrNull { it.first == scope }
+        if (next == null) {
+            active.remove(scope)
+            tabs.closeFiles(scope)
+            screen = VibeScreen.Chat
+            if (history.lastOrNull() == place()) history.removeLast()
+            go(VibeScreen.Chat)
+        } else active[scope] = next.second
+    }
+
     fun accept(id: String, state: VibeHostOverview) {
         val previous = hosts.put(id, state)
         if (previous != null && (previous.project != state.project || previous.conversation != state.conversation))
@@ -420,12 +540,18 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (id == host && !state.busy && pending == null) {
             val target = selecting
             selecting = null
-            if (state.connected && (target == null || state.ack == target) &&
+            if (registration?.first != id && state.connected && (target == null || state.ack == target) &&
                 screen !in listOf(VibeScreen.Home, VibeScreen.HomeLogs, VibeScreen.Projects) && prompt?.sessions == null &&
                 (target != null || pendingDrafts[id]?.id == state.ack || previous?.conversation != state.conversation))
                 tabs.resolved(id, state)
         }
-        if (id == host && prompt?.folders != null && (!state.connected || !state.installed)) prompt = null
+        if (id == projectHost && prompt?.folders != null && (!state.connected || !state.installed)) prompt = null
+        if (registration?.first == id && !state.busy) {
+            val matches = registration?.second == state.ack && id == projectHost &&
+                state.connected && state.projects.any { it.id == state.project }
+            registration = null
+            if (matches) openProject(id,state.project,state.conversation)
+        }
         // Don't expose the previous conversation while an explicit event target is loading.
         val target = openingLog
         if (target != null && target.host == id && (!state.connected || (pending == null && !state.busy))) {
@@ -468,6 +594,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                 }
             }
         }
+        val request = openingFile?.takeIf { id == host && !state.busy }
+        if (request != null) openingFile = null
         val detail = state.detail ?: return
         if (state.busy || (detail == previous?.detail && previous.ack == state.ack && previous.project == state.project)) return
         if (detail.folder.isNotEmpty()) trees[projectKey] = detail
@@ -497,7 +625,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             old != null && (old.editing || old.editor.dirty) -> { old.latest = doc; return }
             else -> documents[k] = VibeBuffer(doc)
         }
-        active[projectKey] = doc.file
-        if (id == host && screen == VibeScreen.Files) go(VibeScreen.Code)
+        val requested = request == FileRequest(chatKey, state.ack, doc.file) && state.connected && !loadingPage
+        if (requested || projectKey !in active) active[projectKey] = doc.file
+        if (requested && !onHome && popup == null && prompt == null) go(VibeScreen.Code)
     }
 }

@@ -34,7 +34,10 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     val colors = MaterialTheme.colorScheme
     val enabled = overview.connected && !overview.busy && pending == null
     VGroup(Modifier.padding(horizontal = VibeInset, vertical = 4.dp), edge = colors.primary) {
-        Text("◆  ${t(label)}  $agent", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            UiGlyph(if (a.kind == "question") UiIcons.question else UiIcons.approval)
+            Text("${t(label)}  $agent", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
+        }
         SelectionContainer { Text(a.body, fontSize = 13.sp, lineHeight = 19.sp, fontFamily = FontFamily.Monospace) }
         fun choice(answer: Boolean) = command("decide", "approval" to a.id, "revision" to a.revision, "answer" to answer)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -61,11 +64,34 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     }
 }
 
+@Composable private fun VibeMemory.ChatMenu() {
+    var menu by remember(key) { mutableStateOf(false) }
+    Box {
+        VIcon(UiIcons.more, t("vibe.chat_actions"), menu) { menu = true }
+        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(t("vibe.rename")) }, onClick = {
+                menu = false
+                confirm("vibe.rename", command("rename"), hint = t("vibe.name"))
+            })
+            DropdownMenuItem(text = { Text(t(if (chat?.archived == 1) "vibe.resume" else "vibe.archive")) }, onClick = {
+                menu = false
+                submit(command("archive"))
+            })
+            DropdownMenuItem(text = { Text(t("vibe.delete"), color = MaterialTheme.colorScheme.error) }, onClick = {
+                menu = false
+                confirm("vibe.delete", command("delete"), chat?.name.orEmpty())
+            })
+        }
+    }
+}
+
 @Composable internal fun VibeMemory.Conversation() {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Insets, the log dock and split windows can leave less than two rows above the IME.
         val height = maxHeight
-        Column(Modifier.fillMaxSize()) { ConversationContent(height) }
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
+            Column(Modifier.widthIn(max=840.dp).fillMaxSize()) { ConversationContent(height) }
+        }
     }
 }
 
@@ -73,17 +99,18 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     val s = overview
     val list = lists.getOrPut(key) { LazyListState() }
     val approvalCount = s.approvals.size
-    LaunchedEffect(approvalCount, screen) { if (approvalCount == 0 && screen == Approval) back() }
+    LaunchedEffect(approvalCount, popup) { if (approvalCount == 0 && popup == Approval) dismissPopup() }
     val colors = MaterialTheme.colorScheme
     val inline = height < 192.dp || (reference?.key == key && height < 256.dp)
     if (!inline) {
         Row(Modifier.fillMaxWidth().background(colors.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
-            ChatShortcut("${t("vibe.tasks")} ${s.tasks.count { it.status=="done" }}/${s.tasks.size}") { go(Tasks) }
+            ChatShortcut("${t("vibe.tasks")} ${s.tasks.count { it.status=="done" }}/${s.tasks.size}") { showScreen(Tasks) }
             VerticalDivider(Modifier.height(24.dp))
-            ChatShortcut("${t("vibe.approval")} $approvalCount", approvalCount > 0) { if (approvalCount > 0) go(Approval) else go(Tasks) }
+            ChatShortcut("${t("vibe.approval")} $approvalCount", approvalCount > 0) { if (approvalCount > 0) go(Approval) else showScreen(Tasks) }
             VerticalDivider(Modifier.height(24.dp))
             val changes = maxOf(s.git.str("count").toIntOrNull() ?: 0, s.workspaces.count { it.status == "review" })
             ChatShortcut("${t("vibe.diff")} $changes") { showScreen(Changes) }
+            if (!running && chat != null) ChatMenu()
         }
         HorizontalDivider()
     }
@@ -91,7 +118,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
         val messages = remember(s.messages, query) {
             if (query.isEmpty()) s.messages else s.messages.filter { it.body.contains(query, true) }
         }
-        val actions = !running && chat != null
+        val actions = !running && chat != null && (s.status == "failed" || s.restartRequest() != null)
         val tail = messages.size + approvalCount + listOf(s.older, s.messages.isEmpty(), actions).count { it }
         var following by remember(key) { mutableStateOf(!list.canScrollForward) }
         LaunchedEffect(list) {
@@ -127,17 +154,20 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                     val expanded = toolExpanded(msg.seq)
                     val summary = msg.body.lineSequence().first().take(180)
                     Column(Modifier.fillMaxWidth().padding(VibeInset, 1.dp)
-                        .background(colors.surfaceContainer).border(1.dp, colors.outlineVariant)) {
-                        Text("${if (expanded) "▾" else "▸"}  ${t("vibe.tools")}  $summary",
-                            Modifier.fillMaxWidth().heightIn(min = VibeTarget)
-                                .clickable(role = Role.Button) { toggleTool(msg.seq) }.padding(VibeInset, 12.dp),
-                            fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        .background(colors.surfaceContainer)) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
+                            .clickable(role = Role.Button) { toggleTool(msg.seq) }.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight)
+                            Text("${t("vibe.tools")}  $summary", fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         if (expanded) OutputBlock(t("vibe.tools"), msg.body, tool = true)
                     }
                 } else {
                     val surface = if (msg.isUserAction) Modifier.background(colors.surfaceContainer)
-                        .border(1.dp, colors.outlineVariant) else Modifier
+                        else Modifier
                     Column(Modifier.fillMaxWidth().padding(VibeInset, 4.dp).then(surface).padding(VibeInset, 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -158,9 +188,6 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                     s.restartRequest()?.let { request ->
                         VAction(t("vibe.restart")) { confirm("vibe.restart", request, t("vibe.restart_hint")) }
                     }
-                    VAction(t("vibe.rename")) { confirm("vibe.rename",command("rename"),hint=t("vibe.name")) }
-                    VAction(t(if(chat?.archived==1) "vibe.resume" else "vibe.archive")) { submit(command("archive")) }
-                    VAction(t("vibe.delete"), style = VActionStyle.Danger) { confirm("vibe.delete",command("delete"),chat?.name.orEmpty()) }
                 }
             }
             item { Spacer(Modifier.height(1.dp)) }
@@ -174,9 +201,8 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             } else VAction(t("vibe.send"), modifier = modifier, style = VActionStyle.Primary,
                 enabled = available && drafts[key]?.text?.isNotBlank() == true) { send() }
         }
-        HorizontalDivider()
-        Column(Modifier.fillMaxWidth().background(colors.surfaceContainer)
-            .padding(horizontal = VibeInset).padding(top = if (inline) 0.dp else VibeGap)) {
+        Column(Modifier.fillMaxWidth().padding(if (inline) 0.dp else 8.dp).background(colors.surfaceContainerLowest)
+            .border(1.dp,colors.outlineVariant).padding(horizontal = VibeGap)) {
             // Keep the field in the same composition slot across rotations and inset animations.
             key(key) { DraftField(focus, inline, height < 280.dp, primary) }
             if (!inline) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -184,8 +210,12 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                 VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                     if (startReference()) focus.requestFocus()
                 }
-                VAction(composerProfile.ifEmpty { t("vibe.choose") }, modifier = Modifier.weight(1f), maxLines = 2) {
-                    pick("chat")
+                Box(Modifier.weight(1f)) {
+                    VAction(composerProfile.ifEmpty { t("vibe.choose") },modifier=Modifier.fillMaxWidth(),maxLines=2) { pick("chat") }
+                    DropdownMenu(popup == Models && picker=="chat" && tabs.wide,onDismissRequest=::dismissPopup,
+                        modifier=Modifier.width(360.dp).heightIn(max=360.dp)) {
+                        ModelChoices()
+                    }
                 }
                 val mode = t(if (orchestrating) "vibe.on" else "vibe.off")
                 VAction("${t("vibe.team")} $mode", orchestrating,
@@ -199,48 +229,55 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     }
 }
 
-@Composable internal fun VibeMemory.AgentSettings(settings: () -> Unit) {
-    val config = project?.settings
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(VibeInset),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
-                VAction(t("common.settings")) { settings() }
-                if (config == null) VAction(t("vibe.projects")) { go(Projects) }
-                else VAction(t("vibe.rename")) { confirm("vibe.rename", command("renameProject"), hint = t("vibe.name")) }
+@Composable internal fun VibeMemory.AgentSettings(settings: () -> Unit, narrow: Boolean) {
+    val config = project?.settings.takeUnless { onHome || loadingPage }
+    val chosen = category ?: VibeCategory.Agents.takeUnless { narrow }
+    Row(Modifier.fillMaxWidth()) {
+        if (!narrow || chosen == null) Column((if (narrow) Modifier.weight(1f) else Modifier.width(184.dp))
+            .verticalScroll(rememberScrollState()).padding(4.dp)) {
+            for (item in VibeCategory.entries) VAction(t(item.title),chosen == item,Modifier.fillMaxWidth(),maxLines=2) {
+                category = item
             }
+            VAction(t("common.settings"),modifier=Modifier.fillMaxWidth(),click=settings)
         }
-        if (config != null) {
-            item { ProjectAgentConnections() }
-            item {
-                VGroup {
-                    Text(t("vibe.model"), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    VAction("${t("vibe.main")}  ${config.getField("main").profile()}", modifier = Modifier.fillMaxWidth(),
-                        maxLines = 2) { pick("main") }
-                    (config.getField("roles") as? JsonObject)?.forEach { (name, value) ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
-                            VAction("$name · ${value.profile()}", modifier = Modifier.weight(1f), maxLines = 2) { pick("role:$name") }
-                            VAction(t("vibe.delete"), style = VActionStyle.Danger) {
-                                confirm("vibe.delete", command("removeRole", "role" to name), name)
+        if (chosen != null) key(chosen) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(VibeInset),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(t(chosen.title),fontWeight=FontWeight.SemiBold,fontSize=15.sp)
+                if (config == null) VAction(t("vibe.projects")) { go(Projects) }
+                else when (chosen) {
+                    VibeCategory.Agents -> {
+                        ProjectAgentConnections()
+                        VAction(t("vibe.rename")) { confirm("vibe.rename", command("renameProject"), hint = t("vibe.name")) }
+                    }
+                    VibeCategory.ModelsRoles -> {
+                        VAction("${t("vibe.main")}  ${config.getField("main").profile()}",
+                            modifier = Modifier.fillMaxWidth(), maxLines = 2) { pick("main") }
+                        (config.getField("roles") as? JsonObject)?.forEach { (name, value) ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+                                VAction("$name · ${value.profile()}", modifier = Modifier.weight(1f), maxLines = 2) { pick("role:$name") }
+                                VAction(t("vibe.delete"), style = VActionStyle.Danger) {
+                                    confirm("vibe.delete", command("removeRole", "role" to name), name)
+                                }
                             }
                         }
+                        VAction(t("vibe.add_role")) { pick("add") }
                     }
-                    VAction(t("vibe.add_role")) { pick("add") }
-                }
-            }
-            item {
-                VGroup {
-                    for ((field, label) in listOf("orchestrate" to "vibe.orchestrate", "autoPlan" to "vibe.auto_plan",
-                        "isolate" to "vibe.isolate", "autoApply" to "vibe.auto_apply")) {
-                        val enabled = config.str(field) == "true"
-                        Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
-                            .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(enabled) }
-                            .clickable(role = Role.Switch) {
-                                confirm(if (enabled) "vibe.disable" else "vibe.enable",
-                                    command("toggle", "field" to field), t(label))
-                            }, verticalAlignment = Alignment.CenterVertically) {
-                            Text(t(label), Modifier.weight(1f).padding(end = 8.dp), fontSize = 14.sp, lineHeight = 20.sp)
-                            AccentSwitch(enabled, onCheckedChange = null)
+                    VibeCategory.Collaboration, VibeCategory.Git -> {
+                        val options = if (chosen == VibeCategory.Git)
+                            listOf("isolate" to "vibe.isolate", "autoApply" to "vibe.auto_apply")
+                        else listOf("orchestrate" to "vibe.orchestrate", "autoPlan" to "vibe.auto_plan")
+                        for ((field, label) in options) {
+                            val enabled = config.str(field) == "true"
+                            Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
+                                .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(enabled) }
+                                .clickable(role = Role.Switch) {
+                                    confirm(if (enabled) "vibe.disable" else "vibe.enable",
+                                        command("toggle", "field" to field), t(label))
+                                }, verticalAlignment = Alignment.CenterVertically) {
+                                Text(t(label), Modifier.weight(1f).padding(end = 8.dp), fontSize = 14.sp, lineHeight = 20.sp)
+                                AccentSwitch(enabled, onCheckedChange = null)
+                            }
                         }
                     }
                 }
@@ -255,28 +292,31 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
         VAction(t("vibe.previous")) { back() }
         return
     }
-    LazyColumn(Modifier.fillMaxWidth()) {
-        if (overview.agents.none { it.active && it.models.isNotEmpty() }) {
-            item { Text(t("vibe.empty_models"), Modifier.padding(VibeInset)) }
-        }
-        for (a in overview.agents.filter { it.active }) for ((model,levels) in a.models) {
-            item {
-                VHeading("${agentName(a.agent)} · $model")
-                VStrip {
-                    for (level in listOf("")+levels) VAction(level.ifEmpty {
-                        if (levels.isEmpty()) t("vibe.use_model") else t("vibe.default")
-                    }) {
-                        chooseProfile(buildJsonObject {
-                            put("agent",a.agent);put("model",model);put("effort",level)
-                        })
-                        back()
-                    }
-                }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) { ModelChoices() }
+}
+
+@Composable private fun VibeMemory.ModelChoices() {
+    if (overview.agents.none { it.active && it.models.isNotEmpty() }) {
+        Text(t("vibe.empty_models"), Modifier.padding(VibeInset))
+    }
+    for (a in overview.agents.filter { it.active }) for ((model,levels) in a.models) {
+        VHeading("${agentName(a.agent)} · $model")
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=VibeInset)) {
+            for (level in listOf("")+levels) VAction(level.ifEmpty {
+                if (levels.isEmpty()) t("vibe.use_model") else t("vibe.default")
+            }) {
+                chooseProfile(buildJsonObject {
+                    put("agent",a.agent)
+                    put("model",model)
+                    put("effort",level)
+                })
+                dismissPopup()
             }
         }
-        item { VAction(t("vibe.setup"), modifier = Modifier.padding(horizontal = VibeInset)) { go(Settings) } }
     }
+    VAction(t("vibe.setup"), modifier = Modifier.padding(horizontal = VibeInset)) { go(Settings) }
 }
+
 @Composable internal fun VibeMemory.TerminalPane(model: AppModel,prefs: Preferences) {
     val io = rememberCoroutineScope()
     val tabs by model.connections.collectAsState()
@@ -295,7 +335,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                     try {
                         val name="dgl-project-"+java.util.UUID.randomUUID().toString().take(12)
                         val sid=source.openPreset(name,path,generation)
-                        val tab=if (sid!=null && target==scope && screen==Terminal)
+                        val tab=if (sid!=null && target==scope && terminalVisible)
                             model.openSession(source,sid,expectedGeneration=generation) else null
                         if (tab!=null) {
                             attachTerminal(target, tab)
@@ -312,10 +352,10 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     }
     current?.let { client ->
         LaunchedEffect(client) {
-            if (screen == Terminal && currentTerminal(model.connections.value) === client &&
+            if (terminalVisible && currentTerminal(model.connections.value) === client &&
                 model.selected.value !== client) model.selectConnection(client)
         }
         SideEffect { model.visibleConnections = setOf(client) }
-        key(client) { ConnectionScreen(client,prefs,model,{},inputAllowed = { screen==Terminal && model.selected.value === client }) }
+        key(client) { ConnectionScreen(client,prefs,model,{},inputAllowed = { terminalInputAllowed && model.selected.value === client }) }
     }
 }

@@ -176,6 +176,42 @@ class AndroidVibeTest {
         assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
         instrumentation.waitForIdleSync()
     }
+    private fun checkIdeTools() {
+        val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 840
+        val back = { instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) }
+        if (!wide) awaitNode(t("common.more"),true)
+        awaitNode(t(if (wide) "vibe.setup" else "common.settings"),true)
+        awaitNode(t("vibe.agent_connections"))
+        if (!wide) awaitNode(t("vibe.agent_connections"),true)
+        awaitNode("Codex")
+        capture("settings")
+        back()
+        if (!wide) {
+            awaitNode(t("vibe.models_roles"))
+            back()
+        }
+        awaitNode(t("vibe.approval")+" 1")
+        if (wide) {
+            awaitNode(t("vibe.logs"),true)
+            awaitNode(t("vibe.filter"))
+            awaitNode(t("vibe.logs"),true)
+            val twoColumns = instrumentation.targetContext.resources.configuration.screenWidthDp < 1200
+            if (twoColumns) {
+                awaitNode(t("vibe.files"),true)
+                awaitNode("src")
+            }
+            awaitNode(t("vibe.tasks"),true)
+            awaitNode(t("vibe.graph") + "  ·  " + t("vibe.round") + " 1")
+            awaitNode(t("vibe.tasks"),true)
+            if (twoColumns) {
+                awaitNode("src")
+                awaitNode(t("vibe.files"),true)
+            }
+        }
+        if (InstrumentationRegistry.getArguments().getString("dgl.vibe.ime")=="true")
+            awaitNode("연결 복구 · セッション")
+    }
+
     private fun checkPhoneNavigation() {
         val resources = instrumentation.targetContext.resources
         val config = resources.configuration
@@ -184,7 +220,7 @@ class AndroidVibeTest {
         automation.clearCache()
         val root = automation.rootInActiveWindow
         val minTouch = (48 * resources.displayMetrics.density).toInt()
-        val items = listOf("vibe.chat", "vibe.files", "vibe.diff", "vibe.logs", "vibe.shell", "common.more")
+        val items = listOf("vibe.chat", "vibe.files", "vibe.diff", "vibe.shell", "common.more")
         val bounds = items.map { label ->
             // Compose exposes the current tab as selected without a redundant click action.
             val text = checkNotNull(find(root, t(label))) { label }
@@ -201,7 +237,7 @@ class AndroidVibeTest {
             assertTrue(left.right <= right.left)
         }
         awaitNode(t("common.more"), true)
-        for (label in listOf("vibe.projects", "common.settings", "vibe.home")) awaitNode(t(label))
+        for (label in listOf("vibe.projects", "vibe.tasks", "vibe.logs", "common.settings", "vibe.home")) awaitNode(t(label))
         automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         awaitNode(t("vibe.approval") + " 1")
     }
@@ -296,7 +332,7 @@ class AndroidVibeTest {
     }
     private fun answerDesktopQuestion() {
         awaitNode(t("vibe.approval") + " 1", true)
-        awaitNode("◆  ${t("vibe.question")}  Codex")
+        awaitNode("${t("vibe.question")}  Codex")
         capture("ssh-question")
         awaitNode(t("vibe.answer"), true)
         awaitNode(t("common.cancel"))
@@ -304,7 +340,7 @@ class AndroidVibeTest {
         awaitNode(t("vibe.answer"), true)
         // The question goes away before the worker posts the tool permission.
         // An intermediate count of zero does not mean the task has finished.
-        awaitNode("◆  ${t("vibe.permission")}  Codex")
+        awaitNode("${t("vibe.permission")}  Codex")
         capture("ssh-permission")
         awaitNode(t("vibe.approve"), true)
         awaitNode(t("vibe.tasks") + " 1/1")
@@ -348,7 +384,7 @@ class AndroidVibeTest {
             awaitNode(t("vibe.approval")+" 0")
             capture("ssh-chat")
             awaitNode(t("vibe.files"),true)
-            awaitNode("   connection.rs",true)
+            awaitNode("connection.rs",true)
             awaitNode(t("common.edit"))
             capture("ssh-read")
             awaitNode(t("common.edit"),true)
@@ -385,7 +421,17 @@ class AndroidVibeTest {
 
     private fun firstMessage(sample: Sample) {
         val newChat = "＋ ${t("vibe.new")}"
-        awaitNode(newChat,true)
+        fun start() {
+            val automation = instrumentation.uiAutomation
+            automation.clearCache()
+            if (find(automation.rootInActiveWindow,newChat,true) == null) {
+                if (instrumentation.targetContext.resources.configuration.screenWidthDp < 840)
+                    awaitNode(t("common.more"),true)
+                awaitNode(t("vibe.projects"),true)
+            }
+            awaitNode(newChat,true)
+        }
+        start()
         awaitNode(t("vibe.send"))
         awaitNode("Codex · gpt-5 · high",true)
         awaitNode("low",true)
@@ -401,7 +447,9 @@ class AndroidVibeTest {
         assertEquals("첫 요청",q.getString("text"))
         assertEquals("low",q.getJSONObject("initial").getJSONObject("profile").getString("effort"))
         assertFalse(q.getJSONObject("initial").getBoolean("orchestrate"))
-        awaitNode(newChat,true)
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        Thread.sleep(400)
+        start()
         awaitNode("Codex · gpt-5 · high")
         awaitNode("${t("vibe.team")} ${t("vibe.on")}")
     }
@@ -537,8 +585,8 @@ class AndroidVibeTest {
         val first = "1  Trace connection loss"
         awaitNode(first)
         instrumentation.uiAutomation.clearCache()
-        if (find(instrumentation.uiAutomation.rootInActiveWindow, "▸ $graph") != null) {
-            awaitNode("▸ $graph", true)
+        if (find(instrumentation.uiAutomation.rootInActiveWindow, "${t("vibe.graph")} · 2  Repair retry logic") == null) {
+            awaitNode(graph, true)
         }
         awaitNode("${t("vibe.graph")} · 2  Repair retry logic", true)
         assertEquals("1", sample.selectedJob)
@@ -618,9 +666,9 @@ class AndroidVibeTest {
         assertNull(find(root(), "ignore.rs"))
         val code = "let x = \"[skip](ignore.rs)\";\n"
         copy("vibe.copy_code", code)
-        awaitNode("▸  ${t("vibe.tools")}  Read fixture", true)
+        awaitNode("${t("vibe.tools")}  Read fixture", true)
         copy("vibe.copy_tool", toolOutput)
-        awaitNode("▾  ${t("vibe.tools")}  Read fixture", true)
+        awaitNode("${t("vibe.tools")}  Read fixture", true)
         assertNull(find(root(), t("vibe.copy_tool")))
 
         val draft = "작성 중 · 続ける"
@@ -707,8 +755,9 @@ class AndroidVibeTest {
     @Test fun fileReferencesKeepTheDraftLocalAndRespectIme() = runSample(logs = false, references = true)
     @Test fun homeLogsOpenTheSourceChatOnTwoHosts() = runSample(logs = true)
     @Test fun overviewApprovalAndReadOnlyEditor() = runSample(logs = false)
+    @Test fun ideToolsKeepDraftAndEditorAcrossDialogs() = runSample(logs = false, ide = true)
 
-    private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false,
+    private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false, ide: Boolean = false,
                           messages: Boolean = false, recovery: Boolean = false) {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
         if (recovery) {
@@ -723,6 +772,12 @@ class AndroidVibeTest {
         }
         if (messages) prepareMessages(data)
         val sample = Sample(data)
+        // File responses arrive only after a file is opened. Keep the Git preview for the review test.
+        data.put("detail",JSONObject(data.getJSONObject("detail").toString()).apply {
+            remove("document")
+            remove("folder")
+            remove("entries")
+        })
         val build = if (logs) {
             val other = JSONObject(data.toString())
             data.put("homeOlder",true).getJSONArray("homeEvents").getJSONObject(1)
@@ -750,7 +805,7 @@ class AndroidVibeTest {
                 val saved = if (logs) listOf(HostProfile("offline","Offline","offline.test",username="test")) else emptyList()
                 // Recreating the activity must not launch a notification permission dialog.
                 app.local.value = previous.copy(hosts=saved,preferences=Preferences(vibeMode=true,
-                    keepConnectionsInBackground=false, language=lang,theme=if(lang=="ko") "light" else "dark"))
+                    keepConnectionsInBackground=false, language=lang,theme=InstrumentationRegistry.getArguments().getString("dgl.vibe.theme",if(lang=="ko") "light" else "dark")))
                 app.languageChanged(lang)
                 app.connections.value = listOfNotNull(sample,build)
                 app.selected.value = sample
@@ -789,7 +844,7 @@ class AndroidVibeTest {
                 }
                 if (InstrumentationRegistry.getArguments().getString("dgl.vibe.sheet")=="true") {
                     awaitNode(t("vibe.projects"), true)
-                    awaitNode("▾  DGL")
+                    awaitNode("DGL")
                     capture("projects")
                     instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     awaitNode(t("vibe.approval")+" 1")
@@ -809,6 +864,7 @@ class AndroidVibeTest {
                     instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     Thread.sleep(500)
                 }
+                if (ide) checkIdeTools()
                 awaitNode(t("vibe.approval")+" 1",true)
                 awaitNode(t("vibe.approve"))
                 capture("approval")
@@ -818,11 +874,22 @@ class AndroidVibeTest {
                 awaitNode("M  src/connection.rs",true)
                 capture("diff")
                 awaitNode(t("vibe.files"),true)
-                awaitNode("▸  src",true)
-                awaitNode("   connection.rs",true)
+                awaitNode("src",true)
+                awaitNode("connection.rs",true)
                 awaitNode(t("common.edit"))
                 assertEquals("src/connection.rs", sample.file)
                 capture("read")
+                if (ide) {
+                    val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 840
+                    if (wide) {
+                        awaitNode(t("vibe.chat"),true)
+                        awaitNode(t("common.edit"))
+                        awaitNode(t("vibe.chat"),true)
+                        awaitNode(t("vibe.stop"))
+                    }
+                    awaitNode(t("vibe.reference_lines"),true)
+                    awaitNode(t("common.edit"))
+                }
                 awaitNode(t("common.edit"),true)
                 awaitNode(t("common.save"))
                 capture("edit")
@@ -842,8 +909,17 @@ class AndroidVibeTest {
                     awaitNode("// changed on host")
                     capture("conflict")
                 }
+                if (ide && instrumentation.targetContext.resources.configuration.screenWidthDp >= 840) {
+                    awaitNode(t("common.cancel"),true)
+                    awaitNode(t("common.close"),true)
+                    awaitNode(t("vibe.stop"))
+                    instrumentation.uiAutomation.clearCache()
+                    val root = instrumentation.uiAutomation.rootInActiveWindow
+                    assertNull(find(root,t("common.edit")))
+                    assertTrue(editable(root)?.text.toString().contains("@src/connection.rs#L1"))
+                }
                 assertTrue(sample.writes.isEmpty())
-                if (InstrumentationRegistry.getArguments().getString("dgl.vibe.fixture")=="true") {
+                if (!ide && InstrumentationRegistry.getArguments().getString("dgl.vibe.fixture")=="true") {
                     connected(scenario,app)
                 }
             } catch (e: Throwable) {

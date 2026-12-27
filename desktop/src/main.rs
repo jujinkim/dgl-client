@@ -958,7 +958,12 @@ impl Desktop {
         });
     }
     fn reconnect(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_tab() {
+        if let Some(id) = self.workspace.selected() {
+            self.reconnect_tab(id, cx);
+        }
+    }
+    fn reconnect_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
             let mut host = self
                 .local
                 .hosts
@@ -973,7 +978,6 @@ impl Desktop {
             } else {
                 None
             };
-            let id = tab.id;
             if let Some((credential, trusted)) = self.credentials(&host, cx) {
                 self.replace_connection(id, host, credential, trusted, cx);
             }
@@ -1428,8 +1432,12 @@ impl Render for Desktop {
                 root = root.child(self.render_selection_menu(menu, window, cx));
             } else {
                 let viewport = window.viewport_size();
-                let max_h = (f32::from(viewport.height) - 180.).clamp(100., 620.);
                 let settings_page = matches!(dialog, Dialog::Settings | Dialog::TerminalFont);
+                let max_h = if settings_page && showing_vibe {
+                    (f32::from(viewport.height) * 0.8 - 92.).clamp(100., 620.)
+                } else {
+                    (f32::from(viewport.height) - 180.).clamp(100., 620.)
+                };
                 let mut body = div()
                     .id("dialog-body")
                     .debug_selector(|| "dialog-body".into())

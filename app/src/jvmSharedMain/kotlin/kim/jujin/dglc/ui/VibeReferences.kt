@@ -200,6 +200,8 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
         },
             Modifier.weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLowest).focusRequester(focus)
                 .onPreInterceptKeyBeforeSoftKeyboard(::handle).onPreviewKeyEvent(::handle),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor=androidx.compose.ui.graphics.Color.Transparent,
+                unfocusedBorderColor=androidx.compose.ui.graphics.Color.Transparent),
             maxLines = if (short) 1 else 4, placeholder = { Text(t("vibe.message"), fontSize = 14.sp) })
         if (inline) {
             if (search != null) {

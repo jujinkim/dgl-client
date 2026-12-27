@@ -8,6 +8,7 @@ EXPECTED_ANDROID = {
     'kim.jujin.dglc.AndroidVibeTest.fileReferencesKeepTheDraftLocalAndRespectIme',
     'kim.jujin.dglc.AndroidVibeTest.homeLogsOpenTheSourceChatOnTwoHosts',
     'kim.jujin.dglc.AndroidVibeTest.overviewApprovalAndReadOnlyEditor',
+    'kim.jujin.dglc.AndroidVibeTest.ideToolsKeepDraftAndEditorAcrossDialogs',
     'kim.jujin.dglc.AndroidAppFlowTest.sftpSwitchResumesFolderAndShortRowsScrollFromTheRightEdge',
     'kim.jujin.dglc.AndroidMobileInputTest.exportSyncPageExplainsExclusionsAndReturnsToSettingsAfterPickerCancellation',
     'kim.jujin.dglc.FileSyncTest.oneShotFilesPreviewMergeWithoutPersistentPermissionOrReplacingSync',

@@ -22,20 +22,20 @@ internal class ProjectFolders(val client: ClientConnection) {
     private val generation = client.generation
     var request by mutableStateOf<String?>(null)
 
-    fun current(view: VibeMemory) = view.prompt?.folders === this && view.host == client.host.id &&
-        view.source(view.host) === client && client.generation == generation &&
-        view.overview.connected && view.overview.installed && view.pending == null
+    fun current(view: VibeMemory) = view.prompt?.folders === this && view.projectHost == client.host.id &&
+        view.source(view.projectHost) === client && client.generation == generation &&
+        view.projectState.connected && view.projectState.installed && (view.host != view.projectHost || view.pending == null)
 }
 
 internal fun VibeMemory.registerProject() {
-    if (onHome || projectSheet) go(VibeScreen.Projects)
-    val client = source(host) ?: return
+    if (popup != VibeScreen.Projects) go(VibeScreen.Projects)
+    val client = source(projectHost) ?: return
     val picker = ProjectFolders(client)
     response = TextFieldValue()
     prompt = VibePrompt(t("vibe.register"), t("vibe.path"), client.host.alias, { path ->
         if (!picker.current(this) || picker.request != null) {
             warning = t("vibe.stale")
-        } else if (submit(command("register", "text" to path, "confirmed" to true)) != null) {
+        } else if (projectRequest(command("register", "text" to path, "confirmed" to true)) != null) {
             prompt = null
         }
     }, picker)
@@ -45,12 +45,12 @@ internal fun VibeMemory.browseFolders(picker: ProjectFolders, path: String = "",
     if (!picker.current(this) || response.composition != null) return
     // This read has its own receipt. Never send the editable path or mark a mutation busy.
     val query = command("folders", "path" to path, "page" to page)
-    picker.request = runCatching { picker.client.vibeRequest(overview.version, query.toString()) }
+    picker.request = runCatching { picker.client.vibeRequest(projectState.version, query.toString()) }
         .getOrNull().orEmpty()
 }
 
 internal fun VibeMemory.useFolder(picker: ProjectFolders, listing: VibeFolders) {
-    if (!picker.current(this) || picker.request != listing.id || overview.folders != listing ||
+    if (!picker.current(this) || picker.request != listing.id || projectState.folders != listing ||
         listing.loading || listing.failed || listing.path.isEmpty()) return
     response = TextFieldValue(listing.path, TextRange(listing.path.length))
     picker.request = null
@@ -58,7 +58,7 @@ internal fun VibeMemory.useFolder(picker: ProjectFolders, listing: VibeFolders) 
 
 @Composable internal fun VibeMemory.ProjectFolderDialog(picker: ProjectFolders) {
     val id = picker.request ?: return
-    val listing = overview.folders?.takeIf { it.id == id && !it.loading }
+    val listing = projectState.folders?.takeIf { it.id == id && !it.loading }
     val cancel = { picker.request = null }
     Dialog(onDismissRequest = cancel) {
         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {

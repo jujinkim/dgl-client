@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 mod activity;
 mod agents;
 mod code;
+mod docks;
+use docks::{Docks, Explorer, Inspector, RAIL};
 mod folders;
 mod logs;
 mod markdown;
@@ -36,6 +38,9 @@ use Screen::*;
 enum Setup {
     Settings,
     Projects,
+    Switcher,
+    ChatMenu,
+    Requests,
     Models,
 }
 use Setup::*;
@@ -85,6 +90,9 @@ pub(super) struct Panel {
     prompt: Option<Prompt>,
     confirmation: modal::Modal,
     setup: Option<Setup>,
+    category: Option<usize>,
+    restore_picker: bool,
+    docks: Docks,
     expanded_agent: Option<dgl_core::agent::Agent>,
     setup_modal: modal::Modal,
     project_host: Option<String>,
@@ -125,7 +133,7 @@ pub(super) struct Panel {
 }
 const TOOLBAR_HEIGHT: f32 = 38.;
 const CONTROL_HEIGHT: f32 = 28.;
-const GUTTER: f32 = 10.;
+const GUTTER: f32 = 12.;
 const STATUS_HEIGHT: f32 = 26.;
 // The tray has a tab strip, a toolbar and at least one complete home log row.
 const MIN_TRAY_HEIGHT: f32 = TOOLBAR_HEIGHT * 2. + 44.;
@@ -162,9 +170,6 @@ fn group(p: theme::Palette) -> Div {
     column()
         .flex_shrink_0()
         .bg(rgb(p.panel))
-        .border_1()
-        .border_color(rgb(p.line))
-        .rounded_sm()
         .gap_2()
         .p(px(GUTTER))
 }
@@ -301,6 +306,7 @@ impl Panel {
             && self.setup.is_none()
     }
     fn open_tool(&mut self, tool: usize, window: &Window, cx: &App) {
+        self.docks.suspended_tray = None;
         self.tool = tool;
         self.maximized = (f32::from(window.viewport_size().height) < COMPACT_HEIGHT).then_some(2);
         if self.maximized.is_some() && self.tray_focus.is_none() {
@@ -325,12 +331,18 @@ impl Panel {
         if self.here.screen == screen
             && (!self.tabs.multiple() || self.tabs.workspace.selected().is_some())
         {
-            self.hide_left = !self.hide_left;
             return;
         }
         self.back.push(self.here.clone());
         self.forward.clear();
         self.here.screen = screen;
+        self.reveal_chat();
+        match screen {
+            Home => self.docks.left = None,
+            Changes => self.docks.left = Some(Explorer::Changes),
+            Files => self.docks.left = Some(Explorer::Files),
+            _ => {}
+        }
         self.tabs.open(&self.here, false);
         self.reference = None;
         self.maximized = None;
@@ -596,7 +608,7 @@ impl Desktop {
                 ),
             _ => label.clone(),
         };
-        self.outlined(self.vbutton(id, spoken, cx, f))
+        self.vbutton(id, spoken, cx, f)
             .justify_center()
             .px(px(9.))
             .child(div().min_w_0().truncate().child(label))
@@ -653,6 +665,10 @@ impl Desktop {
         let button = self
             .button_base(id.clone(), cx, move |s, w, cx| click(s, w, cx))
             .track_focus(&focus)
+            .when(
+                matches!(id.as_ref(), "v-switch" | "v-chat-menu" | "v-model"),
+                |d| d.child(self.vibe.navigation.marker(id.clone())),
+            )
             .when(reveal, |d| {
                 d.child(
                     canvas(
@@ -811,6 +827,9 @@ impl Desktop {
             return;
         }
         self.vibe.prompt = None;
+        if self.vibe.setup == Some(ChatMenu) {
+            self.vibe.close_setup();
+        }
         match text(&q["op"]) {
             "discard" => self.discard_vibe(&q, cx),
             "comment" => self.add_comment(&q, cx),
@@ -867,6 +886,7 @@ impl Desktop {
         let p = self.palette;
         div()
             .flex_shrink_0()
+            .debug_selector(move || format!("v-divider-{i}"))
             .bg(rgb(p.line))
             .hover(move |d| d.bg(rgb(p.accent)))
             .when(i == 2, |d| d.h(px(4.)).w_full().cursor_row_resize())
@@ -887,15 +907,23 @@ impl Desktop {
         let height = f32::from(w.viewport_size().height);
         self.vibe.prepare_tabs(width, height, w, cx);
         self.poll_vibe(cx);
+        if self.vibe.setup == Some(Requests) && self.vibe.state().approvals.is_empty() {
+            self.vibe.close_setup();
+        }
         if self.vibe.sizes[0] == 0. {
             self.vibe.sizes = [224., 320., 180.];
-            self.vibe.tool = if height >= 680. { 2 } else { 0 };
         }
         // Collapse a dock on resize. Explicitly opening it in a short window
         // uses the whole pane so it cannot cover Send, Stop or the editor.
         if height < COMPACT_HEIGHT && self.vibe.maximized.is_none() {
-            self.vibe.tool = 0;
+            if self.vibe.tool != 0 {
+                self.vibe.docks.suspended_tray = Some(std::mem::take(&mut self.vibe.tool));
+            }
             self.vibe.tray_focus = None;
+        } else if height >= COMPACT_HEIGHT
+            && let Some(tool) = self.vibe.docks.suspended_tray.take()
+        {
+            self.vibe.tool = tool;
         }
         if self.vibe.prompt.is_none() {
             self.vibe.confirmation.restore(w);
@@ -909,6 +937,7 @@ impl Desktop {
         if self.vibe.query.is_none() {
             self.vibe.query = Some(field(t("vibe.search"), cx));
         }
+        self.prepare_explorer(width, cx);
         self.prepare_logs(cx);
         let screen = self.vibe.here.screen;
         let strip = self
@@ -925,24 +954,60 @@ impl Desktop {
             .map(|s| s.approvals as usize)
             .sum();
         let path = if self.vibe.switching_page() {
-            t("vibe.connect").to_string()
-        } else if screen == Home {
-            t("vibe.home").to_string()
+            t("vibe.connect")
         } else {
-            [
-                state.selected().map(|p| p.name.clone()),
-                state.chat().map(|c| c.name.clone()),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("  /  ")
+            state
+                .selected()
+                .filter(|_| screen != Home)
+                .map_or(t("vibe.projects"), |project| project.name.as_str())
+        };
+        let branch = if state.git["repo"] == false {
+            t("vibe.folder")
+        } else {
+            text(&state.git["branch"])
         };
         let mut bar = toolbar(p)
             .px_2()
-            .child(self.vbtn("vibe-toggle", t("vibe.manual"), cx, |s, w, cx| {
-                s.set_vibe(false, w, cx)
-            }))
+            .child(self.vicon(
+                "vibe-toggle",
+                UiIcon::Terminal,
+                t("vibe.manual"),
+                cx,
+                |s, w, cx| s.set_vibe(false, w, cx),
+            ))
+            .when(width >= 560., |d| {
+                d.child(div().font_weight(FontWeight::BOLD).child("DGL"))
+            })
+            .child(
+                self.vbutton(
+                    "v-switch".into(),
+                    format!("{} · {path}", t("vibe.projects")).into(),
+                    cx,
+                    |s, _, _| s.vibe.open_setup(Switcher),
+                )
+                .max_w(px((width * 0.27).min(260.)))
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(path.to_owned()),
+                )
+                .child(UiIcon::ChevronDown.render(p.muted)),
+            )
+            .when(
+                width >= 560. && !branch.is_empty() && screen != Home,
+                |bar| {
+                    bar.child(
+                        row()
+                            .max_w(px(160.))
+                            .text_color(rgb(p.muted))
+                            .child(UiIcon::Changes.render(p.muted))
+                            .child(div().truncate().child(branch.to_owned())),
+                    )
+                },
+            )
             .child(separator(p))
             .child(self.vicon(
                 "v-back",
@@ -958,7 +1023,7 @@ impl Desktop {
                 cx,
                 |s, _, cx| s.history_vibe(true, cx),
             ))
-            .child(strip.unwrap_or_else(|| title(path)))
+            .child(strip.unwrap_or_else(|| div().flex_1()))
             .child(
                 self.vicon(
                     "v-search",
@@ -974,24 +1039,26 @@ impl Desktop {
                 )
                 .when(self.vibe.search, |d| d.bg(rgb(p.selection))),
             )
-            .child(
-                self.vbutton(
-                    "v-approval".into(),
-                    format!("{} {count}", t("vibe.approval")).into(),
-                    cx,
-                    |s, _, _| {
-                        s.vibe.filter = 1;
-                        if s.vibe.here.screen != Home {
-                            s.vibe.go(Home);
-                        }
-                    },
+            .when(count > 0 && width >= 500., |d| {
+                d.child(
+                    self.vbutton(
+                        "v-approval".into(),
+                        format!("{} {count}", t("vibe.approval")).into(),
+                        cx,
+                        |s, _, _| {
+                            s.vibe.filter = 1;
+                            if s.vibe.here.screen != Home {
+                                s.vibe.go(Home);
+                            }
+                        },
+                    )
+                    .native_tooltip(t("vibe.approval"))
+                    .gap_1()
+                    .child(UiIcon::Approval.render(if count > 0 { p.caution } else { p.muted }))
+                    .child(count.to_string())
+                    .text_color(rgb(p.caution)),
                 )
-                .native_tooltip(t("vibe.approval"))
-                .gap_1()
-                .child(UiIcon::Approval.render(if count > 0 { p.caution } else { p.muted }))
-                .child(count.to_string())
-                .when(count > 0, |d| d.text_color(rgb(p.caution))),
-            )
+            })
             .child(separator(p))
             .child(self.vicon(
                 "v-config",
@@ -1009,78 +1076,21 @@ impl Desktop {
                 |s, _, _| s.dialog = Some(Dialog::GeneralNotifications),
             ));
         }
-        let mut rail = column()
-            .w(px(40.))
-            .bg(rgb(p.panel))
-            .border_r_1()
-            .border_color(rgb(p.line))
-            .flex_shrink_0()
-            .items_center()
-            .gap_1()
-            .py_1();
-        enum Destination {
-            Page(Screen),
-            Popup(Setup),
-        }
-        use Destination::{Page, Popup};
-        for (target, icon, label) in [
-            (Page(Home), UiIcon::Home, "vibe.home"),
-            (Popup(Projects), UiIcon::Projects, "vibe.projects"),
-            (Page(Chat), UiIcon::Response, "vibe.chat"),
-            (Page(Files), UiIcon::Folder, "vibe.files"),
-            (Page(Tasks), UiIcon::Tasks, "vibe.tasks"),
-            (Page(Changes), UiIcon::Changes, "vibe.changes"),
-            (Popup(Settings), UiIcon::Settings, "vibe.setup"),
-        ] {
-            let (id, selected) = match target {
-                Page(page) => (format!("v-nav-{page:?}"), page == screen),
-                Popup(panel) => (format!("v-nav-{panel:?}"), Some(panel) == self.vibe.setup),
-            };
-            rail = rail.child(
-                self.vbutton(
-                    id.into(),
-                    t(label).into(),
-                    cx,
-                    move |s, _, cx| match target {
-                        Page(page) => s.navigate(page, cx),
-                        Popup(panel) => s.vibe.open_setup(panel),
-                    },
-                )
-                .native_tooltip(t(label))
-                .child(
-                    icon.render(if selected { p.accent } else { p.fg })
-                        .size(px(19.)),
-                )
-                .w(px(34.))
-                .h(px(if height < COMPACT_HEIGHT {
-                    CONTROL_HEIGHT
-                } else {
-                    34.
-                }))
-                .justify_center()
-                .rounded_sm()
-                .when(selected, |d| d.bg(rgb(p.selection))),
-            );
-        }
+        let (rail, right_rail) = self.rails(width, cx);
         let max = self.vibe.maximized;
-        let left = max == Some(0) || (max.is_none() && !self.vibe.hide_left && width >= 700.);
-        let can_dock_right = !self.vibe.tabs.multiple()
-            && !self.vibe.switching_page()
-            && width >= 1020.
-            && (matches!(screen, Chat | Files | Changes | Tasks)
-                || (screen == Home && state.connected && !state.tasks.is_empty()));
-        let right = max == Some(1) || (max.is_none() && !self.vibe.hide_right && can_dock_right);
+        let left = self.vibe.left_visible(width);
+        let right = self.vibe.right_visible(width);
         let left_width = if left {
-            self.vibe.sizes[0].min(width * 0.32) + 4.
+            self.vibe.sizes[0].min(width * 0.26) + 4.
         } else {
             0.
         };
         let right_width = if right {
-            self.vibe.sizes[1].min(width * 0.36) + 4.
+            self.vibe.sizes[1].min(width * 0.37) + 4.
         } else {
             0.
         };
-        let center_width = width - 40. - left_width - right_width;
+        let center_width = width - RAIL * 2. - left_width - right_width;
         let mut area = div().flex().flex_1().min_h_0().min_w_0();
         if left {
             area = area.child(
@@ -1103,24 +1113,6 @@ impl Desktop {
                 let input = self.vibe.query.clone().unwrap();
                 input.update(cx, |i, _| i.palette = p);
                 center = center.child(input);
-            }
-            if !left && matches!(screen, Files | Changes) {
-                center = center.child(
-                    self.vstrip("v-files-menu")
-                        .child(self.vbtn(
-                            "v-show-tree",
-                            t(if screen == Files {
-                                "vibe.files"
-                            } else {
-                                "vibe.diff"
-                            }),
-                            cx,
-                            |s, _, _| s.vibe.maximized = Some(0),
-                        ))
-                        .child(
-                            self.vbtn("v-show-chat", t("vibe.chat"), cx, |s, _, _| s.vibe.go(Chat)),
-                        ),
-                );
             }
             let tabs = &mut self.vibe.tabs;
             tabs.extra_width = right_width;
@@ -1163,18 +1155,20 @@ impl Desktop {
                 .when(max.is_some(), |d| d.flex_1())
                 .when(max.is_none(), |d| d.w(px(right_width - 4.)).flex_shrink_0())
                 .child(self.pane_header(1, cx));
-            side = side.child(match screen {
-                Files | Changes => self.chat_view(
+            side = side.child(match self.vibe.inspector().unwrap() {
+                Inspector::Chat => self.chat_view(
                     if max.is_some() {
-                        width - 40.
+                        width - RAIL * 2.
                     } else {
                         right_width - 4.
                     },
                     true,
                     cx,
                 ),
-                Tasks => self.event_view(true, max == Some(1) && width >= 680., cx),
-                _ => self.task_view(true, false, cx),
+                Inspector::Logs => self.event_view(true, max == Some(1) && width >= 680., cx),
+                Inspector::Tasks => {
+                    self.task_view(max.is_none(), max.is_some() && width >= 600., cx)
+                }
             });
             main = main.child(side)
         }
@@ -1185,30 +1179,34 @@ impl Desktop {
             if self.vibe.tool != 0 && max.is_none() {
                 body = body.child(self.divider(2, cx));
             }
-            body = body.child(self.bottom_panel(height, width - 40. - left_width, cx));
+            body = body.child(self.bottom_panel(height, width - RAIL * 2. - left_width, cx));
         }
         if max != Some(0) {
             area = area.child(body);
         }
         let state = self.vibe.state();
-        let status = format!(
-            " {}   {}   {}     {}  {}    ◆ {}    {}",
-            self.host_label(&self.vibe.here.host),
-            if state.connected { "●" } else { "○" },
-            if state.git["repo"] == false {
-                t("vibe.folder")
-            } else {
-                text(&state.git["branch"])
-            },
-            t("vibe.diff"),
-            state.git["count"].as_u64().unwrap_or(0),
-            state.approvals.len(),
-            profile(self.vibe.composer_profile())
+        let status = if screen == Home {
+            String::new()
+        } else {
+            format!(
+                "{}   {}",
+                self.host_label(&self.vibe.here.host),
+                t(if state.connected {
+                    "hierarchy.connected"
+                } else {
+                    "common.disconnected"
+                })
+            )
+        };
+        let mut content = column().flex_1().child(bar).child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(rail)
+                .child(area)
+                .child(right_rail),
         );
-        let mut content = column()
-            .flex_1()
-            .child(bar)
-            .child(div().flex().flex_1().min_h_0().child(rail).child(area));
         let setup = self.setup_panel(w, cx);
         let overlay = self.vibe.prompt.clone().map(|f| {
             let picking = f.folder_request.is_some();
@@ -1351,31 +1349,17 @@ impl Desktop {
                     .child(state.error.clone()),
             );
         }
-        content = content.child(
-            row()
-                .px_1()
-                .h(px(STATUS_HEIGHT))
-                .text_size(px(12.))
-                .bg(rgb(p.session_header))
-                .child(div().flex_1().truncate().child(status))
-                .when(state.busy, |d| d.child("…"))
-                .when(can_dock_right && max.is_none(), |bar| {
-                    bar.child(
-                        self.vicon(
-                            "v-right",
-                            UiIcon::PanelRight,
-                            t(if self.vibe.hide_right {
-                                "agent_status.show_panel"
-                            } else {
-                                "vibe.close_panel"
-                            }),
-                            cx,
-                            |s, _, _| s.vibe.hide_right = !s.vibe.hide_right,
-                        )
-                        .h(px(STATUS_HEIGHT)),
-                    )
-                }),
-        );
+        if !status.is_empty() || state.busy {
+            content = content.child(
+                row()
+                    .px_1()
+                    .h(px(STATUS_HEIGHT))
+                    .text_size(px(12.))
+                    .bg(rgb(p.session_header))
+                    .child(div().flex_1().truncate().child(status))
+                    .when(state.busy, |d| d.child("…")),
+            );
+        }
         div()
             .id("desktop")
             .size_full()
@@ -1408,10 +1392,10 @@ impl Desktop {
                     }
                     let x = f32::from(e.position.x);
                     s.vibe.sizes[i] = match i {
-                        0 => (x - 40.).clamp(135., width * 0.32),
-                        1 => (width - x).clamp(180., width * 0.36),
+                        0 => (x - RAIL).clamp(156., (width * 0.26).max(156.)),
+                        1 => (width - RAIL - x).clamp(240., (width * 0.37).max(240.)),
                         _ => (height - f32::from(e.position.y) - STATUS_HEIGHT)
-                            .clamp(MIN_TRAY_HEIGHT, height * 0.65),
+                            .clamp(MIN_TRAY_HEIGHT, (height * 0.65).max(MIN_TRAY_HEIGHT)),
                     };
                     cx.notify();
                 }
@@ -1470,6 +1454,14 @@ impl Desktop {
                             s.vibe.setup_modal.cycle(key.modifiers.shift, w);
                             s.vibe.navigation.reveal(w.focused(cx));
                         }
+                        "escape"
+                            if !e.is_held
+                                && s.vibe.setup == Some(Settings)
+                                && f32::from(w.viewport_size().width) < 680.
+                                && s.vibe.category.is_some() =>
+                        {
+                            s.vibe.category = None
+                        }
                         "escape" if !e.is_held => s.vibe.back_setup(),
                         _ => return,
                     }
@@ -1504,11 +1496,19 @@ impl Desktop {
                     }
                     s.vibe.navigation.reveal(w.focused(cx));
                 } else if key.key == "escape" {
-                    if s.vibe.maximized == Some(2) && s.vibe.tray_focus.is_some() {
-                        s.vibe.close_tool(w);
+                    if e.is_held {
+                        return;
                     }
-                    s.vibe.maximized = None;
-                    s.vibe.search = false;
+                    let width = f32::from(w.viewport_size().width);
+                    if !s.vibe.dismiss_log_popup(width, w, cx) {
+                        if s.vibe.search {
+                            s.vibe.search = false;
+                        } else if s.vibe.maximized == Some(2) && s.vibe.tray_focus.is_some() {
+                            s.vibe.close_tool(w);
+                        } else {
+                            s.vibe.maximized = None;
+                        }
+                    }
                 } else if key.modifiers.platform || key.modifiers.control {
                     match key.key.as_str() {
                         "enter"
@@ -1539,17 +1539,26 @@ impl Desktop {
             .children(overlay)
     }
     fn pane_header(&self, i: usize, cx: &mut Context<Self>) -> Div {
-        let label = match (i, self.vibe.here.screen) {
-            (0, Files) => "vibe.files",
-            (0, Changes) => "vibe.diff",
-            (0, Tasks) => "vibe.tasks",
-            (0, _) => "vibe.projects",
-            (_, Chat | Home) => "vibe.tasks",
-            (_, Tasks) => "vibe.logs",
-            _ => "vibe.chat",
+        let label = if i == 0 {
+            match self.vibe.explorer() {
+                Explorer::Files => "vibe.files",
+                Explorer::Changes => "vibe.diff",
+                Explorer::Projects => "vibe.projects",
+            }
+        } else {
+            match self.vibe.inspector() {
+                Some(Inspector::Tasks) => "vibe.tasks",
+                Some(Inspector::Logs) => "vibe.logs",
+                _ => "vibe.chat",
+            }
         };
         let state = self.vibe.state();
-        let heading = if i == 1 && matches!(self.vibe.here.screen, Chat | Home) {
+        let heading = if i == 1 && self.vibe.inspector() == Some(Inspector::Chat) {
+            state
+                .chat()
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| t("vibe.chat").to_owned())
+        } else if i == 1 && self.vibe.inspector() == Some(Inspector::Tasks) {
             format!(
                 "{}   {}/{}",
                 t(label),
@@ -1563,13 +1572,41 @@ impl Desktop {
             .pr_1()
             .gap(px(2.))
             .child(title(heading))
-            .when(i == 0, |d| {
+            .when(i == 0 && self.vibe.explorer() == Explorer::Files, |d| {
+                d.child(self.vicon(
+                    "v-reload-tree",
+                    UiIcon::Refresh,
+                    t("vibe.refresh"),
+                    cx,
+                    |s, _, cx| {
+                        let name = s
+                            .vibe
+                            .trees
+                            .get(&s.vibe.scope())
+                            .map_or(".", |d| d.folder.as_str());
+                        s.dispatch(s.vibe.state().version, json!({"op":"file","name":name}), cx);
+                    },
+                ))
+            })
+            .when(i == 0 && self.vibe.explorer() == Explorer::Projects, |d| {
                 d.child(
                     self.vicon("v-add", UiIcon::Plus, t("vibe.register"), cx, |s, _, _| {
                         s.vibe.open_setup(Projects);
                     }),
                 )
             })
+            .when(
+                i == 1 && self.vibe.inspector() == Some(Inspector::Chat),
+                |d| {
+                    d.child(self.vicon(
+                        "v-chat-menu",
+                        UiIcon::More,
+                        t("vibe.chat_actions"),
+                        cx,
+                        |s, _, _| s.vibe.open_setup(ChatMenu),
+                    ))
+                },
+            )
             .child(self.max_btn(i, cx))
             .child(self.vicon(
                 format!("v-close-{i}"),

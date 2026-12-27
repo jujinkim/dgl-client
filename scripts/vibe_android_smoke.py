@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run inside integration.py --agent-home, using the dedicated API 36 AVD and built APKs."""
+"""Check the built APKs on Dgl_API36 with --sample-only or inside integration.py --agent-home."""
 import argparse
 from contextlib import closing
 import json
@@ -129,7 +129,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--width', type=int, choices=PROFILES, default=390)
     parser.add_argument('--handoff', action='store_true', help='Take over a live GPUI question with a mock CLI at 390dp')
+    parser.add_argument('--sample-only', action='store_true',
+                        help='Check the IDE layout using only the in-memory fixture on Dgl_API36')
+    parser.add_argument('--theme', choices=('light', 'dark'), help='Override the in-memory sample theme')
     args = parser.parse_args()
+    if (args.handoff and args.sample_only) or (args.theme and not args.sample_only):
+        parser.error('--theme requires --sample-only, which excludes --handoff')
     width = args.width
     if args.handoff and width != 390:
         parser.error('--handoff requires the 390dp profile')
@@ -137,6 +142,11 @@ def main():
     selection = TEST if width == 390 and not args.handoff else TEST + '#overviewApprovalAndReadOnlyEditor'
     screens = list(SCREENS)
     options = []
+    if args.sample_only:
+        selection = TEST + '#ideToolsKeepDraftAndEditorAcrossDialogs'
+        screens = [name for name in screens if not name.startswith('ssh-')] + ['settings']
+        if args.theme:
+            options += ['-e', 'dgl.vibe.theme', args.theme]
     if args.handoff:
         options += ['-e', 'dgl.vibe.handoff', 'true']
         screens += ['ssh-question', 'ssh-permission', 'ssh-result']
@@ -157,8 +167,11 @@ def main():
     if (adb('shell', 'getprop', 'ro.build.version.sdk') != '36' or
             adb('emu', 'avd', 'name').splitlines()[0] != 'Dgl_API36'):
         raise ValueError('Select Dgl_API36')
-    doc, ticket = prepare(args.handoff)
-    out = Path('artifacts/vibe-ux/android/integrated') / ('handoff' if args.handoff else f'{width}dp-{language}')
+    if args.sample_only:
+        out = Path('artifacts/vibe-ux/android/ide') / f'{width}dp-{language}-{args.theme or "default"}'
+    else:
+        doc, ticket = prepare(args.handoff)
+        out = Path('artifacts/vibe-ux/android/integrated') / ('handoff' if args.handoff else f'{width}dp-{language}')
     out.mkdir(parents=True, exist_ok=True)
     for apk in APKS:
         adb('install', '-r', '-t', apk)
@@ -167,8 +180,9 @@ def main():
     for key in ('size', 'density'):
         override = adb('shell', 'wm', key).partition('Override ' + key + ': ')[2]
         screen[key] = override.strip() or 'reset'
-    port = 'tcp:' + os.environ['DGL_TEST_PORT']
-    adb('reverse', port, port)
+    if not args.sample_only:
+        port = 'tcp:' + os.environ['DGL_TEST_PORT']
+        adb('reverse', port, port)
     try:
         adb('shell', 'wm', 'density', str(density))
         size = (width * density // 160, height * density // 160)
@@ -177,9 +191,11 @@ def main():
         adb('shell', 'am', 'force-stop', PACKAGE)
         names = ['vibe-' + name for name in (*screens, 'failure')]
         adb('shell', 'run-as', PACKAGE, 'rm', '-f', *[f'cache/{n}.png' for n in names])
-        adb(*WRITE_FIXTURE, input=json.dumps(ssh_fixture()).encode())
+        if not args.sample_only:
+            adb(*WRITE_FIXTURE, input=json.dumps(ssh_fixture()).encode())
+            options += ['-e', 'dgl.vibe.fixture', 'true']
         log = adb('shell', 'am', 'instrument', '-w', '-r', '-e', 'class', selection, '-e', 'language', language,
-                  '-e', 'dgl.vibe.ime', 'true', '-e', 'dgl.vibe.fixture', 'true', *options, RUNNER)
+                  '-e', 'dgl.vibe.ime', 'true', *options, RUNNER)
         (out / 'result.log').write_text(log + '\n')
         for name in names:
             dest = out / f'{name}.png'
@@ -194,6 +210,8 @@ def main():
             expected = size[::-1] if name == 'ime-landscape' else size
             if not path.is_file() or struct.unpack('>II', path.read_bytes()[16:24]) != expected:
                 raise ValueError(f'Missing or incorrectly sized capture: {path} (expected {expected})')
+        if args.sample_only:
+            return
         if doc.read_bytes() != b'// Checked on API 36\nfn reconnect() {}\n':
             raise ValueError('SSH file did not match the acknowledged edit')
         if ticket:
@@ -209,8 +227,9 @@ def main():
         if 'Vibe ready' not in pane.splitlines():
             raise ValueError('Terminal did not receive the user command')
     finally:
-        adb(*REMOVE_FIXTURE)
-        adb('reverse', '--remove', port)
+        if not args.sample_only:
+            adb(*REMOVE_FIXTURE)
+            adb('reverse', '--remove', port)
         adb('shell', 'am', 'force-stop', PACKAGE)
         adb(*restore_setting('secure', 'show_ime_with_hard_keyboard', old))
         for key, value in screen.items():
