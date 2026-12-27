@@ -408,6 +408,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn vibe_setup_exposes_only_the_active_popup_and_names_each_cli(cx: &mut TestAppContext) {
+        let (view, ui) = crate::ui_tests::setup(cx);
+        let access = LauncherAccessibility::new(None);
+        view.update(ui, |s, cx| {
+            s.launch_access = access.clone();
+            s.preview_vibe("settings", cx);
+        });
+        crate::ui_tests::redraw(ui);
+        let exposed = |id: &str, label: &str| {
+            access
+                .0
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .workspace
+                .keys()
+                .any(|(_, key, spoken)| key == id && spoken.contains(label))
+        };
+        assert!(exposed("v-probe-Codex", "Codex"));
+        assert!(exposed("v-probe-Claude", super::t("vibe.ready")));
+        assert!(!exposed("v-nav-Home", ""));
+        let rename = ui.debug_bounds("v-project-name").unwrap().center();
+        ui.simulate_click(rename, Modifiers::default());
+        crate::ui_tests::redraw(ui);
+        assert!(exposed("v-no", "") && !exposed("v-probe-Codex", ""));
+        ui.simulate_keystrokes("escape");
+        crate::ui_tests::redraw(ui);
+        assert!(exposed("v-probe-Codex", "Codex") && !exposed("v-no", ""));
+        ui.simulate_keystrokes("escape");
+        crate::ui_tests::redraw(ui);
+        assert!(exposed("v-nav-Home", "") && !exposed("v-probe-Codex", ""));
+    }
+
+    #[gpui::test]
     fn vibe_confirmation_exposes_only_its_actions_and_follows_keyboard_focus(
         cx: &mut TestAppContext,
     ) {

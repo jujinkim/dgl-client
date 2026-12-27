@@ -2537,28 +2537,35 @@ def cli_version(agent):
     except subprocess.TimeoutExpired:
         if sys.platform == 'darwin':
             try:
-                if os.getxattr(executable, 'com.apple.quarantine'):
+                # Apple's Python does not expose os.getxattr. This hint must
+                # never turn a single timeout into a failed inspection.
+                get_attr = getattr(os, 'getxattr', None)
+                flag = (get_attr(executable, 'com.apple.quarantine') if get_attr else
+                        run(['/usr/bin/xattr', '-p', 'com.apple.quarantine', os.path.abspath(executable)], timeout=1))
+                if flag:
                     return '', 'version_timeout_macos'
-            except OSError:
+            except (OSError, subprocess.SubprocessError):
                 pass
         return '', 'version_timeout'
     except (OSError, subprocess.SubprocessError):
         return '', 'failed'
 
 
-def cli_versions():
+def cli_versions(agents=EVENTS):
     # Together, so that one slow CLI does not add to the others.
-    with ThreadPoolExecutor(len(EVENTS)) as pool:
-        return dict(zip(EVENTS, pool.map(cli_version, EVENTS)))
+    with ThreadPoolExecutor(len(agents)) as pool:
+        return dict(zip(agents, pool.map(cli_version, agents)))
 
 
-def inspect(tmux, versions=None):
+def inspect(tmux, versions=None, *, agents=EVENTS):
     if sys.version_info < (3, 9):
         raise Problem('python', 'Python 3.9 or newer required')
-    versions = versions or cli_versions()
+    versions = versions or cli_versions(agents)
     configs = []
     token_parts = []
     for agent, path in config_paths().items():
+        if agent not in versions:
+            continue
         adapter = ADAPTERS[agent]
         error, installed, data = '', False, None
         # Codes: the app owns the wording and its translations. A CLI that cannot be used
@@ -2657,8 +2664,9 @@ def configure(tmux, token, install, source, status=False, status_agents=(), chan
         raise ValueError('select the CLI settings to change')
     lock, fd = take_lock()
     try:
-        # Read once for the three inspections: the app gives up on a slow setup.
-        versions = cli_versions()
+        # Match the scope of the preview token. Vibe repairs one CLI and
+        # preserves status choices. The observer settings preview covers all.
+        versions = cli_versions(allowed if preserve_status else EVENTS)
         preview = inspect(tmux, versions)
         if token != preview['token']:
             raise Problem('changed', 'configuration changed; inspect again')

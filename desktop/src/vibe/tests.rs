@@ -16,6 +16,127 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("edit", cx));
+    redraw(ui);
+    let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
+    let save = bounds(ui, "v-doc-save");
+    let focus = |ui: &mut VisualTestContext, id: &'static str| {
+        ui.update(|_, cx| view.read(cx).vibe.navigation.button(&id.into(), cx))
+    };
+    let settings = focus(ui, "v-nav-Settings");
+    ui.update(|w, _| w.focus(&settings));
+    ui.simulate_keystrokes("enter");
+    redraw(ui);
+    let popup = bounds(ui, "v-setup-panel");
+    assert_eq!(popup.center(), gpui::point(px(720.), px(450.)));
+    assert!(popup.size.width <= px(600.) && popup.size.height <= px(660.));
+    assert_eq!(bounds(ui, "v-doc-save"), save);
+    assert!(popup.contains(&bounds(ui, "v-probe-Grok").center()));
+    let close = focus(ui, "v-setup-close");
+    assert!(ui.update(|w, _| close.is_focused(w)));
+    ui.simulate_keystrokes("shift-tab tab");
+    assert!(ui.update(|w, _| close.is_focused(w)));
+    click(ui, "v-nav-Home");
+    ui.simulate_keystrokes(&format!("{}-s", platform::EDIT_MODIFIER));
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.setup, Some(super::Settings));
+        assert_eq!(s.vibe.here.screen, super::Files);
+        assert!(s.vibe.dirty(cx) && !s.vibe.saving());
+        assert_eq!(s.vibe.state().version, 1);
+    });
+    // The reverse traversal scrolled the last option into view.
+    ui.simulate_keystrokes("tab");
+    redraw(ui);
+    assert!(popup.contains(&bounds(ui, "v-project-name").center()));
+    ui.simulate_keystrokes("enter");
+    redraw(ui);
+    view.read_with(ui, |s, _| assert!(s.vibe.prompt.is_some()));
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.is_none());
+        assert_eq!(s.vibe.setup, Some(super::Settings));
+    });
+    click(ui, "v-picker-main");
+    assert!(bounds(ui, "v-setup-panel").size.width < popup.size.width);
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.setup, Some(super::Settings)));
+    click(ui, "v-picker-main");
+    click(ui, "v-model-Claude-Sonnet-low");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.setup, Some(super::Settings));
+        assert_eq!(
+            s.vibe.state().selected().unwrap().settings["main"]["effort"],
+            "low"
+        );
+    });
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    assert!(ui.update(|w, _| settings.is_focused(w)));
+    view.read_with(ui, |s, cx| {
+        assert!(s.vibe.setup.is_none() && s.vibe.back.is_empty());
+        assert_eq!(s.vibe.here.screen, super::Files);
+        assert!(s.vibe.dirty(cx));
+    });
+}
+
+#[gpui::test]
+fn project_popup_switches_hosts_only_after_a_confirmed_registration(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1280.), px(800.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        let mut local = s.vibe.state().clone();
+        local.version = 19;
+        s.vibe.accept(super::local_host::ID, local, cx);
+    });
+    redraw(ui);
+    let key = view.update(ui, |s, cx| {
+        let key = s.vibe.key();
+        s.vibe.drafts[&key].update(cx, |i, cx| i.set_content("unsent", cx));
+        key
+    });
+    click(ui, "v-add");
+    let panel = ui.debug_bounds("v-setup-panel").unwrap();
+    assert!(panel.size.width <= px(520.) && panel.size.height <= px(500.));
+    click(ui, "v-host-:local");
+    click(ui, "v-register");
+    view.read_with(ui, |s, _| {
+        let prompt = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(prompt.host, super::local_host::ID);
+        assert_eq!(prompt.version, 19);
+        assert_eq!(s.vibe.key(), key);
+    });
+    click(ui, "v-no");
+    click(ui, "v-setup-close");
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.key(), key);
+        assert!(s.vibe.setup.is_none() && s.vibe.back.is_empty());
+        assert_eq!(s.vibe.drafts[&key].read(cx).content.as_ref(), "unsent");
+    });
+    click(ui, "v-nav-Projects");
+    click(ui, "v-host-:local");
+    click(ui, "v-register");
+    ui.simulate_input("/new/project");
+    click(ui, "v-yes");
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.setup.is_none() && s.vibe.prompt.is_none());
+        assert_eq!(s.vibe.here.screen, super::Chat);
+        assert_eq!(s.vibe.here.host, super::local_host::ID);
+        assert_eq!(s.vibe.state().selected().unwrap().path, "/new/project");
+    });
+    click(ui, "v-back");
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.key(), key);
+        assert_eq!(s.vibe.drafts[&key].read(cx).content.as_ref(), "unsent");
+    });
+}
+
+#[gpui::test]
 fn vibe_controls_share_baselines_and_reserve_space_for_send_and_stop(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1440.), px(900.)));
@@ -242,8 +363,12 @@ fn compact_project_registration_and_question_keep_their_input(cx: &mut TestAppCo
     ui.simulate_keystrokes("tab");
     redraw(ui);
     let register = ui.debug_bounds("v-register").unwrap();
+    let popup = ui.debug_bounds("v-setup-panel").unwrap();
+    let close = ui.debug_bounds("v-setup-close").unwrap();
+    assert!(popup.left() > px(0.) && popup.right() < px(400.));
+    assert!(popup.top() > px(0.) && popup.bottom() < px(300.));
     assert!(
-        register.top() >= px(36.) && register.bottom() <= px(246.),
+        register.top() > close.bottom() && register.bottom() < popup.bottom(),
         "{register:?}"
     );
     ui.simulate_keystrokes("enter");
@@ -1301,7 +1426,7 @@ fn connect_ssh<'a>(
         s.local.preferences.vibe_mode = session.is_none();
         s.local.hosts.push(host.clone());
         s.vibe.here.host = host.id.clone();
-        s.vibe.here.screen = Projects;
+        s.vibe.open_setup(Projects);
         s.create_tab(host, credential, Some(env("DGL_TEST_FINGERPRINT")), cx);
     });
     (view, ui)
@@ -1467,8 +1592,7 @@ fn leave_question_for_android(cx: &mut TestAppContext) {
     click(ui, "v-hook-Codex-true");
     click(ui, "v-yes");
     wait_for_host(&view, ui, |v| v.state().agents.iter().any(|a| a.active));
-    click(ui, "v-back");
-    // Navigating back reselects the project over SSH before the draft is writable.
+    click(ui, "v-setup-close");
     wait_for_host(&view, ui, |v| v.state().selected().is_some());
     click(ui, "v-model");
     click(ui, "v-model-Codex-gpt-test-high");

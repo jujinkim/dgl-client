@@ -54,7 +54,7 @@ def seed_conversation(home):
 
 def start_handoff(home):
     # The isolated login shell and its tmux server both put this directory first.
-    # Shadow all four commands because the observer checks all versions in parallel.
+    # Keep even an unexpected provider selection inside the disposable fixture.
     tools = Path(os.environ['DGL_TEST_TMUX_WRAPPER']).resolve().parent
     if os.environ['DGL_TEST_TMUX_LOGIN_PATH'] != '1' or tools.parent != home.parent:
         raise ValueError('Use --tmux-login-path with the private tmux wrapper')

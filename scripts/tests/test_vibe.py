@@ -888,12 +888,34 @@ class HostTest(unittest.TestCase):
             request = dict(op='hook', id=store.uid(), agent='Grok', install=False, token='checked', confirmed=True)
             runner.maintain(self.db, key, request, self.mux)
             self.assertTrue(configure.call_args.kwargs['preserve_status'])
-            inspect.assert_called_once()
+            inspect.assert_called_once_with(self.mux[0], agents=['Grok'])
             version.assert_not_called()
             protocol.assert_not_called()
             with self.assertRaisesRegex(Problem, 'version_timeout'):
                 adapters.config('Grok', self.mux[0])
             version.assert_called_once_with('Grok')
+
+    def test_discovery_distinguishes_setup_failures_from_invalid_cli_messages(self):
+        config = dict(agent='Claude', path='settings.json', installed=False, version='2.1.358', unsupported='')
+        with patch.object(adapters, 'installation', return_value=''), \
+                patch.object(adapters.observer, 'inspect') as inspect, \
+                patch.object(adapters, 'config') as check, patch.object(adapters, 'Protocol') as protocol:
+            def probe():
+                return adapters.discovery('Claude', self.path, self.mux[0])
+            inspect.side_effect = OSError('private')
+            self.assertEqual(probe()['error'], 'inspection')
+            inspect.side_effect = None
+            inspect.return_value = dict(token='checked', configs=[config])
+            for error in ('config', 'symlink', 'json'):
+                config['error'] = error
+                detail = probe()
+                self.assertEqual((detail['error'], detail['version']), (error, '2.1.358'))
+                self.assertNotIn('token', detail)
+            check.assert_not_called()
+            protocol.assert_not_called()
+            config['error'] = ''
+            protocol.return_value.__enter__.return_value.start.side_effect = KeyError('private')
+            self.assertEqual(probe()['error'], 'protocol')
 
     def test_native_update_requires_confirmation_and_no_active_cli_before_reprobe(self):
         key = self.register()

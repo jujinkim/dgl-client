@@ -62,6 +62,10 @@ fn error(value: &str) -> &str {
         "version_failed" => t("agent.version_failed"),
         "version_timeout" => t("agent.version_timeout"),
         "version_timeout_macos" => t("agent.version_timeout_macos"),
+        "inspection" => t("agent.error.integration_check_failed"),
+        "config" => t("agent.error.config_unreadable"),
+        "json" => t("agent.error.config_json"),
+        "symlink" => t("agent.error.config_symlink"),
         "inactive" | "hook" => t("vibe.inactive"),
         "login" => t("vibe.login"),
         "model" => t("vibe.model_error"),
@@ -604,7 +608,15 @@ impl Client {
         state.connected = b.generation.is_some();
         state.error = error(&b.error).into();
         for agent in &mut state.agents {
-            agent.error = agent.error.as_deref().map(|code| error(code).into());
+            // Older runners also cached "protocol" when inspection failed
+            // before a version was read or a provider session was started.
+            agent.error = agent.error.as_deref().map(|code| {
+                if code == "protocol" && agent.version.is_empty() && agent.path.is_empty() {
+                    error("inspection").into()
+                } else {
+                    error(code).into()
+                }
+            });
         }
         for task in &mut state.tasks {
             task.error = error(&task.error).into();
@@ -883,7 +895,8 @@ mod tests {
         let mut board = client.board.lock().unwrap();
         let reply = json!({"installed":true,"project":"p","projects":[{"id":"p"}],
             "conversation":"c","conversations":[{"id":"c","revision":3}],"status":"failed","run":"last",
-            "agents":[{"agent":"Grok","error":"login"}],
+            "agents":[{"agent":"Grok","error":"login"},{"agent":"Claude","error":"protocol"},
+                      {"agent":"Codex","version":"0.180.0","error":"protocol"}],
             "tasks":[{"id":"t","status":"failed","error":"protocol"}],
             "events":[{"seq":1,"kind":"failed","body":"protocol","agent":"Grok"}],
             "approvals":[{"id":"a","kind":"unknown","revision":1}]});
@@ -905,6 +918,11 @@ mod tests {
         drop(board);
         let view = client.overview(0, false).unwrap();
         assert_eq!(view.agents[0].error.as_deref(), Some(t("vibe.login")));
+        assert_eq!(
+            view.agents[1].error.as_deref(),
+            Some(t("agent.error.integration_check_failed"))
+        );
+        assert_eq!(view.agents[2].error.as_deref(), Some(t("vibe.protocol")));
         assert_eq!(view.tasks[0].error, t("vibe.protocol"));
         assert_eq!(view.messages[0].role, "failed");
         assert!(view.messages[0].blocks.is_empty() && view.messages[0].links.is_empty());
@@ -921,6 +939,10 @@ mod tests {
             "version_failed",
             "version_timeout",
             "version_timeout_macos",
+            "inspection",
+            "config",
+            "json",
+            "symlink",
             "resume",
             "provider",
             "login",

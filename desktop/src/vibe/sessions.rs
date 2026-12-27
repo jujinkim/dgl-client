@@ -48,11 +48,10 @@ impl Desktop {
         self.vibe.connections.insert(host.into(), source.clone());
         self.vibe.here = Place {
             host: host.into(),
-            screen: Projects,
             ..Default::default()
         };
+        self.vibe.open_setup(Projects);
         self.vibe.back.clear();
-        self.vibe.back.push(Place::default());
         self.vibe.forward.clear();
         self.vibe.maximized = None;
         self.vibe.terminal = None;
@@ -112,8 +111,8 @@ impl Desktop {
         let Some(import) = &f.sessions else { return };
         let live = conn.state();
         let generation = live.generation.connection;
-        let state = self.vibe.state();
-        if self.vibe.here.host != f.host
+        let state = self.vibe.target_state();
+        if self.vibe.target_host() != f.host
             || Some(generation) != f.generation
             || !live.browses_sessions()
             || live.checking
@@ -137,11 +136,14 @@ impl Desktop {
                     .iter()
                     .any(|s| s.id == target.id && s.name == target.name);
             let sid = target.id.clone();
+            let host = f.host.clone();
+            let project = state.project.clone();
+            let conversation = state.conversation.clone();
             self.vibe.prompt = None;
             if ok && let Some(id) = self.select_session_tab(conn, generation, &sid, None, None, cx)
             {
+                self.vibe.enter_project(&host, project, conversation);
                 self.vibe.attached(self.vibe.scope(), id);
-                self.vibe.here.screen = Chat;
                 self.vibe.reveal_terminal = true;
             } else {
                 self.snackbar.show_snackbar(t("vibe.session_error"));
@@ -172,7 +174,7 @@ impl Desktop {
             return;
         }
         let q = json!({"op":"importSession","preview":preview,"path":path,"confirmed":true});
-        if let Some(id) = self.dispatch(self.vibe.state().version, q, cx)
+        if let Some(id) = self.dispatch(self.vibe.target_state().version, q, cx)
             && let Some(i) = self.vibe.prompt.as_mut().and_then(|f| f.sessions.as_mut())
         {
             i.submitted = Some((id, path.to_string()));
@@ -187,7 +189,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Div {
         let v = &self.vibe;
-        let state = v.state();
+        let state = v.target_state();
         let mut items = v
             .list("v-session-list")
             .gap_1()
@@ -227,7 +229,7 @@ impl Desktop {
                 .bg(rgb(self.palette.selection)),
             );
         } else if import.target.is_none() {
-            let live = v.connections.get(&v.here.host).map(|c| c.state());
+            let live = v.connections.get(v.target_host()).map(|c| c.state());
             let mut empty = true;
             for target in live
                 .iter()

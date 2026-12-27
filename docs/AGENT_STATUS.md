@@ -231,7 +231,8 @@ AGY 래퍼는 stdin(최대 1 MB)을 한 번 읽어 화이트리스트를 기록�
 - 기본 식별은 읽기 전용이다. `node`라는 이름, 화면·스피너·CPU·출력 중단으로 식별하거나 상태를 추정하지 않는다.
 - Python이 없으면 POSIX `ps`와 tmux의 보수적인 실행 파일 식별만 제공한다. 연동 설치에는 Python **3.9 이상**이 필요하다.
 - 도우미는 로그인 셸(`$SHELL -lc`)에서 실행하므로 `.zshrc`·`.bashrc`에만 넣은 PATH를 읽지 못한다. 그래서 `inspect`·`install`·`remove`·`serve`는 PATH 뒤에 `~/.local/bin`, npm·nvm·fnm·Volta·Bun·pnpm·asdf·mise의 기본 폴더, Homebrew와 `/usr/local/bin`을 덧붙여 CLI를 찾는다. 로그인 셸의 PATH에 있는 CLI를 우선한다. 훅과 AGY 상태줄 명령의 PATH는 바꾸지 않는다.
-- CLI 버전은 동시에 조회하고 8초까지 기다린다. 바이브의 한 검사나 훅 변경 요청에서는 각 CLI 버전을 한 번만 읽고, 새 요청과 실제 작업 시작 때 다시 조회한다. 시간 초과(`version_timeout`)는 CLI 없음(`missing`)·조회 실패(`failed`)·최소 버전 미달(`old`)·설정 파일 문제(`symlink`·`json`·`config`)와 구분한다. 호스트가 macOS이고 시간 초과된 실행 파일에 격리 속성이 있으면 첫 실행 승인 여부를 확인하도록 안내한다(`version_timeout_macos`). CLI를 찾지 못하거나 버전을 읽지 못해도 이미 설치한 훅은 해제할 수 있다. 심볼릭 링크인 설정 파일은 변경하지 않는다.
+- 고급 훅 설정에서는 모든 CLI 버전을 동시에 조회하고 각각 8초까지 기다린다. 바이브의 CLI 검사와 훅 변경에서는 요청마다 선택한 CLI의 버전만 한 번 읽는다. 실제 작업을 시작할 때 다시 조회한다. 시간 초과(`version_timeout`)는 CLI 없음(`missing`)·조회 실패(`failed`)·최소 버전 미달(`old`)·설정 파일 문제(`symlink`·`json`·`config`)와 구분한다.
+- macOS에서 버전 조회가 시간 초과되고 실행 파일에 격리 속성이 있으면 첫 실행 승인 여부를 확인하도록 안내한다(`version_timeout_macos`). Python에 `os.getxattr`가 없으면 `/usr/bin/xattr -p`로 읽고, 속성을 확인할 수 없으면 일반 시간 초과로 표시한다. 고급 훅 설정에서는 CLI를 찾지 못하거나 버전을 읽지 못해도 이미 설치한 훅을 해제할 수 있다. 심볼릭 링크인 설정 파일은 변경하지 않는다.
 - 선택 설치 위치: `~/.local/share/dgl-agent/v1/observer.py`, 관측 DB: 같은 폴더의 `events.sqlite`.
 - 사용자 설정: `$CODEX_HOME/hooks.json`(기본 `~/.codex/hooks.json`), `$CLAUDE_CONFIG_DIR/settings.json`(기본 `~/.claude/settings.json`). 기존 inline Codex 설정을 덮어쓰지 않는다.
   Codex의 같은 계층에 inline `[hooks]`가 있으면 CLI가 두 소스를 병합하고 시작 시 경고할 수 있다.

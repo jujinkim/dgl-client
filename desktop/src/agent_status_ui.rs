@@ -167,7 +167,7 @@ impl Desktop {
             self.palette.accent
         }
     }
-    fn agent_icon(&self, agent: Agent, size: f32) -> Svg {
+    pub(super) fn agent_icon(&self, agent: Agent, size: f32) -> Svg {
         svg()
             .path(agent.icon())
             .size(px(size))

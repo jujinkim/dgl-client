@@ -102,10 +102,11 @@ impl Desktop {
             .map(|h| h.alias.clone())
             .unwrap_or_else(|| host.into())
     }
-    fn projects_list(&self, cx: &mut Context<Self>) -> Div {
+    fn projects_list(&self, popup: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let v = &self.vibe;
-        let query = v.query(cx);
+        let prefix = if popup { "v-setup" } else { "v" };
+        let query = if popup { String::new() } else { v.query(cx) };
         let mut tree = column().flex_shrink_0();
         let mut sources: Vec<_> = v
             .hosts
@@ -146,7 +147,7 @@ impl Desktop {
                 let alias = self.host_label(host);
                 tree = tree.child(
                     self.vbutton(
-                        format!("v-project-{host}-{id}").into(),
+                        format!("{prefix}-project-{host}-{id}").into(),
                         format!("{name} · {alias}").into(),
                         cx,
                         move |s, _, cx| s.open_vibe(h.clone(), k.clone(), None, cx),
@@ -194,7 +195,7 @@ impl Desktop {
                         let (h, k, cid) = (host.clone(), id.clone(), c.id.clone());
                         tree = tree.child(
                             self.vrow(
-                                format!("v-c-{cid}"),
+                                format!("{prefix}-c-{cid}"),
                                 format!(
                                     "{}  {}",
                                     if c.archived != 0 {
@@ -223,7 +224,7 @@ impl Desktop {
                     }
                     let (h, k) = (host.clone(), id.clone());
                     tree = tree.child(row().pl(px(26.)).py_1().child(self.vbtn(
-                        "v-new",
+                        format!("{prefix}-new"),
                         format!("＋ {}", t("vibe.new")),
                         cx,
                         move |s, _, cx| s.open_vibe(h.clone(), k.clone(), Some(String::new()), cx),
@@ -257,10 +258,10 @@ impl Desktop {
                 }
             }
             _ => {
-                tree = tree.child(self.projects_list(cx)).child(
+                tree = tree.child(self.projects_list(false, cx)).child(
                     row().p_2().child(
                         self.vbtn("v-add-host", t("vibe.register"), cx, |s, _, _| {
-                            s.vibe.go(Projects)
+                            s.vibe.open_setup(Projects)
                         })
                         .text_color(rgb(self.palette.accent))
                         .w_full(),
@@ -276,12 +277,10 @@ impl Desktop {
         let mut panel = self
             .vibe
             .list("v-hosts")
-            .child(section(p, t("vibe.projects")))
-            .child(self.projects_list(cx))
             .child(section(p, t("common.hosts")));
         for h in std::iter::once(self.local_host()).chain(self.local.hosts.iter().cloned()) {
             let id = h.id.clone();
-            let active = id == v.here.host;
+            let active = id == v.target_host();
             let enabled = self.local.preferences.vibe_auto.contains(&id);
             panel = panel.child(
                 row()
@@ -291,7 +290,8 @@ impl Desktop {
                     .border_color(rgb(p.line))
                     .child(
                         self.vrow(format!("v-host-{id}"), h.alias, cx, move |s, _, cx| {
-                            s.select_vibe(id.clone(), String::new(), None, cx)
+                            s.vibe.project_host = Some(id.clone());
+                            s.connect_vibe_host(id.clone(), cx)
                         })
                         .h_full()
                         .flex_1()
@@ -327,9 +327,9 @@ impl Desktop {
             cx,
             |s, _, cx| s.edit(None, cx),
         )));
-        let state = v.state();
-        if !v.here.host.is_empty() {
-            panel = panel.child(section(p, &self.host_label(&v.here.host)));
+        let state = v.target_state();
+        if !v.target_host().is_empty() {
+            panel = panel.child(section(p, &self.host_label(v.target_host())));
             if !state.connected {
                 panel = panel.child(self.connection_controls(cx));
             } else if !state.installed {
@@ -360,7 +360,11 @@ impl Desktop {
                 );
             }
         }
-        column().flex_1().child(panel)
+        column().flex_1().child(
+            panel
+                .child(section(p, t("vibe.projects")))
+                .child(self.projects_list(true, cx)),
+        )
     }
     pub(super) fn overview(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
@@ -451,7 +455,7 @@ impl Desktop {
         if rows.is_empty() && filter.is_empty() {
             panel = panel
                 .child(div().px_2().py_2().child(t("vibe.connect")))
-                .child(self.projects_list(cx));
+                .child(self.projects_list(false, cx));
         }
         panel = panel.child(
             row().p_2().child(
@@ -459,7 +463,7 @@ impl Desktop {
                     "v-start",
                     format!("＋ {}", t("vibe.new_task")),
                     cx,
-                    |s, _, _| s.vibe.go(Projects),
+                    |s, _, _| s.vibe.open_setup(Projects),
                 )
                 .text_color(rgb(p.accent)),
             ),
@@ -691,7 +695,7 @@ impl Desktop {
                 };
                 item.child(t(hint))
                     .child(self.vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
-                        s.vibe.go(Settings)
+                        s.vibe.open_setup(Settings)
                     }))
             }
             ChatRow::Restart => {
@@ -701,7 +705,7 @@ impl Desktop {
                         "v-failure-setup",
                         t("vibe.setup"),
                         cx,
-                        |s, _, _| s.vibe.go(Settings),
+                        |s, _, _| s.vibe.open_setup(Settings),
                     ));
                 }
                 if state.connected && !state.busy && !state.run.is_empty() {
@@ -843,7 +847,17 @@ impl Desktop {
             || state.project != v.here.project
             || state.conversation != v.here.conversation
         {
-            return self.projects(cx);
+            return column()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(t("vibe.connect"))
+                .child(
+                    self.vbtn("v-select-project", t("vibe.projects"), cx, |s, _, _| {
+                        s.vibe.open_setup(Projects)
+                    }),
+                );
         }
         let mut bar = self
             .vstrip("v-chat-bar")
@@ -939,7 +953,7 @@ impl Desktop {
             .child(
                 self.vbtn("v-model", model.clone(), cx, |s, _, _| {
                     s.vibe.picker = "chat".into();
-                    s.vibe.go(Models);
+                    s.vibe.open_setup(Models);
                 })
                 .native_tooltip(model)
                 .max_w(relative(0.48)),

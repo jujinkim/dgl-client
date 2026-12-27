@@ -93,6 +93,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `sessionFolder` | 현재 목록의 tmux 세션 ID `session`과 이름 `name`으로 활성 pane의 작업 폴더와 Git 루트 조회 |
 | `importSession` | 조회 ID `preview`, 확인한 `path`, `confirmed=true`로 기존 프로젝트의 최근 대화를 열거나 새 프로젝트 등록 |
 | `register` | 직접 입력하거나 선택한 호스트 폴더 경로를 `text`로 전달. 실행기가 폴더의 실제 경로를 확인한 뒤 등록 |
+| `probe` · `hook` · `update` | `agent`로 선택한 CLI를 검사. 훅 변경은 해당 CLI의 검사에서 받은 `token`과 설치 여부 `install`이 필요하며, 훅 변경과 CLI 업데이트에는 `confirmed=true`가 필요 |
 | `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
 | `send` · `stop` | 메시지와 첫 전송용 선택값 `initial` 또는 중지할 실행 ID |
 | `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용 |

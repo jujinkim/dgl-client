@@ -15,6 +15,7 @@ mod references;
 #[cfg(debug_assertions)]
 mod sample;
 mod sessions;
+mod setup;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -27,11 +28,15 @@ enum Screen {
     Files,
     Tasks,
     Changes,
+}
+use Screen::*;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Setup {
     Settings,
     Projects,
     Models,
 }
-use Screen::*;
+use Setup::*;
 #[derive(Clone, Default)]
 struct Place {
     host: String,
@@ -74,6 +79,10 @@ pub(super) struct Panel {
     sent: HashMap<String, PendingDraft>,
     prompt: Option<Prompt>,
     confirmation: modal::Modal,
+    setup: Option<Setup>,
+    setup_modal: modal::Modal,
+    project_host: Option<String>,
+    registration: Option<(String, String)>,
     navigation: navigation::Navigation,
     query: Option<Entity<TextInput>>,
     search: bool,
@@ -172,6 +181,13 @@ fn profile(v: &Value) -> String {
         .collect::<Vec<_>>()
         .join(" · ")
 }
+fn cli_status(agent: &VibeAgent) -> &str {
+    if agent.active {
+        t("vibe.ready")
+    } else {
+        agent.error.as_deref().unwrap_or_default()
+    }
+}
 fn field(hint: &str, cx: &mut Context<Desktop>) -> Entity<TextInput> {
     let value = cx.new(|cx| {
         let mut input = TextInput::new("", hint, false, cx).with_tab_stop();
@@ -211,9 +227,12 @@ fn badge(p: theme::Palette, state: &str) -> Div {
 }
 impl Panel {
     fn state(&self) -> &VibeHostOverview {
+        self.host_state(&self.here.host)
+    }
+    fn host_state(&self, host: &str) -> &VibeHostOverview {
         static EMPTY: std::sync::OnceLock<VibeHostOverview> = std::sync::OnceLock::new();
         self.hosts
-            .get(&self.here.host)
+            .get(host)
             .unwrap_or_else(|| EMPTY.get_or_init(Default::default))
     }
     fn scope(&self) -> String {
@@ -269,6 +288,7 @@ impl Panel {
             && self.here.screen != Home
             && self.maximized.is_none_or(|i| i == 2)
             && self.prompt.is_none()
+            && self.setup.is_none()
     }
     fn open_tool(&mut self, tool: usize, window: &Window, cx: &App) {
         self.tool = tool;
@@ -291,6 +311,7 @@ impl Panel {
         self.docs.values().any(|d| d.dirty(cx))
     }
     fn go(&mut self, screen: Screen) {
+        self.close_setup();
         if self.here.screen == screen {
             self.hide_left = !self.hide_left;
             return;
@@ -318,8 +339,11 @@ impl Panel {
     }
     fn disconnect_host(&mut self, host: &str, cx: &mut Context<Desktop>) {
         self.connections.remove(host);
-        if self.here.host == host {
+        if self.target_host() == host {
             self.prompt = None;
+            self.registration = None;
+        }
+        if self.here.host == host {
             self.reference = None;
         }
         if let Some(old) = self.hosts.remove(host) {
@@ -348,6 +372,15 @@ impl Panel {
         }
     }
     fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
+        if !s.busy
+            && let Some((_, id)) = self.registration.take_if(|(target, _)| target == host)
+            && self.target_host() == host
+            && s.connected
+            && s.ack == id
+            && s.selected().is_some()
+        {
+            self.enter_project(host, s.project.clone(), s.conversation.clone());
+        }
         if let Some(f) = &mut self.prompt
             && f.host == host
             && f.command["op"] == "register"
@@ -391,7 +424,14 @@ impl Panel {
                 self.initial.remove(&sent.key);
             }
         }
-        if host == self.here.host && s.connected && !s.busy && self.requested.is_none() {
+        // An import must verify the session and the registration receipt
+        // before switching the workspace to the returned project.
+        if host == self.here.host
+            && s.connected
+            && !s.busy
+            && self.requested.is_none()
+            && !self.prompt.as_ref().is_some_and(|f| f.sessions.is_some())
+        {
             if self.here.project != s.project {
                 self.terminal = self
                     .terminals
@@ -467,6 +507,7 @@ impl Desktop {
         self.local.preferences.vibe_mode = on;
         self.launcher.opened = None;
         self.chrome.stale = true;
+        self.vibe.close_setup();
         self.vibe.prompt = None;
         self.vibe.reference = None;
         if on {
@@ -493,6 +534,18 @@ impl Desktop {
         let label = label.into();
         let spoken: SharedString = match id.as_ref() {
             "v-attach" => t("vibe.reference").into(),
+            key if key.starts_with("v-probe-") => {
+                let name = key.trim_start_matches("v-probe-");
+                let status = self
+                    .vibe
+                    .state()
+                    .agents
+                    .iter()
+                    .find(|a| a.agent == name)
+                    .map(cli_status)
+                    .unwrap_or_default();
+                format!("{name}  {label}  {status}").into()
+            }
             "v-yes" => self
                 .vibe
                 .prompt
@@ -550,9 +603,12 @@ impl Desktop {
         let click = action.clone();
         let keyboard = action.clone();
         let in_prompt = self.vibe.confirmation.building;
+        let in_setup = self.vibe.setup_modal.building;
         let focus = self.vibe.navigation.button(&id, cx);
         if in_prompt {
             self.vibe.confirmation.input(focus.clone());
+        } else if in_setup {
+            self.vibe.setup_modal.input(focus.clone());
         }
         let reveal = self.vibe.navigation.take_reveal(&focus);
         let button = self
@@ -589,7 +645,10 @@ impl Desktop {
             .items_center()
             .max_w_full()
             .text_size(px(13.));
-        if self.launch_access.active() && (self.vibe.prompt.is_none() || in_prompt) {
+        if self.launch_access.active()
+            && (in_prompt
+                || (self.vibe.prompt.is_none() && (in_setup || self.vibe.setup.is_none())))
+        {
             // Two approval cards can have the same action label.
             let approval = ["v-deny-", "v-approve-", "v-answer-", "v-revise-"]
                 .into_iter()
@@ -599,12 +658,13 @@ impl Desktop {
                 Some(a) => format!("{spoken}  {}", a.body).into(),
                 None => spoken,
             };
-            self.launch_access.workspace_button(
-                button,
-                (self.vibe.key(), id, spoken),
-                action,
-                focus,
-            )
+            let scope = if in_setup || in_prompt {
+                format!("{}:{}", self.vibe.key(), self.vibe.target_host())
+            } else {
+                self.vibe.key()
+            };
+            self.launch_access
+                .workspace_button(button, (scope, id, spoken), action, focus)
         } else {
             button
         }
@@ -616,10 +676,10 @@ impl Desktop {
         q: Value,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let host = self.vibe.here.host.clone();
-        let version = self.vibe.state().version;
+        let host = self.vibe.target_host().to_owned();
+        let version = self.vibe.target_state().version;
         self.vbtn(id, label, cx, move |s, _, cx| {
-            if host == s.vibe.here.host {
+            if host == s.vibe.target_host() {
                 s.dispatch(version, q.clone(), cx);
             }
         })
@@ -653,12 +713,12 @@ impl Desktop {
             _ => text(&command["context"]).to_owned(),
         };
         self.vibe.prompt = Some(Prompt {
-            host: self.vibe.here.host.clone(),
-            version: self.vibe.state().version,
+            host: self.vibe.target_host().to_owned(),
+            version: self.vibe.target_state().version,
             generation: self
                 .vibe
                 .connections
-                .get(&self.vibe.here.host)
+                .get(self.vibe.target_host())
                 .map(|c| c.state().generation.connection),
             folder_request: None,
             sessions: None,
@@ -674,7 +734,7 @@ impl Desktop {
             return;
         };
         let input = f.input.read(cx);
-        if f.host != self.vibe.here.host
+        if f.host != self.vibe.target_host()
             || f.folder_request.is_some()
             || f.sessions.is_some()
             || input.is_composing()
@@ -688,7 +748,8 @@ impl Desktop {
         }
         q["confirmed"] = true.into();
         if q["op"] == "register" {
-            if self.dispatch(f.version, q, cx).is_some() {
+            if let Some(id) = self.dispatch(f.version, q, cx) {
+                self.vibe.registration = Some((f.host, id));
                 self.vibe.prompt = None;
             }
             return;
@@ -709,8 +770,8 @@ impl Desktop {
         }
     }
     fn navigate(&mut self, screen: Screen, cx: &mut Context<Self>) {
-        if !matches!(screen, Home | Projects | Settings) && self.vibe.here.project.is_empty() {
-            self.vibe.go(Projects);
+        if screen != Home && self.vibe.here.project.is_empty() {
+            self.vibe.open_setup(Projects);
             return;
         }
         self.vibe.go(screen);
@@ -778,6 +839,9 @@ impl Desktop {
         }
         if self.vibe.prompt.is_none() {
             self.vibe.confirmation.restore(w);
+        }
+        if self.vibe.setup.is_none() {
+            self.vibe.setup_modal.restore(w);
         }
         if std::mem::take(&mut self.vibe.reveal_terminal) {
             self.vibe.open_tool(1, w, cx);
@@ -886,21 +950,33 @@ impl Desktop {
             .items_center()
             .gap_1()
             .py_1();
+        enum Destination {
+            Page(Screen),
+            Popup(Setup),
+        }
+        use Destination::{Page, Popup};
         for (target, icon, label) in [
-            (Home, UiIcon::Home, "vibe.home"),
-            (Chat, UiIcon::Response, "vibe.chat"),
-            (Files, UiIcon::Folder, "vibe.files"),
-            (Tasks, UiIcon::Tasks, "vibe.tasks"),
-            (Changes, UiIcon::Changes, "vibe.changes"),
-            (Settings, UiIcon::Settings, "vibe.setup"),
+            (Page(Home), UiIcon::Home, "vibe.home"),
+            (Popup(Projects), UiIcon::Projects, "vibe.projects"),
+            (Page(Chat), UiIcon::Response, "vibe.chat"),
+            (Page(Files), UiIcon::Folder, "vibe.files"),
+            (Page(Tasks), UiIcon::Tasks, "vibe.tasks"),
+            (Page(Changes), UiIcon::Changes, "vibe.changes"),
+            (Popup(Settings), UiIcon::Settings, "vibe.setup"),
         ] {
-            let selected = target == screen;
+            let (id, selected) = match target {
+                Page(page) => (format!("v-nav-{page:?}"), page == screen),
+                Popup(panel) => (format!("v-nav-{panel:?}"), Some(panel) == self.vibe.setup),
+            };
             rail = rail.child(
                 self.vbutton(
-                    format!("v-nav-{target:?}").into(),
+                    id.into(),
                     t(label).into(),
                     cx,
-                    move |s, _, cx| s.navigate(target, cx),
+                    move |s, _, cx| match target {
+                        Page(page) => s.navigate(page, cx),
+                        Popup(panel) => s.vibe.open_setup(panel),
+                    },
                 )
                 .native_tooltip(t(label))
                 .child(
@@ -919,8 +995,7 @@ impl Desktop {
             );
         }
         let max = self.vibe.maximized;
-        let left = max == Some(0)
-            || (max.is_none() && !self.vibe.hide_left && width >= 700. && screen != Projects);
+        let left = max == Some(0) || (max.is_none() && !self.vibe.hide_left && width >= 700.);
         let can_dock_right = width >= 1020.
             && (matches!(screen, Chat | Files | Changes | Tasks)
                 || (screen == Home && state.connected && !state.tasks.is_empty()));
@@ -979,12 +1054,10 @@ impl Desktop {
             }
             center = center.child(match screen {
                 Home => self.overview(center_width, cx),
-                Projects => self.projects(cx),
                 Chat => self.chat_view(center_width, false, cx),
                 Files => self.code_view(cx),
                 Tasks => self.task_view(false, center_width >= 520., cx),
                 Changes => self.review_view(cx),
-                Settings | Models => self.vibe_settings(cx),
             });
             main = main.child(center);
         }
@@ -1043,6 +1116,7 @@ impl Desktop {
             .flex_1()
             .child(bar)
             .child(div().flex().flex_1().min_h_0().child(rail).child(area));
+        let setup = self.setup_panel(w, cx);
         let overlay = self.vibe.prompt.clone().map(|f| {
             let picking = f.folder_request.is_some();
             let sessions = f.sessions.is_some();
@@ -1151,13 +1225,11 @@ impl Desktop {
                 .child(prompt)
         });
         let state = self.vibe.state();
-        let offline = !matches!(screen, Home | Projects)
-            && !state.connected
-            && !self.vibe.here.host.is_empty();
+        let offline = screen != Home && !state.connected && !self.vibe.here.host.is_empty();
         if offline {
             content = content.child(
                 self.vbtn("v-offline", t("vibe.offline"), cx, |s, _, _| {
-                    s.vibe.go(Projects)
+                    s.vibe.open_setup(Projects)
                 })
                 .text_color(rgb(p.caution)),
             );
@@ -1254,6 +1326,20 @@ impl Desktop {
                     cx.notify();
                     return;
                 }
+                if s.vibe.setup.is_some() {
+                    match key.key.as_str() {
+                        "tab" => {
+                            s.vibe.setup_modal.cycle(key.modifiers.shift, w);
+                            s.vibe.navigation.reveal(w.focused(cx));
+                        }
+                        "escape" if !e.is_held => s.vibe.back_setup(),
+                        _ => return,
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.tabs.iter().any(|tab| {
                     s.vibe.terminal_visible(tab.id) && tab.terminal.focus_handle(cx).is_focused(w)
                 }) {
@@ -1311,6 +1397,7 @@ impl Desktop {
                 cx.notify();
             }))
             .child(content)
+            .children(setup)
             .children(overlay)
     }
     fn pane_header(&self, i: usize, cx: &mut Context<Self>) -> Div {
@@ -1341,8 +1428,7 @@ impl Desktop {
             .when(i == 0, |d| {
                 d.child(
                     self.vicon("v-add", UiIcon::Plus, t("vibe.register"), cx, |s, _, _| {
-                        s.vibe.go(Projects);
-                        s.vibe.maximized = None;
+                        s.vibe.open_setup(Projects);
                     }),
                 )
             })

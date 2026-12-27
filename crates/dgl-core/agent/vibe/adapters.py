@@ -164,21 +164,25 @@ def matching(profile, models):
 
 def discovery(agent, cwd, mux, *, inspection=None):
     require(agent in AGENTS)
-    detail = dict(agent=agent, version='', models={}, error='', installer=installation(agent),
+    detail = dict(agent=agent, version='', models={}, error='', installer='',
                   installed=False, active=False, login=False)
+    failure = 'inspection'
     try:
-        info = observer.inspect(mux) if inspection is None else inspection
+        detail['installer'] = installation(agent)
+        info = observer.inspect(mux, agents=[agent]) if inspection is None else inspection
         c = next(c for c in info['configs'] if c['agent'] == agent)
-        detail.update(version=c['version'][:100], installed=c['installed'], token=info['token'],
-                      path=c['path'])
+        detail.update(version=c['version'][:100], installed=c['installed'], path=c['path'])
+        require(not c.get('error'), c.get('error'))
+        detail['token'] = info['token']
         config(agent, mux, inspected=c)
         with Protocol(agent, cwd) as client:
+            failure = 'protocol'
             models = client.start()
             detail.update(models=models, active=True, login=True)
     except Problem as exc:
         detail.update(error=str(exc))
     except Exception:
-        detail.update(error='protocol')
+        detail.update(error=failure)
     return detail
 
 

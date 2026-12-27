@@ -433,7 +433,7 @@ impl Desktop {
                         move |s, _, _| {
                             s.vibe.picker = format!("task:{id}");
                             s.vibe.assignment = Some(ticket.clone());
-                            s.vibe.go(Models);
+                            s.vibe.open_setup(Models);
                         },
                     ));
                 }

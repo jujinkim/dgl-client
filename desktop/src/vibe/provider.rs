@@ -37,7 +37,7 @@ impl Desktop {
             return;
         }
         self.vibe.tick = now;
-        let home = visible && self.vibe.here.screen == Home;
+        let home = visible && self.vibe.here.screen == Home && self.vibe.setup.is_none();
         let refresh = now.saturating_sub(self.vibe.home_tick) >= 5000;
         if home && refresh {
             self.vibe.home_tick = now;
@@ -58,7 +58,7 @@ impl Desktop {
             .retain(|id, _| hosts.iter().any(|h| &h.id == id));
         for host in hosts {
             let id = &host.id;
-            let selected = visible && !home && id == &self.vibe.here.host;
+            let selected = visible && !home && id == self.vibe.target_host();
             let pending =
                 self.vibe.sent.contains_key(id) || self.vibe.hosts.get(id).is_some_and(|s| s.busy);
             if !home && !selected && !pending {
@@ -112,7 +112,11 @@ impl Desktop {
                     continue;
                 }
                 self.vibe.connections.insert(id.clone(), conn.clone());
-                if selected && self.vibe.requested.is_none() && !self.vibe.here.project.is_empty() {
+                if selected
+                    && id == &self.vibe.here.host
+                    && self.vibe.requested.is_none()
+                    && !self.vibe.here.project.is_empty()
+                {
                     let place = &self.vibe.here;
                     self.vibe.requested = Some((
                         id.clone(),
@@ -127,11 +131,6 @@ impl Desktop {
                 0
             };
             if let Some(s) = conn.vibe().overview(after, home && !pending) {
-                let moved = self
-                    .vibe
-                    .hosts
-                    .get(id)
-                    .is_none_or(|old| old.project != s.project);
                 if selected
                     && s.connected
                     && !s.busy
@@ -153,16 +152,6 @@ impl Desktop {
                         recent.truncate(12);
                         self.save();
                     }
-                    if moved
-                        && self.vibe.here.screen == Projects
-                        && self
-                            .vibe
-                            .prompt
-                            .as_ref()
-                            .is_none_or(|f| f.sessions.is_none())
-                    {
-                        self.vibe.here.screen = Chat;
-                    }
                 }
                 self.vibe.accept(id, s, cx);
                 cx.notify();
@@ -183,7 +172,7 @@ impl Desktop {
                     if s.installed {
                         self.dispatch(s.version, q, cx);
                     } else {
-                        self.vibe.here.screen = Projects;
+                        self.vibe.open_setup(Projects);
                     }
                     cx.notify();
                 }
@@ -211,7 +200,7 @@ impl Desktop {
             }
             // Keep only explicit draft choices. Other fields follow the project defaults.
             let (field, value) = if choosing {
-                v.here.screen = Chat;
+                v.close_setup();
                 ("profile", q["profile"].take())
             } else {
                 ("orchestrate", Value::Bool(!v.orchestrating()))
@@ -222,7 +211,12 @@ impl Desktop {
             return None;
         }
         if q["op"] != "send" {
-            return self.dispatch_host(version, q, cx);
+            let model = q["op"] == "model";
+            let id = self.dispatch_host(version, q, cx)?;
+            if model {
+                self.vibe.back_setup();
+            }
+            return Some(id);
         }
         let host = v.here.host.clone();
         let key = v.key();
@@ -252,24 +246,30 @@ impl Desktop {
         if self.vibe.sample {
             return self.simulate(q, cx);
         }
-        let host = &self.vibe.here.host;
-        let conn = self.vibe.connections.get(host)?.clone();
+        let host = self.vibe.target_host().to_owned();
+        let state = self.vibe.target_state();
+        let conn = self.vibe.connections.get(&host)?.clone();
         if !self.showing_vibe()
             || self
-                .source_vibe(host)
+                .source_vibe(&host)
                 .is_none_or(|source| !Arc::ptr_eq(&source, &conn))
-            || self.vibe.requested.is_some()
+            || self
+                .vibe
+                .requested
+                .as_ref()
+                .is_some_and(|(id, _)| id == &host)
             || (q["op"] != "snapshot"
                 && q["op"] != "install"
                 && q["op"] != "register"
                 && q["op"] != "folders"
                 && q["op"] != "sessionFolder"
                 && q["op"] != "importSession"
-                && (self.vibe.state().project != self.vibe.here.project
-                    || self.vibe.state().conversation != self.vibe.here.conversation))
-            || self.vibe.state().version != version
-            || !self.vibe.state().connected
-            || self.vibe.state().busy
+                && (host != self.vibe.here.host
+                    || state.project != self.vibe.here.project
+                    || state.conversation != self.vibe.here.conversation))
+            || state.version != version
+            || !state.connected
+            || state.busy
         {
             self.snackbar.show_snackbar(t("vibe.stale"));
             return None;
@@ -304,17 +304,10 @@ impl Desktop {
         let op = text(&q["op"]).to_string();
         match conn.vibe_request(version, q) {
             Ok(id) => {
-                if let Some(s) = self.vibe.hosts.get_mut(host) {
+                if let Some(s) = self.vibe.hosts.get_mut(&host) {
                     if !matches!(op.as_str(), "references" | "folders" | "sessionFolder") {
                         s.busy = true;
                     }
-                }
-                if op == "model" {
-                    self.vibe.here.screen = match self.vibe.picker.as_str() {
-                        "chat" => Chat,
-                        t if t.starts_with("task:") => Tasks,
-                        _ => Settings,
-                    };
                 }
                 self.vibe.tick = 0;
                 cx.notify();
@@ -333,6 +326,7 @@ impl Desktop {
         chat: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.vibe.close_setup();
         self.vibe.back.push(self.vibe.here.clone());
         self.vibe.forward.clear();
         self.vibe.maximized = None;
@@ -367,6 +361,14 @@ impl Desktop {
             self.simulate(request, cx);
             return;
         }
+        self.vibe.requested = (!project.is_empty()).then_some((host.clone(), request));
+        self.connect_vibe_host(host, cx);
+    }
+    pub(super) fn connect_vibe_host(&mut self, host: String, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if self.vibe.sample {
+            return;
+        }
         let Some(h) = self.vibe_hosts().into_iter().find(|h| h.id == host) else {
             return;
         };
@@ -376,16 +378,12 @@ impl Desktop {
         } else {
             self.start_tab(host_tree::probe_host(&h), cx);
         }
-        if project.is_empty() {
-            self.vibe.here.screen = Projects;
-        }
-        self.vibe.requested = (!project.is_empty()).then_some((host, request));
         self.vibe.tick = 0;
         self.poll_vibe(cx);
     }
     pub(super) fn connection_controls(&self, cx: &mut Context<Self>) -> Div {
-        let id = &self.vibe.here.host;
-        let Some(tab) = self.tabs.iter().find(|t| &t.host.id == id) else {
+        let id = self.vibe.target_host();
+        let Some(tab) = self.tabs.iter().find(|t| t.host.id == id) else {
             return div().child(t("vibe.connect"));
         };
         let state = tab.connection.state();
@@ -457,9 +455,12 @@ impl Desktop {
             return self.projects(cx);
         };
         let p = self.palette;
-        let mut out = self.vibe.list("v-settings").p(px(GUTTER)).gap_2();
-        if v.here.screen == Models {
-            out = out.child(section(p, t("vibe.choose")));
+        let models = v.setup == Some(Models);
+        let mut out = v
+            .list(if models { "v-models" } else { "v-settings" })
+            .p(px(GUTTER))
+            .gap_2();
+        if models {
             let task = v.picker.strip_prefix("task:");
             let assignment = v.assignment.as_ref().filter(|_| task.is_some());
             if let Some(id) = task
@@ -472,7 +473,12 @@ impl Desktop {
                     "v-recheck-tasks",
                     t("vibe.tasks"),
                     cx,
-                    |s, _, _| s.vibe.go(Tasks),
+                    |s, _, _| {
+                        s.vibe.close_setup();
+                        if s.vibe.here.screen != Tasks {
+                            s.vibe.go(Tasks);
+                        }
+                    },
                 ));
             }
             for a in s.agents.iter().filter(|a| a.active) {
@@ -511,10 +517,10 @@ impl Desktop {
                 }
             }
             out = out.child(self.vbtn("v-back-setup", t("vibe.setup"), cx, |s, _, _| {
-                s.vibe.go(Settings)
+                s.vibe.open_setup(Settings)
             }));
         } else {
-            out = out.child(section(p, t("vibe.setup"))).child(
+            out = out.child(
                 row()
                     .flex_wrap()
                     .child(div().flex_1().min_w(px(160.)).child(t("vibe.check_hint")))
@@ -528,28 +534,62 @@ impl Desktop {
             );
             for agent in dgl_core::agent::Agent::ALL {
                 let key = agent.key();
-                let mut tools = row().flex_wrap().child(self.cmd(
-                    format!("v-probe-{key}"),
-                    t("vibe.check"),
-                    json!({"op":"probe","agent":key}),
-                    cx,
-                ));
-                let mut info = agent.label().to_string();
-                if let Some(a) = s.agents.iter().find(|a| a.agent == key) {
-                    info.push_str(&format!(
-                        "  {}   {}\n{}",
-                        a.version,
-                        if a.active {
-                            t("vibe.ready")
-                        } else {
-                            a.error.as_deref().unwrap_or_default()
-                        },
-                        a.path
-                    ));
+                let agent_state = s.agents.iter().find(|a| a.agent == key);
+                let mut header = row().gap_2().child(self.agent_icon(agent, 16.)).child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(agent.label()),
+                );
+                if let Some(a) = agent_state.filter(|a| !a.version.is_empty()) {
+                    header = header.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .id(SharedString::from(format!("v-agent-version-{key}")))
+                            .native_tooltip(a.version.clone())
+                            .child(a.version.clone()),
+                    );
+                }
+                let mut card =
+                    group(p)
+                        .gap_1()
+                        .child(header.child(div().flex_1()).child(self.cmd(
+                            format!("v-probe-{key}"),
+                            t("vibe.check"),
+                            json!({"op":"probe","agent":key}),
+                            cx,
+                        )));
+                if let Some(a) = agent_state {
+                    let mut tools = row().flex_wrap();
+                    let status = cli_status(a);
+                    if !status.is_empty() {
+                        card = card.child(
+                            div()
+                                .text_color(rgb(if a.active { p.accent } else { p.caution }))
+                                .child(status.to_owned()),
+                        );
+                    }
+                    if !a.path.is_empty() {
+                        card = card.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .truncate()
+                                .id(SharedString::from(format!("v-agent-path-{key}")))
+                                .native_tooltip(a.path.clone())
+                                .child(a.path.clone()),
+                        );
+                    }
                     if a.token.is_some() && !a.version.is_empty() {
                         for (install, label) in [(true, "vibe.hook"), (false, "vibe.unhook")] {
                             if install || a.installed {
-                                tools=tools.child(self.ask(format!("v-hook-{key}-{install}"),t(label),"",json!({"op":"hook","agent":key,"token":a.token,"install":install,"context":a.path}),cx));
+                                tools = tools.child(self.ask(
+                                    format!("v-hook-{key}-{install}"), t(label), "",
+                                    json!({"op":"hook","agent":key,"token":a.token,"install":install,"context":a.path}), cx,
+                                ));
                             }
                         }
                     }
@@ -562,8 +602,9 @@ impl Desktop {
                             cx,
                         ));
                     }
+                    card = card.child(tools);
                 }
-                out = out.child(group(p).child(div().child(info)).child(tools));
+                out = out.child(card);
             }
             out = out.child(section(p, t("vibe.model")));
             let settings = &project.settings;
@@ -591,7 +632,7 @@ impl Desktop {
                 let mut line = row().child(
                     self.vbtn(format!("v-picker-{picker}"), label, cx, move |s, _, _| {
                         s.vibe.picker = picker.clone();
-                        s.vibe.go(Models)
+                        s.vibe.open_setup(Models)
                     })
                     .min_w_0()
                     .flex_1()
@@ -639,13 +680,6 @@ impl Desktop {
             }
             out = out.child(options);
         }
-        column()
-            .flex_1()
-            .child(out)
-            .child(
-                toolbar(p).child(self.vbtn("v-setup-back", t("vibe.back"), cx, |s, _, _| {
-                    s.vibe.go(Chat)
-                })),
-            )
+        column().flex_1().child(out)
     }
 }

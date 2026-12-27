@@ -12,17 +12,24 @@ impl Desktop {
         if let Some(d) = &mut state.detail {
             d.lines = diff_lines(&d.text);
         }
+        self.vibe.close_setup();
         self.vibe.here.screen = match screen {
-            "chat" => Chat,
+            "chat" | "settings" | "models" => Chat,
             "files" | "edit" | "conflict" => Files,
-            "settings" => Settings,
-            "models" => Models,
-            "projects" => Projects,
             "tasks" => Tasks,
             "changes" => Changes,
             _ => Home,
         };
         self.vibe.accept("Mac Studio", state, cx);
+        match screen {
+            "projects" => self.vibe.open_setup(Projects),
+            "settings" => self.vibe.open_setup(Settings),
+            "models" => {
+                self.vibe.picker = "chat".into();
+                self.vibe.open_setup(Models);
+            }
+            _ => (),
+        }
         if matches!(screen, "edit" | "conflict")
             && let Some(b) = self.vibe.docs.values_mut().next()
         {
@@ -38,14 +45,14 @@ impl Desktop {
         }
     }
     pub(super) fn simulate(&mut self, q: Value, cx: &mut Context<Self>) -> Option<String> {
-        let mut state = self.vibe.state().clone();
+        let mut state = self.vibe.target_state().clone();
         state.version += 1;
         let id = state.version.to_string();
         if !matches!(text(&q["op"]), "references" | "folders") {
             state.ack = id.clone();
             state.folders = None;
         }
-        let host = self.vibe.here.host.clone();
+        let host = self.vibe.target_host().to_owned();
         match text(&q["op"]) {
             "folders" => {
                 let path = match text(&q["path"]) {
@@ -188,24 +195,45 @@ impl Desktop {
                 })?;
                 item.profile = q["profile"].clone();
                 approval.revision += 1;
-                self.vibe.here.screen = Tasks;
             }
-            "model" => {
+            "model" if q["picker"] == "chat" => {
                 if let Some(c) = state
                     .conversations
                     .iter_mut()
                     .find(|c| c.id == state.conversation)
                 {
                     c.profile = q["profile"].clone();
-                    self.vibe.go(Chat);
+                }
+            }
+            "model" => {
+                let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
+                let picker = text(&q["picker"]);
+                if picker == "main" {
+                    project.settings["main"] = q["profile"].clone();
+                } else {
+                    let role = picker
+                        .strip_prefix("role:")
+                        .unwrap_or_else(|| text(&q["text"]));
+                    project.settings["roles"][role] = q["profile"].clone();
                 }
             }
             "apply" => state.workspaces.clear(),
-            "register" => state.projects.push(VibeProject {
-                name: text(&q["text"]).into(),
-                id: id.clone(),
-                ..Default::default()
-            }),
+            "register" => {
+                state.project = format!("new-{id}");
+                state.projects.push(VibeProject {
+                    name: text(&q["text"]).into(),
+                    path: text(&q["text"]).into(),
+                    id: state.project.clone(),
+                    ..Default::default()
+                });
+                state.conversation.clear();
+                state.conversations.clear();
+                state.messages.clear();
+                state.events.clear();
+                state.tasks.clear();
+                state.approvals.clear();
+                state.status.clear();
+            }
             _ => (),
         }
         let entity = cx.entity();

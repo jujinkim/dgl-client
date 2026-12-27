@@ -51,7 +51,7 @@ impl Desktop {
 
     fn read_folders(&mut self, path: &str, page: u32, cx: &mut Context<Self>) {
         let Some(f) = &self.vibe.prompt else { return };
-        if f.command["op"] != "register" || f.host != self.vibe.here.host {
+        if f.command["op"] != "register" || f.host != self.vibe.target_host() {
             return;
         }
         let request = json!({"op":"folders","path":path,"page":page});
@@ -78,7 +78,7 @@ impl Desktop {
     ) -> Div {
         let listing = self
             .vibe
-            .state()
+            .target_state()
             .folders
             .as_ref()
             .filter(|r| r.id == id && !r.loading);
@@ -178,7 +178,7 @@ impl Desktop {
                 self.vbtn("v-folder-use", t("vibe.use_folder"), cx, move |s, _, cx| {
                     if let Some(f) = &s.vibe.prompt
                         && f.folder_request.as_ref() == Some(&receipt)
-                        && let Some(page) = &s.vibe.state().folders
+                        && let Some(page) = &s.vibe.target_state().folders
                         && page.id == receipt
                         && !page.failed
                         && !page.loading

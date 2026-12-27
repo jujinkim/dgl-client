@@ -1297,6 +1297,45 @@ class AgentObserverTest(unittest.TestCase):
             command.return_value = ''
             self.assertEqual(observer.cli_version('Grok'), ('', 'failed'))
 
+    def test_macos_python_without_getxattr_keeps_the_other_cli_results(self):
+        def command(args, timeout=3):
+            if args[0] == '/bin/grok':
+                raise subprocess.TimeoutExpired(args, timeout)
+            if args[0] == '/usr/bin/xattr':
+                self.assertEqual(args[1:], ['-p', 'com.apple.quarantine', '/bin/grok'])
+                self.assertEqual(timeout, 1)
+                if isinstance(flag, Exception):
+                    raise flag
+                return flag
+            return '2.1.358'
+
+        with patch.object(observer.sys, 'platform', 'darwin'), \
+                patch.object(observer.os, 'getxattr', None, create=True), \
+                patch.object(observer.shutil, 'which', side_effect=lambda name: '/bin/' + name), \
+                patch.object(observer, 'run', side_effect=command):
+            for flag in ('flag', FileNotFoundError(), subprocess.CalledProcessError(1, 'xattr'),
+                         subprocess.TimeoutExpired('xattr', 1)):
+                configs = {c['agent']: c for c in observer.inspect('tmux')['configs']}
+                self.assertEqual({a for a, c in configs.items() if c['supported']}, {'Agy', 'Claude', 'Codex'})
+                self.assertEqual(configs['Grok']['unsupported'],
+                                 'version_timeout_macos' if flag == 'flag' else 'version_timeout')
+
+    def test_vibe_preview_and_repair_only_start_the_selected_cli(self):
+        run, which = self.versions()
+        with run as fake, which:
+            def repair(token):
+                return observer.configure('tmux', token, True, SOURCE.read_text(),
+                                          change_agents=['Claude'], preserve_status=True)
+            preview = observer.inspect('tmux', agents=['Claude'])
+            self.assertEqual([c['agent'] for c in preview['configs']], ['Claude'])
+            installed = repair(preview['token'])
+            self.assertTrue(installed['configs'][0]['installed'])
+            self.assertEqual([c.args[0][0] for c in fake.call_args_list if c.args[0][1:] == ['--version']],
+                             ['/bin/claude', '/bin/claude'])
+            (self.root / 'Claude.json').write_text('{"theme":"changed"}')
+            with self.assertRaisesRegex(observer.Problem, 'changed'):
+                repair(installed['token'])
+
     def test_hooks_of_a_cli_that_no_longer_starts_can_be_removed(self):
         run, which = self.versions()
         with run, which:
