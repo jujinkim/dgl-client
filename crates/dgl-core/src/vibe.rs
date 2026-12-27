@@ -173,6 +173,7 @@ struct Board {
     requested: Option<Instant>,
     pending: Option<Value>,
     references: Option<VibeReferences>,
+    folders: Option<VibeFolders>,
     summary: bool,
     detail_ready: bool,
     reading_home: bool,
@@ -226,6 +227,46 @@ impl Board {
         self.home_error.clear();
         self.pending = None;
         self.references = None;
+        self.folders = None;
+        self.changed();
+    }
+    fn accept_folders(&mut self, reply: Value, request: &Value, generation: u64) {
+        let Some(result) = &mut self.folders else {
+            return;
+        };
+        if !result.loading
+            || request["id"] != result.id
+            || self.generation != Some(generation)
+            || self.summary
+        {
+            return;
+        }
+        result.loading = false;
+        result.failed = true;
+        if reply["installed"] == true
+            && reply.get("error").is_none()
+            && reply["page"] == request["page"]
+            && reply["entries"]
+                .as_array()
+                .is_some_and(|items| items.len() <= 100)
+            && let Ok(page) = serde_json::from_value::<VibeFolders>(reply)
+            && !page.path.is_empty()
+            && !page.path.contains(char::is_control)
+            && !page.parent.contains(char::is_control)
+            && page.entries.iter().all(|e| {
+                !e.name.is_empty()
+                    && !e.path.is_empty()
+                    && !e.name.contains(char::is_control)
+                    && !e.path.contains(char::is_control)
+            })
+        {
+            *result = VibeFolders {
+                id: result.id.clone(),
+                loading: false,
+                failed: false,
+                ..page
+            };
+        }
         self.changed();
     }
     fn accept_references(&mut self, reply: Value, request: &Value, generation: u64) {
@@ -333,6 +374,10 @@ impl Board {
         self.accept(reply, request, generation)
     }
     fn accept(&mut self, reply: Value, request: &Value, generation: u64) -> Result<()> {
+        if request["op"] == "folders" {
+            self.accept_folders(reply, request, generation);
+            return Ok(());
+        }
         if request["op"] == "references" {
             self.accept_references(reply, request, generation);
             return Ok(());
@@ -381,6 +426,9 @@ impl Board {
         }
         if moved || !state.installed || self.generation != Some(generation) {
             self.references = None;
+        }
+        if !state.installed {
+            self.folders = None;
         }
         if action {
             self.busy = false;
@@ -451,6 +499,7 @@ impl Board {
         // The runner cannot set client-side connectivity, version or operation state.
         state.version = 0;
         state.references = None;
+        state.folders = None;
         state.connected = false;
         state.busy = false;
         state.home_loading = false;
@@ -500,8 +549,11 @@ impl Client {
         let mut b = self.board.lock().unwrap();
         if b.requested.replace(Instant::now()).is_none() || b.summary != summary {
             b.summary = summary;
-            if summary && b.references.take().is_some() {
-                b.changed();
+            if summary {
+                let folders = b.folders.take();
+                if b.references.take().is_some() || folders.is_some() {
+                    b.changed();
+                }
             }
             self.wake.notify_one();
         }
@@ -510,6 +562,7 @@ impl Client {
         }
         let mut state = b.snapshot.clone();
         state.references = b.references.clone();
+        state.folders = b.folders.clone();
         state.version = b.version;
         state.busy = b.busy;
         state.home_loading = b.reading_home;
@@ -682,17 +735,29 @@ impl Connection {
             return Ok(id);
         }
         q["id"] = id.clone().into();
-        if q["op"] == "references" {
+        if matches!(q["op"].as_str(), Some("references" | "folders")) {
             // A pending selection or send can supersede this read. It must never
             // set busy, consume a draft receipt or acknowledge an action.
             if b.summary || b.reading_home {
                 return Err(Error::NotReady);
             }
-            b.references = Some(VibeReferences {
-                id: id.clone(),
-                loading: true,
-                ..Default::default()
-            });
+            if q["op"] == "folders" {
+                b.references = None;
+                b.folders = Some(VibeFolders {
+                    id: id.clone(),
+                    loading: true,
+                    path: q["path"].as_str().unwrap().into(),
+                    page: q["page"].as_u64().unwrap() as u32,
+                    ..Default::default()
+                });
+            } else {
+                b.folders = None;
+                b.references = Some(VibeReferences {
+                    id: id.clone(),
+                    loading: true,
+                    ..Default::default()
+                });
+            }
         } else if home_read(&q) {
             if !b.summary || b.reading_home {
                 return Err(Error::NotReady);
@@ -710,6 +775,7 @@ impl Connection {
             {
                 b.references = None;
             }
+            b.folders = None;
             b.error.clear();
             b.busy = true;
         }
@@ -1012,6 +1078,64 @@ mod tests {
                 .prepare(&json!({"op":"send","text":"follow up"}))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn folder_reads_work_before_registration_and_preserve_selection_and_receipts() {
+        let mut b = Board::default();
+        let input = json!({"op":"folders","path":"","page":0});
+        assert!(b.prepare(&input).is_err());
+        b.accept(json!({"installed":true}), &b.scope(), 7).unwrap();
+        assert_eq!(b.prepare(&input).unwrap(), input);
+        for invalid in [
+            json!({"op":"folders","path":"bad\nname","page":0}),
+            json!({"op":"folders","path":"","page":-1}),
+            json!({"op":"folders","path":"","page":0,"text":"draft"}),
+        ] {
+            assert!(b.prepare(&invalid).is_err());
+        }
+        b.accept(
+            json!({"installed":true,"project":"p","conversation":"c","detail":{"folder":"src"}}),
+            &b.scope(),
+            7,
+        )
+        .unwrap();
+        b.snapshot.ack = "sent".into();
+        let snapshot = b.snapshot.clone();
+        let mut request = b.prepare(&input).unwrap();
+        assert_eq!(request, input);
+        request["id"] = "read".into();
+        b.folders = Some(VibeFolders {
+            id: "read".into(),
+            loading: true,
+            ..Default::default()
+        });
+        let reply = json!({"installed":true,"requestId":"read","path":"C:\\Users","parent":"C:\\",
+            "page":0,"entries":[{"name":"한 글","path":"C:\\Users\\한 글"}]});
+        assert_eq!(
+            b.receive(reply.clone(), &request, 6),
+            Err(Error::StaleGeneration)
+        );
+        b.accept(reply.clone(), &json!({"op":"folders","id":"older"}), 7)
+            .unwrap();
+        assert!(b.folders.as_ref().unwrap().loading);
+        b.receive(reply, &request, 7).unwrap();
+        let page = b.folders.as_ref().unwrap();
+        assert!(!page.loading && !page.failed && !b.busy);
+        assert_eq!(page.entries[0].path, "C:\\Users\\한 글");
+        assert_eq!(b.snapshot, snapshot);
+        b.folders.as_mut().unwrap().loading = true;
+        b.receive(
+            json!({"installed":true,"requestId":"read","error":"path"}),
+            &request,
+            7,
+        )
+        .unwrap();
+        assert!(b.folders.as_ref().unwrap().failed);
+        assert_eq!(b.snapshot, snapshot);
+        assert!(b.error.is_empty());
+        b.invalidate();
+        assert!(b.folders.is_none());
     }
 
     #[test]

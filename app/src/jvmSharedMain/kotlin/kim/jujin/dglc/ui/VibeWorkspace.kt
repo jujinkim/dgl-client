@@ -332,12 +332,21 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
         }
     }
     m.prompt?.let { prompt ->
+        val folders = prompt.folders
+        if (folders?.request != null) {
+            m.ProjectFolderDialog(folders)
+            return@let
+        }
         AlertDialog(onDismissRequest = { m.prompt = null }, title = { Text(prompt.label) },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (prompt.context.isNotEmpty()) Text(prompt.context)
                 if (prompt.hint.isNotEmpty()) OutlinedTextField(m.response, { m.response = it }, placeholder = { Text(prompt.hint) })
+                if (folders != null) TextButton({ m.browseFolders(folders) }) { Text(t("vibe.pick_folder")) }
             } }, confirmButton = { TextButton({
-                if (m.response.composition == null) { m.prompt = null; prompt.confirm(m.response.text) }
+                if (m.response.composition == null) {
+                    if (folders == null) m.prompt = null
+                    prompt.confirm(m.response.text)
+                }
             }, enabled = prompt.hint.isEmpty() || m.response.text.isNotBlank()) { Text(prompt.label) } },
             dismissButton = { TextButton({ m.prompt = null }) { Text(t("common.cancel")) } })
     }
@@ -403,7 +412,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                     }
                 }
                 !state.installed -> VAction(t("vibe.install"),true) { confirm("vibe.install",command("install"),t("vibe.consent")) }
-                else -> VAction(t("vibe.register"),true) { confirm("vibe.register",command("register"),hint=t("vibe.path")) }
+                else -> VAction(t("vibe.register"),true) { registerProject() }
             }
         }
     }

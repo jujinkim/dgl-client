@@ -11,6 +11,10 @@ pub(super) struct Navigation {
 }
 
 impl Navigation {
+    pub(super) fn reset_scroll(&self, id: &'static str) {
+        self.scrolls.borrow_mut().remove(id);
+    }
+
     pub(super) fn reveal(&self, focus: Option<FocusHandle>) {
         *self.reveal.borrow_mut() = focus;
     }

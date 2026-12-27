@@ -39,8 +39,22 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val git: JsonElement = JsonNull,
     val detail: VibeDetail? = null,
     val references: VibeReferences? = null,
+    val folders: VibeFolders? = null,
     val older: Boolean = false,
 )
+
+@Serializable internal data class VibeFolders(
+    val id: String,
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val path: String = "",
+    val parent: String = "",
+    val entries: List<VibeFolder> = emptyList(),
+    val page: Long = 0,
+    val more: Boolean = false,
+)
+
+@Serializable internal data class VibeFolder(val name: String, val path: String)
 
 @Serializable internal data class VibeReferences(
     val id: String = "",

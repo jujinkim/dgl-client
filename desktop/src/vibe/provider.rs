@@ -251,6 +251,7 @@ impl Desktop {
             || (q["op"] != "snapshot"
                 && q["op"] != "install"
                 && q["op"] != "register"
+                && q["op"] != "folders"
                 && (self.vibe.state().project != self.vibe.here.project
                     || self.vibe.state().conversation != self.vibe.here.conversation))
             || self.vibe.state().version != version
@@ -291,7 +292,7 @@ impl Desktop {
         match conn.vibe_request(version, q) {
             Ok(id) => {
                 if let Some(s) = self.vibe.hosts.get_mut(host) {
-                    if op != "references" {
+                    if !matches!(op.as_str(), "references" | "folders") {
                         s.busy = true;
                     }
                 }
@@ -480,8 +481,8 @@ impl Desktop {
                         };
                         choices = choices.child(
                             if v.picker == "add" {
-                                self.vbtn(id, label.to_string(), cx, move |s, w, cx| {
-                                    s.form(t("vibe.add_role"), t("vibe.role"), q.clone(), w, cx)
+                                self.vbtn(id, label.to_string(), cx, move |s, _, cx| {
+                                    s.form(t("vibe.add_role"), t("vibe.role"), q.clone(), cx)
                                 })
                             } else {
                                 self.cmd(id, label.to_string(), q, cx)

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod activity;
 mod code;
+mod folders;
 mod logs;
 mod markdown;
 mod navigation;
@@ -41,13 +42,13 @@ struct Place {
 struct Prompt {
     host: String,
     version: u64,
+    generation: Option<u64>,
+    folder_request: Option<String>,
     label: String,
     hint: String,
     context: String,
     command: Value,
     input: Entity<TextInput>,
-    cancel: FocusHandle,
-    confirm: FocusHandle,
 }
 struct PendingDraft {
     id: String,
@@ -290,6 +291,7 @@ impl Panel {
                     busy: false,
                     ack: String::new(),
                     references: None,
+                    folders: None,
                     detail: None,
                     home_loading: false,
                     error: error.into(),
@@ -301,6 +303,24 @@ impl Panel {
         }
     }
     fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
+        if let Some(f) = &mut self.prompt
+            && f.host == host
+            && f.command["op"] == "register"
+        {
+            // Reads advance the version. Only follow them on the original host connection.
+            if s.connected
+                && s.installed
+                && f.generation
+                    == self
+                        .connections
+                        .get(host)
+                        .map(|c| c.state().generation.connection)
+            {
+                f.version = s.version;
+            } else {
+                self.prompt = None;
+            }
+        }
         let scope = format!("{}:{}", host, s.project);
         let key = format!("{scope}:{}", s.conversation);
         if !s.busy
@@ -472,11 +492,11 @@ impl Desktop {
         let action: launcher_accessibility::WorkspaceAction = std::rc::Rc::new(f);
         let click = action.clone();
         let keyboard = action.clone();
-        let focus = match (&self.vibe.prompt, id.as_ref()) {
-            (Some(prompt), "v-no") => prompt.cancel.clone(),
-            (Some(prompt), "v-yes") => prompt.confirm.clone(),
-            _ => self.vibe.navigation.button(&id, cx),
-        };
+        let in_prompt = self.vibe.confirmation.building;
+        let focus = self.vibe.navigation.button(&id, cx);
+        if in_prompt {
+            self.vibe.confirmation.input(focus.clone());
+        }
         let reveal = self.vibe.navigation.take_reveal(&focus);
         let button = self
             .button_base(id.clone(), cx, move |s, w, cx| click(s, w, cx))
@@ -512,9 +532,7 @@ impl Desktop {
             .items_center()
             .max_w_full()
             .text_size(px(12.));
-        if self.launch_access.active()
-            && (self.vibe.prompt.is_none() || matches!(id.as_ref(), "v-no" | "v-yes"))
-        {
+        if self.launch_access.active() && (self.vibe.prompt.is_none() || in_prompt) {
             // Two approval cards can have the same action label.
             let approval = ["v-deny-", "v-approve-", "v-answer-", "v-revise-"]
                 .into_iter()
@@ -557,28 +575,12 @@ impl Desktop {
         q: Value,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.vbtn(id, label, cx, move |s, w, cx| {
-            s.form(label, hint, q.clone(), w, cx)
+        self.vbtn(id, label, cx, move |s, _, cx| {
+            s.form(label, hint, q.clone(), cx)
         })
     }
-    fn form(
-        &mut self,
-        label: &str,
-        hint: &str,
-        command: Value,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn form(&mut self, label: &str, hint: &str, command: Value, cx: &mut Context<Self>) {
         let input = field(hint, cx);
-        let inputs = (!hint.is_empty())
-            .then(|| input.focus_handle(cx))
-            .into_iter()
-            .collect();
-        let modal = &mut self.vibe.confirmation;
-        modal.begin("vibe", inputs, w, cx);
-        let cancel = modal.button("v-no", cx);
-        let confirm = modal.button("v-yes", cx);
-        modal.finish(w);
         // Pin the visible question to the approval that opened the dialog.
         // The display text isn't part of the reply sent to the host.
         let context = match text(&command["op"]) {
@@ -596,13 +598,17 @@ impl Desktop {
         self.vibe.prompt = Some(Prompt {
             host: self.vibe.here.host.clone(),
             version: self.vibe.state().version,
+            generation: self
+                .vibe
+                .connections
+                .get(&self.vibe.here.host)
+                .map(|c| c.state().generation.connection),
+            folder_request: None,
             label: label.into(),
             hint: hint.into(),
             context,
             command,
             input,
-            cancel,
-            confirm,
         });
     }
     fn confirm_vibe(&mut self, cx: &mut Context<Self>) {
@@ -611,6 +617,7 @@ impl Desktop {
         };
         let input = f.input.read(cx);
         if f.host != self.vibe.here.host
+            || f.folder_request.is_some()
             || input.is_composing()
             || (!f.hint.is_empty() && input.content.trim().is_empty())
         {
@@ -621,6 +628,12 @@ impl Desktop {
             q["text"] = input.content.to_string().into();
         }
         q["confirmed"] = true.into();
+        if q["op"] == "register" {
+            if self.dispatch(f.version, q, cx).is_some() {
+                self.vibe.prompt = None;
+            }
+            return;
+        }
         self.vibe.prompt = None;
         match text(&q["op"]) {
             "discard" => self.discard_vibe(&q, cx),
@@ -946,62 +959,94 @@ impl Desktop {
             .flex_1()
             .child(bar)
             .child(div().flex().flex_1().min_h_0().child(rail).child(area));
-        let overlay =
-            self.vibe.prompt.as_ref().map(|f| {
-                f.input.update(cx, |i, _| i.palette = p);
-                let mut prompt = column()
-                    .w(px(480.))
-                    .max_w_full()
-                    .p_3()
-                    .gap_2()
-                    .rounded_md()
-                    .bg(rgb(p.session_header))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(f.label.clone()),
-                    );
-                if !f.context.is_empty() {
+        let overlay = self.vibe.prompt.clone().map(|f| {
+            let picking = f.folder_request.is_some();
+            let inputs = (!picking && !f.hint.is_empty())
+                .then(|| f.input.focus_handle(cx))
+                .into_iter()
+                .collect();
+            self.vibe
+                .confirmation
+                .begin(if picking { "folders" } else { "vibe" }, inputs, w, cx);
+            f.input.update(cx, |i, _| i.palette = p);
+            let register = f.command["op"] == "register";
+            let mut prompt = column()
+                .w(px(480.))
+                .max_w_full()
+                .p_3()
+                .gap_2()
+                .rounded_md()
+                .bg(rgb(p.session_header))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(if register {
+                            let label = if picking {
+                                t("vibe.pick_folder")
+                            } else {
+                                &f.label
+                            };
+                            format!("{label} · {}", self.host_label(&f.host))
+                        } else {
+                            f.label.clone()
+                        }),
+                );
+            if !f.context.is_empty() {
+                prompt = prompt.child(
+                    div()
+                        .id("v-prompt-context")
+                        .max_h(px((height - 165.).clamp(60., 320.)))
+                        .overflow_y_scroll()
+                        .child(f.context.clone()),
+                );
+            }
+            if let Some(id) = &f.folder_request {
+                prompt = self.folder_dialog(prompt, id, height, cx);
+            } else {
+                if register {
                     prompt = prompt.child(
-                        div()
-                            .id("v-prompt-context")
-                            .max_h(px((height - 165.).clamp(60., 320.)))
-                            .overflow_y_scroll()
-                            .child(f.context.clone()),
+                        row()
+                            .child(div().flex_1().min_w_0().child(f.input.clone()))
+                            .child(self.outlined(self.vbtn(
+                                "v-folder-open",
+                                t("vibe.pick_folder"),
+                                cx,
+                                |s, _, cx| s.pick_project_folder(cx),
+                            ))),
                     );
-                }
-                if !f.hint.is_empty() {
+                } else if !f.hint.is_empty() {
                     prompt = prompt.child(f.input.clone());
                 }
-                div()
-                    .id("v-prompt-overlay")
-                    .occlude()
-                    .absolute()
-                    .inset_0()
-                    .p_3()
-                    .bg(rgba(0x00000099))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        prompt.child(
-                            row()
-                                .flex_wrap()
-                                .justify_end()
-                                .child(self.vbtn("v-no", t("vibe.cancel"), cx, |s, _, _| {
-                                    s.vibe.prompt = None
-                                }))
-                                .child(
-                                    self.vbtn("v-yes", f.label.clone(), cx, |s, _, cx| {
-                                        s.confirm_vibe(cx)
-                                    })
-                                    .bg(rgb(p.selection)),
-                                ),
+                prompt = prompt.child(
+                    row()
+                        .flex_wrap()
+                        .justify_end()
+                        .child(
+                            self.vbtn("v-no", t("vibe.cancel"), cx, |s, _, _| s.vibe.prompt = None),
+                        )
+                        .child(
+                            self.vbtn("v-yes", f.label.clone(), cx, |s, _, cx| s.confirm_vibe(cx))
+                                .bg(rgb(p.selection)),
                         ),
-                    )
-            });
+                );
+            }
+            self.vibe.confirmation.finish(w);
+            div()
+                .id("v-prompt-overlay")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .p_3()
+                .bg(rgba(0x00000099))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .child(prompt)
+        });
+        let state = self.vibe.state();
         let offline = !matches!(screen, Home | Projects)
             && !state.connected
             && !self.vibe.here.host.is_empty();
@@ -1074,7 +1119,11 @@ impl Desktop {
                 let key = &e.keystroke;
                 if let Some(prompt) = &s.vibe.prompt {
                     match key.key.as_str() {
-                        "tab" => s.vibe.confirmation.cycle(key.modifiers.shift, w),
+                        "tab" => {
+                            s.vibe.confirmation.cycle(key.modifiers.shift, w);
+                            s.vibe.navigation.reveal(w.focused(cx));
+                        }
+                        "escape" if prompt.folder_request.is_some() => s.close_folder_dialog(),
                         "escape" => s.vibe.prompt = None,
                         "enter" if prompt.input.focus_handle(cx).is_focused(w) && !e.is_held => {
                             s.confirm_vibe(cx)

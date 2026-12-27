@@ -70,6 +70,45 @@ class HostTest(unittest.TestCase):
         result = runner.mutation(self.db, dict(op='register', text=str(self.path), id=store.uid()), self.mux)
         return result['project']
 
+    def test_project_folder_picker_lists_only_one_level_without_registering(self):
+        child = self.path / '한 글 日本語'
+        child.mkdir()
+        (self.path / '.hidden').mkdir()
+        (self.path / 'file').write_text('not a folder')
+        (self.path / 'link').symlink_to(child, target_is_directory=True)
+        (self.path / 'broken').symlink_to(self.path / 'missing')
+        (self.path / 'bad\nname').mkdir()
+
+        def browse(path='', page=0):
+            return runner.handle(self.db, dict(op='folders', path=str(path), page=page, id=store.uid()), self.mux)
+
+        with patch.object(Path, 'home', return_value=self.home), patch.dict(os.environ, HOME=str(self.home)):
+            listing = browse()
+        self.assertEqual(listing['path'], str(self.home))
+        self.assertEqual(listing['entries'][0], dict(name=self.path.name, path=str(self.path)))
+        listing = browse(listing['entries'][0]['path'])
+        self.assertEqual(listing['parent'], str(self.home))
+        self.assertEqual([item['name'] for item in listing['entries']], ['link', child.name, '.hidden'])
+        target = browse(listing['entries'][0]['path'])
+        self.assertEqual(target['path'], str(child))
+        self.assertEqual(target['entries'], [])
+        self.assertFalse(target['more'])
+        for i in range(101):
+            (child / f'entry-{i:03}').mkdir()
+        self.assertTrue(browse(child)['more'])
+        self.assertEqual(browse(child, 1)['entries'], [dict(name='entry-100', path=str(child / 'entry-100'))])
+        for invalid in ['relative', self.path / 'missing', self.path / 'file']:
+            with self.assertRaisesRegex(Problem, 'path'):
+                browse(invalid)
+        with patch.object(os, 'scandir', side_effect=PermissionError), self.assertRaisesRegex(Problem, 'path'):
+            browse(child)
+        with self.assertRaises(Problem):
+            browse(child, -1)
+        for table in ['request', 'project']:
+            self.assertEqual(self.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0)
+        self.assertNotIn('error', runner.mutation(self.db, dict(op='register', text=target['path'], id=store.uid()), self.mux))
+        self.assertEqual(self.db.execute('SELECT path FROM project').fetchone()[0], str(child))
+
     def race(self, first, second):
         """Two independent runner connections start the mutation together."""
         barrier = threading.Barrier(2, timeout=10)

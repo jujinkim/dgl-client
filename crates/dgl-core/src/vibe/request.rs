@@ -38,6 +38,17 @@ impl VibeHostOverview {
         let op = string(&input["op"])?;
         let confirmed = input["confirmed"] == true;
         require(self.installed || op == "install")?;
+        if op == "folders" {
+            let path = string(&input["path"])?;
+            let page = input["page"].as_u64().ok_or(Error::InvalidArgument)?;
+            require(
+                input.as_object().is_some_and(|q| q.len() == 3)
+                    && path.chars().count() <= 4096
+                    && !path.contains(char::is_control)
+                    && page <= u32::MAX as u64,
+            )?;
+            return Ok(json!({"op":op,"path":path,"page":page}));
+        }
         if op == "references" {
             require(self.selected().is_some() && input.as_object().is_some_and(|q| q.len() == 1))?;
             return Ok(json!({"op":op,"project":self.project}));

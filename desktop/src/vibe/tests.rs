@@ -46,10 +46,11 @@ fn compact_tray_and_confirmation_restore_keyboard_focus(cx: &mut TestAppContext)
     assert!(ui.debug_bounds("v-delete").unwrap().right() <= px(400.));
     ui.simulate_keystrokes("enter");
     redraw(ui);
-    let prompt = view.read_with(ui, |s, _| s.vibe.prompt.clone().unwrap());
-    assert!(ui.update(|w, _| prompt.cancel.is_focused(w)));
+    let cancel = button(ui, "v-no");
+    let confirm = button(ui, "v-yes");
+    assert!(ui.update(|w, _| cancel.is_focused(w)));
     ui.simulate_keystrokes("shift-tab");
-    assert!(ui.update(|w, _| prompt.confirm.is_focused(w)));
+    assert!(ui.update(|w, _| confirm.is_focused(w)));
     ui.simulate_keystrokes("tab enter");
     redraw(ui);
     assert!(ui.update(|w, _| delete.is_focused(w)));
@@ -82,6 +83,85 @@ fn compact_tray_and_confirmation_restore_keyboard_focus(cx: &mut TestAppContext)
     redraw(ui);
     assert!(ui.update(|w, _| save.is_focused(w)));
     assert!(ui.debug_bounds("v-doc-save").unwrap().left() >= px(40.));
+}
+
+#[gpui::test]
+fn local_folder_reply_only_fills_the_original_registration_form(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| {
+        s.preview_vibe("projects", cx);
+        let sample = s.vibe.state().clone();
+        s.vibe.here.host = super::local_host::ID.into();
+        s.vibe.accept(super::local_host::ID, sample, cx);
+    });
+    redraw(ui);
+    click(ui, "v-register");
+    let input = view.read_with(ui, |s, _| s.vibe.prompt.as_ref().unwrap().input.clone());
+    view.update(ui, |s, cx| {
+        s.apply_local_folder(&input, Some("/work/한 글"), cx);
+        assert_eq!(input.read(cx).content.as_ref(), "/work/한 글");
+    });
+    click(ui, "v-no");
+    click(ui, "v-register");
+    ui.simulate_input("/manual");
+    view.update(ui, |s, cx| {
+        s.apply_local_folder(&input, Some("/late"), cx);
+        let f = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(f.input.read(cx).content.as_ref(), "/manual");
+    });
+}
+
+#[gpui::test]
+fn project_folder_picker_preserves_manual_input_until_the_folder_is_confirmed(
+    cx: &mut TestAppContext,
+) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| s.preview_vibe("projects", cx));
+    redraw(ui);
+    click(ui, "v-register");
+    ui.simulate_resize(size(px(400.), px(300.)));
+    ui.simulate_input("/manual");
+    ui.simulate_keystrokes("tab enter");
+    redraw(ui);
+    let folder = |ui: &mut VisualTestContext| {
+        view.read_with(ui, |s, _| {
+            s.vibe.state().folders.as_ref().unwrap().path.clone()
+        })
+    };
+    assert_eq!(folder(ui), "/home");
+    click(ui, "v-folder-up");
+    assert_eq!(folder(ui), "/");
+    click(ui, "v-folder-home");
+    click(ui, "v-folder-entry-0");
+    assert_eq!(folder(ui), "/home/한 글 日本語");
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    let input = view.read_with(ui, |s, cx| {
+        let f = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(f.input.read(cx).content.as_ref(), "/manual");
+        assert!(f.folder_request.is_none());
+        f.input.focus_handle(cx)
+    });
+    assert!(ui.update(|w, _| input.is_focused(w)));
+    click(ui, "v-folder-open");
+    click(ui, "v-folder-entry-0");
+    assert!(ui.debug_bounds("v-folder-use").unwrap().bottom() < px(300.));
+    click(ui, "v-folder-use");
+    let count = view.read_with(ui, |s, cx| {
+        let f = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(f.input.read(cx).content.as_ref(), "/home/한 글 日本語");
+        assert_eq!(f.version, s.vibe.state().version);
+        s.vibe.state().projects.len()
+    });
+    click(ui, "v-yes");
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.is_none());
+        assert_eq!(s.vibe.state().projects.len(), count + 1);
+        assert_eq!(
+            s.vibe.state().projects.last().unwrap().name,
+            "/home/한 글 日本語"
+        );
+    });
 }
 
 #[gpui::test]
@@ -1167,7 +1247,29 @@ fn register_ssh_project<'a>(
     click(ui, "v-yes");
     wait_for_host(&view, ui, |v| v.state().installed);
     click(ui, "v-register");
-    ui.simulate_input(project.to_str().unwrap());
+    let listed = |v: &Panel| {
+        v.state().folders.as_ref().is_some_and(|r| {
+            !r.loading && Some(&r.id) == v.prompt.as_ref().and_then(|f| f.folder_request.as_ref())
+        })
+    };
+    click(ui, "v-folder-open");
+    wait_for_host(&view, ui, listed);
+    let project = project.canonicalize().unwrap();
+    let index = view.read_with(ui, |s, _| {
+        let page = s.vibe.state().folders.as_ref().unwrap();
+        page.entries
+            .iter()
+            .position(|e| std::path::Path::new(&e.path) == project)
+            .unwrap()
+    });
+    click(ui, format!("v-folder-entry-{index}").leak());
+    wait_for_host(&view, ui, listed);
+    click(ui, "v-folder-use");
+    view.read_with(ui, |s, cx| {
+        let f = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(f.input.read(cx).content.as_ref(), project.to_str().unwrap());
+        assert!(s.vibe.state().projects.is_empty());
+    });
     click(ui, "v-yes");
     wait_for_host(&view, ui, |v| v.state().selected().is_some());
     (view, ui)

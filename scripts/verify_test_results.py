@@ -71,6 +71,7 @@ TESTS = {
                       'aShownTabOnTheSelectedTabsServerWindowDoesNotClaim',
                       'aWaitingClaimOfATabNowOnTheSelectedServerWindowDoesNotFire',
                       'vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges',
+                      'vibeProjectPickerKeepsDraftAndRegistersOnlyTheConfirmedHostFolder',
                       'vibeLostSaveKeepsTheEditAndExpiresOnlyTheIdleProbe',
                       'hostProbesListWithoutTabsAndCloseWhenUnused'],
     'core.TerminalSizeClaimTest': ['activationAndFocusMovesClaimShownTabsOnceWithTheFocusedLast',

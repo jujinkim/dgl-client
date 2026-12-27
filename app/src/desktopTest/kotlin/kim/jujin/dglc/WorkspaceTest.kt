@@ -363,6 +363,57 @@ class WorkspaceTest {
         val model = AppModel(LocalRepository(directory), credentials, "test", keys, inbox) { host, _, _, _ -> Connection(host).also { created += it } }
         try { test(model, created) } finally { model.close(); directory.deleteRecursively() }
     }
+    @Test fun vibeProjectPickerKeepsDraftAndRegistersOnlyTheConfirmedHostFolder() {
+        val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        val state = VibeHostOverview(version = 5, connected = true, installed = true, ack = "earlier")
+        view.accept(view.host, state)
+        view.registerProject()
+        val form = assertNotNull(view.prompt)
+        val picker = assertNotNull(form.folders)
+        val draft = TextFieldValue("/manually typed")
+        view.response = draft
+        view.browseFolders(picker)
+        assertEquals(command("folders", "path" to "", "page" to 0).toString(), client.requests.single())
+        assertFalse(view.overview.busy)
+        val home = vibeJson.decodeFromString<VibeFolders>("""{
+            "id":"request-1","path":"/home/user","parent":"/home",
+            "entries":[{"name":"한 글","path":"/home/user/한 글"}]
+        }""")
+        view.accept(view.host, state.copy(version = 7, folders = home))
+        view.browseFolders(picker, home.entries.single().path)
+        view.useFolder(picker, home)
+        assertEquals(draft, view.response)
+        assertEquals("request-2", picker.request)
+        val failed = VibeFolders(id = "request-2", failed = true, path = home.entries.single().path)
+        view.accept(view.host, state.copy(version = 9, folders = failed))
+        view.useFolder(picker, failed)
+        assertEquals(draft, view.response)
+        picker.request = null
+        view.browseFolders(picker)
+        val folder = home.copy(id = "request-3", path = "C:\\작업\\日本 語", entries = emptyList())
+        view.accept(view.host, state.copy(version = 11, folders = folder))
+        view.useFolder(picker, folder)
+        assertEquals(folder.path, view.response.text)
+        assertNull(picker.request)
+        assertEquals("earlier", view.overview.ack)
+        assertEquals(3, client.requests.size)
+        form.confirm(view.response.text)
+        assertEquals(command("register", "text" to folder.path, "confirmed" to true).toString(), client.requests.last())
+        assertNull(view.prompt)
+        view.accept(view.host, state.copy(version = 12))
+        view.registerProject()
+        val next = assertNotNull(view.prompt)
+        view.browseFolders(assertNotNull(next.folders))
+        client.connect()
+        view.bind(client)
+        view.accept(view.host, state.copy(version = 13, folders = folder))
+        next.confirm("stale")
+        assertEquals(5, client.requests.size)
+        assertNull(view.prompt)
+    }
     @Test fun vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges() = runBlocking {
         withModel { model, created ->
             val host = HostProfile("lab", "Lab", "example.test", username = "test")

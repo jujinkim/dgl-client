@@ -19,7 +19,22 @@ record!(VibeHostOverview {
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, target:String, seq:u64,
-    git:Value, detail:Option<VibeDetail>, older:bool, references:Option<VibeReferences>
+    git:Value, detail:Option<VibeDetail>, older:bool, references:Option<VibeReferences>,
+    folders:Option<VibeFolders>
+});
+record!(VibeFolders {
+    id: String,
+    loading: bool,
+    failed: bool,
+    path: String,
+    parent: String,
+    entries: Vec<VibeFolder>,
+    page: u32,
+    more: bool
+});
+record!(VibeFolder {
+    name: String,
+    path: String
 });
 record!(VibeReferences {
     id: String,

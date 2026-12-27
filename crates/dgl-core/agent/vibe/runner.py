@@ -160,6 +160,43 @@ def context(db, q):
     return project, conversation
 
 
+def project_folder(text):
+    try:
+        folder = Path(label(text, 4096)).expanduser()
+        require(folder.is_absolute() and folder.is_dir(), 'path')
+        return folder.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise Problem('path') from None
+
+
+def project_folders(q):
+    """List one host directory before a project exists. Never open files or start a manager."""
+    require(set(q) <= {'op', 'id', 'path', 'page'})
+    page = q.get('page', 0)
+    require(type(page) is int and 0 <= page <= 2**32 - 1)
+    folder = project_folder(q.get('path') or '~')
+    names = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name = entry.name
+                # Only offer paths that can round-trip through JSON and the registration field.
+                if name != name.rstrip() or not name.isprintable() or len(entry.path) > 4096:
+                    continue
+                try:
+                    if entry.is_dir():
+                        names.append(name)
+                except OSError:
+                    continue
+    except OSError:
+        raise Problem('path') from None
+    names.sort(key=lambda name: (name.startswith('.'), name.casefold(), name))
+    start = page * 100
+    return dict(installed=True, path=str(folder), parent=str(folder.parent) if folder.parent != folder else '',
+                page=page, more=len(names) > start + 100,
+                entries=[dict(name=name, path=str(folder / name)) for name in names[start:start+100]])
+
+
 def change(db, q, mux):
     op, key, cid = q['op'], q.get('project', ''), q.get('conversation', '')
     first_send = op == 'send' and not cid
@@ -174,9 +211,7 @@ def change(db, q, mux):
         if 'orchestrate' in initial:
             require(type(initial['orchestrate']) is bool)
     if op == 'register':
-        folder = Path(label(q['text'], 4096)).expanduser()
-        require(folder.is_absolute() and folder.is_dir(), 'path')
-        folder = folder.resolve(strict=True)
+        folder = project_folder(q['text'])
         key, cid = uid(), ''
         db.execute('INSERT INTO project(id,name,path,settings,mux) VALUES(?,?,?,?,?)',
                    (key, label(q.get('name') or folder.name or str(folder)), str(folder),
@@ -474,6 +509,8 @@ def detail(db, q):
 
 def handle(db, q, mux, cache=None):
     op = q['op']
+    if op == 'folders':
+        return project_folders(q)
     if op == 'references':
         require(set(q) <= {'op', 'project', 'id'})
         project, _ = context(db, q)

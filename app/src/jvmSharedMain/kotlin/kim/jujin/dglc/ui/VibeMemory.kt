@@ -35,7 +35,8 @@ internal fun command(op: String, vararg params: Pair<String, Any?>) = buildJsonO
 internal fun JsonElement?.getField(key: String) = (this as? JsonObject)?.get(key)
 internal fun JsonElement?.str(key: String) = (getField(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 internal fun JsonElement?.profile() = listOf("agent","model","effort").map(::str).filter(String::isNotEmpty).joinToString(" · ")
-internal data class VibePrompt(val label: String, val hint: String, val context: String, val confirm: (String) -> Unit)
+internal data class VibePrompt(val label: String, val hint: String, val context: String, val confirm: (String) -> Unit,
+                              val folders: ProjectFolders? = null)
 internal data class VibePlace(
     val screen: VibeScreen,
     val host: String,
@@ -74,7 +75,7 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
         val old = hosts[id] ?: return
         val error = t(if (old.busy) "vibe.uncertain" else "vibe.offline")
         accept(id, old.copy(version = 0, connected = false, busy = false, ack = "", error = error,
-            references = null, homeLoading = false, detail = null))
+            references = null, folders = null, homeLoading = false, detail = null))
     }
 
     fun bind(client: ClientConnection) {
@@ -359,6 +360,7 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
     }
     fun accept(id: String, state: VibeHostOverview) {
         val previous = hosts.put(id, state)
+        if (id == host && prompt?.folders != null && (!state.connected || !state.installed)) prompt = null
         // Don't expose the previous conversation while an explicit event target is loading.
         val target = openingLog
         if (target != null && target.host == id && (!state.connected || (pending == null && !state.busy))) {

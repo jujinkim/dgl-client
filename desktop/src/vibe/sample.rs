@@ -41,11 +41,41 @@ impl Desktop {
         let mut state = self.vibe.state().clone();
         state.version += 1;
         let id = state.version.to_string();
-        if q["op"] != "references" {
+        if !matches!(text(&q["op"]), "references" | "folders") {
             state.ack = id.clone();
+            state.folders = None;
         }
         let host = self.vibe.here.host.clone();
         match text(&q["op"]) {
+            "folders" => {
+                let path = match text(&q["path"]) {
+                    "" => "/home",
+                    path => path,
+                };
+                let child = match path {
+                    "/" => Some("home"),
+                    "/home" => Some("한 글 日本語"),
+                    _ => None,
+                };
+                state.folders = Some(VibeFolders {
+                    id: id.clone(),
+                    path: path.into(),
+                    parent: match path {
+                        "/" => "",
+                        "/home" => "/",
+                        _ => "/home",
+                    }
+                    .into(),
+                    entries: child
+                        .into_iter()
+                        .map(|name| VibeFolder {
+                            name: name.into(),
+                            path: format!("{}/{name}", path.trim_end_matches('/')),
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }
             "references" => {
                 state.references = Some(VibeReferences {
                     id: id.clone(),

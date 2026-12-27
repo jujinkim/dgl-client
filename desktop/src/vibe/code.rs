@@ -125,7 +125,7 @@ impl Desktop {
             );
         }
     }
-    fn close_vibe_doc(&mut self, name: &str, close: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn close_vibe_doc(&mut self, name: &str, close: bool, cx: &mut Context<Self>) {
         let Some(doc) = self.vibe.docs.get(&(self.vibe.scope(), name.to_owned())) else {
             return;
         };
@@ -135,7 +135,7 @@ impl Desktop {
         let q =
             json!({"op":"discard","name":name,"close":close,"context":t("editor.discard_note")});
         if doc.dirty(cx) {
-            self.form(t("editor.discard"), "", q, w, cx)
+            self.form(t("editor.discard"), "", q, cx)
         } else {
             self.discard_vibe(&q, cx)
         }
@@ -293,8 +293,8 @@ impl Desktop {
                     .when(name == &key.1, |d| d.bg(rgb(p.selection))),
                 )
                 .child(
-                    self.vbtn(format!("v-close-doc-{f}"), "×", cx, move |s, w, cx| {
-                        s.close_vibe_doc(&f, true, w, cx)
+                    self.vbtn(format!("v-close-doc-{f}"), "×", cx, move |s, _, cx| {
+                        s.close_vibe_doc(&f, true, cx)
                     }),
                 );
         }
@@ -334,8 +334,8 @@ impl Desktop {
                     .bg(rgb(p.selection)),
                 )
                 .child(
-                    self.vbtn("v-doc-cancel", t("vibe.cancel"), cx, move |s, w, cx| {
-                        s.close_vibe_doc(&name, false, w, cx)
+                    self.vbtn("v-doc-cancel", t("vibe.cancel"), cx, move |s, _, cx| {
+                        s.close_vibe_doc(&name, false, cx)
                     }),
                 );
             for (redo, label) in [(false, "editor.undo"), (true, "editor.redo")] {
@@ -462,8 +462,8 @@ impl Desktop {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                         }))
                         .child(
-                            self.vbtn("v-reload", t("vibe.reload"), cx, move |s, w, cx| {
-                                s.close_vibe_doc(&file, false, w, cx)
+                            self.vbtn("v-reload", t("vibe.reload"), cx, move |s, _, cx| {
+                                s.close_vibe_doc(&file, false, cx)
                             }),
                         ),
                 );
