@@ -121,16 +121,24 @@ def candidates(profile, cutoff):
     yield from stale(groups, cutoff)
 
 
+def tagged(base):
+    tag = base / "CACHEDIR.TAG"
+    return local_dir(base) and tag.is_file() and not tag.is_symlink() and tag.read_bytes().startswith(TAG)
+
+
 def prune(root, *, apply=False):
     target = root.resolve() / "target"
     cutoff = time.time() - GRACE_SECONDS
     count = 0
     for base, triples in ((target, DESKTOP), (target / "android", ANDROID),
                           (target / "dgl-run-build", ("x86_64-pc-windows-msvc",))):
-        tag = base / "CACHEDIR.TAG"
-        if not local_dir(base) or not tag.is_file() or tag.is_symlink() or not tag.read_bytes().startswith(TAG):
+        if not local_dir(base):
             continue
+        marked = tagged(base)
         for triple in ("", *triples):
+            # run.lock can pre-create the target root before Cargo writes its cache tags.
+            if not marked and not (triple and tagged(base / triple)):
+                continue
             for mode in ("debug", "release"):
                 profile = base / triple / mode
                 if not local_dir(profile):

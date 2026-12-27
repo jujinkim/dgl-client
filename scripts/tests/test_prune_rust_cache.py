@@ -2,6 +2,7 @@ from contextlib import redirect_stderr
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -99,6 +100,17 @@ class RustCacheTest(unittest.TestCase):
         self.assertTrue(dependency.is_dir())
         self.assertEqual([[p.exists() for p in group] for group in sets], [[False] * 3] * 3 + [[True] * 3] * 3)
 
+    def test_run_lock_precreated_root_only_allows_tagged_triple(self):
+        base = self.target / "dgl-run-build"
+        host = self.prepare(base, "debug")
+        (base / "CACHEDIR.TAG").unlink()
+        (base / "run.lock").touch()
+        windows = self.prepare(base / "x86_64-pc-windows-msvc", "debug")
+        groups = [[self.generation(n, profile) for n in range(4)] for profile in (host, windows)]
+        cache.after_build(self.root, base)
+        self.assertEqual([items[0].exists() for items in groups], [True, False])
+        self.assertTrue((base / "run.lock").is_file())
+
     def test_alternate_profiles_locks_and_external_target(self):
         android = self.prepare(self.target / "android", "aarch64-linux-android/release")
         win = self.prepare(self.target / "dgl-run-build", "x86_64-pc-windows-msvc/release")
@@ -113,12 +125,18 @@ class RustCacheTest(unittest.TestCase):
         self.assertEqual(cache.prune(self.root, apply=True), 0)
         self.assertTrue(groups[0][0].exists())
 
-    @unittest.skipIf(os.name == "nt", "Creating symlinks can require Windows developer mode")
     def test_linked_cache_cannot_delete_outside_this_checkout(self):
         paths = [self.generation(n) for n in range(5)]
         outside = self.root / "elsewhere"
         (self.profile / "deps").rename(outside)
-        (self.profile / "deps").symlink_to(outside, target_is_directory=True)
+        link = self.profile / "deps"
+        if os.name == "nt":
+            # Directory junctions work without Windows developer mode.
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "deps", str(outside)],
+                           cwd=self.profile, check=True, stdout=subprocess.PIPE)
+            self.addCleanup(link.rmdir)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
         self.assertEqual(cache.prune(self.root, apply=True), 0)
         self.assertTrue(all(path.exists() for path in paths))
 

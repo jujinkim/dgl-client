@@ -80,7 +80,11 @@ $previousTargetDir = $env:CARGO_TARGET_DIR
 $runLock = $null
 Push-Location $projectRoot
 try {
-    Invoke-Checked -Executable rustup -Arguments @('toolchain', 'install', $toolchain, '--profile', 'minimal', '--target', 'x86_64-pc-windows-msvc')
+    $installed = & rustup toolchain list
+    if ($LASTEXITCODE -ne 0) { throw 'rustup toolchain list failed.' }
+    if (-not ($installed -match ('^' + [regex]::Escape($toolchain) + '(\s|$)'))) {
+        Invoke-Checked -Executable rustup -Arguments @('toolchain', 'install', $toolchain, '--profile', 'minimal', '--target', 'x86_64-pc-windows-msvc')
+    }
     $env:RUSTUP_TOOLCHAIN = $toolchain
     if ($Run) {
         $metadataJson = & cargo metadata --locked --no-deps --format-version 1
@@ -98,7 +102,12 @@ try {
     Invoke-Checked -Executable $python.Source -Arguments (@('scripts/package_rust_windows.py') + @(if ($Msix) { '--msix' }))
     if ($Test) {
         # dgl-uniffi is the Android binding: not shipped on Windows and tested by the Linux "Build and verify" CI.
-        Invoke-Checked -Executable cargo -Arguments @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'dgl-core', '-p', 'dgl-desktop')
+        try {
+            Invoke-Checked -Executable cargo -Arguments @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'dgl-core', '-p', 'dgl-desktop')
+        } finally {
+            & $python.Source scripts/prune_rust_cache.py --apply
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'Rust cache cleanup deferred.' }
+        }
     }
     if ($Run) {
         # Local shells opened in DGL should inherit the caller's Cargo target directory.

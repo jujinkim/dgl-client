@@ -27,6 +27,7 @@ Windows 앱만 빌드할 때 JDK·Android SDK는 필요하지 않습니다.
 
 앱 revision이 달라지면 이전 버전의 컴파일 결과가 `target/`에 남을 수 있습니다.
 Android의 `build_rust_android.py`와 데스크톱의 `package_rust_mac.py`, `package_rust_linux.py`, `package_rust_windows.py`는 성공 후 [정리 도구](../scripts/prune_rust_cache.py)를 실행합니다.
+Windows는 기존 결과물을 재사용하거나 `-Test`를 마친 뒤에도 정리합니다. 상위 디렉터리에 Cargo 표식이 없는 경우 표식이 있는 플랫폼 하위 디렉터리만 검사합니다.
 Cargo 명령을 직접 사용하는 경우에는 빌드와 테스트를 한 묶음 마친 뒤 아래 명령으로 정리합니다.
 
 ```sh

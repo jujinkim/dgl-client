@@ -110,6 +110,7 @@ Open the build menu with `scripts/run_windows.cmd` or run the following in Power
 ```
 
 Add `-Test` to run tests or `-Msix` to also build the Store package.
+Unchanged builds reuse verified executables and packages. Old DGL intermediates are pruned automatically after packaging and tests.
 Menu options 1 and 3 stop the running local Release executable, replace it, and launch the new version after the build and any selected tests succeed.
 The [Windows guide](docs/WINDOWS.md) covers prerequisites and the manual CI workflow.
 

@@ -128,6 +128,64 @@ def package(binary, output, version, msix=False):
     return packages
 
 
+def input_hash(env):
+    """Hash local inputs, including untracked sources and resources embedded by rustc."""
+    digest = hashlib.sha256(subprocess.check_output(["rustc", "-vV"], cwd=ROOT, env=env))
+    keys = ("RUST", "CARGO_", "CMAKE", "CC_", "CXX_", "GPUI_", "VCTOOLS", "WINDOWSSDK")
+    settings = {k: v for k, v in env.items() if k.upper().startswith(keys) or
+                k.upper() in {"CC", "CXX", "CL", "LINK", "LIB", "INCLUDE", "CFLAGS", "CXXFLAGS"}}
+    digest.update(json.dumps(settings, sort_keys=True).encode())
+    files = [ROOT / name for name in ("Cargo.toml", "Cargo.lock", "crates/dgl-uniffi/Cargo.toml",
+                                      "scripts/package_rust_windows.py", "scripts/app_version.py",
+                                      "scripts/collect_rust_notices.py", "licenses/simple-icons-LICENSE.md")]
+    for name in ("desktop", "crates/dgl-core", "assets", "locales", "fixtures"):
+        files.extend(p for p in (ROOT / name).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    cargo_home = Path(env.get("CARGO_HOME", Path.home() / ".cargo"))
+    for folder in [cargo_home, ROOT / ".cargo", *(p / ".cargo" for p in ROOT.parents)]:
+        files.extend(folder / name for name in ("config", "config.toml") if (folder / name).is_file())
+    for path in sorted(files):
+        digest.update(str(path).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def build_or_reuse(target, version, env, msix):
+    binary = target / TARGET / "release/dgl-desktop.exe"
+    output = ROOT / "artifacts/rust-candidate/windows"
+    packages = [output / f"{NAME}.zip"]
+    store = output / f"{NAME}.msix"
+    if msix:
+        packages.append(store)
+    outputs = [*packages, output / "SHA256SUMS", output / "build.json"]
+    stamp = target / "dgl-windows-build.json"
+    try:
+        previous = json.loads(stamp.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict):
+            previous = {}
+    except (OSError, ValueError):
+        previous = {}
+
+    inputs = input_hash(env)
+    if (previous.get("inputs") == inputs and binary.is_file() and
+            previous.get("binary") == hashlib.sha256(binary.read_bytes()).hexdigest()):
+        verify_executable(binary)
+        print("Reusing Windows release executable.")
+        if (store.exists() == msix and all(p.is_file() for p in outputs) and
+                previous.get("outputs") == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in outputs}):
+            print("Reusing Windows packages.")
+            return packages
+    else:
+        subprocess.run(["cargo", "build", "--locked", "--release", "--target", TARGET, "-p", "dgl-desktop"],
+                       cwd=ROOT, env=env, check=True)
+    packages = package(binary, output, version, msix=msix)
+    if inputs == input_hash(env):
+        record = {"inputs": inputs, "binary": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                  "outputs": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in outputs}}
+        with tempfile.NamedTemporaryFile(mode="w", dir=target, delete=False) as temp:
+            json.dump(record, temp)
+        Path(temp.name).replace(stamp)
+    return packages
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--msix", action="store_true", help="Also build the unsigned Store MSIX (needs makeappx)")
@@ -141,13 +199,10 @@ def main():
     if flags is None:
         flags = "\x1f".join(env.get("RUSTFLAGS", "").split())
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(filter(None, [flags, "-C", "target-feature=+crt-static"]))
-    subprocess.run(["cargo", "build", "--locked", "--release", "--target", TARGET, "-p", "dgl-desktop"],
-                   cwd=ROOT, env=env, check=True)
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
     version = from_cargo(next(p["version"] for p in metadata["packages"] if p["name"] == "dgl-desktop"))
-    binary = Path(metadata["target_directory"]) / TARGET / "release/dgl-desktop.exe"
-    for path in package(binary, ROOT / "artifacts/rust-candidate/windows", version, msix=args.msix):
+    for path in build_or_reuse(Path(metadata["target_directory"]), version, env, args.msix):
         print(path)
     after_build(ROOT, metadata["target_directory"])
 

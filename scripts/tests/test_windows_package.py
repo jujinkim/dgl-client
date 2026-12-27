@@ -40,6 +40,46 @@ def png_size(path):
 
 
 class WindowsPackageTest(unittest.TestCase):
+    def test_reuse_validates_inputs_executable_and_packages(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(windows.subprocess, "run") as build, \
+                patch.object(windows, "collect"), patch.object(windows, "pack_msix", side_effect=fake_makeappx):
+            target = Path(temporary)
+            binary = target / windows.TARGET / "release/dgl-desktop.exe"
+            binary.parent.mkdir(parents=True)
+            build.side_effect = lambda *a, **kw: binary.write_bytes(pe_fixture())
+            version = "0.4.5.448"
+            source = target / "desktop/src/main.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text("first")
+            real_root = windows.ROOT
+            for name in ("Cargo.toml", "Cargo.lock", "crates/dgl-uniffi/Cargo.toml",
+                         "scripts/package_rust_windows.py", "scripts/app_version.py",
+                         "scripts/collect_rust_notices.py", "licenses/simple-icons-LICENSE.md",
+                         "desktop/NOTICE", "desktop/LICENSE-APACHE-GPUI"):
+                (target / name).parent.mkdir(parents=True, exist_ok=True)
+                (target / name).write_bytes((real_root / name).read_bytes())
+            with patch.object(windows, "ROOT", target), patch.object(windows.subprocess, "check_output", return_value=b"rustc"):
+                def run(msix=False, flags=""):
+                    return windows.build_or_reuse(target, version, {"RUSTFLAGS": flags}, msix)
+
+                archive, = run()
+                run()
+                self.assertEqual((build.call_count, windows.collect.call_count), (1, 1))
+                archive.write_bytes(b"broken")
+                run()
+                self.assertEqual((build.call_count, windows.collect.call_count), (1, 2))
+                self.assertTrue(zipfile.is_zipfile(archive))
+                source.write_text("other")
+                run()
+                self.assertEqual(build.call_count, 2)
+                binary.write_bytes(b"broken")
+                run()
+                self.assertEqual(build.call_count, 3)
+                run(flags="-C opt-level=1")
+                self.assertEqual(build.call_count, 4)
+                run(msix=True, flags="-C opt-level=1")
+                self.assertEqual(build.call_count, 4)
+
     def test_rejects_wrong_architecture_and_invalid_executables(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / "app.exe"
