@@ -96,7 +96,8 @@ ZIP·요청한 MSIX·해시 목록·빌드 정보까지 일치하면 패키징�
 `-Test`는 재사용 여부와 관계없이 실행한다. 패키징 또는 재사용 후와 테스트 종료 후에 [오래된 Rust 중간 파일](DEVELOPMENT.md#rust-빌드-캐시)을 정리한다.
 패키징과 선택한 테스트가 성공하면 같은 Release EXE 경로에서 실행 중인 DGL에 종료를 요청한다.
 창이 없거나 5초 안에 종료되지 않으면 해당 프로세스를 강제 종료한다.
-파일 잠금이 남아 있으면 최대 15초 동안 교체를 재시도하고, 교체에 성공하면 새 DGL을 실행한다.
+종료 처리 중 프로세스가 이미 사라졌으면 교체를 계속한다. 파일 잠금이 남아 있으면 같은 경로의 프로세스를 다시 확인하면서 최대 15초 동안 교체를 재시도한다.
+교체에 성공한 뒤에만 새 DGL을 실행한다. 재시작 동작은 실제 앱을 열지 않고 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\tests\test_restart_windows_app.ps1`로 검사할 수 있다.
 
 도구 확인은 Git·Python·Rustup·VS 2022 Build Tools의 WinGet 업데이트 목록,
 Rust 업데이트 정보, 로컬 MSVC·CMake·SDK(rc/fxc)·Python 버전·고정 Rust 도구와 target을

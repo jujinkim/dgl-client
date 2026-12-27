@@ -5,27 +5,45 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+function Stop-DglReleaseProcesses {
+    param([string]$ReleasePath)
+
+    foreach ($app in @(Get-Process -Name 'dgl-desktop' -ErrorAction SilentlyContinue)) {
+        $appId = $app.Id
+        try {
+            if ($app.Path -ne $ReleasePath) { continue }
+            # Keep a handle to this instance through close, wait and kill.
+            $null = $app.Handle
+            if ($app.WaitForExit(0)) { continue }
+            Write-Host "Closing DGL (PID $appId)..."
+            if ($app.CloseMainWindow() -and $app.WaitForExit(5000)) { continue }
+            if ($app.WaitForExit(0)) { continue }
+            Write-Host "Stopping remaining DGL process (PID $appId)..."
+            $app.Kill()
+            if (-not $app.WaitForExit(5000)) { throw "DGL (PID $appId) did not exit." }
+        } catch {
+            # An exited Process object can throw even when querying HasExited.
+            # Check the live process list without sending a signal to a recycled PID.
+            $live = Get-Process -Id $appId -ErrorAction SilentlyContinue
+            if ($null -ne $live) {
+                try {
+                    if ($live.Path -eq $ReleasePath) { throw }
+                } finally {
+                    $live.Dispose()
+                }
+            }
+        } finally {
+            $app.Dispose()
+        }
+    }
+}
+
 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Executable)) | Out-Null
 $candidate = "$Executable.$([guid]::NewGuid()).tmp"
 try {
     # Copy before closing the app. A Cargo artifact may be hard-linked to its build cache.
     [IO.File]::Copy($BuiltExecutable, $candidate)
-    $apps = Get-Process -Name 'dgl-desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Executable }
-    foreach ($app in $apps) {
-        Write-Host "Closing DGL (PID $($app.Id))..."
-        try {
-            if ($app.CloseMainWindow() -and $app.WaitForExit(5000)) { continue }
-            if (-not $app.HasExited) {
-                Write-Host "Stopping DGL (PID $($app.Id)) after the close request."
-                $app.Kill()
-            }
-        } catch {
-            # The process may have exited between the close request and Kill().
-            if (-not $app.HasExited) { throw }
-        }
-        if (-not $app.WaitForExit(5000)) { throw "DGL (PID $($app.Id)) did not exit." }
-    }
-
+    Stop-DglReleaseProcesses $Executable
     $timer = [Diagnostics.Stopwatch]::new()
     while ($true) {
         try {
@@ -44,6 +62,7 @@ try {
                 throw "Could not replace '$Executable' after 15 seconds: $($_.Exception.GetBaseException().Message)"
             }
             Start-Sleep -Milliseconds 250
+            Stop-DglReleaseProcesses $Executable
         }
     }
     Start-Process -FilePath $Executable -WorkingDirectory $WorkingDirectory
