@@ -2479,6 +2479,21 @@ impl Desktop {
             if let Some(session) = state.remote.sessions.iter().find(|s| &s.id == id) {
                 let host_id = host.id.clone();
                 let name = session.name.clone();
+                if !dgl_core::vibe::manager_session(&name) {
+                    let source = connection.clone();
+                    let host = host_id.clone();
+                    let target = session.clone();
+                    let generation = state.generation.connection;
+                    controls = controls.child(self.sidebar_menu_button(
+                        format!("vibe-session-{id}"),
+                        t("vibe.open_session"),
+                        cx,
+                        move |s, w, cx| {
+                            s.menu = None;
+                            s.open_vibe_session(&host, &source, generation, &target, w, cx);
+                        },
+                    ));
+                }
                 let exists = self
                     .local
                     .session_presets

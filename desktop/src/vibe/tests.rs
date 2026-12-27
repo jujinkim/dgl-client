@@ -112,6 +112,28 @@ fn local_folder_reply_only_fills_the_original_registration_form(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn session_picker_cancel_keeps_the_edited_project_folder(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| s.preview_vibe("projects", cx));
+    redraw(ui);
+    click(ui, "v-register");
+    ui.simulate_resize(size(px(400.), px(300.)));
+    ui.simulate_input("/draft");
+    click(ui, "v-session-open");
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.as_ref().unwrap().sessions.is_some())
+    });
+    assert!(ui.debug_bounds("v-session-cancel").unwrap().bottom() < px(300.));
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    view.read_with(ui, |s, cx| {
+        let prompt = s.vibe.prompt.as_ref().unwrap();
+        assert!(prompt.sessions.is_none());
+        assert_eq!(prompt.input.read(cx).content.as_ref(), "/draft");
+    });
+}
+
+#[gpui::test]
 fn project_folder_picker_preserves_manual_input_until_the_folder_is_confirmed(
     cx: &mut TestAppContext,
 ) {
@@ -1210,9 +1232,9 @@ fn wait_for_host(
     }
 }
 
-fn register_ssh_project<'a>(
+fn connect_ssh<'a>(
     cx: &'a mut TestAppContext,
-    project: &std::path::Path,
+    session: Option<&str>,
 ) -> (gpui::Entity<Desktop>, &'a mut VisualTestContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1240.), px(800.)));
@@ -1227,7 +1249,7 @@ fn register_ssh_project<'a>(
         credential_ref: "fixture".into(),
         favorite: false,
         last_connected: 0,
-        last_session: None,
+        last_session: session.map(str::to_owned),
         last_pane: None,
     };
     let credential = Credential {
@@ -1236,12 +1258,20 @@ fn register_ssh_project<'a>(
         passphrase: String::new(),
     };
     view.update(ui, |s, cx| {
-        s.local.preferences.vibe_mode = true;
+        s.local.preferences.vibe_mode = session.is_none();
         s.local.hosts.push(host.clone());
         s.vibe.here.host = host.id.clone();
         s.vibe.here.screen = Projects;
         s.create_tab(host, credential, Some(env("DGL_TEST_FINGERPRINT")), cx);
     });
+    (view, ui)
+}
+
+fn register_ssh_project<'a>(
+    cx: &'a mut TestAppContext,
+    project: &std::path::Path,
+) -> (gpui::Entity<Desktop>, &'a mut VisualTestContext) {
+    let (view, ui) = connect_ssh(cx, None);
     wait_for_host(&view, ui, |_| true);
     click(ui, "v-install");
     click(ui, "v-yes");
@@ -1273,6 +1303,103 @@ fn register_ssh_project<'a>(
     click(ui, "v-yes");
     wait_for_host(&view, ui, |v| v.state().selected().is_some());
     (view, ui)
+}
+
+#[gpui::test]
+#[ignore = "requires scripts/integration.py --agent-home on a disposable SSH host"]
+fn import_live_ssh_session(cx: &mut TestAppContext) {
+    let home = disposable_home();
+    let project = home.join("한 글 project");
+    let child = project.join("src");
+    fs::create_dir_all(&child).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&project)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wrapper = std::env::var("DGL_TEST_TMUX_WRAPPER").unwrap();
+    let mux = |args: &[&str]| {
+        let out = std::process::Command::new(&wrapper)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let sid = mux(&[
+        "new-session",
+        "-d",
+        "-P",
+        "-F",
+        "#{session_id}",
+        "-s",
+        "work",
+        "-c",
+        child.to_str().unwrap(),
+        "sleep 120",
+    ]);
+    assert_eq!(sid.trim(), "$0");
+    let pane = [
+        "display-message",
+        "-p",
+        "-t",
+        "$0",
+        "#{pane_id} #{pane_pid} #{pane_current_path}",
+    ];
+    let before = mux(&pane);
+    let (view, ui) = connect_ssh(cx, Some("$0"));
+    let start = Instant::now();
+    loop {
+        redraw(ui);
+        if view.read_with(ui, |s, _| s.tabs[0].connection.state().browses_sessions()) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    click(ui, "vibe-host/$0/menu");
+    click(ui, "vibe-session-$0");
+    wait_for_host(&view, ui, |_| true);
+    click(ui, "v-session-install");
+    let preview = |v: &Panel| v.state().folders.as_ref().is_some_and(|f| !f.loading);
+    wait_for_host(&view, ui, preview);
+    view.read_with(ui, |s, _| {
+        let f = s.vibe.state().folders.as_ref().unwrap();
+        assert_eq!(f.path, child.canonicalize().unwrap().to_str().unwrap());
+        assert_eq!(
+            f.tmux.as_ref().unwrap().root,
+            project.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert!(s.vibe.state().projects.is_empty());
+    });
+    click(ui, "v-session-use-root");
+    wait_for_host(&view, ui, |v| v.prompt.is_none() && v.terminal.is_some());
+    view.read_with(ui, |s, _| assert!(s.vibe.terminal_visible(s.tabs[0].id)));
+    click(ui, "v-add");
+    click(ui, "v-register");
+    click(ui, "v-session-open");
+    click(ui, "v-session-$0");
+    wait_for_host(&view, ui, preview);
+    ui.simulate_resize(size(px(840.), px(400.)));
+    redraw(ui);
+    click(ui, "v-session-use-root");
+    wait_for_host(&view, ui, |v| v.prompt.is_none());
+    view.read_with(ui, |s, _| {
+        assert!(s.showing_vibe());
+        assert_eq!(s.tabs.len(), 1);
+        assert_eq!(s.vibe.state().projects.len(), 1);
+        assert_eq!(
+            s.vibe.state().selected().unwrap().path,
+            project.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert_eq!(s.vibe.terminals[&s.vibe.scope()], [s.tabs[0].id]);
+        assert_eq!(s.vibe.maximized, Some(2));
+        assert!(s.vibe.terminal_visible(s.tabs[0].id));
+    });
+    assert_eq!(mux(&pane), before);
 }
 
 #[gpui::test]

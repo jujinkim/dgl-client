@@ -52,7 +52,10 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val entries: List<VibeFolder> = emptyList(),
     val page: Long = 0,
     val more: Boolean = false,
+    val tmux: VibeSession? = null,
 )
+
+@Serializable internal data class VibeSession(val session: String, val name: String, val root: String = "")
 
 @Serializable internal data class VibeFolder(val name: String, val path: String)
 

@@ -38,6 +38,18 @@ impl VibeHostOverview {
         let op = string(&input["op"])?;
         let confirmed = input["confirmed"] == true;
         require(self.installed || op == "install")?;
+        if op == "sessionFolder" {
+            let session = string(&input["session"])?;
+            crate::command::target(session, '$')?;
+            let name = string(&input["name"])?;
+            require(
+                input.as_object().is_some_and(|q| q.len() == 3)
+                    && !name.is_empty()
+                    && !name.contains(char::is_control)
+                    && !manager_session(name),
+            )?;
+            return Ok(json!({"op":op,"session":session,"name":name}));
+        }
         if op == "folders" {
             let path = string(&input["path"])?;
             let page = input["page"].as_u64().ok_or(Error::InvalidArgument)?;

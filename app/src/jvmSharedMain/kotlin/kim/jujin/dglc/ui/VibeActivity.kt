@@ -233,8 +233,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                         val tab=if (sid!=null && target==scope && screen==Terminal)
                             model.openSession(source,sid,expectedGeneration=generation) else null
                         if (tab!=null) {
-                            terminals[target]=terminals[target].orEmpty()+tab
-                            terminal=tab
+                            attachTerminal(target, tab)
                         } else warning=t("vibe.uncertain")
                     } catch (cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { warning=t("vibe.uncertain") }

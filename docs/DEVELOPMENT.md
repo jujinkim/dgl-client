@@ -48,7 +48,7 @@ JVM 테스트 이름을 바꾸거나 추가·삭제하면 이 검증기의 명�
 | Rust ignore | `dgl-core` `--test ssh_integration` 전체 | `scripts/integration.py`의 격리 OpenSSH/tmux 필요 |
 | Rust ignore | `dgl-core` `--test local_integration` | 격리 tmux 실행 파일을 `DGL_LOCAL_TMUX`로 지정해야 함 |
 | Rust ignore | `dgl-desktop` `desktop_sftp_open_round_trip` | `scripts/integration.py`의 격리 OpenSSH 필요 |
-| Rust ignore | `dgl-desktop` `project_editor_round_trip`·`leave_question_for_android` | 격리 OpenSSH와 임시 HOME 필요. 질문 인계는 `vibe_android_smoke.py --handoff`가 모의 CLI를 준비한 뒤 실행 |
+| Rust ignore | `dgl-desktop` `project_editor_round_trip`·`import_live_ssh_session`·`leave_question_for_android` | 격리 OpenSSH와 임시 HOME 필요. 질문 인계는 `vibe_android_smoke.py --handoff`가 모의 CLI를 준비한 뒤 실행 |
 | Rust ignore | `dgl-desktop` `keychain_roundtrip_and_delete` | 잠금 해제된 대화형 macOS Keychain 필요 |
 
 skip·ignore 결과를 통과나 실기 검사로 보고하지 않습니다.
@@ -84,6 +84,7 @@ GPUI 검사는 실제 OS 표시와 Windows MSVC 빌드를 대신하지 않습니
 python3 -m unittest scripts.tests.test_vibe -v
 python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-core --test ssh_integration vibe_host_consent_and_handoff -- --ignored --exact
 python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop vibe::tests::project_editor_round_trip -- --ignored --exact
+python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop vibe::tests::import_live_ssh_session -- --ignored --exact
 ```
 
 첫 명령은 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
@@ -101,6 +102,7 @@ Claude Code의 macOS 네이티브 설치는 `~/.local/share/claude/versions` 바
 
 두 번째 명령은 격리 SSH 계정에서 설치 동의와 두 연결 간 대화 복원을 확인합니다. 첫 연결의 응답 방향을 막고 호스트에서 저장을 확인한 뒤 연결을 끊습니다. 재접속 후 이전 버전 거부, 결과 불확실 표시, 두 번째 연결과 파일 리비전 일치 여부를 확인합니다. 임시 DB에 이벤트 301건을 넣고 홈 요약과 전체 본문, 홈·대화의 이전 페이지, 대화 선택과 전송 확인 값도 대조합니다.
 세 번째 명령은 GPUI에서 같은 방식으로 실행기를 설치하고 SSH 계정의 홈에서 폴더를 선택합니다. 등록을 확정하기 전에는 프로젝트가 생기지 않는지 확인합니다. 등록 후에는 `@` 검색·삽입과 전송 확인 값 보존, 다국어 파일 저장과 외부 수정 시 충돌 비교를 확인합니다.
+네 번째 명령은 격리된 tmux에서 실행 중인 세션을 수동 모드 메뉴와 바이브 프로젝트 등록 창 양쪽에서 불러옵니다. 작업 폴더·Git 루트 감지, 기존 프로젝트와 탭 재사용, pane의 프로세스 유지를 확인합니다.
 일반 GPUI 검사와 JVM의 `WorkspaceTest`·`VibeWorkspaceTest`에서는 전용 확인 연결에서 탭으로 전환할 때 이전 요청의 응답을 버리는지 확인합니다. 유휴 60초는 시계를 조절해 검사합니다. 수동 모드, 닫힌 탭, 새 연결에서의 초안과 미저장 편집본도 확인합니다. Android에서는 앱이 백그라운드로 갈 때 구독을 멈추고 모델 선택 창이 포커스를 가져갈 때는 배정 요청이 전달되어야 합니다.
 macOS에서 오프라인 Metal 컴파일러가 없으면 `-p dgl-desktop` 다음에 `--features gpui/runtime_shaders`를 추가합니다.
 psmux 응답 fixture, 실제 Windows 실행, 실제 로그인·유료 모델 호출, Android 실기 인계는 서로 다른 검증 범위입니다.

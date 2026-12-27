@@ -414,6 +414,131 @@ class WorkspaceTest {
         assertEquals(5, client.requests.size)
         assertNull(view.prompt)
     }
+    @Test fun vibeImportsSessionOnceAndKeepsItsSelectedPane() = runBlocking {
+        withModel { model, created ->
+            val host = HostProfile("lab", "Lab", "example.test", username = "test")
+            model.modify { it.copy(hosts = listOf(host)) }
+            model.appVisible.value = true
+            model.open(host)
+            val client = created.single()
+            val target = RemoteSession("$3", "work", 1)
+            client.status.value = ConnectionStatus(Phase.Ready)
+            client.session.value = target.id
+            client.pane.value = "%4"
+            client.remote.value = RemoteState(sessions = listOf(target))
+            val view = model.vibe
+            model.openVibeSession(client, client.generation, target.id, target.name)
+            assertTrue(model.local.value.preferences.vibeMode)
+            assertEquals(host.id, view.host)
+            val state = VibeHostOverview(version = 1, connected = true, installed = false)
+            view.accept(host.id, state)
+            view.advanceSessionImport(model)
+            assertTrue(client.requests.isEmpty())
+            val installed = state.copy(version = 2, installed = true)
+            view.accept(host.id, installed)
+            repeat(2) { i ->
+                if (i > 0) {
+                    view.registerProject()
+                    view.pickSession(assertNotNull(view.prompt?.folders))
+                    assertNotNull(view.prompt?.sessions).choose(target)
+                }
+                view.advanceSessionImport(model)
+                val dialog = assertNotNull(view.prompt?.sessions)
+                assertEquals(command("sessionFolder", "session" to target.id, "name" to target.name).toString(), client.requests.last())
+                val page = VibeFolders(id = assertNotNull(dialog.preview), path = "/work/src",
+                    tmux = VibeSession(target.id, target.name, "/work"))
+                view.accept(host.id, view.overview.copy(version = 3L + i*2, folders = page))
+                view.importSession(dialog, page, "/elsewhere")
+                view.importSession(dialog, page.copy(id = "late"), "/work")
+                assertNull(dialog.submitted)
+                view.importSession(dialog, page, "/work")
+                view.importSession(dialog, page, "/work")
+                assertEquals(command("importSession", "preview" to page.id, "path" to "/work", "confirmed" to true).toString(), client.requests.last())
+                assertEquals(2 + i*2, client.requests.size)
+                view.accept(host.id, installed.copy(version = 4L + i*2, ack = assertNotNull(dialog.submitted).first,
+                    projects = listOf(VibeProject("project","Existing","/work")), project = "project", conversation = "chat"))
+                view.advanceSessionImport(model)
+                assertNull(view.prompt)
+                assertEquals(VibeScreen.Terminal, view.screen)
+                assertSame(client, view.currentTerminal(model.connections.value))
+                assertSame(client, view.terminals.getValue(view.scope).single())
+            }
+            assertEquals(1, created.size)
+            assertTrue(client.creations.isEmpty() && client.targets.isEmpty())
+            assertEquals("%4", client.pane.value)
+        }
+    }
+    @Test fun vibeImportsFromAHostListingWithoutCreatingAnotherTmuxSession() = runBlocking {
+        withModel { model, created ->
+            val host = HostProfile("lab", "Lab", "example.test", username = "test")
+            model.modify { it.copy(hosts = listOf(host)) }
+            model.appVisible.value = true
+            model.expandHost(host)
+            val listing = created.single()
+            listing.status.value = ConnectionStatus(Phase.Selecting)
+            listing.remote.value = RemoteState(sessions = listOf(RemoteSession("$7", "dev", 0)))
+            model.openVibeSession(listing, listing.generation, "$7", "dev")
+            val view = model.vibe
+            val state = VibeHostOverview(version = 1, connected = true, installed = true)
+            view.accept(host.id, state)
+            view.advanceSessionImport(model)
+            val page = vibeJson.decodeFromString<VibeFolders>("""{
+                "id":"request-1","path":"/src","tmux":{"session":"$7","name":"dev","token":"123:45:%6","root":""}
+            }""")
+            view.accept(host.id, state.copy(version = 2, folders = page))
+            view.importSession(assertNotNull(view.prompt?.sessions), page, page.path)
+            assertTrue(model.connections.value.isEmpty())
+            view.accept(host.id, state.copy(version = 3, ack = "request-2", project = "p",
+                projects = listOf(VibeProject("p", "src", "/src"))))
+            view.advanceSessionImport(model)
+            val tab = model.connections.value.single()
+            assertEquals("$7", tab.host.lastSession)
+            assertNull(tab.host.lastPane)
+            assertSame(tab, view.terminal)
+            assertTrue(created.all { it.creations.isEmpty() && it.targets.isEmpty() })
+            view.bind(tab)
+            assertEquals(command("snapshot", "project" to "p", "conversation" to ""), view.pending)
+            assertNull(view.prompt)
+            assertEquals(2, listing.requests.size)
+        }
+    }
+    @Test fun vibeSessionImportRejectsReplacedConnectionsAndMismatchedReceipts() = runBlocking {
+        withModel { model, created ->
+            val host = HostProfile("lab", "Lab", "example.test", username = "test")
+            model.modify { it.copy(hosts = listOf(host)) }
+            model.appVisible.value = true
+            model.open(host)
+            val client = created.single()
+            val target = RemoteSession("$2", "work", 0)
+            client.status.value = ConnectionStatus(Phase.Selecting)
+            client.remote.value = RemoteState(sessions = listOf(target))
+            model.openVibeSession(client, client.generation - 1, target.id, target.name)
+            assertFalse(model.local.value.preferences.vibeMode)
+            val view = model.vibe
+            model.openVibeSession(client, client.generation, target.id, target.name)
+            val state = VibeHostOverview(version = 1, connected = true, installed = true)
+            view.accept(host.id, state)
+            view.advanceSessionImport(model)
+            val dialog = assertNotNull(view.prompt?.sessions)
+            val page = VibeFolders(id = "request-1", path = "/src", tmux = VibeSession(target.id, target.name))
+            view.accept(host.id, state.copy(version = 2, folders = page))
+            view.importSession(dialog, page, "/src")
+            view.accept(host.id, state.copy(version = 3, ack = "unrelated", project = "p",
+                projects = listOf(VibeProject("p", "src", "/src"))))
+            view.advanceSessionImport(model)
+            assertNull(view.prompt)
+            assertNull(view.terminal)
+            assertTrue(client.targets.isEmpty())
+            view.registerProject()
+            view.pickSession(assertNotNull(view.prompt?.folders))
+            assertNotNull(view.prompt?.sessions).choose(target)
+            client.connect()
+            view.bind(client)
+            view.advanceSessionImport(model)
+            assertNull(view.prompt)
+            assertEquals(2, client.requests.size)
+        }
+    }
     @Test fun vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges() = runBlocking {
         withModel { model, created ->
             val host = HostProfile("lab", "Lab", "example.test", username = "test")

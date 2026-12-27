@@ -30,8 +30,20 @@ record!(VibeFolders {
     parent: String,
     entries: Vec<VibeFolder>,
     page: u32,
-    more: bool
+    more: bool,
+    tmux: Option<VibeSession>
 });
+record!(VibeSession {
+    session: String,
+    name: String,
+    token: String,
+    root: String
+});
+pub fn manager_session(name: &str) -> bool {
+    name.strip_prefix("dgl-vibe-").is_some_and(|id| {
+        id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
 record!(VibeFolder {
     name: String,
     path: String

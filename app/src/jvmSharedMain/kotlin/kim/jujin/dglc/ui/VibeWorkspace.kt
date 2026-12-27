@@ -165,11 +165,12 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                                     value.copy(preferences=value.preferences.copy(vibeRecent=all+(id to items)))
                                 } }.onFailure { warning=t("connection.recent_save_failed") }
                             }
-                            if (screen==Projects && before?.project!=p.id && state.ack.isNotEmpty()) go(Chat)
+                            if (screen==Projects && prompt?.sessions == null && before?.project!=p.id && state.ack.isNotEmpty()) go(Chat)
                         }
                     }
                 }
                 if (selected && source(id) === client && overview.connected && !overview.busy) submitSelection()
+                if (selected) advanceSessionImport(model)
             }
             delay(250)
         }
@@ -333,6 +334,10 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
     }
     m.prompt?.let { prompt ->
         val folders = prompt.folders
+        if (prompt.sessions != null) {
+            m.SessionImportDialog(model, prompt.sessions)
+            return@let
+        }
         if (folders?.request != null) {
             m.ProjectFolderDialog(folders)
             return@let
@@ -341,7 +346,10 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (prompt.context.isNotEmpty()) Text(prompt.context)
                 if (prompt.hint.isNotEmpty()) OutlinedTextField(m.response, { m.response = it }, placeholder = { Text(prompt.hint) })
-                if (folders != null) TextButton({ m.browseFolders(folders) }) { Text(t("vibe.pick_folder")) }
+                if (folders != null) {
+                    TextButton({ m.browseFolders(folders) }) { Text(t("vibe.pick_folder")) }
+                    TextButton({ m.pickSession(folders) }) { Text(t("vibe.import_session")) }
+                }
             } }, confirmButton = { TextButton({
                 if (m.response.composition == null) {
                     if (folders == null) m.prompt = null

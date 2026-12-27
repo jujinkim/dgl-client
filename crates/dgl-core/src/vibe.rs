@@ -195,11 +195,35 @@ impl Board {
         json!({"op":"snapshot","project":s.project,"conversation":s.conversation,"task":task,"summary":self.summary})
     }
     fn prepare(&self, input: &Value) -> Result<Value> {
+        if input["op"] == "importSession" {
+            // Only accept a path offered by this connection's last tmux lookup.
+            let page = self
+                .folders
+                .as_ref()
+                .filter(|f| !f.loading && !f.failed && input["preview"] == f.id)
+                .ok_or(Error::StaleGeneration)?;
+            let tmux = page.tmux.as_ref().ok_or(Error::StaleGeneration)?;
+            let path = input["path"].as_str().ok_or(Error::InvalidArgument)?;
+            if !self.snapshot.installed
+                || self.summary
+                || input["confirmed"] != true
+                || input.as_object().is_none_or(|q| q.len() != 4)
+                || path.is_empty()
+                || (path != page.path && path != tmux.root)
+            {
+                return Err(Error::InvalidArgument);
+            }
+            return Ok(json!({"op":"importSession","tmux":tmux,"cwd":page.path,
+                "path":path,"confirmed":true}));
+        }
         // A summary can display cached chat rows across a reconnect, but it
         // does not refresh their approvals, revisions or terminal directory.
         if !self.detail_ready
             && !home_read(input)
-            && !matches!(input["op"].as_str(), Some("snapshot" | "install"))
+            && !matches!(
+                input["op"].as_str(),
+                Some("snapshot" | "install" | "sessionFolder")
+            )
         {
             return Err(Error::NotReady);
         }
@@ -245,7 +269,7 @@ impl Board {
         result.failed = true;
         if reply["installed"] == true
             && reply.get("error").is_none()
-            && reply["page"] == request["page"]
+            && reply["page"].as_u64() == Some(request["page"].as_u64().unwrap_or_default())
             && reply["entries"]
                 .as_array()
                 .is_some_and(|items| items.len() <= 100)
@@ -253,6 +277,16 @@ impl Board {
             && !page.path.is_empty()
             && !page.path.contains(char::is_control)
             && !page.parent.contains(char::is_control)
+            && match &page.tmux {
+                Some(target) => {
+                    request["op"] == "sessionFolder"
+                        && request["session"] == target.session
+                        && request["name"] == target.name
+                        && !target.token.is_empty()
+                        && !target.root.contains(char::is_control)
+                }
+                None => request["op"] == "folders",
+            }
             && page.entries.iter().all(|e| {
                 !e.name.is_empty()
                     && !e.path.is_empty()
@@ -374,7 +408,7 @@ impl Board {
         self.accept(reply, request, generation)
     }
     fn accept(&mut self, reply: Value, request: &Value, generation: u64) -> Result<()> {
-        if request["op"] == "folders" {
+        if matches!(request["op"].as_str(), Some("folders" | "sessionFolder")) {
             self.accept_folders(reply, request, generation);
             return Ok(());
         }
@@ -723,6 +757,20 @@ impl Connection {
             return Err(Error::NotReady);
         }
         let mut q = b.prepare(&input)?;
+        let session = match q["op"].as_str() {
+            Some("sessionFolder") => Some(&q),
+            Some("importSession") => Some(&q["tmux"]),
+            _ => None,
+        };
+        if let Some(target) = session
+            && !state
+                .remote
+                .sessions
+                .iter()
+                .any(|s| s.id == target["session"] && s.name == target["name"])
+        {
+            return Err(Error::StaleGeneration);
+        }
         let id = format!("{:032x}", rand::random::<u128>());
         if q["op"] == "terminal" {
             let directory = b.snapshot.selected().ok_or(Error::NotReady)?.path.clone();
@@ -735,19 +783,22 @@ impl Connection {
             return Ok(id);
         }
         q["id"] = id.clone().into();
-        if matches!(q["op"].as_str(), Some("references" | "folders")) {
+        if matches!(
+            q["op"].as_str(),
+            Some("references" | "folders" | "sessionFolder")
+        ) {
             // A pending selection or send can supersede this read. It must never
             // set busy, consume a draft receipt or acknowledge an action.
             if b.summary || b.reading_home {
                 return Err(Error::NotReady);
             }
-            if q["op"] == "folders" {
+            if q["op"] != "references" {
                 b.references = None;
                 b.folders = Some(VibeFolders {
                     id: id.clone(),
                     loading: true,
-                    path: q["path"].as_str().unwrap().into(),
-                    page: q["page"].as_u64().unwrap() as u32,
+                    path: q["path"].as_str().unwrap_or_default().into(),
+                    page: q["page"].as_u64().unwrap_or_default() as u32,
                     ..Default::default()
                 });
             } else {
@@ -1136,6 +1187,55 @@ mod tests {
         assert!(b.error.is_empty());
         b.invalidate();
         assert!(b.folders.is_none());
+    }
+
+    #[test]
+    fn importing_only_uses_paths_from_the_latest_verified_session_on_this_connection() {
+        let mut b = Board::default();
+        b.accept(json!({"installed":true}), &b.scope(), 7).unwrap();
+        let input = json!({"op":"sessionFolder","session":"$9","name":"work"});
+        for invalid in [
+            json!({"op":"sessionFolder","session":"-a","name":"work"}),
+            json!({"op":"sessionFolder","session":"$9","name":"dgl-vibe-0123456789abcdef0123456789abcdef"}),
+            json!({"op":"sessionFolder","session":"$9","name":"work","path":"/etc"}),
+        ] {
+            assert!(b.prepare(&invalid).is_err());
+        }
+        let mut request = b.prepare(&input).unwrap();
+        request["id"] = "preview".into();
+        let import =
+            json!({"op":"importSession","preview":"preview","path":"/repo","confirmed":true});
+        assert!(b.prepare(&import).is_err());
+        let target = json!({"session":"$9","name":"work","token":"12:7:%2","root":"/repo"});
+        let mut reply = json!({"installed":true,"requestId":"preview","page":0,
+            "path":"/repo/src","entries":[],"tmux":target});
+        for id in ["$8", "$9"] {
+            b.folders = Some(VibeFolders {
+                id: "preview".into(),
+                loading: true,
+                ..Default::default()
+            });
+            reply["tmux"]["session"] = id.into();
+            b.receive(reply.clone(), &request, 7).unwrap();
+            assert_eq!(b.prepare(&import).is_ok(), id == "$9");
+        }
+        assert_eq!(
+            b.prepare(&import).unwrap(),
+            json!({"op":"importSession","tmux":target,
+            "path":"/repo","cwd":"/repo/src","confirmed":true})
+        );
+        for (key, value) in [
+            ("path", json!("/etc")),
+            ("preview", json!("old")),
+            ("confirmed", json!(false)),
+            ("tmux", target),
+        ] {
+            let mut invalid = import.clone();
+            invalid[key] = value;
+            assert!(b.prepare(&invalid).is_err());
+        }
+        b.invalidate();
+        assert!(b.prepare(&import).is_err());
     }
 
     #[test]

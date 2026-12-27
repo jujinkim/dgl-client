@@ -1111,6 +1111,32 @@ class HostTest(unittest.TestCase):
         self.assertEqual((self.path / 'base').read_text(), 'external')
         self.assertTrue(changed.exists())
 
+    def test_session_lookup_uses_the_user_mux_and_supports_plain_folders_and_psmux(self):
+        # User and manager sockets can have the same numeric session id.
+        name = 'work | dev'
+        user_mux = ['tmux', '-S', '/fixture/user']
+        lookup = dict(op='sessionFolder', id=store.uid(), session='$3', name=name)
+        for windows in (False, True):
+            args = ['psmux.exe'] if windows else user_mux
+            line = f'$3\t{name}\t123:45:%6\t{self.path}' + ('\r\n' if windows else '\n')
+            with patch.object(runner.observer, 'WINDOWS', windows), \
+                    patch.object(runner.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, line.encode())) as cmd, \
+                    patch.object(workspace, 'text', side_effect=Problem('git')):
+                page = runner.handle(self.db, lookup, self.mux, session_mux=args)
+                self.assertEqual(page['tmux']['root'], '')
+                self.assertEqual(page['path'], str(self.path))
+                self.assertEqual(cmd.call_args.args[0][:-1],
+                                 [*args, *([] if windows else ['-u']), 'display-message', '-p', '-t', '$3' if windows else '$3:'])
+                with self.assertRaisesRegex(Problem, 'stale'):
+                    runner.handle(self.db, dict(lookup, name='renamed'), self.mux, session_mux=args)
+                with self.assertRaisesRegex(Problem, 'stale'):
+                    runner.handle(self.db, dict(lookup, session='-a'), self.mux, session_mux=args)
+                with patch.object(runner, 'ensure') as ensure:
+                    result = runner.handle(self.db, dict(op='importSession', id=store.uid(), tmux=page['tmux'],
+                        path=page['path'], cwd=page['path'], confirmed=True), self.mux, session_mux=args)
+                    self.assertEqual(len(result['projects']), 1)
+                    ensure.assert_called_once_with(self.db, result['project'], self.mux)
+
     def test_psmux_fixture_preserves_unknown_session(self):
         key = self.register()
         existing = '$17|' + runner.session_name(key) + '|0\r\n'
@@ -1198,7 +1224,8 @@ class LiveRunner(unittest.TestCase):
         return json.loads(line[1:])
 
     def call(self, op='snapshot', **args):
-        request = dict(dict(project=self.key, conversation=self.cid, op=op, id=store.uid()), **args)
+        scope = {} if op in ('sessionFolder', 'importSession') else dict(project=self.key, conversation=self.cid)
+        request = dict(dict(scope, op=op, id=store.uid()), **args)
         self.proc.stdin.write(json.dumps(request).encode() + b'\n')
         self.proc.stdin.flush()
         result = self.receive()
@@ -1233,6 +1260,47 @@ class LiveRunner(unittest.TestCase):
     def records(self, name):
         path = self.home / name
         return path.read_text().splitlines() if path.exists() else []
+
+    def test_import_active_pane_reuses_project_and_preserves_processes_and_layout(self):
+        initialize(self.path)
+        child = self.path / "작업 ' two"
+        child.mkdir()
+
+        def mux(*args):
+            return subprocess.check_output([*self.mux, *args], env=self.env).decode().rstrip('\n')
+
+        sid = mux('new-session', '-d', '-s', 'work', '-P', '-F', '#{session_id}', '-c', str(self.home), 'sleep 120')
+        mux('new-window', '-t', sid, '-c', str(self.path), 'sleep 120')
+        mux('split-window', '-t', sid, '-c', str(child), 'sleep 120')
+        panes = ('list-panes', '-s', '-t', sid, '-F', '#{window_id} #{window_active} #{window_layout} '
+                 '#{pane_id} #{pane_pid} #{pane_active} #{pane_current_path}')
+        before = mux(*panes)
+        self.assertEqual(len(before.splitlines()), 3)
+        preview = self.call('sessionFolder', session=sid, name='work')
+        self.assertEqual(preview['path'], str(child))
+        self.assertEqual(preview['tmux']['root'], str(self.path))
+        self.assertEqual(self.call()['projects'], [])
+        request = dict(tmux=preview['tmux'], cwd=preview['path'], path=str(self.path), confirmed=True)
+        for changes in [dict(confirmed=False), dict(path=str(self.home)), dict(cwd=str(self.home))]:
+            self.assertIn('error', self.call('importSession', **dict(request, **changes)))
+        self.assertEqual(self.call()['projects'], [])
+        first = self.call('importSession', **request)
+        self.assertNotIn('error', first)
+        project, = first['projects']
+        self.assertEqual(project['path'], str(self.path))
+        self.call('renameProject', text='custom', projectRevision=project['revision'])
+        chat = self.call('new', text='keep me', projectRevision=project['revision']+1)['conversation']
+        self.assertTrue(chat)
+        again = self.call('importSession', **request)
+        self.assertEqual((again['project'], again['conversation']), (project['id'], chat))
+        self.assertEqual([p['name'] for p in again['projects']], ['custom'])
+        self.assertEqual(mux(*panes), before)
+        mux('select-pane', '-t', sid + ':.0')
+        request['path'] = str(child)
+        self.assertEqual(self.call('importSession', **request)['error'], 'stale')
+        self.assertEqual(len(self.call()['projects']), 1)
+        mux('kill-session', '-t', sid)
+        self.assertEqual(self.call('importSession', **request)['error'], 'stale')
 
     def test_each_provider_streams_answers_and_resumes_without_duplicate_effects(self):
         self.call('register', text=str(self.path))

@@ -14,6 +14,7 @@ mod provider;
 mod references;
 #[cfg(debug_assertions)]
 mod sample;
+mod sessions;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -44,6 +45,7 @@ struct Prompt {
     version: u64,
     generation: Option<u64>,
     folder_request: Option<String>,
+    sessions: Option<sessions::Import>,
     label: String,
     hint: String,
     context: String,
@@ -100,6 +102,7 @@ pub(super) struct Panel {
     pub(super) creating: HashMap<(u64, u64), (String, u64)>,
     terminals: HashMap<String, Vec<TabId>>,
     terminal: Option<TabId>,
+    reveal_terminal: bool,
     chats: HashMap<String, activity::ChatList>,
     auto: HashMap<String, u64>,
     #[cfg(debug_assertions)]
@@ -213,6 +216,10 @@ impl Panel {
             })
     }
     pub(super) fn attached(&mut self, scope: String, id: TabId) {
+        self.terminals.retain(|_, tabs| {
+            tabs.retain(|&tab| tab != id);
+            !tabs.is_empty()
+        });
         self.terminals.entry(scope.clone()).or_default().push(id);
         if self.scope() == scope {
             self.terminal = Some(id);
@@ -221,6 +228,10 @@ impl Panel {
     pub(super) fn terminal_visible(&self, id: TabId) -> bool {
         self.tool == 1
             && self.terminal == Some(id)
+            && self
+                .terminals
+                .get(&self.scope())
+                .is_some_and(|tabs| tabs.contains(&id))
             && self.here.screen != Home
             && self.maximized.is_none_or(|i| i == 2)
             && self.prompt.is_none()
@@ -347,6 +358,12 @@ impl Panel {
             }
         }
         if host == self.here.host && s.connected && !s.busy && self.requested.is_none() {
+            if self.here.project != s.project {
+                self.terminal = self
+                    .terminals
+                    .get(&scope)
+                    .and_then(|tabs| tabs.last().copied());
+            }
             self.here.project = s.project.clone();
             self.here.conversation = s.conversation.clone();
             let selected = self.task();
@@ -604,6 +621,7 @@ impl Desktop {
                 .get(&self.vibe.here.host)
                 .map(|c| c.state().generation.connection),
             folder_request: None,
+            sessions: None,
             label: label.into(),
             hint: hint.into(),
             context,
@@ -618,6 +636,7 @@ impl Desktop {
         let input = f.input.read(cx);
         if f.host != self.vibe.here.host
             || f.folder_request.is_some()
+            || f.sessions.is_some()
             || input.is_composing()
             || (!f.hint.is_empty() && input.content.trim().is_empty())
         {
@@ -719,6 +738,9 @@ impl Desktop {
         }
         if self.vibe.prompt.is_none() {
             self.vibe.confirmation.restore(w);
+        }
+        if std::mem::take(&mut self.vibe.reveal_terminal) {
+            self.vibe.open_tool(1, w, cx);
         }
         if self.vibe.query.is_none() {
             self.vibe.query = Some(field(t("vibe.search"), cx));
@@ -961,13 +983,23 @@ impl Desktop {
             .child(div().flex().flex_1().min_h_0().child(rail).child(area));
         let overlay = self.vibe.prompt.clone().map(|f| {
             let picking = f.folder_request.is_some();
-            let inputs = (!picking && !f.hint.is_empty())
+            let sessions = f.sessions.is_some();
+            let inputs = (!picking && !sessions && !f.hint.is_empty())
                 .then(|| f.input.focus_handle(cx))
                 .into_iter()
                 .collect();
-            self.vibe
-                .confirmation
-                .begin(if picking { "folders" } else { "vibe" }, inputs, w, cx);
+            self.vibe.confirmation.begin(
+                if sessions {
+                    "sessions"
+                } else if picking {
+                    "folders"
+                } else {
+                    "vibe"
+                },
+                inputs,
+                w,
+                cx,
+            );
             f.input.update(cx, |i, _| i.palette = p);
             let register = f.command["op"] == "register";
             let mut prompt = column()
@@ -977,21 +1009,20 @@ impl Desktop {
                 .gap_2()
                 .rounded_md()
                 .bg(rgb(p.session_header))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(if register {
-                            let label = if picking {
-                                t("vibe.pick_folder")
-                            } else {
-                                &f.label
-                            };
-                            format!("{label} · {}", self.host_label(&f.host))
+                .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(
+                    if register || sessions {
+                        let label = if sessions {
+                            t("vibe.import_session")
+                        } else if picking {
+                            t("vibe.pick_folder")
                         } else {
-                            f.label.clone()
-                        }),
-                );
+                            &f.label
+                        };
+                        format!("{label} · {}", self.host_label(&f.host))
+                    } else {
+                        f.label.clone()
+                    },
+                ));
             if !f.context.is_empty() {
                 prompt = prompt.child(
                     div()
@@ -1001,20 +1032,29 @@ impl Desktop {
                         .child(f.context.clone()),
                 );
             }
-            if let Some(id) = &f.folder_request {
+            if let Some(import) = &f.sessions {
+                prompt = self.session_dialog(prompt, import, height, cx);
+            } else if let Some(id) = &f.folder_request {
                 prompt = self.folder_dialog(prompt, id, height, cx);
             } else {
                 if register {
-                    prompt = prompt.child(
-                        row()
-                            .child(div().flex_1().min_w_0().child(f.input.clone()))
-                            .child(self.outlined(self.vbtn(
-                                "v-folder-open",
-                                t("vibe.pick_folder"),
-                                cx,
-                                |s, _, cx| s.pick_project_folder(cx),
-                            ))),
-                    );
+                    prompt = prompt
+                        .child(
+                            row()
+                                .child(div().flex_1().min_w_0().child(f.input.clone()))
+                                .child(self.outlined(self.vbtn(
+                                    "v-folder-open",
+                                    t("vibe.pick_folder"),
+                                    cx,
+                                    |s, _, cx| s.pick_project_folder(cx),
+                                ))),
+                        )
+                        .child(self.outlined(self.vbtn(
+                            "v-session-open",
+                            t("vibe.import_session"),
+                            cx,
+                            |s, _, cx| s.pick_session(cx),
+                        )));
                 } else if !f.hint.is_empty() {
                     prompt = prompt.child(f.input.clone());
                 }
@@ -1123,6 +1163,7 @@ impl Desktop {
                             s.vibe.confirmation.cycle(key.modifiers.shift, w);
                             s.vibe.navigation.reveal(w.focused(cx));
                         }
+                        "escape" if prompt.sessions.is_some() => s.cancel_session_import(w, cx),
                         "escape" if prompt.folder_request.is_some() => s.close_folder_dialog(),
                         "escape" => s.vibe.prompt = None,
                         "enter" if prompt.input.focus_handle(cx).is_focused(w) && !e.is_held => {

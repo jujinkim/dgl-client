@@ -36,7 +36,7 @@ internal fun JsonElement?.getField(key: String) = (this as? JsonObject)?.get(key
 internal fun JsonElement?.str(key: String) = (getField(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 internal fun JsonElement?.profile() = listOf("agent","model","effort").map(::str).filter(String::isNotEmpty).joinToString(" · ")
 internal data class VibePrompt(val label: String, val hint: String, val context: String, val confirm: (String) -> Unit,
-                              val folders: ProjectFolders? = null)
+                              val folders: ProjectFolders? = null, val sessions: SessionImport? = null)
 internal data class VibePlace(
     val screen: VibeScreen,
     val host: String,
@@ -70,6 +70,10 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
     fun source(id: String) = clients[id]?.takeIf { it.generation == generations[id] && live(it) }
 
     fun unbind(id: String) {
+        if (prompt?.sessions?.client?.host?.id == id) {
+            prompt = null
+            warning = t("vibe.session_error")
+        }
         clients.remove(id)
         generations.remove(id)
         val old = hosts[id] ?: return
@@ -152,6 +156,13 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
     }
     val terminals = mutableStateMapOf<String, List<ClientConnection>>()
     var terminal by mutableStateOf<ClientConnection?>(null)
+    fun attachTerminal(target: String, tab: ClientConnection) {
+        for ((key, previous) in terminals.toMap()) if (tab in previous) {
+            if (previous.size == 1) terminals.remove(key) else terminals[key] = previous - tab
+        }
+        terminals[target] = terminals[target].orEmpty() + tab
+        if (target == scope) terminal = tab
+    }
     fun currentTerminal(tabs: List<ClientConnection>): ClientConnection? {
         val attached = terminals[scope].orEmpty().filter { it in tabs }
         return terminal?.takeIf { it in attached } ?: attached.lastOrNull()

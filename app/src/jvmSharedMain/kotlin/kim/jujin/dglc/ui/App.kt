@@ -576,6 +576,10 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     val actions = buildList<Pair<String, () -> Unit>> {
         if (row.kind == TreeKind.Session) {
             if (model != null && sessionName != null) {
+                if (!isVibeManager(sessionName)) {
+                    val generation = client.generation
+                    add(t("vibe.open_session") to { model.openVibeSession(client, generation, row.session, sessionName) })
+                }
                 if (preset) add(t("presets.remove") to { model.removePreset(client.host.id, sessionName) })
                 else add(t("presets.register") to { registering = true })
             }

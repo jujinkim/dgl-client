@@ -169,6 +169,35 @@ def project_folder(text):
         raise Problem('path') from None
 
 
+def session_folder(mux, session, name):
+    """Read the active pane in this session without selecting it or reading its screen."""
+    require(isinstance(session, str) and re.fullmatch(r'\$[0-9]+', session), 'stale')
+    require(isinstance(name, str) and name.isprintable() and
+            not re.fullmatch('dgl-vibe-[a-f0-9]{32}', name), 'stale')
+    fmt = '#{session_id}\t#{session_name}\t#{pane_pid}:#{session_created}:#{pane_id}\t#{pane_current_path}'
+    target = session if observer.WINDOWS else session + ':'
+    # A non-UTF-8 login locale otherwise replaces path characters with underscores.
+    args = mux if observer.WINDOWS else [*mux, '-u']
+    try:
+        data = subprocess.run([*args, 'display-message', '-p', '-t', target, fmt],
+                              check=True, timeout=5, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        line = data.stdout.decode('utf8').removesuffix('\n')
+        sid, actual, token, path = (line.removesuffix('\r') if observer.WINDOWS else line).split('\t', 3)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Problem('stale') from None
+    require(sid == session and actual == name and re.fullmatch(r'[0-9]+:[0-9]+:%[0-9]+', token), 'stale')
+    require(Path(path).is_absolute() and path.isprintable() and path == path.rstrip(), 'path')
+    cwd = project_folder(path)
+    root = ''
+    try:
+        top = project_folder(git.text(cwd, 'rev-parse', '--show-toplevel'))
+        if top == cwd or top in cwd.parents:
+            root = str(top)
+    except (Problem, UnicodeError):
+        pass  # A non-repository (or a host without Git) can still use the pane directory.
+    return dict(path=str(cwd), tmux=dict(session=sid, name=name, token=token, root=root))
+
+
 def project_folders(q):
     """List one host directory before a project exists. Never open files or start a manager."""
     require(set(q) <= {'op', 'id', 'path', 'page'})
@@ -210,8 +239,14 @@ def change(db, q, mux):
                     and all(isinstance(v, str) for v in profile.values()), 'model')
         if 'orchestrate' in initial:
             require(type(initial['orchestrate']) is bool)
-    if op == 'register':
-        folder = project_folder(q['text'])
+    if op in ('register', 'importSession'):
+        importing = op == 'importSession'
+        folder = project_folder(q['path'] if importing else q['text'])
+        if importing:
+            require(str(folder) == q['path'], 'stale')
+            existing = db.execute('SELECT id FROM project WHERE path=?', (str(folder),)).fetchone()
+            if existing:
+                return dict(project=existing['id'], conversation='', latest=True)
         key, cid = uid(), ''
         db.execute('INSERT INTO project(id,name,path,settings,mux) VALUES(?,?,?,?,?)',
                    (key, label(q.get('name') or folder.name or str(folder)), str(folder),
@@ -507,10 +542,22 @@ def detail(db, q):
     return dict(git.inspect(path), **scope)
 
 
-def handle(db, q, mux, cache=None):
+def handle(db, q, mux, cache=None, session_mux=None):
     op = q['op']
     if op == 'folders':
         return project_folders(q)
+    if op in ('sessionFolder', 'importSession'):
+        require(session_mux, 'mux')
+    if op == 'sessionFolder':
+        require(set(q) <= {'op', 'id', 'session', 'name'})
+        return dict(installed=True, page=0, entries=[], **session_folder(session_mux, q['session'], q['name']))
+    if op == 'importSession':
+        require(set(q) == {'op', 'id', 'tmux', 'cwd', 'path', 'confirmed'} and q['confirmed'] is True)
+        # Recheck the server, session, active pane and both directories before taking the DB lock.
+        target = q['tmux']
+        live = session_folder(session_mux, target['session'], target['name'])
+        require(target == live['tmux'] and q['cwd'] == live['path'] and q['path'] and
+                q['path'] in (live['path'], target['root']), 'stale')
     if op == 'references':
         require(set(q) <= {'op', 'project', 'id'})
         project, _ = context(db, q)
@@ -543,7 +590,7 @@ def handle(db, q, mux, cache=None):
                 extra.update(error='changed')
             extra['detail'] = dict(git.browse(project['path'], Path(q['name']).parent.as_posix()), document=latest)
     recover = {r['project'] for r in active_projects(db)}
-    if op == 'register':
+    if op in ('register', 'importSession'):
         recover.add(q['project'])
     for key in recover:
         try:
@@ -570,7 +617,7 @@ def handle(db, q, mux, cache=None):
     return state
 
 
-def serve(mux):
+def serve(mux, session_mux):
     db = open_store()
     cache = {}
     print('\x1e' + encode(dict(installed=True)), flush=True)
@@ -582,7 +629,7 @@ def serve(mux):
             if 'id' in q:
                 require(isinstance(q['id'], str) and re.fullmatch('[a-f0-9]{32}', q['id']))
                 receipt['requestId'] = q['id']
-            out = encode(dict(handle(db, q, mux, cache), **receipt))
+            out = encode(dict(handle(db, q, mux, cache, session_mux), **receipt))
             require(len(out.encode()) < 4 * 1024 * 1024 - 32, 'large')
         except Exception as error:
             db.rollback()
@@ -604,7 +651,7 @@ if __name__ == '__main__':
         elif sys.argv[1] == 'worker':
             jobs.worker(*sys.argv[2:])
         elif sys.argv[1] == 'serve':
-            serve(json.loads(sys.argv[2]))
+            serve(json.loads(sys.argv[2]), json.loads(sys.argv[3]))
     except Exception:
         # No tracebacks containing paths, tool parameters or chat in pane history.
         sys.exit(1)

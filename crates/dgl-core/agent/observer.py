@@ -2811,10 +2811,11 @@ def start_vibe(args):
     if hashlib.sha256(json.dumps(checked, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest() != args.token:
         raise Problem('storage', 'Changed runner')
     mux = [args.tmux, *TMUX_ARGS]
+    session_mux = mux.copy()
     if not WINDOWS and not TMUX_ARGS:
         mux.extend(['-L', 'dgl-vibe-v1', '-f', '/dev/null'])
     os.execv(sys.executable, [sys.executable, '-I', '-X', 'utf8', '-u', str(target / 'runner.py'),
-                              'serve', json.dumps(mux)])
+                              'serve', json.dumps(mux), json.dumps(session_mux)])
 
 
 def main(source=''):

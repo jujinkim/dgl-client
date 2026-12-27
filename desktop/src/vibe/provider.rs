@@ -152,12 +152,22 @@ impl Desktop {
                         recent.truncate(12);
                         self.save();
                     }
-                    if moved && self.vibe.here.screen == Projects {
+                    if moved
+                        && self.vibe.here.screen == Projects
+                        && self
+                            .vibe
+                            .prompt
+                            .as_ref()
+                            .is_none_or(|f| f.sessions.is_none())
+                    {
                         self.vibe.here.screen = Chat;
                     }
                 }
                 self.vibe.accept(id, s, cx);
                 cx.notify();
+            }
+            if selected {
+                self.advance_session_import(&conn, cx);
             }
             if selected
                 && let Some((target, request)) = &self.vibe.requested
@@ -252,6 +262,8 @@ impl Desktop {
                 && q["op"] != "install"
                 && q["op"] != "register"
                 && q["op"] != "folders"
+                && q["op"] != "sessionFolder"
+                && q["op"] != "importSession"
                 && (self.vibe.state().project != self.vibe.here.project
                     || self.vibe.state().conversation != self.vibe.here.conversation))
             || self.vibe.state().version != version
@@ -292,7 +304,7 @@ impl Desktop {
         match conn.vibe_request(version, q) {
             Ok(id) => {
                 if let Some(s) = self.vibe.hosts.get_mut(host) {
-                    if !matches!(op.as_str(), "references" | "folders") {
+                    if !matches!(op.as_str(), "references" | "folders" | "sessionFolder") {
                         s.busy = true;
                     }
                 }

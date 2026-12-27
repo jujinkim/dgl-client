@@ -90,6 +90,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `homeOlder` | 현재 홈 구독의 이전 미리보기 최대 120건 조회 |
 | `homeBody` | 해당 호스트의 잘린 미리보기 번호 `seqs` 1~120개를 받아 본문 반환. 첫 항목을 포함한 뒤 본문 합계가 512,000바이트를 넘기 전에 끊고 남은 번호는 다음 조회에서 처리 |
 | `folders` | 프로젝트 등록 전 호스트의 폴더 한 단계 조회. `path`가 빈 문자열이면 계정 홈에서 시작하고 `page`는 0부터 시작 |
+| `sessionFolder` | 현재 목록의 tmux 세션 ID `session`과 이름 `name`으로 활성 pane의 작업 폴더와 Git 루트 조회 |
+| `importSession` | 조회 ID `preview`, 확인한 `path`, `confirmed=true`로 기존 프로젝트의 최근 대화를 열거나 새 프로젝트 등록 |
 | `register` | 직접 입력하거나 선택한 호스트 폴더 경로를 `text`로 전달. 실행기가 폴더의 실제 경로를 확인한 뒤 등록 |
 | `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
 | `send` · `stop` | 메시지와 첫 전송용 선택값 `initial` 또는 중지할 실행 ID |
@@ -109,6 +111,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 작업 프로세스는 기동 토큰을 한 번만 교체합니다. 진행 상태·도구 기록·승인·세션·완료 결과를 쓸 때마다 같은 트랜잭션에서 작업 토큰과 실행 상태를 확인합니다. 관리자가 바뀌어도 살아 있는 작업은 유지되며, 마지막 상태 갱신 이후 90초가 지난 작업은 다음 스케줄링에서 중단으로 처리합니다.
 
 등록용 폴더 선택기는 현재 요청 ID와 `folders.id`가 일치할 때만 결과를 사용합니다. `loading`과 `failed`가 모두 거짓이면 현재 경로 `path`, 상위 경로 `parent`, 하위 폴더 `entries`(이름과 절대 경로)를 표시합니다. 루트에서는 상위 경로가 비어 있습니다. 한 페이지에 최대 100개를 반환하며 다음 페이지가 있으면 `more`가 참입니다. 이 조회는 프로젝트 선택, `detail`, `busy`, `ack`를 바꾸지 않습니다.
+
+`sessionFolder`도 같은 조회 ID와 상태 필드를 사용합니다. `folders.path`는 실제 작업 폴더이고 `folders.tmux.root`는 Git 루트 또는 빈 문자열입니다. 코어는 현재 연결의 마지막 조회에서 받은 두 경로 중 하나만 허용하며 호스트에서 세션 ID·이름, 생성 시각, pane ID·PID와 경로를 다시 대조합니다. 클라이언트는 같은 연결 세대에서 `importSession`의 `ack`와 선택된 프로젝트 경로가 모두 맞으면 해당 세션의 탭을 활성화하거나 연결합니다.
 
 파일 참조 조회는 `references.id`가 접수 ID와 같은 경우에만 `loading`, `failed`, `paths`, `truncated`를 사용합니다. 실행기는 폴더와 파일을 합해 최대 20,000개, 파일 경로 합계 UTF-8 1 MiB까지 탐색하며 한도에 도달하거나 폴더를 읽지 못하면 부분 목록임을 알립니다. 대화의 `busy`, `ack`, 파일 탐색기의 `detail`은 유지합니다. 프로젝트·대화 전환, 홈 이동과 연결 세대 변경 시 기존 결과를 버립니다.
 
