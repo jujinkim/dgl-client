@@ -143,7 +143,7 @@ impl Desktop {
     pub(super) fn file_tree(&self, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let key = v.key();
-        let mut tree = column().flex_shrink_0();
+        let mut tree = column().flex_shrink_0().py_1().gap(px(2.));
         if v.here.screen == Changes {
             tree = tree.child(self.cmd("v-original", t("vibe.original"), json!({"op":"git"}), cx));
             for w in &v.state().workspaces {
@@ -162,7 +162,7 @@ impl Desktop {
                 for (i, file) in git.changes.iter().enumerate() {
                     let q = json!({"op":"diff","workspace":git.workspace,"target":git.target,"name":file.name});
                     tree = tree.child(
-                        self.vbtn(
+                        self.vrow(
                             format!("v-diff-{i}"),
                             format!(
                                 "{}  {}  +{} −{}",
@@ -239,7 +239,7 @@ impl Desktop {
                     let name = item.name.clone();
                     let active = v.document().1 == name;
                     tree = tree.child(
-                        self.vbtn(
+                        self.vrow(
                             format!("v-entry-{i}"),
                             format!(
                                 "{}  {}",
@@ -250,18 +250,27 @@ impl Desktop {
                             move |s, _, cx| s.open_document(&name, cx),
                         )
                         .w_full()
-                        .when(active, |d| d.bg(rgb(self.palette.selection))),
+                        .h(px(30.))
+                        .when(active, |d| {
+                            d.bg(rgb(self.palette.selection))
+                                .text_color(rgb(self.palette.accent))
+                        }),
                     );
                 }
             }
             if v.here.host != local_host::ID {
-                tree = tree.child(self.vbtn("v-sftp", "SFTP", cx, |s, w, cx| {
-                    if let Some(id) = s.host_tab(&s.vibe.here.host) {
-                        s.activate_tab(id);
-                        s.set_vibe(false, w, cx);
-                        s.open_tab_files(id, None, None, w, cx);
-                    }
-                }));
+                tree = tree.child(
+                    row().p_2().child(
+                        self.vbtn("v-sftp", "SFTP", cx, |s, w, cx| {
+                            if let Some(id) = s.host_tab(&s.vibe.here.host) {
+                                s.activate_tab(id);
+                                s.set_vibe(false, w, cx);
+                                s.open_tab_files(id, None, None, w, cx);
+                            }
+                        })
+                        .w_full(),
+                    ),
+                );
             }
         }
         tree
@@ -270,7 +279,7 @@ impl Desktop {
         let v = &self.vibe;
         let p = self.palette;
         let key = v.document();
-        let mut tabs = self.vibe.strip("v-docs");
+        let mut tabs = self.vstrip("v-docs");
         for ((scope, name), d) in &v.docs {
             if scope != &key.0 {
                 continue;
@@ -278,7 +287,7 @@ impl Desktop {
             let (n, f) = (name.clone(), name.clone());
             tabs = tabs
                 .child(
-                    self.vbtn(
+                    self.vrow(
                         format!("v-doc-{n}"),
                         format!(
                             "{}{}",
@@ -290,13 +299,19 @@ impl Desktop {
                             s.vibe.files.insert(s.vibe.scope(), n.clone());
                         },
                     )
-                    .when(name == &key.1, |d| d.bg(rgb(p.selection))),
-                )
-                .child(
-                    self.vbtn(format!("v-close-doc-{f}"), "×", cx, move |s, _, cx| {
-                        s.close_vibe_doc(&f, true, cx)
+                    .max_w(px(240.))
+                    .native_tooltip(name.clone())
+                    .when(name == &key.1, |d| {
+                        d.bg(rgb(p.selection)).text_color(rgb(p.accent))
                     }),
-                );
+                )
+                .child(self.vicon(
+                    format!("v-close-doc-{f}"),
+                    UiIcon::Close,
+                    format!("{} {f}", t("common.close")),
+                    cx,
+                    move |s, _, cx| s.close_vibe_doc(&f, true, cx),
+                ));
         }
         let Some(d) = v.docs.get(&key) else {
             return column()
@@ -310,7 +325,7 @@ impl Desktop {
         });
         let (selection, line, col) = input.read(cx).selection();
         let has_selection = !selection.is_empty();
-        let mut toolbar = self.vibe.strip("v-editor-actions").child(
+        let mut toolbar = self.vstrip("v-editor-actions").child(
             div().text_color(rgb(p.accent)).child(t(if d.editing {
                 "vibe.edit"
             } else {
@@ -338,10 +353,12 @@ impl Desktop {
                         s.close_vibe_doc(&name, false, cx)
                     }),
                 );
+            toolbar = toolbar.child(separator(p));
             for (redo, label) in [(false, "editor.undo"), (true, "editor.redo")] {
                 let i = input.clone();
-                toolbar = toolbar.child(self.vbtn(
+                toolbar = toolbar.child(self.vicon(
                     format!("v-hist-{redo}"),
+                    if redo { UiIcon::Redo } else { UiIcon::Undo },
                     t(label),
                     cx,
                     move |_, _, cx| i.update(cx, |i, cx| i.history(redo, cx)),
@@ -358,6 +375,7 @@ impl Desktop {
                 .bg(rgb(p.selection)),
             );
         }
+        toolbar = toolbar.child(separator(p));
         let i = input.clone();
         for (code, id, label) in [
             (false, "v-reference-lines", "vibe.reference_lines"),
@@ -385,16 +403,31 @@ impl Desktop {
             }));
         }
         toolbar = toolbar
-            .child(self.vbtn("v-doc-search", t("editor.find"), cx, |s, w, cx| {
-                if let Some(d) = s.vibe.docs.get_mut(&s.vibe.document()) {
-                    d.search = !d.search;
-                    w.focus(&d.find.focus_handle(cx));
-                }
-            }))
+            .child(separator(p))
             .child(
-                self.vbtn("v-doc-wrap", t("editor.wrap"), cx, move |_, _, cx| {
-                    i.update(cx, |i, cx| i.toggle_wrap(cx))
-                }),
+                self.vicon(
+                    "v-doc-search",
+                    UiIcon::Search,
+                    t("editor.find"),
+                    cx,
+                    |s, w, cx| {
+                        if let Some(d) = s.vibe.docs.get_mut(&s.vibe.document()) {
+                            d.search = !d.search;
+                            w.focus(&d.find.focus_handle(cx));
+                        }
+                    },
+                )
+                .when(d.search, |b| b.bg(rgb(p.selection))),
+            )
+            .child(
+                self.vicon(
+                    "v-doc-wrap",
+                    UiIcon::Wrap,
+                    t("editor.wrap"),
+                    cx,
+                    move |_, _, cx| i.update(cx, |i, cx| i.toggle_wrap(cx)),
+                )
+                .when(input.read(cx).wraps(), |b| b.bg(rgb(p.selection))),
             )
             .child(self.cmd(
                 "v-doc-refresh",
@@ -404,7 +437,7 @@ impl Desktop {
             ));
         let mut body = column().flex_1().child(tabs).child(toolbar);
         if d.search {
-            let mut tools = self.vibe.strip("v-search-bar");
+            let mut tools = self.vstrip("v-search-bar");
             for i in [&d.find, &d.replace] {
                 i.update(cx, |i, _| i.palette = p);
             }
@@ -451,8 +484,7 @@ impl Desktop {
             body = body
                 .child(div().text_color(rgb(p.caution)).child(t("vibe.changed")))
                 .child(
-                    self.vibe
-                        .strip("v-conflict")
+                    self.vstrip("v-conflict")
                         .child(self.vbtn("v-compare", t("vibe.compare"), cx, |s, _, _| {
                             if let Some(d) = s.vibe.docs.get_mut(&s.vibe.document()) {
                                 d.compare = !d.compare
@@ -497,7 +529,11 @@ impl Desktop {
                 .w_full()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(11.))
+                .px(px(GUTTER))
+                .py_1()
+                .bg(rgb(p.panel))
+                .text_color(rgb(p.muted))
+                .text_size(px(12.))
                 .child(status),
         )
     }
@@ -542,8 +578,7 @@ impl Desktop {
             return body.child(t("vibe.changes"));
         };
         let mut bar = self
-            .vibe
-            .strip("v-review-bar")
+            .vstrip("v-review-bar")
             .child(self.cmd(
                 "v-recheck",
                 t("vibe.recheck"),
@@ -604,7 +639,7 @@ impl Desktop {
             let n = |v: Option<u32>| v.map(|n| n.to_string()).unwrap_or_default();
             let label = format!("{:>4} {:>4}  {}", n(line.old), n(line.new), line.text);
             let mut block = self
-                .vbtn(
+                .vrow(
                     format!("v-line-{i}"),
                     if v.split { String::new() } else { label },
                     cx,
@@ -630,6 +665,8 @@ impl Desktop {
                     },
                 )
                 .font_family(platform::TERMINAL_FONT)
+                .h(px(24.))
+                .text_size(px(12.))
                 .w_full()
                 .text_color(rgb(color))
                 .when(line.kind == "+", |x| x.bg(rgb(p.selection)))
@@ -688,10 +725,10 @@ impl Desktop {
                     context,
                     body: String::new(),
                 };
-                body=body.child(self.vibe.strip("v-range").child(self.ask("v-opinion",t("vibe.comment"),t("vibe.comment"),
+                body=body.child(self.vstrip("v-range").child(self.ask("v-opinion",t("vibe.comment"),t("vibe.comment"),
                     json!({"op":"comment","context":format!("{}:{start}–{end}",d.file),"comment":comment}),cx))
                     .child(title(format!("{start}–{end}   {}",t("vibe.range"))))
-                    .child(self.vbtn("v-clear-range","×",cx,|s,_,_|s.vibe.start=None)));
+                    .child(self.vicon("v-clear-range",UiIcon::Close,t("vibe.cancel"),cx,|s,_,_|s.vibe.start=None)));
             }
         }
         if let Some(notes) = v.comments.get(&key).filter(|v| !v.is_empty()) {
@@ -715,8 +752,7 @@ impl Desktop {
                 ));
             }
             body = body.child(
-                self.vibe
-                    .strip("v-feedback")
+                self.vstrip("v-feedback")
                     .child(title(format!("{} · {}", t("vibe.comment"), notes.len())))
                     .child(self.vbtn(
                         "v-feedback-chat",

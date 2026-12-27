@@ -251,15 +251,17 @@ impl Desktop {
         let state = v.state();
         let current = v.task();
         let p = self.palette;
-        let mut header = column().flex_shrink_0().child(section(
-            p,
-            &format!(
-                "{}    {}/{}",
-                t("vibe.tasks"),
-                state.tasks.iter().filter(|x| x.status == "done").count(),
-                state.tasks.len()
-            ),
-        ));
+        let mut header = column().flex_shrink_0().when(!compact, |h| {
+            h.child(section(
+                p,
+                &format!(
+                    "{}    {}/{}",
+                    t("vibe.tasks"),
+                    state.tasks.iter().filter(|x| x.status == "done").count(),
+                    state.tasks.len()
+                ),
+            ))
+        });
         let mut next = HashMap::<_, Vec<&str>>::new();
         for task in &state.tasks {
             for name in &task.spec.depends {
@@ -270,7 +272,13 @@ impl Desktop {
         }
         if !compact {
             for a in &state.approvals {
-                header = header.child(self.approval(a, cx));
+                header = header.child(
+                    column()
+                        .flex_shrink_0()
+                        .px(px(GUTTER))
+                        .pt_2()
+                        .child(self.approval(a, cx)),
+                );
             }
             let mut work = state.tasks.iter().filter(|t| t.kind == "work");
             if let Some(active) = work
@@ -280,7 +288,7 @@ impl Desktop {
             {
                 let open = v.graph_open.unwrap_or(wide);
                 header = header.child(
-                    self.vbtn(
+                    self.vrow(
                         "v-graph-toggle",
                         format!(
                             "{} {}  ·  {} {}",
@@ -292,7 +300,9 @@ impl Desktop {
                         cx,
                         move |s, _, _| s.vibe.graph_open = Some(!open),
                     )
-                    .w_full(),
+                    .w_full()
+                    .h(px(36.))
+                    .text_color(rgb(p.accent)),
                 );
                 if open {
                     header = header.child(self.task_graph(active.round, cx));
@@ -360,10 +370,9 @@ impl Desktop {
             }
             let mut block = column()
                 .flex_shrink_0()
-                .p_1()
+                .bg(rgb(p.bg))
                 .border_b_1()
                 .border_color(rgb(p.line))
-                .when(selected, |d| d.bg(rgb(p.selection)))
                 .child(
                     self.vbutton(
                         format!("v-job-{id}").into(),
@@ -372,27 +381,34 @@ impl Desktop {
                         move |s, _, cx| s.select_task(&id, cx),
                     )
                     .w_full()
-                    .gap_2()
-                    .child(badge(p, &task.status))
-                    .child(title(label)),
-                )
-                .child(
-                    div()
-                        .px_1()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .child(summary),
+                    .h_auto()
+                    .min_h(px(48.))
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .py_2()
+                    .px(px(GUTTER))
+                    .when(selected, |d| d.bg(rgb(p.selection)))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap_2()
+                            .child(badge(p, &task.status).max_w(relative(0.45)))
+                            .child(title(label)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(rgb(if selected { p.fg } else { p.muted }))
+                            .child(summary),
+                    )
+                    .when(!wait.is_empty(), |d| {
+                        d.child(div().text_color(rgb(p.caution)).child(wait.to_owned()))
+                    }),
                 );
-            if !wait.is_empty() {
-                block = block.child(
-                    div()
-                        .px_1()
-                        .text_color(rgb(p.caution))
-                        .child(wait.to_owned()),
-                );
-            }
             if selected {
-                let mut actions = row().flex_wrap().child(self.vbtn(
+                let mut actions = row().px(px(GUTTER)).py_2().flex_wrap().child(self.vbtn(
                     format!("v-job-logs-{}", task.id),
                     t("vibe.logs"),
                     cx,
@@ -421,23 +437,23 @@ impl Desktop {
                         },
                     ));
                 }
-                block = block
-                    .child(actions)
-                    .child(div().px_1().text_size(px(13.)).child(format!(
-                        "{}\n{}",
-                        goal(task),
-                        detail
-                    )));
+                block = block.child(actions).child(
+                    div()
+                        .px(px(GUTTER))
+                        .pb_2()
+                        .text_size(px(13.))
+                        .child(format!("{}\n{}", goal(task), detail)),
+                );
                 if !task.result.is_empty() {
-                    block = block
-                        .child(section(p, t("vibe.result")))
-                        .child(self.markdown(
+                    block = block.child(section(p, t("vibe.result"))).child(
+                        column().flex_shrink_0().p(px(GUTTER)).child(self.markdown(
                             &format!("v-result-{}", task.id),
                             &task.result,
                             &task.blocks,
                             &task.links,
                             cx,
-                        ));
+                        )),
+                    );
                 }
                 if !task.error.is_empty() {
                     block = block.child(div().text_color(rgb(p.danger)).child(task.error.clone()));
@@ -449,27 +465,33 @@ impl Desktop {
         tasks = tasks.child(section(p, t("vibe.changes")));
         for w in &state.workspaces {
             let id = w.id.clone();
-            tasks = tasks.child(row().child(badge(p, &w.status)).child(self.vbtn(
-                format!("v-changes-{id}"),
-                format!(
-                    "{}  {}",
-                    t("vibe.diff"),
-                    w.base.chars().take(8).collect::<String>()
-                ),
-                cx,
-                move |s, _, cx| {
-                    s.vibe.go(Changes);
-                    s.dispatch(
-                        s.vibe.state().version,
-                        json!({"op":"git","workspace":id}),
+            tasks = tasks.child(
+                row()
+                    .px(px(GUTTER))
+                    .py_1()
+                    .child(badge(p, &w.status))
+                    .child(self.vbtn(
+                        format!("v-changes-{id}"),
+                        format!(
+                            "{}  {}",
+                            t("vibe.diff"),
+                            w.base.chars().take(8).collect::<String>()
+                        ),
                         cx,
-                    );
-                },
-            )));
+                        move |s, _, cx| {
+                            s.vibe.go(Changes);
+                            s.dispatch(
+                                s.vibe.state().version,
+                                json!({"op":"git","workspace":id}),
+                                cx,
+                            );
+                        },
+                    )),
+            );
         }
         for (i, file) in files.into_iter().enumerate() {
             let name: String = file.clone();
-            tasks = tasks.child(self.vbtn(
+            tasks = tasks.child(self.vrow(
                 format!("v-mod-{i}"),
                 name.clone(),
                 cx,
@@ -477,10 +499,20 @@ impl Desktop {
             ));
         }
         column().flex_1().child(tasks).child(
-            self.vbtn("v-diff", t("vibe.changes"), cx, |s, _, cx| {
-                s.navigate(Changes, cx)
-            })
-            .bg(rgb(p.selection)),
+            row()
+                .h(px(TOOLBAR_HEIGHT))
+                .px(px(GUTTER))
+                .border_t_1()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.panel))
+                .child(
+                    self.vbtn("v-diff", t("vibe.changes"), cx, |s, _, cx| {
+                        s.navigate(Changes, cx)
+                    })
+                    .w_full()
+                    .bg(rgb(p.selection))
+                    .text_color(rgb(p.accent)),
+                ),
         )
     }
 }

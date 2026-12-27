@@ -176,6 +176,36 @@ class AndroidVibeTest {
         assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
         instrumentation.waitForIdleSync()
     }
+    private fun checkPhoneNavigation() {
+        val resources = instrumentation.targetContext.resources
+        val config = resources.configuration
+        if (config.screenWidthDp !in 320..599 || config.screenHeightDp < 540) return
+        val automation = instrumentation.uiAutomation
+        automation.clearCache()
+        val root = automation.rootInActiveWindow
+        val minTouch = (48 * resources.displayMetrics.density).toInt()
+        val items = listOf("vibe.chat", "vibe.files", "vibe.diff", "vibe.logs", "vibe.shell", "common.more")
+        val bounds = items.map { label ->
+            // Compose exposes the current tab as selected without a redundant click action.
+            val text = checkNotNull(find(root, t(label))) { label }
+            val node = generateSequence(text) { it.parent }.firstOrNull {
+                it.isEnabled && if (label == "vibe.chat") it.isSelected else it.isClickable
+            } ?: error("Missing tab state for $label ($text)")
+            val rect = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+            assertTrue("$label $rect", node.isVisibleToUser && rect.width() >= minTouch && rect.height() >= minTouch)
+            rect
+        }
+        for ((left, right) in bounds.zipWithNext()) {
+            assertEquals(left.top, right.top)
+            assertEquals(left.bottom, right.bottom)
+            assertTrue(left.right <= right.left)
+        }
+        awaitNode(t("common.more"), true)
+        for (label in listOf("vibe.projects", "common.settings", "vibe.home")) awaitNode(t(label))
+        automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        awaitNode(t("vibe.approval") + " 1")
+    }
+
     private fun checkKeyboard(scenario: ActivityScenario<MainActivity>, name: String = "ime") {
         val ime = android.view.WindowInsets.Type.ime()
         val minTouch = (48 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
@@ -304,8 +334,7 @@ class AndroidVibeTest {
                 app.connections.value = listOf(client)
                 app.selected.value = client
             }
-            // Return through Files, Diff, Changes and Chat without relying on the
-            // width of the horizontally scrolling phone toolbar.
+            // Retrace the same editor and review history at every window width.
             repeat(5) {
                 instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                 Thread.sleep(260)
@@ -753,6 +782,7 @@ class AndroidVibeTest {
                     return@use
                 }
                 capture("chat")
+                checkPhoneNavigation()
                 if (InstrumentationRegistry.getArguments().getString("dgl.vibe.first")=="true") {
                     firstMessage(sample)
                     return@use

@@ -20,6 +20,7 @@ internal object UiIcons {
     val arrowRight: ImageVector by lazy { outline("ArrowRight", "M5 12H19 M14 7L19 12L14 17") }
     val arrowUp: ImageVector by lazy { outline("ArrowUp", "M12 19V5 M7 10L12 5L17 10") }
     val bell: ImageVector by lazy { outline("Bell", "M18 8A6 6 0 0 0 6 8C6 15 3 16 3 17H21C21 16 18 15 18 8Z M10 21H14") }
+    val changes: ImageVector by lazy { outline("Changes", "M4 4H20V20H4Z M8 9H16 M12 6V12 M8 16H16") }
     val check: ImageVector by lazy { outline("Check", "M5 12L10 17L19 7") }
     val checkboxChecked: ImageVector by lazy { outline("CheckboxChecked", "M4 4H20V20H4Z M8 12L11 15L17 9") }
     val checkbox: ImageVector by lazy { outline("Checkbox", "M4 4H20V20H4Z") }
@@ -30,26 +31,38 @@ internal object UiIcons {
     val ended: ImageVector by lazy { outline("Ended", "M5 5H19V19H5Z") }
     val enter: ImageVector by lazy { outline("Enter", "M21 5V14H3 M9 8L3 14L9 20") }
     val error: ImageVector by lazy { outline("Error", "M12 3L22 21H2Z M12 9V14 M12 17V17.1") }
+    val expand: ImageVector by lazy { outline("Expand", "M4 10V4H10 M14 4H20V10 M20 14V20H14 M10 20H4V14") }
+    val folder: ImageVector by lazy { outline("Folder", "M3 6Q3 4 5 4H10L13 7H19Q21 7 21 9V18Q21 20 19 20H5Q3 20 3 18Z M3 10H21") }
     val fontSize: ImageVector by lazy { outline("FontSize", "M3 19L8 5L13 19 M5 14H11 M16 19L19 11L22 19 M17 16H21") }
     val grip: ImageVector by lazy { outline("Grip", "M5 7H19 M5 12H19 M5 17H19") }
+    val history: ImageVector by lazy { outline("History", "M3 6V11H8 M3 11A9 9 0 1 1 5 18 M12 7V12L15 14") }
+    val home: ImageVector by lazy { outline("Home", "M3 11L12 3L21 11 M5 10V21H10V15H14V21H19V10") }
     val hosts: ImageVector by lazy { outline("Hosts", "M4 4H20V10H4Z M4 14H20V20H4Z M7 7H8 M7 17H8 M16 7H17 M16 17H17") }
     val info: ImageVector by lazy { outline("Info", "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z M12 11V17 M12 7V7.1") }
     val keyboard: ImageVector by lazy { outline("Keyboard", "M2 5H22V19H2Z M6 9H7 M11 9H12 M16 9H17 M6 12H7 M11 12H12 M16 12H17 M8 16H16") }
     val merge: ImageVector by lazy { outline("Merge", "M3 4H21V20H3Z M7 9L10 12L7 15 M17 9L14 12L17 15") }
     val more: ImageVector by lazy { outline("More", "M5 11V13 M12 11V13 M19 11V13") }
+    val panelRight: ImageVector by lazy { outline("PanelRight", "M3 4H21V20H3Z M15 4V20") }
     val plus: ImageVector by lazy { outline("Plus", "M12 5V19 M5 12H19") }
+    val projects: ImageVector by lazy { outline("Projects", "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z") }
     val question: ImageVector by lazy { outline("Question", "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z M9 9A3 3 0 0 1 15 9C15 11 12 11 12 14 M12 17V17.1") }
     val radioSelected: ImageVector by lazy { outline("RadioSelected", "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z M8 12L11 15L16 9") }
     val radio: ImageVector by lazy { outline("Radio", "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z") }
+    val redo: ImageVector by lazy { outline("Redo", "M15 4L21 10L15 16 M21 10H10Q3 10 3 17V19") }
     val refresh: ImageVector by lazy { outline("Refresh", "M20 7A9 9 0 1 0 21 14 M20 3V8H15") }
     val response: ImageVector by lazy { outline("Response", "M4 4H20V17H9L4 21Z M8 9H16 M8 13H13") }
+    val restore: ImageVector by lazy { outline("Restore", "M3 9H9V3 M15 3V9H21 M21 15H15V21 M9 21V15H3") }
+    val search: ImageVector by lazy { outline("Search", "M17 10.5A6.5 6.5 0 1 1 4 10.5A6.5 6.5 0 1 1 17 10.5 M15.5 15.5L21 21") }
     val settings: ImageVector by lazy { outline("Settings", "M9 3H15L16 6L19 7L21 12L19 17L16 18L15 21H9L8 18L5 17L3 12L5 7L8 6Z M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12Z") }
     val splitHorizontal: ImageVector by lazy { outline("SplitHorizontal", "M3 4H21V20H3Z M12 4V20") }
     val splitVertical: ImageVector by lazy { outline("SplitVertical", "M3 4H21V20H3Z M3 12H21") }
     val starOff: ImageVector by lazy { outline("StarOff", "M12 3L15 9L21 10L17 15L18 21L12 18L6 21L7 15L3 10L9 9Z M4 3L21 21") }
     val star: ImageVector by lazy { outline("Star", "M12 3L15 9L21 10L17 15L18 21L12 18L6 21L7 15L3 10L9 9Z") }
     val sync: ImageVector by lazy { outline("Sync", "M4 12A8 8 0 0 1 18 6.7 M19 3V7H15 M20 12A8 8 0 0 1 6 17.3 M5 21V17H9") }
+    val tasks: ImageVector by lazy { outline("Tasks", "M3 6L5 8L8 4 M11 6H21 M3 13L5 15L8 11 M11 13H21 M4 20H7 M11 20H21") }
     val terminal: ImageVector by lazy { outline("Terminal", "M3 4H21V20H3Z M7 9L10 12L7 15 M13 15H17") }
+    val undo: ImageVector by lazy { outline("Undo", "M9 4L3 10L9 16 M3 10H14Q21 10 21 17V19") }
     val unknown: ImageVector by lazy { outline("Unknown", "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z M8 12H16") }
     val unread: ImageVector by lazy { outline("Unread", "M18 12A6 6 0 1 1 6 12A6 6 0 1 1 18 12Z") }
+    val wrap: ImageVector by lazy { outline("Wrap", "M3 5H21 M3 11H17A4 4 0 0 1 17 19H12 M15 16L12 19L15 22 M3 19H7") }
 }

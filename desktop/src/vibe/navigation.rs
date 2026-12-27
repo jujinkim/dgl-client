@@ -93,13 +93,16 @@ impl Navigation {
     }
 }
 
-impl Panel {
-    pub(super) fn strip(&self, id: &'static str) -> Stateful<Div> {
-        self.navigation
-            .viewport(row().w_full().h(px(32.)).px_1(), id, true)
+impl Desktop {
+    pub(super) fn vstrip(&self, id: &'static str) -> Stateful<Div> {
+        self.vibe
+            .navigation
+            .viewport(toolbar(self.palette), id, true)
             .overflow_x_scroll()
     }
+}
 
+impl Panel {
     pub(super) fn list(&self, id: &'static str) -> Stateful<Div> {
         self.navigation
             .viewport(column().flex_1(), id, false)

@@ -328,7 +328,12 @@ impl Desktop {
                                 .child(div().whitespace_nowrap().child(label)),
                         )
                 } else {
-                    self.vbtn(button, label, cx, activate)
+                    let (icon, tip) = if action == "up" {
+                        (UiIcon::ArrowUp, "vibe.previous")
+                    } else {
+                        (UiIcon::ArrowDown, "vibe.forward")
+                    };
+                    self.vicon(button, icon, t(tip), cx, activate)
                 };
                 bar = bar.child(control);
             }

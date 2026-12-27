@@ -10,29 +10,26 @@ fn in_tab(e: &VibeEvent, mode: usize) -> bool {
         _ => true,
     }
 }
-fn log_line(e: &VibeEvent) -> String {
-    let body = e
-        .body
-        .chars()
-        .take(240)
-        .take_while(|c| *c != '\n')
-        .collect::<String>();
-    format!(
-        "{}  {}  {}  {}   {}",
+fn log_columns(e: &VibeEvent) -> [String; 5] {
+    [
         stamp(e.time),
-        e.agent,
-        e.task.chars().take(6).collect::<String>(),
+        e.agent.clone(),
+        e.task.chars().take(6).collect(),
         if e.kind == "tool" {
-            t("vibe.tool")
+            t("vibe.tool").into()
         } else {
-            &e.kind
+            e.kind.clone()
         },
         if e.kind == "sequential" {
-            t("vibe.sequential")
+            t("vibe.sequential").into()
         } else {
-            &body
-        }
-    )
+            e.body
+                .chars()
+                .take(240)
+                .take_while(|c| *c != '\n')
+                .collect()
+        },
+    ]
 }
 
 #[derive(Clone)]
@@ -43,7 +40,7 @@ pub(super) struct LogRow {
     pub(super) seq: u64,
     time: Option<f64>,
     pub(super) source: String,
-    line: String,
+    columns: [String; 5],
 }
 
 impl LogRow {
@@ -327,7 +324,7 @@ impl Desktop {
                 seq: e.seq,
                 time: e.time,
                 source,
-                line: log_line(e),
+                columns: log_columns(e),
             });
         });
         if home {
@@ -398,7 +395,7 @@ impl Desktop {
             };
             rows.iter().find(|e| e.seq == key.1)
         });
-        let mut bar = row().h(px(32.)).px_2().child(title(t("vibe.log_full")));
+        let mut bar = toolbar(self.palette).child(title(t("vibe.log_full")));
         let mut content = t("vibe.stale").to_owned();
         if let Some(e) = event {
             if e.truncated {
@@ -454,7 +451,7 @@ impl Desktop {
         )
     }
 
-    pub(super) fn event_view(&self, side: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn event_view(&self, side: bool, wide: bool, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let home = v.here.screen == Home;
         let prefix = if side { "v-side-log" } else { "v-log" };
@@ -468,8 +465,7 @@ impl Desktop {
         let search = state.query.clone().unwrap();
         search.update(cx, |i, _| i.palette = p);
         let mut bar = self
-            .vibe
-            .strip(if side {
+            .vstrip(if side {
                 "v-side-log-tools"
             } else {
                 "v-log-tools"
@@ -589,7 +585,7 @@ impl Desktop {
             let mut choices = list(SharedString::from(format!("{prefix}-choices-{i}")));
             for (key, label) in self.log_choices(i) {
                 choices = choices.child(
-                    self.vbtn(
+                    self.vrow(
                         format!("{prefix}-choose-{i}-{key}"),
                         label,
                         cx,
@@ -650,18 +646,45 @@ impl Desktop {
                                         .child(entry.source.clone()),
                                 );
                             }
-                            line = line.child(
+                            let text = entry
+                                .columns
+                                .iter()
+                                .filter(|c| !c.is_empty())
+                                .map(String::as_str)
+                                .collect::<Vec<_>>()
+                                .join("  ");
+                            line = line.child(if wide {
+                                let mut cells =
+                                    row().w_full().gap_2().font_family(platform::TERMINAL_FONT);
+                                for (value, width) in entry.columns.iter().zip([64., 60., 50., 88.])
+                                {
+                                    cells = cells.child(
+                                        div()
+                                            .w(px(width))
+                                            .truncate()
+                                            .text_color(rgb(p.muted))
+                                            .child(value.clone()),
+                                    );
+                                }
+                                cells.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(entry.columns[4].clone()),
+                                )
+                            } else {
                                 div()
                                     .truncate()
                                     .font_family(platform::TERMINAL_FONT)
-                                    .child(entry.line.clone()),
-                            );
+                                    .child(text.clone())
+                            });
                             let target = entry.clone();
                             let id = if home { "v-home-log" } else { prefix };
                             let open = s
                                 .vbutton(
                                     format!("{id}-{}-{}", entry.host, entry.seq).into(),
-                                    format!("{} {}", entry.source, entry.line).into(),
+                                    format!("{} {text}", entry.source).into(),
                                     cx,
                                     move |s, _, cx| {
                                         if home {
@@ -673,6 +696,7 @@ impl Desktop {
                                     },
                                 )
                                 .h_full()
+                                .text_size(px(12.))
                                 .py_0()
                                 .flex_1()
                                 .min_w_0()
@@ -687,11 +711,14 @@ impl Desktop {
                             );
                             row()
                                 .w_full()
+                                .pr_2()
+                                .border_b_1()
+                                .border_color(rgb(s.palette.line))
                                 .h(px(height))
                                 .text_size(px(12.))
                                 .line_height(px(18.))
                                 .child(open)
-                                .child(full)
+                                .child(full.h(px(24.)).text_size(px(12.)))
                         })
                         .collect::<Vec<_>>()
                 }),

@@ -1,5 +1,6 @@
 package kim.jujin.dglc.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -166,11 +166,12 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
     VibeBack(search != null) { act(Key.Escape) }
     if (search != null && !inline) {
         if (result?.truncated == true) VLabel(t("vibe.reference_partial"), Modifier.padding(horizontal = 8.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             val path = paths.getOrNull(search.index)
             if (path != null) {
-                VAction("↑", modifier = Modifier.semantics { contentDescription = t("vibe.previous") }) { act(Key.DirectionUp) }
-                VAction("↓", modifier = Modifier.semantics { contentDescription = t("vibe.forward") }) { act(Key.DirectionDown) }
+                VIcon(UiIcons.arrowUp, t("vibe.previous")) { act(Key.DirectionUp) }
+                VIcon(UiIcons.arrowDown, t("vibe.forward")) { act(Key.DirectionDown) }
                 key(path) {
                     VAction(path, true, Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                         if (act(Key.Enter)) focus.requestFocus()
@@ -190,13 +191,14 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
     }
     // A hardware Enter can be converted to commitText("\n") by the IME before
     // onPreviewKeyEvent. During composition, search is null and all keys pass through.
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
         OutlinedTextField(draft, { next ->
             // Software keyboards may submit a newline without a key event.
             val enter = search != null && next.text.length == draft.text.length + 1 && next == draft.insertDraft("\n")
             if (!enter || !act(Key.Enter)) editDraft(chatKey, next)
         },
-            Modifier.weight(1f).padding(horizontal = 6.dp).focusRequester(focus)
+            Modifier.weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLowest).focusRequester(focus)
                 .onPreInterceptKeyBeforeSoftKeyboard(::handle).onPreviewKeyEvent(::handle),
             maxLines = if (short) 1 else 4, placeholder = { Text(t("vibe.message"), fontSize = 14.sp) })
         if (inline) {
@@ -205,7 +207,7 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
                     VAction(path, true, Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                         if (act(Key.Enter)) focus.requestFocus()
                     }
-                    VAction("↓", modifier = Modifier.semantics { contentDescription = t("vibe.forward") }) { act(Key.DirectionDown) }
+                    VIcon(UiIcons.arrowDown, t("vibe.forward")) { act(Key.DirectionDown) }
                 }
                 VAction(t("vibe.cancel")) { if (act(Key.Escape)) focus.requestFocus() }
             }

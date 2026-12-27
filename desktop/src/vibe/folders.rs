@@ -146,7 +146,7 @@ impl Desktop {
                 for (i, entry) in result.entries.iter().enumerate() {
                     let child = entry.path.clone();
                     items = items.child(
-                        self.vbtn(
+                        self.vrow(
                             format!("v-folder-entry-{i}"),
                             format!("▸  {}", entry.name),
                             cx,

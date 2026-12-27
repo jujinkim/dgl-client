@@ -95,7 +95,9 @@ impl Desktop {
             .flex_shrink_0()
             .w_full()
             .bg(rgb(p.input))
-            .rounded_md()
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded_sm()
             .child(
                 row()
                     .px_2()
@@ -165,7 +167,8 @@ impl Desktop {
                     },
                 )
                 .h_auto()
-                .min_h(px(24.))
+                .min_h(px(CONTROL_HEIGHT))
+                .px_0()
                 .w_full()
                 .text_color(rgb(p.accent))
                 .child(div().min_w_0().flex_1().child(path.clone())),

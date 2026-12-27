@@ -1,3 +1,4 @@
+use super::activity::section;
 use super::*;
 impl Desktop {
     fn vibe_hosts(&self) -> Vec<HostProfile> {
@@ -455,9 +456,10 @@ impl Desktop {
         let Some(project) = s.selected() else {
             return self.projects(cx);
         };
-        let mut out = self.vibe.list("v-settings").px_2().gap_2();
+        let p = self.palette;
+        let mut out = self.vibe.list("v-settings").p(px(GUTTER)).gap_2();
         if v.here.screen == Models {
-            out = out.child(title(t("vibe.choose")));
+            out = out.child(section(p, t("vibe.choose")));
             let task = v.picker.strip_prefix("task:");
             let assignment = v.assignment.as_ref().filter(|_| task.is_some());
             if let Some(id) = task
@@ -475,9 +477,11 @@ impl Desktop {
             }
             for a in s.agents.iter().filter(|a| a.active) {
                 for (name, levels) in &a.models {
-                    let mut group = column()
-                        .flex_shrink_0()
-                        .child(format!("{}  ·  {name}", a.agent));
+                    let mut group = group(p).child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{}  ·  {name}", a.agent)),
+                    );
                     let mut choices = row().flex_wrap();
                     for effort in std::iter::once("").chain(levels.iter().map(String::as_str)) {
                         let mut q = json!({"op":"model","picker":v.picker,"profile":{"agent":a.agent,"model":name,"effort":effort}});
@@ -499,7 +503,7 @@ impl Desktop {
                             } else {
                                 self.cmd(id, label.to_string(), q, cx)
                             }
-                            .bg(rgb(self.palette.selection)),
+                            .min_w(px(60.)),
                         );
                     }
                     group = group.child(choices);
@@ -510,13 +514,18 @@ impl Desktop {
                 s.vibe.go(Settings)
             }));
         } else {
-            out = out.child(div().child(t("vibe.check_hint"))).child(self.ask(
-                "v-project-name",
-                t("vibe.rename"),
-                t("vibe.name"),
-                json!({"op":"renameProject"}),
-                cx,
-            ));
+            out = out.child(section(p, t("vibe.setup"))).child(
+                row()
+                    .flex_wrap()
+                    .child(div().flex_1().min_w(px(160.)).child(t("vibe.check_hint")))
+                    .child(self.ask(
+                        "v-project-name",
+                        t("vibe.rename"),
+                        t("vibe.name"),
+                        json!({"op":"renameProject"}),
+                        cx,
+                    )),
+            );
             for agent in dgl_core::agent::Agent::ALL {
                 let key = agent.key();
                 let mut tools = row().flex_wrap().child(self.cmd(
@@ -554,8 +563,9 @@ impl Desktop {
                         ));
                     }
                 }
-                out = out.child(column().flex_shrink_0().child(info).child(tools));
+                out = out.child(group(p).child(div().child(info)).child(tools));
             }
+            out = out.child(section(p, t("vibe.model")));
             let settings = &project.settings;
             for (picker, label) in [
                 (
@@ -577,26 +587,31 @@ impl Desktop {
                         )
                     }),
             ) {
-                let mut line = row();
-                if let Some(role) = picker.strip_prefix("role:") {
-                    line = line.child(self.ask(
-                        format!("v-drop-{role}"),
-                        t("vibe.delete"),
-                        "",
-                        json!({"op":"removeRole","role":role,"context":role}),
-                        cx,
-                    ));
-                }
-                out = out.child(
-                    line.child(
-                        self.vbtn(format!("v-picker-{picker}"), label, cx, move |s, _, _| {
-                            s.vibe.picker = picker.clone();
-                            s.vibe.go(Models)
-                        })
-                        .bg(rgb(self.palette.selection)),
-                    ),
+                let role = picker.strip_prefix("role:").map(str::to_owned);
+                let mut line = row().child(
+                    self.vbtn(format!("v-picker-{picker}"), label, cx, move |s, _, _| {
+                        s.vibe.picker = picker.clone();
+                        s.vibe.go(Models)
+                    })
+                    .min_w_0()
+                    .flex_1()
+                    .justify_start(),
                 );
+                if let Some(role) = role {
+                    line = line.child(
+                        self.ask(
+                            format!("v-drop-{role}"),
+                            t("vibe.delete"),
+                            "",
+                            json!({"op":"removeRole","role":role,"context":role}),
+                            cx,
+                        )
+                        .text_color(rgb(p.danger)),
+                    );
+                }
+                out = out.child(line);
             }
+            let mut options = group(p);
             for (key, label) in [
                 ("orchestrate", "vibe.orchestrate"),
                 ("isolate", "vibe.isolate"),
@@ -604,24 +619,33 @@ impl Desktop {
                 ("autoApply", "vibe.auto_apply"),
             ] {
                 let enabled = settings[key] == true;
-                out = out.child(row().child(title(t(label))).child(self.ask(
-                    format!("v-toggle-{key}"),
-                    t(if enabled {
-                        "vibe.disable"
-                    } else {
-                        "vibe.enable"
-                    }),
-                    "",
-                    json!({"op":"toggle","field":key,"context":t(label)}),
-                    cx,
-                )));
+                options = options.child(
+                    row().child(div().flex_1().min_w_0().child(t(label))).child(
+                        self.ask(
+                            format!("v-toggle-{key}"),
+                            t(if enabled {
+                                "vibe.disable"
+                            } else {
+                                "vibe.enable"
+                            }),
+                            "",
+                            json!({"op":"toggle","field":key,"context":t(label)}),
+                            cx,
+                        )
+                        .min_w(px(76.))
+                        .when(enabled, |d| d.bg(rgb(p.selection))),
+                    ),
+                );
             }
+            out = out.child(options);
         }
-        column().flex_1().child(out).child(self.vbtn(
-            "v-setup-back",
-            t("vibe.back"),
-            cx,
-            |s, _, _| s.vibe.go(Chat),
-        ))
+        column()
+            .flex_1()
+            .child(out)
+            .child(
+                toolbar(p).child(self.vbtn("v-setup-back", t("vibe.back"), cx, |s, _, _| {
+                    s.vibe.go(Chat)
+                })),
+            )
     }
 }

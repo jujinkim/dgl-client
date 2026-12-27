@@ -9,8 +9,10 @@ pub(super) fn stamp(time: Option<f64>) -> String {
 
 pub(super) fn section(p: theme::Palette, name: &str) -> Div {
     row()
-        .px_2()
-        .h(px(29.))
+        .px(px(GUTTER))
+        .h(px(30.))
+        .border_b_1()
+        .border_color(rgb(p.line))
         .bg(rgb(p.session_header))
         .text_size(px(12.))
         .child(title(name.to_owned()))
@@ -141,41 +143,57 @@ impl Desktop {
                         .map(|r| r.approvals)
                         .sum::<u32>()
                 });
-                tree = tree
+                let alias = self.host_label(host);
+                tree = tree.child(
+                    self.vbutton(
+                        format!("v-project-{host}-{id}").into(),
+                        format!("{name} · {alias}").into(),
+                        cx,
+                        move |s, _, cx| s.open_vibe(h.clone(), k.clone(), None, cx),
+                    )
+                    .w_full()
+                    .h(px(48.))
+                    .gap_1()
+                    .when(active, |d| d.bg(rgb(p.selection)))
                     .child(
-                        self.vbtn(
-                            format!("v-project-{host}-{id}"),
-                            format!("{}  {name}", if active { "▾" } else { "▸" }),
-                            cx,
-                            move |s, _, cx| s.open_vibe(h.clone(), k.clone(), None, cx),
-                        )
-                        .w_full()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(active, |d| d.bg(rgb(p.selection)))
-                        .when(n > 0, |d| {
-                            d.child(
-                                div()
-                                    .ml_auto()
-                                    .text_color(rgb(p.caution))
-                                    .child(format!("◆ {n}")),
-                            )
-                        }),
+                        if active {
+                            UiIcon::ChevronDown
+                        } else {
+                            UiIcon::ChevronRight
+                        }
+                        .render(p.muted),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .pl(px(24.))
-                            .text_size(px(11.))
-                            .text_color(rgb(p.muted))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(self.host_label(host)),
-                    );
+                        column()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(alias),
+                            ),
+                    )
+                    .when(n > 0, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(rgb(p.caution))
+                                .child(format!("◆ {n}")),
+                        )
+                    }),
+                );
                 if active && let Some(s) = s {
                     for c in &s.conversations {
                         let (h, k, cid) = (host.clone(), id.clone(), c.id.clone());
                         tree = tree.child(
-                            self.vbtn(
+                            self.vrow(
                                 format!("v-c-{cid}"),
                                 format!(
                                     "{}  {}",
@@ -193,24 +211,25 @@ impl Desktop {
                                     s.open_vibe(h.clone(), k.clone(), Some(cid.clone()), cx)
                                 },
                             )
-                            .pl(px(22.))
+                            .pl(px(26.))
+                            .h(px(30.))
                             .w_full()
-                            .when(c.id == s.conversation, |d| d.text_color(rgb(p.accent))),
+                            .when(c.id == s.conversation, |d| {
+                                d.text_color(rgb(p.accent))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(rgb(p.hover))
+                            }),
                         );
                     }
                     let (h, k) = (host.clone(), id.clone());
-                    tree = tree.child(
-                        self.vbtn(
-                            "v-new",
-                            format!("＋ {}", t("vibe.new")),
-                            cx,
-                            move |s, _, cx| {
-                                s.open_vibe(h.clone(), k.clone(), Some(String::new()), cx)
-                            },
-                        )
-                        .pl(px(22.)),
-                    );
+                    tree = tree.child(row().pl(px(26.)).py_1().child(self.vbtn(
+                        "v-new",
+                        format!("＋ {}", t("vibe.new")),
+                        cx,
+                        move |s, _, cx| s.open_vibe(h.clone(), k.clone(), Some(String::new()), cx),
+                    )));
                 }
+                tree = tree.child(div().flex_shrink_0().h(px(1.)).bg(rgb(p.line)));
             }
         }
         tree
@@ -224,7 +243,7 @@ impl Desktop {
                 for task in &self.vibe.state().tasks {
                     let id = task.id.clone();
                     tree = tree.child(
-                        self.vbtn(
+                        self.vrow(
                             format!("v-task-{id}"),
                             task_name(task),
                             cx,
@@ -239,10 +258,13 @@ impl Desktop {
             }
             _ => {
                 tree = tree.child(self.projects_list(cx)).child(
-                    self.vbtn("v-add-host", t("vibe.register"), cx, |s, _, _| {
-                        s.vibe.go(Projects)
-                    })
-                    .text_color(rgb(self.palette.accent)),
+                    row().p_2().child(
+                        self.vbtn("v-add-host", t("vibe.register"), cx, |s, _, _| {
+                            s.vibe.go(Projects)
+                        })
+                        .text_color(rgb(self.palette.accent))
+                        .w_full(),
+                    ),
                 )
             }
         }
@@ -263,11 +285,17 @@ impl Desktop {
             let enabled = self.local.preferences.vibe_auto.contains(&id);
             panel = panel.child(
                 row()
-                    .h(px(32.))
+                    .h(px(40.))
+                    .pr_2()
+                    .border_b_1()
+                    .border_color(rgb(p.line))
                     .child(
-                        self.vbtn(format!("v-host-{id}"), h.alias, cx, move |s, _, cx| {
+                        self.vrow(format!("v-host-{id}"), h.alias, cx, move |s, _, cx| {
                             s.select_vibe(id.clone(), String::new(), None, cx)
                         })
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
                         .when(active, |d| d.bg(rgb(p.selection))),
                     )
                     .child(if enabled {
@@ -280,6 +308,8 @@ impl Desktop {
                                 s.save();
                             },
                         )
+                        .bg(rgb(p.selection))
+                        .text_color(rgb(p.accent))
                     } else {
                         self.ask(
                             format!("v-auto-{}", h.id),
@@ -291,11 +321,12 @@ impl Desktop {
                     }),
             );
         }
-        panel = panel.child(
-            self.vbtn("v-new-host", t("host.add_short"), cx, |s, _, cx| {
-                s.edit(None, cx)
-            }),
-        );
+        panel = panel.child(row().p_2().child(self.vbtn(
+            "v-new-host",
+            t("host.add_short"),
+            cx,
+            |s, _, cx| s.edit(None, cx),
+        )));
         let state = v.state();
         if !v.here.host.is_empty() {
             panel = panel.child(section(p, &self.host_label(&v.here.host)));
@@ -310,7 +341,9 @@ impl Desktop {
                         json!({"op":"install"}),
                         cx,
                     )
-                    .bg(rgb(p.selection)),
+                    .bg(rgb(p.selection))
+                    .m_2()
+                    .h(px(32.)),
                 );
             } else {
                 panel = panel.child(
@@ -321,13 +354,15 @@ impl Desktop {
                         json!({"op":"register"}),
                         cx,
                     )
-                    .bg(rgb(p.selection)),
+                    .bg(rgb(p.selection))
+                    .m_2()
+                    .h(px(32.)),
                 );
             }
         }
         column().flex_1().child(panel)
     }
-    pub(super) fn overview(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn overview(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
         let filter = v.query(cx);
@@ -379,35 +414,63 @@ impl Desktop {
             .filter(|(_, r, _)| r.status == "waiting")
             .count();
         let bar = self
-            .vibe
-            .strip("v-overview-actions")
-            .child(title(t("vibe.home")))
-            .child(div().text_size(px(12.)).child(format!(
-                "{} {running}   {} {waiting}",
-                t("vibe.running"),
-                t("vibe.waiting")
-            )))
-            .child(self.vbtn("v-filter", t(labels[v.filter]), cx, |s, _, _| {
-                s.vibe.filter = (s.vibe.filter + 1) % 5
-            }))
-            .child(self.vbtn("v-sort", t("vibe.sort"), cx, |s, _, _| {
-                s.vibe.sort = !s.vibe.sort
-            }))
-            .child(self.vbtn("v-refresh", "↻", cx, |s, _, _| s.vibe.home_tick = 0));
+            .vstrip("v-overview-actions")
+            .when(width >= 600., |d| d.child(title(t("vibe.home"))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child(format!(
+                        "{} {running}   {} {waiting}",
+                        t("vibe.running"),
+                        t("vibe.waiting")
+                    )),
+            )
+            .child(
+                self.vbtn("v-filter", t(labels[v.filter]), cx, |s, _, _| {
+                    s.vibe.filter = (s.vibe.filter + 1) % 5
+                })
+                .when(v.filter != 0, |d| d.bg(rgb(p.selection))),
+            )
+            .child(
+                self.vbtn("v-sort", t("vibe.sort"), cx, |s, _, _| {
+                    s.vibe.sort = !s.vibe.sort
+                })
+                .when(v.sort, |d| d.bg(rgb(p.selection))),
+            )
+            .child(self.vicon(
+                "v-refresh",
+                UiIcon::Refresh,
+                t("vibe.refresh"),
+                cx,
+                |s, _, _| s.vibe.home_tick = 0,
+            ));
         if rows.is_empty() && filter.is_empty() {
             panel = panel
                 .child(div().px_2().py_2().child(t("vibe.connect")))
                 .child(self.projects_list(cx));
         }
         panel = panel.child(
-            self.vbtn(
-                "v-start",
-                format!("＋ {}", t("vibe.new_task")),
-                cx,
-                |s, _, _| s.vibe.go(Projects),
-            )
-            .text_color(rgb(p.accent)),
+            row().p_2().child(
+                self.vbtn(
+                    "v-start",
+                    format!("＋ {}", t("vibe.new_task")),
+                    cx,
+                    |s, _, _| s.vibe.go(Projects),
+                )
+                .text_color(rgb(p.accent)),
+            ),
         );
+        if !rows
+            .iter()
+            .any(|(_, r, _)| v.filter == 0 || bucket(r) == v.filter)
+            && (!filter.is_empty() || v.filter != 0)
+        {
+            panel = panel.child(div().p_3().text_color(rgb(p.muted)).child(t("vibe.empty")));
+        }
         rows.sort_by(|a, b| {
             if v.sort {
                 a.2.cmp(b.2)
@@ -459,23 +522,69 @@ impl Desktop {
                         move |s, _, cx| s.open_vibe(h.clone(), k.clone(), Some(c.clone()), cx),
                     )
                     .w_full()
-                    .h(px(30.))
-                    .gap_1()
-                    .child(div().w(relative(0.21)).child(badge(p, state)))
-                    .child(div().w(relative(0.18)).truncate().child((*project).clone()))
-                    .child(title(r.name.clone()))
-                    .child(
-                        div()
-                            .w(relative(0.12))
-                            .truncate()
-                            .text_color(rgb(p.muted))
-                            .child(r.agent.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(p.muted))
-                            .child(format!("{}/{}  {time}", r.done, r.total)),
-                    ),
+                    .px(px(GUTTER))
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(rgb(p.line))
+                    .when(width >= 640., |d| {
+                        d.h(px(38.))
+                            .child(div().w(px(144.)).child(badge(p, state)))
+                            .child(div().w(relative(0.18)).truncate().child((*project).clone()))
+                            .child(title(r.name.clone()))
+                            .child(
+                                div()
+                                    .w(px(64.))
+                                    .truncate()
+                                    .text_color(rgb(p.muted))
+                                    .child(r.agent.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(48.))
+                                    .text_right()
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("{}/{}", r.done, r.total)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(62.))
+                                    .text_right()
+                                    .text_color(rgb(p.muted))
+                                    .child(time.clone()),
+                            )
+                    })
+                    .when(width < 640., |d| {
+                        d.h(px(52.))
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(r.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(p.muted))
+                                            .child(format!("{project} · {}  {time}", r.agent)),
+                                    ),
+                            )
+                            .child(
+                                column()
+                                    .items_end()
+                                    .max_w(relative(0.45))
+                                    .child(badge(p, state))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(p.muted))
+                                            .child(format!("{}/{}", r.done, r.total)),
+                                    ),
+                            )
+                    }),
                 );
             }
         }
@@ -484,7 +593,7 @@ impl Desktop {
     pub(super) fn approval(&self, a: &VibeApproval, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let mut q = json!({"op":"decide","approval":a.id,"revision":a.revision,"answer":false});
-        let mut buttons = row().flex_wrap().child(self.cmd(
+        let mut buttons = row().flex_wrap().gap_2().child(self.cmd(
             format!("v-deny-{}", a.id),
             t("vibe.decline"),
             q.clone(),
@@ -518,7 +627,10 @@ impl Desktop {
             } else {
                 self.cmd(format!("v-approve-{}", a.id), t("vibe.approve"), q, cx)
             }
-            .bg(rgb(p.selection)),
+            .bg(rgb(p.selection))
+            .border_color(rgb(p.accent))
+            .text_color(rgb(p.accent))
+            .font_weight(FontWeight::SEMIBOLD),
         );
         if matches!(a.kind.as_str(), "plan" | "limit") {
             buttons = buttons.child(self.ask(
@@ -529,12 +641,9 @@ impl Desktop {
                 cx,
             ));
         }
-        column()
-            .flex_shrink_0()
+        group(p)
             .border_l_2()
             .border_color(rgb(p.caution))
-            .bg(rgb(p.panel))
-            .p_2()
             .gap_1()
             .child(
                 div()
@@ -569,7 +678,7 @@ impl Desktop {
         let v = &self.vibe;
         let state = v.state();
         let p = self.palette;
-        let item = column().w_full().gap_1().px_2().py_1();
+        let item = column().w_full().gap_1().px(px(GUTTER)).py_1();
         match &chat.rows[index] {
             ChatRow::More => {
                 item.child(self.cmd("v-more", t("vibe.more"), json!({"op":"older"}), cx))
@@ -618,17 +727,21 @@ impl Desktop {
                 let m = &state.messages[*index];
                 if m.role == "failed" {
                     item.child(
-                        div()
-                            .debug_selector(move || format!("v-failed-{seq}"))
-                            .text_color(rgb(p.danger))
-                            .child(format!(
-                                "{}  {}  {}",
-                                t("vibe.failed"),
-                                m.agent,
-                                stamp(m.time)
-                            )),
+                        group(p)
+                            .border_color(rgb(p.danger))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("v-failed-{seq}"))
+                                    .text_color(rgb(p.danger))
+                                    .child(format!(
+                                        "{}  {}  {}",
+                                        t("vibe.failed"),
+                                        m.agent,
+                                        stamp(m.time)
+                                    )),
+                            )
+                            .child(m.body.clone()),
                     )
-                    .child(m.body.clone())
                 } else if m.role == "tool" {
                     let opened = chat.expanded.contains(&seq);
                     let summary: String = m
@@ -640,8 +753,8 @@ impl Desktop {
                         .take(180)
                         .collect();
                     let target = key.to_owned();
-                    let mut tool = item.child(
-                        self.vbtn(
+                    let mut tool = item.py(px(1.)).child(
+                        self.vrow(
                             format!("v-tool-{seq}"),
                             format!(
                                 "{}  {}  {summary}",
@@ -658,6 +771,10 @@ impl Desktop {
                             },
                         )
                         .w_full()
+                        .h(px(30.))
+                        .bg(rgb(p.panel))
+                        .border_color(rgb(p.line))
+                        .text_size(px(12.))
                         .font_family(platform::TERMINAL_FONT)
                         .text_color(rgb(p.muted)),
                     );
@@ -679,34 +796,42 @@ impl Desktop {
                     } else {
                         &m.agent
                     };
+                    let message = if m.is_user_action() {
+                        group(p).gap_1()
+                    } else {
+                        column().gap_1().px(px(GUTTER + 1.)).py_1()
+                    };
                     item.child(
-                        row()
-                            .text_size(px(12.))
-                            .text_color(rgb(if m.is_user_action() {
-                                p.muted
-                            } else {
-                                p.accent
-                            }))
-                            .child(title(format!(
-                                "{who} {}",
-                                if m.streaming { "…" } else { "" }
-                            )))
-                            .child(stamp(m.time)),
+                        message
+                            .child(
+                                row()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(if m.is_user_action() {
+                                        p.muted
+                                    } else {
+                                        p.accent
+                                    }))
+                                    .child(title(format!(
+                                        "{who} {}",
+                                        if m.streaming { "…" } else { "" }
+                                    )))
+                                    .child(stamp(m.time)),
+                            )
+                            .child(self.markdown(
+                                &format!("v-msg-{seq}"),
+                                &m.body,
+                                &m.blocks,
+                                &m.links,
+                                cx,
+                            )),
                     )
-                    .child(self.markdown(
-                        &format!("v-msg-{seq}"),
-                        &m.body,
-                        &m.blocks,
-                        &m.links,
-                        cx,
-                    ))
                 }
             }
         }
         .into_any_element()
     }
 
-    pub(super) fn chat_view(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn chat_view(&mut self, width: f32, side: bool, cx: &mut Context<Self>) -> Div {
         let key = self.vibe.key();
         let p = self.palette;
         let draft = self.composer(cx);
@@ -721,17 +846,18 @@ impl Desktop {
             return self.projects(cx);
         }
         let mut bar = self
-            .vibe
-            .strip("v-chat-bar")
-            .child(
-                title(
-                    state
-                        .chat()
-                        .map(|c| c.name.clone())
-                        .unwrap_or_else(|| t("vibe.new").into()),
+            .vstrip("v-chat-bar")
+            .when(!side && width >= 560., |bar| {
+                bar.child(
+                    title(
+                        state
+                            .chat()
+                            .map(|c| c.name.clone())
+                            .unwrap_or_else(|| t("vibe.new").into()),
+                    )
+                    .min_w(px(125.)),
                 )
-                .min_w(px(125.)),
-            )
+            })
             .child(self.vbtn(
                 "v-review",
                 format!("± {}", t("vibe.diff")),
@@ -743,6 +869,7 @@ impl Desktop {
             }));
         if let Some(c) = state.chat().filter(|_| state.connected) {
             bar = bar
+                .child(separator(p))
                 .child(self.ask(
                     "v-rename",
                     t("vibe.rename"),
@@ -760,16 +887,24 @@ impl Desktop {
                     json!({"op":"archive"}),
                     cx,
                 ))
-                .child(self.ask(
-                    "v-delete",
-                    t("vibe.delete"),
-                    "",
-                    json!({"op":"delete","context":c.name}),
-                    cx,
-                ));
+                .child(
+                    self.ask(
+                        "v-delete",
+                        t("vibe.delete"),
+                        "",
+                        json!({"op":"delete","context":c.name}),
+                        cx,
+                    )
+                    .text_color(rgb(p.danger)),
+                );
         }
         let query = v.query(cx);
         let model = profile(v.composer_profile());
+        let model = if model.is_empty() {
+            t("vibe.choose").to_owned()
+        } else {
+            model
+        };
         let mut rows = Vec::with_capacity(state.messages.len() + state.approvals.len() + 2);
         if state.older {
             rows.push(ChatRow::More);
@@ -792,39 +927,47 @@ impl Desktop {
             rows.push(ChatRow::Restart);
         }
         let controls = self
-            .vibe
-            .strip("v-compose-controls")
-            .child(self.vbtn("v-attach", "@", cx, Self::start_reference))
+            .vstrip("v-compose-controls")
+            .px_0()
+            .border_b_0()
             .child(
-                self.vbtn(
-                    "v-model",
-                    if model.is_empty() {
-                        t("vibe.choose").to_owned()
-                    } else {
-                        model
-                    },
-                    cx,
-                    |s, _, _| {
-                        s.vibe.picker = "chat".into();
-                        s.vibe.go(Models);
-                    },
-                )
+                self.vbtn("v-attach", "@", cx, Self::start_reference)
+                    .native_tooltip(t("vibe.reference"))
+                    .w(px(30.))
+                    .px_0(),
+            )
+            .child(
+                self.vbtn("v-model", model.clone(), cx, |s, _, _| {
+                    s.vibe.picker = "chat".into();
+                    s.vibe.go(Models);
+                })
+                .native_tooltip(model)
                 .max_w(relative(0.48)),
             )
-            .child(self.cmd(
-                "v-orch",
-                format!(
-                    "{} {}",
-                    t("vibe.orchestrate"),
-                    t(if v.orchestrating() {
-                        "vibe.on"
-                    } else {
-                        "vibe.off"
-                    })
-                ),
-                json!({"op":"orchestrate"}),
-                cx,
-            ));
+            .child(
+                self.cmd(
+                    "v-orch",
+                    format!(
+                        "{} {}",
+                        t(if width < 560. {
+                            "vibe.team"
+                        } else {
+                            "vibe.orchestrate"
+                        }),
+                        t(if v.orchestrating() {
+                            "vibe.on"
+                        } else {
+                            "vibe.off"
+                        })
+                    ),
+                    json!({"op":"orchestrate"}),
+                    cx,
+                )
+                .native_tooltip(t("vibe.orchestrate"))
+                .when(v.orchestrating(), |d| {
+                    d.bg(rgb(p.selection)).text_color(rgb(p.accent))
+                }),
+            );
         let send = if state.running() {
             self.cmd(
                 "v-stop",
@@ -832,9 +975,17 @@ impl Desktop {
                 json!({"op":"stop","run":state.run}),
                 cx,
             )
+            .border_color(rgb(p.danger))
+            .text_color(rgb(p.danger))
+            .bg(rgb(p.input))
         } else {
             self.vbtn("v-send", t("vibe.send"), cx, |s, _, cx| s.send_vibe(cx))
-        };
+                .bg(rgb(p.accent_fill))
+                .text_color(rgb(p.on_accent))
+        }
+        .h(px(30.))
+        .min_w(px(64.))
+        .font_weight(FontWeight::SEMIBOLD);
         let connected = state.connected;
         let chat = self.vibe.chats.entry(key.clone()).or_default();
         chat.sync(rows);
@@ -849,27 +1000,42 @@ impl Desktop {
                 )
                 .size_full(),
             );
-        column().flex_1().child(bar).child(chat).child(
-            column()
-                .flex_shrink_0()
-                .px_1()
-                .child(self.reference_view(draft, cx))
-                .when(connected, |composer| {
-                    composer.child(
-                        row()
-                            .child(div().flex_1().min_w_0().child(controls))
-                            .child(send.bg(rgb(p.accent_fill)).text_color(rgb(p.on_accent))),
-                    )
-                }),
-        )
+        column()
+            .flex_1()
+            .bg(rgb(p.bg))
+            .child(bar)
+            .child(chat)
+            .child(
+                column()
+                    .flex_shrink_0()
+                    .bg(rgb(p.panel))
+                    .border_t_1()
+                    .border_color(rgb(p.line))
+                    .pt_2()
+                    .px(px(GUTTER))
+                    .child(self.reference_view(draft, cx))
+                    .when(connected, |composer| {
+                        composer.child(
+                            row()
+                                .child(div().flex_1().min_w_0().child(controls))
+                                .child(send),
+                        )
+                    }),
+            )
     }
-    pub(super) fn bottom_panel(&self, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn bottom_panel(&self, height: f32, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
-        let mut bar = self.vibe.strip("v-bottom-nav");
+        let mut bar = self.vstrip("v-bottom-nav").px_1().border_t_1();
         let compact = height < COMPACT_HEIGHT;
         let close = |cx: &mut Context<Self>| {
-            self.vbtn("v-hide-tray", "×", cx, |s, w, _| s.vibe.close_tool(w))
+            self.vicon(
+                "v-hide-tray",
+                UiIcon::Close,
+                t("vibe.close_panel"),
+                cx,
+                |s, w, _| s.vibe.close_tool(w),
+            )
         };
         if compact && v.tool != 0 {
             bar = bar.child(close(cx));
@@ -885,7 +1051,7 @@ impl Desktop {
         {
             let n = i + 1;
             bar = bar.child(
-                self.vbtn(format!("v-tray-{n}"), t(label), cx, move |s, w, cx| {
+                self.vrow(format!("v-tray-{n}"), t(label), cx, move |s, w, cx| {
                     if s.vibe.tool == n {
                         s.vibe.close_tool(w);
                         return;
@@ -897,25 +1063,32 @@ impl Desktop {
                 })
                 .when(n == v.tool, |d| {
                     d.text_color(rgb(p.accent))
-                        .border_b_1()
-                        .border_color(rgb(p.accent))
+                        .bg(rgb(p.selection))
+                        .font_weight(FontWeight::SEMIBOLD)
                 }),
             );
         }
         if !compact && v.tool > 0 {
-            bar = bar.child(self.max_btn(2, cx)).child(close(cx));
+            bar = bar
+                .child(div().flex_1())
+                .child(self.max_btn(2, cx))
+                .child(close(cx));
         }
         let mut bottom = column().bg(rgb(p.panel)).child(bar);
         if v.tool == 0 {
             return bottom.flex_shrink_0();
         }
-        bottom = bottom
-            .when(v.maximized == Some(2), |d| d.flex_1())
-            .when(v.maximized.is_none(), |d| {
-                d.h(px(v.sizes[2].min(height * 0.48))).flex_shrink_0()
-            });
+        bottom =
+            bottom
+                .when(v.maximized == Some(2), |d| d.flex_1())
+                .when(v.maximized.is_none(), |d| {
+                    // Keep room for the composer and a visible message above the dock.
+                    let limit = (height * 0.48).min(height - 288.).max(MIN_TRAY_HEIGHT);
+                    d.h(px(v.sizes[2].clamp(MIN_TRAY_HEIGHT, limit)))
+                        .flex_shrink_0()
+                });
         if v.tool == 1 {
-            let mut tabs = self.vibe.strip("v-term-tabs");
+            let mut tabs = self.vstrip("v-term-tabs");
             if v.here.screen != Home && v.state().selected().is_some() {
                 tabs = tabs.child(self.cmd(
                     "v-shell",
@@ -924,17 +1097,20 @@ impl Desktop {
                     cx,
                 ));
                 for id in v.terminals.get(&v.scope()).into_iter().flatten().copied() {
-                    tabs = tabs.child(self.vbtn(
-                        format!("v-pty-{id}"),
-                        format!(">_ {id}"),
-                        cx,
-                        move |s, w, cx| {
-                            s.vibe.terminal = Some(id);
-                            if let Some(t) = s.tabs.iter().find(|t| t.id == id) {
-                                w.focus(&t.terminal.focus_handle(cx));
-                            }
-                        },
-                    ));
+                    tabs = tabs.child(
+                        self.vrow(
+                            format!("v-pty-{id}"),
+                            format!(">_ {id}"),
+                            cx,
+                            move |s, w, cx| {
+                                s.vibe.terminal = Some(id);
+                                if let Some(t) = s.tabs.iter().find(|t| t.id == id) {
+                                    w.focus(&t.terminal.focus_handle(cx));
+                                }
+                            },
+                        )
+                        .when(v.terminal == Some(id), |d| d.bg(rgb(p.selection))),
+                    );
                 }
             }
             bottom = bottom.child(tabs);
@@ -942,7 +1118,7 @@ impl Desktop {
                 bottom = bottom.child(div().flex_1().min_h_0().child(tab.terminal.clone()));
             }
         } else {
-            bottom = bottom.child(self.event_view(false, cx));
+            bottom = bottom.child(self.event_view(false, width >= 640., cx));
         }
         bottom
     }

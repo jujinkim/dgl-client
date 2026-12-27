@@ -2,7 +2,6 @@ package kim.jujin.dglc.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -81,8 +80,9 @@ internal fun styledSpans(spans: List<VibeSpan>, colors: ColorScheme) = buildAnno
 @Suppress("DEPRECATION")
 @Composable internal fun OutputBlock(language: String, text: String, tool: Boolean = false) {
     val clipboard = LocalClipboardManager.current
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(6.dp))) {
-        Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLowest).border(1.dp, colors.outlineVariant)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = VibeInset), verticalAlignment = Alignment.CenterVertically) {
             VLabel(language, Modifier.weight(1f))
             VAction(t(if (tool) "vibe.copy_tool" else "vibe.copy_code")) {
                 clipboard.setText(AnnotatedString(text))

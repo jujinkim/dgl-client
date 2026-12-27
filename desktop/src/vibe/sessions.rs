@@ -237,7 +237,7 @@ impl Desktop {
                 empty = false;
                 let target = target.clone();
                 items = items.child(
-                    self.vbtn(
+                    self.vrow(
                         format!("v-session-{}", target.id),
                         format!("{}  ·  {}", target.name, target.id),
                         cx,

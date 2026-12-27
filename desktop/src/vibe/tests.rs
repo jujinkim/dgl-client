@@ -16,6 +16,46 @@ fn click(ui: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn vibe_controls_share_baselines_and_reserve_space_for_send_and_stop(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
+    let baseline = bounds(ui, "v-review").center().y;
+    for id in [
+        "v-add",
+        "v-close-0",
+        "v-rename",
+        "v-delete",
+        "v-max-1",
+        "v-close-1",
+    ] {
+        let button = bounds(ui, id);
+        assert_eq!(button.center().y, baseline, "{id}");
+        assert!(
+            button.size.height >= px(28.) && button.size.width >= px(28.),
+            "{id}"
+        );
+    }
+    assert!(bounds(ui, "v-project-Mac Studio-0").size.height >= px(44.));
+    assert!(bounds(ui, "v-deny-qa").right() + px(8.) <= bounds(ui, "v-approve-qa").left());
+
+    for (w, h) in [(1440., 900.), (1020., 680.), (700., 520.), (400., 300.)] {
+        ui.simulate_resize(size(px(w), px(h)));
+        redraw(ui);
+        let stop = bounds(ui, "v-stop");
+        assert!(stop.size.width >= px(64.) && stop.size.height >= px(30.));
+        assert!(stop.right() <= px(w) && stop.bottom() <= bounds(ui, "v-tray-1").top());
+        assert!(bounds(ui, "v-model").right() < stop.left());
+        assert_eq!(bounds(ui, "v-attach").center().y, stop.center().y);
+    }
+    let stop = bounds(ui, "v-stop");
+    click(ui, "v-stop");
+    assert_eq!(bounds(ui, "v-send"), stop);
+}
+
+#[gpui::test]
 fn compact_tray_and_confirmation_restore_keyboard_focus(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(400.), px(300.)));

@@ -108,6 +108,13 @@ pub(super) struct Panel {
     #[cfg(debug_assertions)]
     sample: bool,
 }
+const TOOLBAR_HEIGHT: f32 = 38.;
+const CONTROL_HEIGHT: f32 = 28.;
+const GUTTER: f32 = 10.;
+const STATUS_HEIGHT: f32 = 26.;
+// The tray has a tab strip, a toolbar and at least one complete home log row.
+const MIN_TRAY_HEIGHT: f32 = TOOLBAR_HEIGHT * 2. + 44.;
+
 fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
@@ -118,6 +125,33 @@ fn row() -> Div {
         .min_w_0()
         .flex_shrink_0()
         .gap(px(4.))
+}
+fn toolbar(p: theme::Palette) -> Div {
+    row()
+        .w_full()
+        .h(px(TOOLBAR_HEIGHT))
+        .px(px(GUTTER))
+        .bg(rgb(p.panel))
+        .border_b_1()
+        .border_color(rgb(p.line))
+}
+fn separator(p: theme::Palette) -> Div {
+    div()
+        .flex_shrink_0()
+        .mx_1()
+        .w(px(1.))
+        .h(px(18.))
+        .bg(rgb(p.line))
+}
+fn group(p: theme::Palette) -> Div {
+    column()
+        .flex_shrink_0()
+        .bg(rgb(p.panel))
+        .border_1()
+        .border_color(rgb(p.line))
+        .rounded_sm()
+        .gap_2()
+        .p(px(GUTTER))
 }
 fn title(label: impl Into<SharedString>) -> Div {
     div()
@@ -447,6 +481,7 @@ impl Desktop {
         self.save();
         cx.notify()
     }
+    // Use the same outline as the manual workspace for text actions only.
     fn vbtn(
         &self,
         id: impl Into<SharedString>,
@@ -457,16 +492,7 @@ impl Desktop {
         let id = id.into();
         let label = label.into();
         let spoken: SharedString = match id.as_ref() {
-            "v-back" => t("vibe.previous").into(),
-            "v-next" => t("vibe.forward").into(),
-            "v-search" => t("vibe.search").into(),
-            "v-approval" => format!("{} {label}", t("vibe.approval")).into(),
-            "v-config" => t("common.settings").into(),
             "v-attach" => t("vibe.reference").into(),
-            "v-ref-prev" => t("vibe.previous").into(),
-            "v-ref-next" => t("vibe.forward").into(),
-            "v-refresh" => t("vibe.refresh").into(),
-            "v-add" => t("vibe.register").into(),
             "v-yes" => self
                 .vibe
                 .prompt
@@ -476,29 +502,43 @@ impl Desktop {
                     || label.clone(),
                     |f| format!("{label}  {}", f.context).into(),
                 ),
-            "v-right" => t(if self.vibe.hide_right {
-                "agent_status.show_panel"
-            } else {
-                "vibe.close_panel"
-            })
-            .into(),
-            "v-clear-range" => t("vibe.cancel").into(),
-            "v-hide-tray" => t("vibe.close_panel").into(),
-            _ if id.starts_with("v-close-doc-") => {
-                format!("{} {}", t("common.close"), &id["v-close-doc-".len()..]).into()
-            }
-            _ if id.starts_with("v-close-") => t("vibe.close_panel").into(),
-            _ if id.starts_with("v-max-") => t(if label == "❐" {
-                "vibe.restore"
-            } else {
-                "vibe.expand"
-            })
-            .into(),
             _ => label.clone(),
         };
-        self.vbutton(id, spoken, cx, f)
+        self.outlined(self.vbutton(id, spoken, cx, f))
+            .justify_center()
+            .px(px(9.))
             .child(div().min_w_0().truncate().child(label))
     }
+
+    fn vrow(
+        &self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        self.vbutton(id.into(), label.clone(), cx, f)
+            .px(px(GUTTER))
+            .child(div().min_w_0().truncate().child(label))
+    }
+
+    fn vicon(
+        &self,
+        id: impl Into<SharedString>,
+        icon: UiIcon,
+        description: impl Into<String>,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let label = description.into();
+        let button = self
+            .vbutton(id.into(), label.clone().into(), cx, action)
+            .px_0()
+            .w(px(CONTROL_HEIGHT));
+        self.icon_labelled(button, icon, label)
+    }
+
     fn vbutton(
         &self,
         id: SharedString,
@@ -544,11 +584,11 @@ impl Desktop {
             }))
             .py_0()
             .px(px(6.))
-            .h(px(24.))
+            .h(px(CONTROL_HEIGHT))
             .flex()
             .items_center()
             .max_w_full()
-            .text_size(px(12.));
+            .text_size(px(13.));
         if self.launch_access.active() && (self.vibe.prompt.is_none() || in_prompt) {
             // Two approval cards can have the same action label.
             let approval = ["v-deny-", "v-approve-", "v-answer-", "v-revise-"]
@@ -768,74 +808,93 @@ impl Desktop {
             .collect::<Vec<_>>()
             .join("  /  ")
         };
-        let mut bar = row()
-            .h(px(36.))
-            .bg(rgb(p.panel))
-            .px_1()
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .child(self.vbtn(
-                "vibe-toggle",
-                format!("DGL  ‹ {}", t("vibe.manual")),
+        let mut bar = toolbar(p)
+            .px_2()
+            .child(self.vbtn("vibe-toggle", t("vibe.manual"), cx, |s, w, cx| {
+                s.set_vibe(false, w, cx)
+            }))
+            .child(separator(p))
+            .child(self.vicon(
+                "v-back",
+                UiIcon::ArrowLeft,
+                t("vibe.previous"),
                 cx,
-                |s, w, cx| s.set_vibe(false, w, cx),
+                |s, _, cx| s.history_vibe(false, cx),
             ))
-            .child(
-                self.vbtn("v-back", "‹", cx, |s, _, cx| s.history_vibe(false, cx))
-                    .tooltip(|_, cx| cx.new(|_| VibeTip(t("vibe.previous"))).into()),
-            )
-            .child(
-                self.vbtn("v-next", "›", cx, |s, _, cx| s.history_vibe(true, cx))
-                    .tooltip(|_, cx| cx.new(|_| VibeTip(t("vibe.forward"))).into()),
-            )
+            .child(self.vicon(
+                "v-next",
+                UiIcon::ArrowRight,
+                t("vibe.forward"),
+                cx,
+                |s, _, cx| s.history_vibe(true, cx),
+            ))
             .child(title(path))
-            .child(self.vbtn(
-                "v-search",
-                if width >= 650. {
-                    t("vibe.search")
-                } else {
-                    "⌕"
-                },
-                cx,
-                |s, w, cx| {
-                    s.vibe.search = !s.vibe.search;
-                    if s.vibe.search {
-                        w.focus(&s.vibe.query.as_ref().unwrap().focus_handle(cx))
-                    }
-                },
-            ))
             .child(
-                self.vbtn("v-approval", format!("◆ {count}"), cx, |s, _, _| {
-                    s.vibe.filter = 1;
-                    s.vibe.here.screen = Home;
-                })
-                .text_color(rgb(p.caution)),
+                self.vicon(
+                    "v-search",
+                    UiIcon::Search,
+                    t("vibe.search"),
+                    cx,
+                    |s, w, cx| {
+                        s.vibe.search = !s.vibe.search;
+                        if s.vibe.search {
+                            w.focus(&s.vibe.query.as_ref().unwrap().focus_handle(cx))
+                        }
+                    },
+                )
+                .when(self.vibe.search, |d| d.bg(rgb(p.selection))),
             )
-            .child(self.vbtn("v-config", "⚙", cx, |s, _, _| {
-                s.open_settings(settings::SettingsCategory::General)
-            }));
+            .child(
+                self.vbutton(
+                    "v-approval".into(),
+                    format!("{} {count}", t("vibe.approval")).into(),
+                    cx,
+                    |s, _, _| {
+                        s.vibe.filter = 1;
+                        s.vibe.here.screen = Home;
+                    },
+                )
+                .native_tooltip(t("vibe.approval"))
+                .gap_1()
+                .child(UiIcon::Approval.render(if count > 0 { p.caution } else { p.muted }))
+                .child(count.to_string())
+                .when(count > 0, |d| d.text_color(rgb(p.caution))),
+            )
+            .child(separator(p))
+            .child(self.vicon(
+                "v-config",
+                UiIcon::Settings,
+                t("common.settings"),
+                cx,
+                |s, _, _| s.open_settings(settings::SettingsCategory::General),
+            ));
         if width > 800. {
-            bar = bar.child(
-                self.vbtn("v-alerts", t("vibe.notifications"), cx, |s, _, _| {
-                    s.dialog = Some(Dialog::GeneralNotifications)
-                }),
-            );
+            bar = bar.child(self.vicon(
+                "v-alerts",
+                UiIcon::Bell,
+                t("vibe.notifications"),
+                cx,
+                |s, _, _| s.dialog = Some(Dialog::GeneralNotifications),
+            ));
         }
         let mut rail = column()
             .w(px(40.))
             .bg(rgb(p.panel))
+            .border_r_1()
+            .border_color(rgb(p.line))
             .flex_shrink_0()
             .items_center()
             .gap_1()
             .py_1();
         for (target, icon, label) in [
-            (Home, "⌂", "vibe.home"),
-            (Chat, "◫", "vibe.chat"),
-            (Files, "‹›", "vibe.files"),
-            (Tasks, "☷", "vibe.tasks"),
-            (Changes, "±", "vibe.changes"),
-            (Settings, "⚙", "vibe.setup"),
+            (Home, UiIcon::Home, "vibe.home"),
+            (Chat, UiIcon::Response, "vibe.chat"),
+            (Files, UiIcon::Folder, "vibe.files"),
+            (Tasks, UiIcon::Tasks, "vibe.tasks"),
+            (Changes, UiIcon::Changes, "vibe.changes"),
+            (Settings, UiIcon::Settings, "vibe.setup"),
         ] {
+            let selected = target == screen;
             rail = rail.child(
                 self.vbutton(
                     format!("v-nav-{target:?}").into(),
@@ -843,35 +902,46 @@ impl Desktop {
                     cx,
                     move |s, _, cx| s.navigate(target, cx),
                 )
-                .child(icon)
-                .w(px(36.))
-                .h(px(if height < COMPACT_HEIGHT { 28. } else { 36. }))
+                .native_tooltip(t(label))
+                .child(
+                    icon.render(if selected { p.accent } else { p.fg })
+                        .size(px(19.)),
+                )
+                .w(px(34.))
+                .h(px(if height < COMPACT_HEIGHT {
+                    CONTROL_HEIGHT
+                } else {
+                    34.
+                }))
                 .justify_center()
-                .text_size(px(18.))
-                .when(target == screen, |d| {
-                    d.bg(rgb(p.selection)).text_color(rgb(p.accent))
-                })
-                .tooltip(move |_, cx| cx.new(|_| VibeTip(t(label))).into()),
+                .rounded_sm()
+                .when(selected, |d| d.bg(rgb(p.selection))),
             );
         }
         let max = self.vibe.maximized;
         let left = max == Some(0)
             || (max.is_none() && !self.vibe.hide_left && width >= 700. && screen != Projects);
-        let right = max == Some(1)
-            || (max.is_none()
-                && !self.vibe.hide_right
-                && width >= 1020.
-                && (matches!(screen, Chat | Files | Changes | Tasks)
-                    || (screen == Home && state.connected && !state.tasks.is_empty())));
+        let can_dock_right = width >= 1020.
+            && (matches!(screen, Chat | Files | Changes | Tasks)
+                || (screen == Home && state.connected && !state.tasks.is_empty()));
+        let right = max == Some(1) || (max.is_none() && !self.vibe.hide_right && can_dock_right);
+        let left_width = if left {
+            self.vibe.sizes[0].min(width * 0.32) + 4.
+        } else {
+            0.
+        };
+        let right_width = if right {
+            self.vibe.sizes[1].min(width * 0.36) + 4.
+        } else {
+            0.
+        };
+        let center_width = width - 40. - left_width - right_width;
         let mut area = div().flex().flex_1().min_h_0().min_w_0();
         if left {
             area = area.child(
                 column()
                     .bg(rgb(p.panel))
-                    .when(max.is_none(), |d| {
-                        d.w(px(self.vibe.sizes[0].min(width * 0.32)))
-                            .flex_shrink_0()
-                    })
+                    .when(max.is_none(), |d| d.w(px(left_width - 4.)).flex_shrink_0())
                     .when(max.is_some(), |d| d.flex_1())
                     .child(self.pane_header(0, cx))
                     .child(self.vibe_tree(cx)),
@@ -891,8 +961,7 @@ impl Desktop {
             }
             if !left && matches!(screen, Files | Changes) {
                 center = center.child(
-                    self.vibe
-                        .strip("v-files-menu")
+                    self.vstrip("v-files-menu")
                         .child(self.vbtn(
                             "v-show-tree",
                             t(if screen == Files {
@@ -909,23 +978,11 @@ impl Desktop {
                 );
             }
             center = center.child(match screen {
-                Home => self.overview(cx),
+                Home => self.overview(center_width, cx),
                 Projects => self.projects(cx),
-                Chat => self.chat_view(cx),
+                Chat => self.chat_view(center_width, false, cx),
                 Files => self.code_view(cx),
-                Tasks => {
-                    let left_width = if left {
-                        self.vibe.sizes[0].min(width * 0.32) + 4.
-                    } else {
-                        0.
-                    };
-                    let right_width = if right {
-                        self.vibe.sizes[1].min(width * 0.36) + 4.
-                    } else {
-                        0.
-                    };
-                    self.task_view(false, width - 40. - left_width - right_width >= 520., cx)
-                }
+                Tasks => self.task_view(false, center_width >= 520., cx),
                 Changes => self.review_view(cx),
                 Settings | Models => self.vibe_settings(cx),
             });
@@ -938,14 +995,19 @@ impl Desktop {
             let mut side = column()
                 .bg(rgb(p.panel))
                 .when(max.is_some(), |d| d.flex_1())
-                .when(max.is_none(), |d| {
-                    d.w(px(self.vibe.sizes[1].min(width * 0.36)))
-                        .flex_shrink_0()
-                })
+                .when(max.is_none(), |d| d.w(px(right_width - 4.)).flex_shrink_0())
                 .child(self.pane_header(1, cx));
             side = side.child(match screen {
-                Files | Changes => self.chat_view(cx),
-                Tasks => self.event_view(true, cx),
+                Files | Changes => self.chat_view(
+                    if max.is_some() {
+                        width - 40.
+                    } else {
+                        right_width - 4.
+                    },
+                    true,
+                    cx,
+                ),
+                Tasks => self.event_view(true, max == Some(1) && width >= 680., cx),
                 _ => self.task_view(true, false, cx),
             });
             main = main.child(side)
@@ -957,7 +1019,7 @@ impl Desktop {
             if self.vibe.tool != 0 && max.is_none() {
                 body = body.child(self.divider(2, cx));
             }
-            body = body.child(self.bottom_panel(height, cx));
+            body = body.child(self.bottom_panel(height, width - 40. - left_width, cx));
         }
         if max != Some(0) {
             area = area.child(body);
@@ -1008,7 +1070,9 @@ impl Desktop {
                 .p_3()
                 .gap_2()
                 .rounded_md()
-                .bg(rgb(p.session_header))
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.line))
                 .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(
                     if register || sessions {
                         let label = if sessions {
@@ -1042,19 +1106,19 @@ impl Desktop {
                         .child(
                             row()
                                 .child(div().flex_1().min_w_0().child(f.input.clone()))
-                                .child(self.outlined(self.vbtn(
+                                .child(self.vbtn(
                                     "v-folder-open",
                                     t("vibe.pick_folder"),
                                     cx,
                                     |s, _, cx| s.pick_project_folder(cx),
-                                ))),
+                                )),
                         )
-                        .child(self.outlined(self.vbtn(
+                        .child(self.vbtn(
                             "v-session-open",
                             t("vibe.import_session"),
                             cx,
                             |s, _, cx| s.pick_session(cx),
-                        )));
+                        ));
                 } else if !f.hint.is_empty() {
                     prompt = prompt.child(f.input.clone());
                 }
@@ -1112,14 +1176,27 @@ impl Desktop {
         content = content.child(
             row()
                 .px_1()
-                .h(px(22.))
-                .text_size(px(11.))
+                .h(px(STATUS_HEIGHT))
+                .text_size(px(12.))
                 .bg(rgb(p.session_header))
                 .child(div().flex_1().truncate().child(status))
                 .when(state.busy, |d| d.child("…"))
-                .child(self.vbtn("v-right", "◧", cx, |s, _, _| {
-                    s.vibe.hide_right = !s.vibe.hide_right
-                })),
+                .when(can_dock_right && max.is_none(), |bar| {
+                    bar.child(
+                        self.vicon(
+                            "v-right",
+                            UiIcon::PanelRight,
+                            t(if self.vibe.hide_right {
+                                "agent_status.show_panel"
+                            } else {
+                                "vibe.close_panel"
+                            }),
+                            cx,
+                            |s, _, _| s.vibe.hide_right = !s.vibe.hide_right,
+                        )
+                        .h(px(STATUS_HEIGHT)),
+                    )
+                }),
         );
         div()
             .id("desktop")
@@ -1143,7 +1220,8 @@ impl Desktop {
                     s.vibe.sizes[i] = match i {
                         0 => (x - 40.).clamp(135., width * 0.32),
                         1 => (width - x).clamp(180., width * 0.36),
-                        _ => (height - f32::from(e.position.y) - 22.).clamp(70., height * 0.65),
+                        _ => (height - f32::from(e.position.y) - STATUS_HEIGHT)
+                            .clamp(MIN_TRAY_HEIGHT, height * 0.65),
                     };
                     cx.notify();
                 }
@@ -1245,51 +1323,57 @@ impl Desktop {
             (_, Tasks) => "vibe.logs",
             _ => "vibe.chat",
         };
-        row()
-            .px_1()
-            .h(px(32.))
-            .child(title(t(label)))
+        let state = self.vibe.state();
+        let heading = if i == 1 && matches!(self.vibe.here.screen, Chat | Home) {
+            format!(
+                "{}   {}/{}",
+                t(label),
+                state.tasks.iter().filter(|t| t.status == "done").count(),
+                state.tasks.len()
+            )
+        } else {
+            t(label).to_owned()
+        };
+        toolbar(self.palette)
+            .pr_1()
+            .gap(px(2.))
+            .child(title(heading))
             .when(i == 0, |d| {
-                d.child(self.vbtn("v-add", "＋", cx, |s, _, _| {
-                    s.vibe.go(Projects);
-                    s.vibe.maximized = None;
-                }))
+                d.child(
+                    self.vicon("v-add", UiIcon::Plus, t("vibe.register"), cx, |s, _, _| {
+                        s.vibe.go(Projects);
+                        s.vibe.maximized = None;
+                    }),
+                )
             })
             .child(self.max_btn(i, cx))
-            .child(
-                self.vbtn(format!("v-close-{i}"), "×", cx, move |s, _, _| {
+            .child(self.vicon(
+                format!("v-close-{i}"),
+                UiIcon::Close,
+                t("vibe.close_panel"),
+                cx,
+                move |s, _, _| {
                     s.vibe.maximized = None;
                     if i == 0 {
                         s.vibe.hide_left = true
                     } else {
                         s.vibe.hide_right = true
                     }
-                })
-                .tooltip(|_, cx| cx.new(|_| VibeTip(t("vibe.close_panel"))).into()),
-            )
+                },
+            ))
     }
     fn max_btn(&self, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let full = self.vibe.maximized == Some(i);
-        self.vbtn(
+        self.vicon(
             format!("v-max-{i}"),
-            if full { "❐" } else { "□" },
+            if full {
+                UiIcon::Restore
+            } else {
+                UiIcon::Expand
+            },
+            t(if full { "vibe.restore" } else { "vibe.expand" }),
             cx,
             move |s, _, _| s.vibe.maximized = (!full).then_some(i),
         )
-        .tooltip(move |_, cx| {
-            cx.new(|_| VibeTip(t(if full { "vibe.restore" } else { "vibe.expand" })))
-                .into()
-        })
-    }
-}
-struct VibeTip(&'static str);
-impl Render for VibeTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .bg(rgb(0x24262b))
-            .text_color(rgb(0xffffff))
-            .text_size(px(12.))
-            .p_1()
-            .child(self.0)
     }
 }

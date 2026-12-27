@@ -150,14 +150,14 @@ internal fun VibeMemory.importSession(dialog: SessionImport, page: VibeFolders, 
         },
         confirmButton = {
             if (state.connected && !state.busy && !state.installed) {
-                TextButton({ if (dialog.current(this)) submit(command("install", "confirmed" to true), state.version) }) {
+                BorderedButton({ if (dialog.current(this)) submit(command("install", "confirmed" to true), state.version) }) {
                     Text(t("vibe.install"))
                 }
             } else if (target != null && dialog.submitted == null) {
-                TextButton({ dialog.choose(null) }) { Text(t("vibe.back")) }
+                BorderedButton({ dialog.choose(null) }) { Text(t("vibe.back")) }
             }
         },
         dismissButton = {
-            if (dialog.submitted == null) TextButton(cancel) { Text(t("common.cancel")) }
+            if (dialog.submitted == null) BorderedButton(cancel) { Text(t("common.cancel")) }
         })
 }

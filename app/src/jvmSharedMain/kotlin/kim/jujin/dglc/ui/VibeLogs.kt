@@ -230,7 +230,7 @@ internal fun logBlocks(body: String): List<String> = buildList {
     }
     VStrip {
         listOf("vibe.logs","vibe.problems","vibe.history").forEachIndexed { i, label ->
-            VAction(t(label), state.tab == i) { state.tab = i }
+            VTab(t(label), state.tab == i) { state.tab = i }
         }
         if (docked) {
             VAction(t("vibe.expand")) { go(if (home) HomeLogs else Logs) }
@@ -252,7 +252,7 @@ internal fun logBlocks(body: String): List<String> = buildList {
                     Text(e.body.take(240), fontFamily=FontFamily.Monospace, fontSize=12.sp,
                         lineHeight=17.sp, maxLines=2, overflow=TextOverflow.Ellipsis)
                 }
-                VAction(t("vibe.log_full")) { state.detail = row.key }
+                VAction(t("vibe.log_full"), modifier = Modifier.padding(end = VibeInset)) { state.detail = row.key }
             }
             HorizontalDivider()
         }

@@ -162,7 +162,7 @@ internal fun VibeTask.details(target: String) = buildList {
             item {
                 if (round != null && screen == Tasks) {
                     val label = "${if (open) "▾" else "▸"} ${t("vibe.graph")}  ·  ${t("vibe.round")} $round"
-                    VAction(label, open, Modifier.fillMaxWidth()) { open = !open }
+                    VAction(label, open, Modifier.fillMaxWidth().padding(horizontal = VibeInset)) { open = !open }
                     if (open) key(s.run, round) {
                         DependencyGraph(remember(s.tasks) { taskGraph(s.tasks, round) }, task, ::choose)
                     }
@@ -171,14 +171,15 @@ internal fun VibeTask.details(target: String) = buildList {
             items(s.tasks, key = { it.id }) { job ->
                 val active = task == job.id
                 val colors = MaterialTheme.colorScheme
-                Column(Modifier.fillMaxWidth().background(if (active) colors.secondaryContainer else colors.surface)) {
-                    Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                Column(Modifier.fillMaxWidth().background(colors.surface)) {
+                    Column(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
+                        .background(if (active) colors.secondaryContainer else colors.surface)
                         .semantics { selected = active }.clickable(role = Role.Button) { choose(job.id) }
-                        .padding(10.dp, 6.dp)) {
+                        .padding(VibeInset, 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         VStatus(job.status)
                         Text(job.label, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
                         Text(job.summary(next[job.round to job.spec.id].orEmpty()), fontSize = 13.sp,
-                            lineHeight = 18.sp, color = colors.onSurfaceVariant)
+                            lineHeight = 18.sp, color = if (active) colors.onSurface else colors.onSurfaceVariant)
                     }
                     if (active) {
                         VStrip {
@@ -206,7 +207,7 @@ internal fun VibeTask.details(target: String) = buildList {
                 HorizontalDivider()
             }
             items(s.workspaces) { w ->
-                VAction("${t("vibe.changes")} · ${w.base.take(8)}") {
+                VAction("${t("vibe.changes")} · ${w.base.take(8)}", modifier = Modifier.padding(horizontal = VibeInset)) {
                     submit(command("git","workspace" to w.id))
                     go(Changes)
                 }

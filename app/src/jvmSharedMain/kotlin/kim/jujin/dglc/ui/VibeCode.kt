@@ -6,7 +6,11 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.*
@@ -31,9 +35,47 @@ import kim.jujin.dglc.ui.VibeScreen.*
             Text((if (item.directory) "▸  " else "   ") + item.name.substringAfterLast('/'),
                 Modifier.fillMaxWidth().heightIn(min=48.dp).clickable { openFile(item.name) }.padding(10.dp),
                 fontSize = 14.sp)
+            HorizontalDivider()
         }
     }
 }
+private data class EditorTool(
+    val label: String, val icon: ImageVector, val active: Boolean = false, val click: () -> Unit,
+)
+
+@Composable private fun RowScope.EditorTools(buffer: VibeBuffer, reload: () -> Unit, close: () -> Unit) {
+    val editor = buffer.editor
+    val tools = buildList {
+        if (buffer.editing) {
+            add(EditorTool(t("editor.undo"), UiIcons.undo) { editor.history(false) })
+            add(EditorTool(t("editor.redo"), UiIcons.redo) { editor.history(true) })
+        }
+        add(EditorTool(t("editor.find"), UiIcons.search, editor.searching) { editor.searching = !editor.searching })
+        add(EditorTool(t("editor.wrap"), UiIcons.wrap, editor.wrap) { editor.wrap = !editor.wrap })
+        add(EditorTool(t("vibe.refresh"), UiIcons.refresh, click = reload))
+        add(EditorTool(t("common.close"), UiIcons.close, click = close))
+    }
+    // Measure the remaining space after the localized Save/Cancel buttons.
+    BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+        val slots = (maxWidth / VibeTarget).toInt()
+        val visible = if (slots >= tools.size) tools.size else (slots - 1).coerceAtLeast(0)
+        Row {
+            for (tool in tools.take(visible)) VIcon(tool.icon, tool.label, tool.active, tool.click)
+            if (visible < tools.size) Box {
+                var menu by remember(buffer, visible) { mutableStateOf(false) }
+                VIcon(UiIcons.more, t("common.more"), menu) { menu = true }
+                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    for (tool in tools.drop(visible)) DropdownMenuItem(
+                        text = { Text(tool.label) }, leadingIcon = { UiGlyph(tool.icon) },
+                        trailingIcon = { if (tool.active) UiGlyph(UiIcons.check) },
+                        modifier = Modifier.semantics { if (tool.active) selected = true },
+                        onClick = { menu = false; tool.click() })
+                }
+            }
+        }
+    }
+}
+
 @Composable internal fun VibeMemory.Editor() {
     val buffer = current ?: return
     val doc = buffer.base
@@ -55,21 +97,20 @@ import kim.jujin.dglc.ui.VibeScreen.*
     val line = prefix.count { it=='\n' }+1
     if (documents.keys.count { it.first == scope } > 1) VStrip {
         documents.filterKeys { it.first==scope }.forEach { (id,b) ->
-            VAction((if(b.editor.dirty) "● " else "")+id.second.substringAfterLast('/'),id==k) { active[scope]=id.second }
+            VTab((if(b.editor.dirty) "● " else "")+id.second.substringAfterLast('/'),id==k) { active[scope]=id.second }
         }
     }
-    VStrip {
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
+        .padding(horizontal = VibeInset), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
         if (buffer.editing) {
-            VAction(t("common.save"),editor.dirty) { save(buffer) }
+            VAction(t("common.save"), style = VActionStyle.Primary,
+                enabled = editor.dirty && !editor.saving && buffer.latest == null) { save(buffer) }
             VAction(t("common.cancel")) { discard(false) }
-            VAction(t("editor.undo")) { editor.history(false) }
-            VAction(t("editor.redo")) { editor.history(true) }
         } else if (doc.editable) VAction(t("common.edit"),true) { buffer.editing = true }
-        VAction(t("editor.find")) { editor.searching = !editor.searching }
-        VAction(t("editor.wrap"),editor.wrap) { editor.wrap = !editor.wrap }
-        VAction(t("vibe.refresh")) { openFile(doc.file) }
-        VAction(t("common.close")) { discard(true) }
+        EditorTools(buffer, reload = { openFile(doc.file) }, close = { discard(true) })
     }
+    HorizontalDivider()
     if (editor.searching) VStrip {
         OutlinedTextField(editor.query, {editor.query=it},Modifier.width(128.dp),singleLine=true)
         VAction(t("editor.next")) { editor.find() }
@@ -86,11 +127,12 @@ import kim.jujin.dglc.ui.VibeScreen.*
         }
     }
     VLabel((if (editor.dirty) "● " else "")+t(if(buffer.editing) "vibe.edit" else "vibe.read")+
-        "    Ln $line  Col ${prefix.substringAfterLast('\n').length+1}    UTF-8 ${doc.newline}",Modifier.padding(horizontal=8.dp),true)
+        "    Ln $line  Col ${prefix.substringAfterLast('\n').length+1}    UTF-8 ${doc.newline}",Modifier.fillMaxWidth()
+        .background(MaterialTheme.colorScheme.surfaceContainer).padding(VibeInset, 4.dp), true)
     editor.error?.let { Text(it,fontSize=12.sp,color=MaterialTheme.colorScheme.error) }
     val latest=buffer.latest
     if (latest!=null) {
-        Text(t("vibe.changed"),fontSize=13.sp,color=MaterialTheme.colorScheme.error)
+        Text(t("vibe.changed"), Modifier.padding(VibeInset, 4.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
         VStrip {
             VAction(t("vibe.compare")) { buffer.compare=!buffer.compare }
             VAction(t("vibe.copy")) { copy(editor.value.text) }
@@ -115,8 +157,8 @@ import kim.jujin.dglc.ui.VibeScreen.*
 @Composable internal fun VibeMemory.ChangeList() {
     val git = changes[key]
     VStrip {
-        VAction(t("vibe.original"),git?.workspace.isNullOrEmpty()) { submit(command("git")) }
-        for (w in overview.workspaces) VAction("±  ${w.task.take(6)} · ${w.base.take(7)}",w.id==git?.workspace) {
+        VTab(t("vibe.original"),git?.workspace.isNullOrEmpty()) { submit(command("git")) }
+        for (w in overview.workspaces) VTab("±  ${w.task.take(6)} · ${w.base.take(7)}",w.id==git?.workspace) {
             submit(command("git","workspace" to w.id))
         }
     }
@@ -131,6 +173,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                     Text("${file.status}  ${file.name}",Modifier.weight(1f),fontSize=13.sp,fontFamily=FontFamily.Monospace)
                     VLabel("+${file.added} −${file.removed}",accent=true)
                 }
+                HorizontalDivider()
             }
             items(git.modules) { m ->
                 val path=m.str("path")

@@ -106,9 +106,9 @@ internal fun VibeMemory.useFolder(picker: ProjectFolders, listing: VibeFolders) 
                 }
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(cancel) { Text(t("common.cancel")) }
+                    BorderedButton(cancel) { Text(t("common.cancel")) }
                     if (listing != null && !listing.failed) {
-                        TextButton({ useFolder(picker, listing) }) { Text(t("vibe.use_folder")) }
+                        BorderedButton({ useFolder(picker, listing) }) { Text(t("vibe.use_folder")) }
                     }
                 }
             }
