@@ -140,6 +140,7 @@ def update(agent):
 
 
 def config(agent, mux, *, inspected=None):
+    """Validate the installed files and return the routes Codex must also report live."""
     require(agent in AGENTS)
     # Discovery already queried this CLI. Jobs must still check it afresh before launch.
     version, why = observer.cli_version(agent) if inspected is None else (inspected['version'], inspected['unsupported'])
@@ -152,9 +153,12 @@ def config(agent, mux, *, inspected=None):
     require(not data.get('disableAllHooks') and data.get('enabled', True) is not False and
             data.get('dgl-observer-v1', {}).get('enabled', True) is not False, 'inactive')
     # Verify every required route, not merely one DGL handler.
-    expected = observer.transformed(data, agent, mux, True, observer.hook_events(agent, version))
+    events = observer.hook_events(agent, version)
+    expected = observer.transformed(data, agent, mux, True, events)
     require(data == expected, 'hook')
-    return version
+    if agent == 'Codex':
+        command = observer.hook_command(agent, mux)
+        return {(event[0].lower() + event[1:], command) for event in events}
 
 
 def matching(profile, models):
@@ -174,10 +178,10 @@ def discovery(agent, cwd, mux, *, inspection=None):
         detail.update(version=c['version'][:100], installed=c['installed'], path=c['path'])
         require(not c.get('error'), c.get('error'))
         detail['token'] = info['token']
-        config(agent, mux, inspected=c)
+        routes = config(agent, mux, inspected=c)
         with Protocol(agent, cwd) as client:
             failure = 'protocol'
-            models = client.start()
+            models = client.start(routes)
             detail.update(models=models, active=True, login=True)
     except Problem as exc:
         detail.update(error=str(exc))
@@ -187,7 +191,7 @@ def discovery(agent, cwd, mux, *, inspection=None):
 
 
 class Protocol:
-    """One fresh authenticated session per job. SessionStart must precede user input."""
+    """One authenticated session and one single-use SessionStart challenge per job."""
     def __init__(self, agent, cwd, profile=None, session='', readonly=False, tick=lambda: None):
         self.agent = agent
         self.cwd = str(cwd)
@@ -197,6 +201,7 @@ class Protocol:
         self.tick = tick
         self.messages = queue.Queue(128)
         self.deadline = time.monotonic() + 25
+        self.codex_start_deadline = None
         self.serial = 0
         self.proof = ROOT / 'probes' / uid()
         self.proc = None
@@ -314,6 +319,8 @@ class Protocol:
     def receive(self):
         while True:
             self.tick()
+            if self.codex_start_deadline:
+                self.check_codex_start()
             require(not self.deadline or time.monotonic() < self.deadline, 'timeout')
             try:
                 message = self.messages.get(timeout=.2)
@@ -350,20 +357,31 @@ class Protocol:
                 return m['result']
             self.handle(m)
 
-    def start(self):
-        if self.agent == 'Claude':
-            models = self.claude_start()
-        elif self.agent == 'Codex':
-            models = self.codex_start()
-        else:
-            models = self.acp_start()
-        end = time.monotonic() + 5
-        while self.proof.read_text() != self.agent + ':active':
-            self.check_open()
-            require(time.monotonic() < end, 'inactive')
-            self.tick()
-            time.sleep(.05)
+    def consume_start(self):
+        if self.proof.read_text() != self.agent + ':active':
+            return False
         self.proof.unlink()
+        return True
+
+    def check_codex_start(self, *, required=False):
+        if self.consume_start():
+            self.codex_start_deadline = None
+        else:
+            require(not required and time.monotonic() < self.codex_start_deadline, 'codex_session')
+
+    def start(self, routes):
+        if self.agent == 'Codex':
+            # thread/start and thread/resume queue SessionStart. A discovery
+            # probe must not submit a turn just to trigger the hook.
+            models = self.codex_start(routes)
+        else:
+            models = self.claude_start() if self.agent == 'Claude' else self.acp_start()
+            end = time.monotonic() + 5
+            while not self.consume_start():
+                self.check_open()
+                require(time.monotonic() < end, 'inactive')
+                self.tick()
+                time.sleep(.05)
         models = {k: [e for e in v if isinstance(e, str) and MODEL.fullmatch(e)]
                   for k, v in models.items() if isinstance(k, str) and MODEL.fullmatch(k)}
         require(models, 'model')
@@ -371,17 +389,24 @@ class Protocol:
             matching(self.profile, models)
         return models
 
-    def codex_start(self):
+    def codex_start(self, routes):
         self.rpc('initialize', clientInfo=dict(name='dgl', title='DGL', version='1'),
                  capabilities=dict(experimentalApi=True))
         self.send(method='initialized')
         account = self.rpc('account/read', refreshToken=False).get('account')
         require(isinstance(account, dict) and account.get('type'), 'login')
         entries = self.rpc('hooks/list', cwds=[self.cwd])['data']
-        hooks = [h for item in entries for h in item['hooks'] if observer.owned(
-            {'type': 'command', 'command': h.get('command', '')})]
-        require(any(h['eventName'] == 'sessionStart' for h in hooks) and
-                all(h.get('enabled') is True and h.get('trustStatus') in ('trusted', 'managed') for h in hooks), 'inactive')
+        # Check the exact commands validated on disk. A different CLI's
+        # observer or an unrelated trusted SessionStart is not sufficient.
+        require(len(entries) == 1, 'codex_hooks')
+        enabled = set()
+        for hook in entries[0]['hooks']:
+            route = hook['eventName'], hook.get('command')
+            if hook.get('handlerType') == 'command' and route in routes:
+                require(hook.get('enabled') is True and hook.get('trustStatus') in ('trusted', 'managed'),
+                        'codex_hooks')
+                enabled.add(route)
+        require(routes and enabled == routes, 'codex_hooks')
         models, cursor = {}, None
         for _ in range(32):
             page = self.rpc('model/list', **({'cursor': cursor} if cursor else {}))
@@ -460,6 +485,9 @@ class Protocol:
                               input=[dict(type='text', text=prompt, text_elements=[])],
                               effort=self.profile.get('effort') or None)
             self.turn = identifier(result['turn']['id'])
+            # Drain startup notices (including MCP) while waiting for the
+            # hook. The first turn item or request must already have proof.
+            self.codex_start_deadline = time.monotonic() + 25
         else:
             result = self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text=prompt)])
             require(result.get('stopReason') == 'end_turn', 'provider')
@@ -559,6 +587,8 @@ class Protocol:
     def codex_scope(self, p, completed=False):
         turn = p['turn']['id'] if completed else p.get('turnId')
         require(self.turn and p.get('threadId') == self.session and turn == self.turn, 'protocol')
+        if self.codex_start_deadline:
+            self.check_codex_start(required=True)
 
     def codex_request(self, method, p):
         key = identifier(p['itemId'])

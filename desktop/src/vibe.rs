@@ -185,7 +185,9 @@ fn profile(v: &Value) -> String {
         .join(" · ")
 }
 fn cli_status(agent: &VibeAgent) -> &str {
-    if agent.active {
+    if agent.active && agent.agent == "Codex" {
+        t("vibe.codex_ready")
+    } else if agent.active {
         t("vibe.ready")
     } else {
         agent.error.as_deref().unwrap_or_default()

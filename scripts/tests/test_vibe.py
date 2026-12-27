@@ -817,6 +817,29 @@ class HostTest(unittest.TestCase):
             with self.assertRaisesRegex(Problem, 'protocol'):
                 acp.handle(dict(id=3, method='session/request_permission', params=dict(sessionId='other')))
 
+    def test_codex_requires_its_own_start_proof_before_a_permission_or_result(self):
+        client = adapters.Protocol('Codex', self.path, session='thread')
+        client.turn = 'turn'
+        client.events = lambda *_: self.fail('unverified output')
+        client.answer = lambda *_: self.fail('unverified permission')
+        client.proof.parent.mkdir()
+        client.proof.write_text('Claude:active')
+        client.codex_start_deadline = time.monotonic() + 25
+        scope = dict(threadId='thread', turnId='turn')
+        with patch.object(client, 'send') as send:
+            for message in (
+                dict(id=1, method='item/commandExecution/requestApproval',
+                     params=dict(scope, itemId='command', command='write')),
+                dict(method='turn/completed', params=dict(threadId='thread', turn=dict(id='turn', status='completed')))
+            ):
+                with self.assertRaisesRegex(Problem, 'codex_session'):
+                    client.handle(message)
+            send.assert_not_called()
+        self.assertFalse(client.done)
+        client.codex_start_deadline = time.monotonic() - 1
+        with self.assertRaisesRegex(Problem, 'codex_session'):
+            client.receive()
+
     def test_codex_grants_only_the_reviewed_change_and_turn_permissions(self):
         client = adapters.Protocol('Codex', self.path, session='session')
         client.turn = 'turn'
@@ -1270,6 +1293,7 @@ class LiveRunner(unittest.TestCase):
         check = self.call('probe', agent=agent)
         info = next(a for a in check['agents'] if a['agent'] == agent)
         self.assertFalse(info['active'])
+        self.assertEqual(info['error'], 'hook')
         check = self.call('hook', confirmed=True, agent=agent, install=True, token=info['token'])
         self.assertNotIn('error', check)
         info = next(a for a in check['agents'] if a['agent'] == agent)
@@ -1378,6 +1402,7 @@ class LiveRunner(unittest.TestCase):
                         self.assertEqual(self.records('answers').count(exe + ' ' + label), turn + 1)
                 self.assertEqual(self.records('sessions').count(exe + ' resume'), 1)
                 self.assertEqual(self.records('sessions').count(exe + ' new'), 2)  # probe and first turn
+                self.assertEqual(self.records('starts').count(exe), 2 if agent == 'Codex' else 3)
 
     def test_expired_login_and_inactive_hook_prevent_prompts_for_every_provider(self):
         self.call('register', text=str(self.path))
@@ -1394,12 +1419,11 @@ class LiveRunner(unittest.TestCase):
                 info = next(a for a in state['agents'] if a['agent'] == agent)
                 self.assertFalse(info['login'] or info['active'] or info['models'])
                 self.assertEqual(self.call('send', text='again', conversationRevision=1)['error'], 'login')
-                self.scenario('')
-                (self.home / 'disabled').touch()
+                self.scenario('disabled')
                 check = self.call('probe', agent=agent)
-                (self.home / 'disabled').unlink()
+                self.scenario('')
                 info = next(a for a in check['agents'] if a['agent'] == agent)
-                self.assertEqual(info['error'], 'inactive')
+                self.assertEqual(info['error'], 'codex_hooks' if agent == 'Codex' else 'inactive')
                 self.assertFalse(info['active'])
                 self.assertFalse(self.records('prompts'))
 
@@ -1524,12 +1548,36 @@ class LiveRunner(unittest.TestCase):
     def test_trust_and_disabled_hooks_gate_execution(self):
         self.call('register', text=str(self.path))
         self.install('Codex')
-        (self.home / 'untrusted').touch()
-        self.assertEqual(self.call('probe', agent='Codex')['agents'][0]['error'], 'inactive')
-        (self.home / 'untrusted').unlink()
-        (self.home / 'disabled').touch()
-        self.assertEqual(self.call('probe', agent='Codex')['agents'][0]['error'], 'inactive')
-        self.assertFalse((self.home / 'prompts').exists())
+        for case in ('untrusted', 'modified', 'disabled', 'missing-route', 'wrong-agent'):
+            with self.subTest(case=case):
+                self.scenario(case)
+                info = self.call('probe', agent='Codex')['agents'][0]
+                self.assertTrue(info['installed'])
+                self.assertEqual(info['error'], 'codex_hooks')
+                self.assertFalse(info['active'] or info['models'])
+        self.assertEqual(self.records('sessions'), ['codex new'])
+        self.assertFalse(self.records('prompts'))
+
+    def test_codex_checks_trust_before_sending_and_waits_for_session_start_only_on_a_turn(self):
+        self.call('register', text=str(self.path))
+        info = self.install('Codex')
+        self.assertEqual(info['models'], {'gpt-test': ['high']})
+        self.assertFalse(self.records('starts') or self.records('prompts'))
+        self.assertFalse(list((self.home / '.local/share/dgl-vibe/v1/probes').iterdir()))
+        self.scenario('untrusted')
+        self.call('send', conversation='', projectRevision=0, text='private', initial=dict(profile=CODEX))
+        state = self.wait(lambda s: s['status'] == 'failed')
+        self.assertEqual(state['tasks'][0]['error'], 'codex_hooks')
+        self.assertFalse(state['agents'][0]['active'] or self.records('prompts'))
+        self.scenario('')
+        self.assertTrue(self.call('probe', agent='Codex')['agents'][0]['active'])
+        self.scenario('silent-start')
+        self.call('send', conversationRevision=1, text='once')
+        state = self.wait(lambda s: s['status'] == 'failed')
+        self.assertEqual(state['tasks'][0]['error'], 'codex_session')
+        self.assertFalse(state['agents'][0]['active'] or state['tasks'][0]['result'] or state['approvals'])
+        self.assertEqual(self.records('prompts'), ['codex'])
+        self.assertFalse(list((self.home / '.local/share/dgl-vibe/v1/probes').iterdir()))
 
     def test_first_send_with_only_a_draft_model_survives_reconnection(self):
         self.call('register', text=str(self.path))

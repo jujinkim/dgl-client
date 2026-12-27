@@ -67,6 +67,8 @@ fn error(value: &str) -> &str {
         "config" => t("agent.error.config_unreadable"),
         "json" => t("agent.error.config_json"),
         "symlink" => t("agent.error.config_symlink"),
+        "codex_hooks" => t("vibe.codex_hooks"),
+        "codex_session" => t("vibe.codex_session"),
         "inactive" | "hook" => t("vibe.inactive"),
         "login" => t("vibe.login"),
         "model" => t("vibe.model_error"),
@@ -977,6 +979,8 @@ mod tests {
             "provider",
             "login",
             "inactive",
+            "codex_hooks",
+            "codex_session",
             "protocol",
         ] {
             assert_ne!(error(code), t("vibe.error"));

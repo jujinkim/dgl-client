@@ -59,9 +59,14 @@ hook = (data['dgl-observer-v1']['SessionStart'][0] if exe == 'agy'
 
 def start(resume):
     log('sessions', exe + (' resume' if resume else ' new'))
-    if not (home / 'disabled').exists():
-        subprocess.run(shlex.split(hook), input=b'{"hook_event_name":"SessionStart"}', check=True,
-                       stdout=subprocess.DEVNULL)
+    if exe != 'codex' and scenario != 'disabled':
+        session_start()
+
+
+def session_start():
+    log('starts', exe)
+    subprocess.run(shlex.split(hook), input=b'{"hook_event_name":"SessionStart"}', check=True,
+                   stdout=subprocess.DEVNULL)
 
 
 def repeat(**message):
@@ -224,8 +229,21 @@ for line in sys.stdin:
     elif method == 'account/read':
         result = dict(account=None if scenario == 'expired' else dict(type='chatgpt'))
     elif method == 'hooks/list':
-        result = dict(data=[dict(hooks=[dict(eventName='sessionStart', enabled=True, command=hook,
-            trustStatus='untrusted' if (home / 'untrusted').exists() else 'trusted')])])
+        assert params['cwds'] == [str(Path.cwd())]
+        hooks = [dict(eventName=event[0].lower() + event[1:], handlerType='command',
+                      enabled=True, command=handler['command'], trustStatus='trusted')
+                 for event, groups in data['hooks'].items() for group in groups for handler in group['hooks']]
+        if scenario in ('untrusted', 'modified'):
+            hooks[-1]['trustStatus'] = scenario
+        elif scenario == 'disabled':
+            hooks[0]['enabled'] = False
+        elif scenario == 'missing-route':
+            hooks = [h for h in hooks if h['eventName'] != 'preToolUse']
+        elif scenario == 'wrong-agent':
+            hooks[0]['command'] = hook.replace('--agent Codex', '--agent Claude')
+        hooks.append(dict(eventName='sessionStart', handlerType='command', command='other',
+                          enabled=False, trustStatus='untrusted'))
+        result = dict(data=[dict(cwd=str(Path.cwd()), hooks=hooks)])
     elif method == 'model/list':
         if not params.get('cursor'):
             result = dict(data=[dict(model='hidden', hidden=True)], nextCursor='next')
@@ -244,6 +262,11 @@ for line in sys.stdin:
     elif method == 'turn/start':
         assert params['threadId'] == session and params['effort'] == 'high'
         send(id=ident, result=dict(turn=dict(id='turn')))
+        # Codex 0.180 queues SessionStart on thread/start and thread/resume.
+        # It runs on the first turn, before the first model request.
+        send(method='turn/started', params=dict(threadId=session, turn=dict(id='turn')))
+        if scenario != 'silent-start':
+            session_start()
         prompt(params['input'][0]['text'])
         continue
     elif method in ('session/new', 'session/load'):

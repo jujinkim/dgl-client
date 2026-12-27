@@ -372,14 +372,14 @@ class Worker:
             # No goal leaves the host until every configured provider has passed a live handshake.
             for other in {p['agent'] for p in settings['roles'].values()} - {agent}:
                 self.agent = other
-                adapters.config(other, mux)
+                routes = adapters.config(other, mux)
                 with adapters.Protocol(other, job['path'], tick=self.check) as probe:
-                    models = probe.start()
+                    models = probe.start(routes)
                     for p in settings['roles'].values():
                         if p['agent'] == other:
                             adapters.matching(p, models)
         self.agent = agent
-        adapters.config(agent, mux)
+        routes = adapters.config(agent, mux)
         work = db.execute('SELECT * FROM workspace WHERE task=?', (job['id'],)).fetchone()
         if work:
             self.check(True)
@@ -395,7 +395,7 @@ class Worker:
         session = sessions.get(session_key, '') if main else ''
         prompt = instruction(db, job)
         with adapters.Protocol(agent, path, profile, session, not job['writer'], self.check) as client:
-            models = client.start()
+            models = client.start(routes)
             if job['kind'] == 'plan':
                 for p in settings['roles'].values():
                     if p['agent'] == agent:
@@ -467,7 +467,7 @@ def worker(task, token):
             db.execute('BEGIN IMMEDIATE')
             if db.execute("SELECT 1 FROM task WHERE id=? AND token=? AND status='running'", (task, claim)).fetchone():
                 code = str(exc) if isinstance(exc, Problem) else 'protocol'
-                if owner and code in ('login', 'inactive', 'hook', 'missing', 'old', 'model'):
+                if owner and code in ('login', 'inactive', 'hook', 'codex_hooks', 'codex_session', 'missing', 'old', 'model'):
                     owner.invalidate_profile(code)
                 fail(db, task, code)
     finally:

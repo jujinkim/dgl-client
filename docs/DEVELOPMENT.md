@@ -92,6 +92,8 @@ python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux
 `LiveRunner`는 네 실행 파일의 초기화·모델 선택·SessionStart, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. 질문 대기 중 클라이언트를 종료하고 다시 연결해 실행·작업·질문 ID가 유지되는지 확인합니다. 같은 답변을 원래 요청 ID로 다시 보내면 이전 결과가 돌아오고, 새 요청 ID로 중복 제출하면 거절돼야 합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
 `HostTest`에서는 동시에 같은 작업 토큰을 소비하는 경우와 이전 토큰의 쓰기, 잘못된 턴·권한 범위, 중단된 작업의 늦은 답변을 검사합니다. 장시간 대기 없이 임시 DB의 상태 갱신 시각을 옮겨 관리자 복구를 확인합니다.
 
+Codex 0.180.0은 스레드를 시작하거나 복원할 때 [시작 훅을 예약](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/session.rs#L2369-L2406)하고 [첫 턴에서 실행](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs#L412-L418)합니다. 모의 CLI도 `turn/start`까지 훅을 실행하지 않습니다. `LiveRunner`에서 설치·검사만으로는 턴을 보내지 않는지, 훅의 신뢰를 철회하면 작업이 차단되는지, 실제 훅 응답이 빠지면 결과를 버리는지 확인합니다.
+
 Codex 파일 권한 형식은 `codex app-server generate-json-schema --experimental --out <임시 폴더>`가 생성한 `PermissionsRequestApprovalParams.json`에서 확인할 수 있습니다. `test_codex_nullable_file_fields_still_require_the_exact_card_and_one_turn`은 명시적인 파일 경로와 함께 전달된 `entries: null` 또는 `globScanMaxDepth: null`을 검사합니다. 경로가 없거나 알 수 없는 필드, glob 또는 탐색 깊이가 지정된 파일 권한은 부여하지 않습니다.
 
 Claude Code의 macOS 네이티브 설치는 `~/.local/share/claude/versions` 바로 아래에 실행 파일이 있거나 해당 버전 링크가 같은 버전의 `bundles/…/claude.app/Contents/MacOS/claude`를 가리킬 때 인식합니다. `HostTest`는 임시 링크와 모의 명령으로 설치 방식 판별, 미승인·사용 중 업데이트 차단, 승인 후 재검사를 확인합니다.

@@ -220,8 +220,9 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                             fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         VLabel(agent?.version.orEmpty())
                     }
-                    if (agent?.active == true) VLabel(t("vibe.ready"), accent = true)
-                    else if (!agent?.error.isNullOrEmpty()) Text(agent.error.orEmpty(),
+                    if (agent?.active == true) {
+                        VLabel(if (name == "Codex") t("vibe.codex_ready") else t("vibe.ready"), accent = true)
+                    } else if (!agent?.error.isNullOrEmpty()) Text(agent.error.orEmpty(),
                         color = MaterialTheme.colorScheme.error, fontSize = 13.sp, lineHeight = 18.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
                         VAction(t("vibe.check")) { submit(command("probe", "agent" to name)) }
