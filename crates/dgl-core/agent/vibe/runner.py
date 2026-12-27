@@ -4,11 +4,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 
 # Installed through python -I. Only load siblings from this private, versioned bundle.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -287,7 +288,7 @@ def change(db, q, mux):
         if op == 'settings':
             settings = q['settings']
             require(set(settings) == set(DEFAULTS))
-            jobs.validate_settings(db, key, settings)
+            jobs.validate_settings(db, key, settings, previous=json.loads(project['settings']))
             db.execute('UPDATE project SET settings=? WHERE id=?', (encode(settings), key))
         if op == 'renameProject':
             db.execute('UPDATE project SET name=? WHERE id=?', (label(q['text']), key))
@@ -446,20 +447,71 @@ def home_bodies(db, seqs):
 
 
 def checked_agents(db, key):
-    profiles = [json.loads(r[0]) for r in db.execute('SELECT details FROM agent_profile WHERE project=?', (key,))]
-    if not any('token' in p for p in profiles):
-        return profiles
-    # The host dialog can change hooks while this runner is connected. Never
-    # launch any CLI on a refresh or claim readiness from an obsolete check.
-    revisions = {}
-    if observer.DB.is_file():
-        try:
-            with closing(sqlite3.connect(observer.DB.as_uri() + '?mode=ro', uri=True, timeout=0.1)) as settings:
-                revisions = observer.setup_revisions(settings)
-        except sqlite3.Error:
-            return [p for p in profiles if 'token' not in p]
-    return [p for p in profiles if 'token' not in p or
-            p.get('config', {}).get('revision') == revisions.get(p['agent'], '')]
+    profiles = list(jobs.project_checks(db, key).values())
+    # A prior runner may have rejected a compatible recorder. Offer a new
+    # connection check, never a needless hook rewrite or unverified models.
+    if any(p.get('error') == 'helper' for p in profiles):
+        supported = adapters.recorder_agents()
+        for p in profiles:
+            if p.get('error') == 'helper' and p['agent'] in supported:
+                p.update(error='unchecked', active=False, models={})
+                p.pop('token', None)
+    return profiles
+
+
+class ProjectDiscovery:
+    """Only an explicit project visit starts checks. Polls just collect finished work."""
+    def __init__(self):
+        self.pool = ThreadPoolExecutor(max_workers=len(adapters.AGENTS))
+        self.pending = {}
+        self.visited = set()
+
+    def start(self, db, state, mux, *, after_install=None):
+        key = state['project']
+        if not key:
+            return
+        first_visit = key not in self.visited
+        self.visited.add(key)
+        path = next(p['path'] for p in state['projects'] if p['id'] == key)
+        checked = {p['agent']: p for p in state['agents']}
+        previous = dict(db.execute('SELECT agent,details FROM agent_profile WHERE project=?', (key,)))
+        for agent in adapters.AGENTS:
+            profile = checked.get(agent, {})
+            if agent == after_install or profile.get('active') or (key, agent) in self.pending:
+                continue
+            # An account-wide hook change invalidates the old profile. Pick
+            # that CLI up on the next visit without polling failed checks.
+            if profile and not first_visit and not after_install:
+                continue
+            if after_install and profile and profile.get('error') not in ('hook', 'helper', 'repair', 'unchecked'):
+                continue
+            if not shutil.which(agent.lower()):
+                continue
+            # A slow or unavailable CLI must not block the editor or the other agents.
+            future = self.pool.submit(adapters.discovery, agent, path, mux[0], automatic=True)
+            self.pending[key, agent] = future, previous.get(agent)
+
+    def collect(self, db, q):
+        for scope, (future, before) in list(self.pending.items()):
+            key, agent = scope
+            if q.get('agent') == agent and (q['op'] in ('hook', 'update') or
+                                            (q['op'] == 'probe' and q.get('project') == key)):
+                # The user's explicit check supersedes this result even if both are identical.
+                future.cancel()
+                del self.pending[scope]
+                continue
+            if not future.done():
+                continue
+            del self.pending[scope]
+            details = future.result()
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                current = db.execute('SELECT details FROM agent_profile WHERE project=? AND agent=?', scope).fetchone()
+                if (current[0] if current else None) != before or not adapters.current_checks([details]):
+                    continue
+                if db.execute('SELECT 1 FROM maintenance WHERE agent=?', (agent,)).fetchone():
+                    continue
+                db.execute('INSERT OR REPLACE INTO agent_profile VALUES(?,?,?)', (*scope, encode(details)))
 
 
 def snapshot(db, q):
@@ -659,6 +711,7 @@ def handle(db, q, mux, cache=None, session_mux=None):
 def serve(mux, session_mux):
     db = open_store()
     cache = {}
+    checks = ProjectDiscovery()
     print('\x1e' + encode(dict(installed=True)), flush=True)
     for raw in sys.stdin.buffer:
         receipt = {}
@@ -668,7 +721,16 @@ def serve(mux, session_mux):
             if 'id' in q:
                 require(isinstance(q['id'], str) and re.fullmatch('[a-f0-9]{32}', q['id']))
                 receipt['requestId'] = q['id']
-            out = encode(dict(handle(db, q, mux, cache, session_mux), **receipt))
+            discover = q.pop('discover', False) is True and 'id' in q
+            checks.collect(db, q)
+            state = handle(db, q, mux, cache, session_mux)
+            if state.get('project') and 'agents' in state and not q.get('summary'):
+                if discover and q['op'] in ('register', 'importSession', 'snapshot'):
+                    checks.start(db, state, mux)
+                if q['op'] == 'hook' and q['install'] and state['project'] in checks.visited:
+                    checks.start(db, state, mux, after_install=q['agent'])
+                state['checkingAgents'] = [agent for key, agent in checks.pending if key == state['project']]
+            out = encode(dict(state, **receipt))
             require(len(out.encode()) < 4 * 1024 * 1024 - 32, 'large')
         except Exception as error:
             db.rollback()
@@ -679,6 +741,7 @@ def serve(mux, session_mux):
                 code = 'duplicate'
             out = encode(dict(installed=True, error=code, **receipt))
         print('\x1e' + out, flush=True)
+    checks.pool.shutdown(cancel_futures=True)
 
 
 if __name__ == '__main__':

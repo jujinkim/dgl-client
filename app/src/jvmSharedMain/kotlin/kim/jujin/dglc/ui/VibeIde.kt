@@ -177,13 +177,14 @@ import kim.jujin.dglc.ui.VibeScreen.*
                                           width: Dp,height: Dp,wide: Boolean) {
     val panel = if (modelsOverSettings) Settings else popup ?: return
     val narrow = width < 680.dp
-    val categoryList = panel == Settings && narrow && category != null
+    val categoryList = panel == Settings && narrow && category != null && !modelsOverSettings
     val dismiss = { if (categoryList) category = null else dismissPopup() }
     val size = Modifier.fillMaxWidth().heightIn(max=height*0.8f)
-    if (panel == Approval || panel == Models && (picker != "chat" || !wide) ||
+    if (panel == Approval || panel == Models && !wide ||
         panel == Projects && !wide) {
-        ModalBottomSheet(onDismissRequest = ::dismissPopup) {
-            Column(size) {
+        ModalBottomSheet(onDismissRequest = ::dismissPopup,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = panel == Models)) {
+            Column(if (panel == Models) Modifier.fillMaxWidth().height(height * 0.8f) else size) {
                 when (panel) {
                     Models -> ModelPicker()
                     Approval -> LazyColumn { items(overview.approvals,key={it.id}) { ApprovalRequest(it) } }
@@ -193,25 +194,31 @@ import kim.jujin.dglc.ui.VibeScreen.*
         }
         return
     }
-    if (panel == Models) return // Wide chat picker is anchored to the model control.
     Dialog(dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        Surface(Modifier.widthIn(max=if (panel==Settings) 760.dp else 540.dp)
-            .padding(horizontal=12.dp).then(size)) {
+        val frame = if (panel == Settings || panel == Models) {
+            Modifier.widthIn(max = if (panel == Settings) 920.dp else 680.dp)
+                .fillMaxWidth().height((height - 24.dp).coerceIn(0.dp, 680.dp))
+        } else Modifier.widthIn(max = 516.dp).then(size)
+        Surface(Modifier.padding(horizontal = 12.dp).then(frame)) {
             Column {
                 Row(Modifier.fillMaxWidth().height(VibeTarget).padding(start=VibeInset),
                     verticalAlignment=Alignment.CenterVertically) {
-                    if (categoryList) VIcon(UiIcons.arrowLeft,t("common.back"),click=dismiss)
-                    Text(t(if (panel==Settings) "vibe.setup" else "vibe.manage_projects"),
+                    if (categoryList || modelsOverSettings) VIcon(UiIcons.arrowLeft,t("common.back"),click=dismiss)
+                    Text(t(when {
+                        modelsOverSettings || panel == Models -> "vibe.choose"
+                        panel == Settings -> "vibe.setup"
+                        else -> "vibe.manage_projects"
+                    }),
                         Modifier.weight(1f),fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                     VIcon(UiIcons.close,t("common.close"),click=::closePopup)
                 }
                 HorizontalDivider()
-                if (panel==Settings) AgentSettings(settings,narrow) else ProjectList(model,edit)
+                when (panel) {
+                    Settings -> AgentSettings(settings,narrow)
+                    Models -> ModelPicker()
+                    else -> ProjectList(model,edit)
+                }
             }
         }
-    }
-    // Keep the settings scroll position and the originating control mounted.
-    if (modelsOverSettings) ModalBottomSheet(onDismissRequest = ::dismissPopup) {
-        Column(size) { ModelPicker() }
     }
 }

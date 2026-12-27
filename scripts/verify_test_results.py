@@ -6,6 +6,7 @@ from evidence import ROOT, context, write_report
 
 TESTS = {
     'VibeWorkspaceTest': ['ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups',
+                          'agentDiscoveryKeepsTheDraftAndUpdatesTheOpenPicker',
                           'popupAndFileLifecycleKeepTargetSelectionAndHistory',
                           'splitTabsKeepChatTargetsDraftsAndLocalGeometrySeparate',
                           'splitPagesReuseTheRightGroupAndFollowFirstSendReceipts',

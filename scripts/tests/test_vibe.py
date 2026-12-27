@@ -1,12 +1,14 @@
 """No user tmux server, repositories, HOME, API credentials or live CLI requests."""
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -172,6 +174,41 @@ class HostTest(unittest.TestCase):
         self.assertEqual(state['tasks'][0]['kind'], 'plan')
         self.assertEqual(state['tasks'][0]['profile'], CODEX)
         self.assertEqual(state['projects'][0]['settings'], direct)
+
+    def test_model_setup_is_incremental_but_all_participants_must_pass_at_send(self):
+        db, key = self.db, self.register()
+
+        def save(revision, settings):
+            return runner.mutation(db, dict(op='settings', id=store.uid(), project=key,
+                                            projectRevision=revision, settings=settings), self.mux)
+
+        def checked(agent, model):
+            with db:
+                db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, agent, store.encode(
+                    dict(active=True, login=True, models={model: ['high', 'low']}))))
+
+        checked('Claude', 'sonnet')
+        roles = dict(runner.DEFAULTS, roles=SETTINGS['roles'])
+        save(0, roles)  # Choose a role before choosing the main agent.
+        with self.assertRaisesRegex(Problem, 'unchecked'):
+            save(1, SETTINGS)
+        checked('Codex', 'gpt-test')
+        save(1, SETTINGS)
+        with db:
+            db.execute("DELETE FROM agent_profile WHERE agent='Claude'")
+        changed = dict(SETTINGS, main=dict(CODEX, effort='low'))
+        save(2, changed)
+        with self.assertRaisesRegex(Problem, 'unchecked'):
+            save(3, dict(changed, roles={'new': CLAUDE}))
+        with self.assertRaisesRegex(Problem, 'model'):
+            save(3, dict(changed, main=dict(CODEX, model='missing')))
+        send = dict(op='send', project=key, projectRevision=3, id=store.uid(), text='goal')
+        with self.assertRaisesRegex(Problem, 'unchecked'):
+            runner.mutation(db, send, self.mux)
+        self.assertFalse(runner.snapshot(db, dict(project=key))['conversations'])
+        save(3, dict(changed, orchestrate=False))
+        direct = runner.mutation(db, dict(send, projectRevision=4), self.mux)
+        self.assertEqual(runner.snapshot(db, direct)['tasks'][0]['profile'], changed['main'])
 
     def test_project_editor_preserves_encoding_and_refuses_stale_and_busy_writes(self):
         key = self.register()
@@ -461,7 +498,6 @@ class HostTest(unittest.TestCase):
         # Re-open the original v1 schema without synthetic timestamps for legacy messages.
         legacy = self.home / 'legacy'
         legacy.mkdir()
-        import sqlite3
         old = sqlite3.connect(legacy / 'vibe.sqlite')
         old.executescript("""
             CREATE TABLE conversation(id TEXT PRIMARY KEY, name TEXT);
@@ -1004,6 +1040,55 @@ class HostTest(unittest.TestCase):
                         adapters.config(agent, self.mux[0])
                 helper.write_bytes((SOURCE / 'observer.py').read_bytes())
                 adapters.config(agent, self.mux[0])
+
+    def test_known_recorders_are_scoped_and_cached_repair_never_grants_readiness(self):
+        helper = self.home / 'observer.py'
+        helper.write_text('# fixture with SessionStart only')
+        digest = hashlib.sha256(helper.read_bytes()).hexdigest()
+        key = self.register()
+        with patch.object(adapters.observer, 'HELPER', helper), \
+                patch.dict(adapters.COMPATIBLE_RECORDERS, {digest: ('Codex', 'Claude', 'Grok')}):
+            for name in adapters.AGENTS:
+                with self.db:
+                    self.db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, name, store.encode(
+                        dict(agent=name, installed=True, active=False, models={}, error='helper'))))
+            with patch.object(adapters, 'Protocol') as client:
+                checks = runner.checked_agents(self.db, key)
+                client.assert_not_called()
+            self.assertEqual({p['agent']: p['error'] for p in checks},
+                             dict(Codex='unchecked', Claude='unchecked', Agy='helper', Grok='unchecked'))
+            self.assertFalse(any(p['active'] or p['models'] for p in checks))
+            helper.write_text('# modified')
+            self.assertFalse(adapters.recorder_agents())
+            helper.unlink()
+            helper.symlink_to(SOURCE / 'observer.py')
+            self.assertFalse(adapters.recorder_agents())
+
+    def test_automatic_checks_never_launch_quarantined_binaries_or_supersede_manual_results(self):
+        with patch.object(adapters.shutil, 'which', return_value='/bin/fixture'), \
+                patch.object(adapters.observer, 'quarantined', return_value=True), \
+                patch.object(adapters, 'installation') as launch:
+            check = adapters.discovery('Grok', self.path, self.mux[0], automatic=True)
+            self.assertEqual(check['error'], 'first_launch')
+            launch.assert_not_called()
+
+        key = self.register()
+        checks = runner.ProjectDiscovery()
+        state = runner.snapshot(self.db, dict(project=key))
+        with patch.object(adapters.shutil, 'which', return_value='/bin/fixture'), \
+                patch.object(adapters, 'discovery', return_value=dict(active=False, error='missing')) as inspect:
+            checks.start(self.db, state, self.mux)
+            checks.start(self.db, state, self.mux)
+            checks.pool.shutdown()
+            self.assertEqual(inspect.call_count, len(adapters.AGENTS))
+        with self.db:
+            self.db.execute("INSERT INTO agent_profile VALUES(?, 'Claude', ?)",
+                            (key, store.encode(dict(active=True, login=True, models={'sonnet': []}))))
+        checks.collect(self.db, dict(op='probe', project=key, agent='Codex'))
+        done = jobs.project_checks(self.db, key)
+        self.assertNotIn('Codex', done)
+        self.assertTrue(done['Claude']['active'])
+        self.assertEqual(done['Grok']['error'], 'missing')
 
     def test_native_update_requires_confirmation_and_no_active_cli_before_reprobe(self):
         key = self.register()
@@ -1726,8 +1811,38 @@ class LiveRunner(unittest.TestCase):
         self.assertEqual({c['agent'] for c in check['configs'] if c['status_collection']['installed']}, {'Claude'})
         host('remove', '--token', check['token'], '--change-agent', 'Claude')
         self.assertEqual([a['agent'] for a in self.call()['agents']], ['Agy'])
+        # A picker opened on another device must not be able to submit a
+        # now-invisible cached profile, even before that device refreshes.
+        stale = self.call('settings', projectRevision=0, settings=dict(runner.DEFAULTS, main=CLAUDE))
+        self.assertEqual(stale['error'], 'unchecked')
         self.assertEqual(claude(self.call('probe', agent='Claude'))['error'], 'hook')
         self.assertEqual(self.records('prompts'), [])
+
+    def test_open_project_discovers_existing_connections_and_model_choices_without_prompts(self):
+        self.call('register', text=str(self.path))
+        self.install('Codex')
+        self.install('Claude')
+        other = self.home / 'new project'
+        other.mkdir()
+        first = self.call('register', text=str(other), discover=True)
+        self.assertEqual(set(first['checkingAgents']), set(adapters.AGENTS))
+        self.assertFalse(first['agents'])
+        state = self.wait(lambda s: not s['checkingAgents'])
+        agents = {a['agent']: a for a in state['agents']}
+        self.assertEqual(agents['Codex']['models'], {'gpt-test': ['high']})
+        self.assertEqual(agents['Claude']['models'], {'sonnet': ['high']})
+        self.assertEqual(agents['Agy']['error'], 'hook')
+        self.assertFalse((self.home / '.gemini/config/hooks.json').exists())
+        self.assertEqual(self.call(discover=True)['checkingAgents'], [])
+        self.assertEqual(self.call(summary=True)['agents'], [])
+        self.assertCountEqual(self.records('sessions'), ['codex new', 'claude new'] * 2)
+        self.assertNotIn('error', self.call('settings', projectRevision=0, settings=SETTINGS))
+        self.assertFalse(self.records('prompts'))
+        with closing(sqlite3.connect(self.home / '.local/share/dgl-vibe/v1/vibe.sqlite')) as db, db:
+            db.execute("DELETE FROM agent_profile WHERE project=? AND agent='Claude'", (self.key,))
+        self.assertEqual(self.call(discover=True)['checkingAgents'], ['Claude'])
+        self.wait(lambda s: not s['checkingAgents'])
+        self.assertCountEqual(self.records('sessions'), ['codex new', 'claude new'] * 2 + ['claude new'])
 
     def test_first_send_with_only_a_draft_model_survives_reconnection(self):
         self.call('register', text=str(self.path))

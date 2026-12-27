@@ -15,7 +15,7 @@ macro_rules! record {
 record!(VibeHostOverview {
     version:u64, connected:bool, installed:bool, busy:bool, busy_agent:String, error:String, ack:String,
     projects:Vec<VibeProject>, project:String, summaries:Vec<VibeSummary>,
-    conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>,
+    conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>, checking_agents:Vec<String>,
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, progress:Option<VibeProgress>, target:String, seq:u64,
@@ -71,6 +71,11 @@ record!(VibeConversation { id:String, name:String, archived:u8, revision:u64, or
     status:Option<String>, profile:Value });
 record!(VibeAgent { agent:String, active:bool, version:String, path:String, installed:bool,
     config:Value, can_install:bool, token:Option<String>, installer:Option<String>, error:Option<String>, models:BTreeMap<String,Vec<String>> });
+impl VibeAgent {
+    pub fn selectable(&self) -> bool {
+        self.active && !self.models.is_empty()
+    }
+}
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
     access:String, target:String, done:String });
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, access:String, status:String, error:String,

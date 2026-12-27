@@ -23,25 +23,36 @@ RULES = ('Do not delegate, launch another agent, commit, push, change branches o
          'Respect your assigned scope and request permissions when needed.\n')
 
 
-def validate_profile(db, project, profile):
-    require(isinstance(profile, dict))
+def project_checks(db, project):
+    profiles = [dict(json.loads(details), agent=agent) for agent, details in
+                db.execute('SELECT agent,details FROM agent_profile WHERE project=?', (project,))]
+    return {p['agent']: p for p in adapters.current_checks(profiles)}
+
+
+def validate_profile(db, project, profile, *, checks=None):
+    require(isinstance(profile, dict), 'unchecked')
     agent = profile.get('agent')
     require(agent in adapters.AGENTS and set(profile) <= {'agent', 'model', 'effort'}, 'model')
-    row = db.execute('SELECT details FROM agent_profile WHERE project=? AND agent=?', (project, agent)).fetchone()
-    require(row, 'unchecked')
-    details = json.loads(row[0])
+    details = (project_checks(db, project) if checks is None else checks).get(agent)
+    require(details, 'unchecked')
     require(details['active'] and details['login'], details.get('error') or 'unchecked')
     require(not db.execute('SELECT 1 FROM maintenance WHERE agent=?', (agent,)).fetchone(), 'busy')
     adapters.matching(profile, details['models'])
 
 
-def validate_settings(db, project, settings, all_roles=True):
-    validate_profile(db, project, settings['main'])
+def validate_settings(db, project, settings, all_roles=True, *, previous=None):
+    # A project can be configured in any order. Require a fresh check for every
+    # new choice, but let users replace or remove broken profiles one at a time.
+    # Submission never supplies previous, so every participating model is checked.
+    checks = project_checks(db, project)
+    if previous is None or settings['main'] != previous['main']:
+        validate_profile(db, project, settings['main'], checks=checks)
     require(isinstance(settings['roles'], dict) and len(settings['roles']) <= 32)
     if all_roles:
         for role, profile in settings['roles'].items():
             label(role, 48)
-            validate_profile(db, project, profile)
+            if previous is None or role not in previous['roles'] or profile != previous['roles'][role]:
+                validate_profile(db, project, profile, checks=checks)
     for key in ('orchestrate', 'autoPlan', 'isolate', 'autoApply'):
         require(type(settings.get(key)) is bool)
 

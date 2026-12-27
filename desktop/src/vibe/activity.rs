@@ -692,6 +692,11 @@ impl Desktop {
         if i.is_composing() || i.content.trim().is_empty() {
             return;
         }
+        if profile(self.vibe.composer_profile()).is_empty() {
+            self.vibe.picker = "chat".into();
+            self.vibe.open_setup(Models);
+            return;
+        }
         let value = i.content.to_string();
         self.dispatch(s.version, json!({"op":"send","text":value}), cx);
     }
@@ -706,10 +711,14 @@ impl Desktop {
                 item.child(self.cmd("v-more", t("vibe.more"), json!({"op":"older"}), cx))
             }
             ChatRow::Start => {
-                let hint = if profile(v.composer_profile()).is_empty() {
-                    "vibe.start"
-                } else {
+                let hint = if !profile(v.composer_profile()).is_empty() {
                     "vibe.first_message"
+                } else if !state.checking_agents.is_empty()
+                    && !state.agents.iter().any(VibeAgent::selectable)
+                {
+                    "vibe.discovering"
+                } else {
+                    "vibe.start"
                 };
                 item.child(t(hint))
                     .child(self.vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {

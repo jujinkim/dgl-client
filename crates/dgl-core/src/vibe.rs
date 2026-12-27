@@ -66,6 +66,7 @@ fn error(value: &str) -> &str {
         "version_failed" => t("agent.version_failed"),
         "version_timeout" => t("agent.version_timeout"),
         "version_timeout_macos" => t("agent.version_timeout_macos"),
+        "first_launch" => t("vibe.first_launch"),
         "inspection" => t("agent.error.integration_check_failed"),
         "config" | "setup_config" => t("agent.error.config_unreadable"),
         "json" | "setup_json" => t("agent.error.config_json"),
@@ -281,8 +282,10 @@ impl Board {
             {
                 return Err(Error::InvalidArgument);
             }
-            return Ok(json!({"op":"importSession","tmux":tmux,"cwd":page.path,
-                "path":path,"confirmed":true}));
+            return Ok(
+                json!({"op":"importSession","tmux":tmux,"cwd":page.path,"discover":true,
+                "path":path,"confirmed":true}),
+            );
         }
         // A summary can display cached chat rows across a reconnect, but it
         // does not refresh their approvals, revisions or terminal directory.
@@ -296,6 +299,14 @@ impl Board {
             return Err(Error::NotReady);
         }
         let mut q = self.snapshot.prepare(input)?;
+        // Enable discovery on foreground visits only. Pagination, previews and
+        // the periodic subscription use snapshots too and must stay read-only.
+        if input["op"] == "register"
+            || (input["op"] == "snapshot"
+                && input["project"].as_str().is_some_and(|p| !p.is_empty()))
+        {
+            q["discover"] = true.into();
+        }
         // Every action can return a new snapshot. Keep the selected report in
         // that response too, without changing the target of an assignment.
         if q.get("task").is_none()
@@ -312,6 +323,7 @@ impl Board {
         self.generation = None;
         self.detail_ready = false;
         self.snapshot.ack.clear();
+        self.snapshot.checking_agents.clear();
         if self.busy {
             self.error = "uncertain".into();
         }
@@ -568,6 +580,7 @@ impl Board {
                 state.messages = prior.messages.clone();
                 state.conversations = prior.conversations.clone();
                 state.agents = prior.agents.clone();
+                state.checking_agents = prior.checking_agents.clone();
                 state.tasks = prior.tasks.clone();
                 state.approvals = prior.approvals.clone();
                 state.workspaces = prior.workspaces.clone();
@@ -1241,6 +1254,12 @@ mod tests {
             .prepare(&json!({"op":"snapshot","project":"p","conversation":"first"}))
             .unwrap();
         assert_eq!(back["resultTask"], "job");
+        assert_eq!(back["discover"], true);
+        assert_eq!(
+            b.prepare(&json!({"op":"register","text":"/tmp"})).unwrap()["discover"],
+            true
+        );
+        assert!(b.scope().get("discover").is_none());
         b.accept(a.clone(), &back, 1).unwrap();
         assert_eq!(b.scope()["task"], "job");
         let clear = b.prepare(&json!({"op":"task","task":""})).unwrap();
@@ -1429,7 +1448,7 @@ mod tests {
         }
         assert_eq!(
             b.prepare(&import).unwrap(),
-            json!({"op":"importSession","tmux":target,
+            json!({"op":"importSession","tmux":target,"discover":true,
             "path":"/repo","cwd":"/repo/src","confirmed":true})
         );
         for (key, value) in [

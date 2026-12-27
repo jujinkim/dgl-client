@@ -7,14 +7,24 @@ import queue
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
+from contextlib import closing
 
 import observer
 from store import ROOT, Problem, encode, require, uid
 
 AGENTS = tuple(observer.EVENTS)
+# Known DGL recorders with the same one-use challenge protocol. The setup
+# dialog and the HUD change independently of the code invoked by CLI hooks.
+# d6cea66 predates AGY's distinct session/load proof, so it cannot serve AGY.
+COMPATIBLE_RECORDERS = {
+    '1a0fe39225cfcd989555c858aae5515c7b023a2d5798bb0b84ebf240c1a57660': ('Codex', 'Claude', 'Grok'),
+    '5bb85c0d337e5f164899d08f38b878774f81962d15e663158b8d6570696dcad4': AGENTS,  # c038de7
+    'eda2d0de544eb50ce875e9de24e9ed4c80838d686ade3c5bdaf6d8f30efa31cd': AGENTS,  # 5a05039
+}
 MODEL = re.compile(r'[\w][\w./:+@-]{0,159}')
 CODEX_REQUESTS = ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
                   'item/permissions/requestApproval', 'item/tool/requestUserInput')
@@ -142,6 +152,35 @@ def update(agent):
         raise Problem('update_failed') from None
 
 
+def recorder_agents():
+    """Never import or run a helper to determine whether it is compatible."""
+    try:
+        path = observer.HELPER
+        if path.is_symlink() or not path.is_file():
+            return ()
+        source = path.read_text(encoding='utf8')
+        if source == Path(observer.__file__).read_text(encoding='utf8'):
+            return AGENTS
+        return COMPATIBLE_RECORDERS.get(hashlib.sha256(source.encode()).hexdigest(), ())
+    except (OSError, UnicodeError):
+        return ()
+
+
+def current_checks(profiles):
+    """Apply the same account-wide invalidation to model selection and job admission."""
+    if not any('token' in p for p in profiles):
+        return profiles
+    revisions = {}
+    if observer.DB.is_file():
+        try:
+            with closing(sqlite3.connect(observer.DB.as_uri() + '?mode=ro', uri=True, timeout=0.1)) as settings:
+                revisions = observer.setup_revisions(settings)
+        except sqlite3.Error:
+            return [p for p in profiles if 'token' not in p]
+    return [p for p in profiles if 'token' not in p or
+            p.get('config', {}).get('revision') == revisions.get(p['agent'], '')]
+
+
 def config(agent, mux, *, inspected=None):
     """Validate the installed files and return the routes Codex must also report live."""
     require(agent in AGENTS)
@@ -166,11 +205,7 @@ def config(agent, mux, *, inspected=None):
     except ValueError:
         raise Problem('config') from None
     require(data == expected, 'repair')
-    try:
-        require(observer.HELPER.is_file() and not observer.HELPER.is_symlink() and
-                observer.HELPER.read_text(encoding='utf8') == Path(observer.__file__).read_text(encoding='utf8'), 'helper')
-    except (OSError, UnicodeError):
-        raise Problem('helper') from None
+    require(agent in recorder_agents(), 'helper')
     if agent == 'Codex':
         command = observer.hook_command(agent, mux)
         return {(event[0].lower() + event[1:], command) for event in events}
@@ -181,12 +216,16 @@ def matching(profile, models):
     require(key in models and (not profile.get('effort') or profile['effort'] in models[key]), 'model')
 
 
-def discovery(agent, cwd, mux, *, inspection=None):
+def discovery(agent, cwd, mux, *, inspection=None, automatic=False):
     require(agent in AGENTS)
     detail = dict(agent=agent, version='', models={}, error='', installer='',
                   installed=False, active=False, login=False)
     failure = 'inspection'
     try:
+        if automatic:
+            executable = shutil.which(agent.lower())
+            require(executable, 'missing')
+            require(not observer.quarantined(executable), 'first_launch')
         detail['installer'] = installation(agent)
         info = observer.inspect(mux, agents=[agent]) if inspection is None else inspection
         c = next(c for c in info['configs'] if c['agent'] == agent)

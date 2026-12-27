@@ -143,7 +143,11 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             }
             if (start) item {
                 VGroup(Modifier.padding(VibeInset)) {
-                    Text(t(if (composerProfile.isEmpty()) "vibe.start" else "vibe.first_message"))
+                    Text(t(when {
+                        composerProfile.isNotEmpty() -> "vibe.first_message"
+                        s.checkingAgents.isNotEmpty() && s.agents.none { it.selectable } -> "vibe.discovering"
+                        else -> "vibe.start"
+                    }))
                     VAction(t("vibe.setup")) { go(Settings) }
                 }
             }
@@ -220,13 +224,8 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                 VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                     if (startReference()) focus.requestFocus()
                 }
-                Box(Modifier.weight(1f)) {
-                    VAction(composerProfile.ifEmpty { t("vibe.choose") },modifier=Modifier.fillMaxWidth(),maxLines=2) { pick("chat") }
-                    DropdownMenu(popup == Models && picker=="chat" && tabs.wide,onDismissRequest=::dismissPopup,
-                        modifier=Modifier.width(360.dp).heightIn(max=360.dp)) {
-                        ModelChoices()
-                    }
-                }
+                VAction(composerProfile.ifEmpty { t("vibe.choose") },
+                    modifier = Modifier.weight(1f), maxLines = 2) { pick("chat") }
                 val mode = t(if (orchestrating) "vibe.on" else "vibe.off")
                 VAction("${t("vibe.team")} $mode", orchestrating,
                     Modifier.widthIn(max = 100.dp).semantics {
@@ -242,16 +241,19 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
 @Composable internal fun VibeMemory.AgentSettings(settings: () -> Unit, narrow: Boolean) {
     val config = project?.settings.takeUnless { onHome || loadingPage }
     val chosen = category ?: VibeCategory.Agents.takeUnless { narrow }
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxSize()) {
         if (!narrow || chosen == null) Column((if (narrow) Modifier.weight(1f) else Modifier.width(184.dp))
             .verticalScroll(rememberScrollState()).padding(4.dp)) {
             for (item in VibeCategory.entries) VAction(t(item.title),chosen == item,Modifier.fillMaxWidth(),maxLines=2) {
-                category = item
+                showCategory(item)
             }
             VAction(t("common.settings"),modifier=Modifier.fillMaxWidth(),click=settings)
         }
         if (chosen != null) key(chosen) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(VibeInset),
+            val scroll = rememberScrollState()
+            if (modelsOverSettings) {
+                Box(Modifier.weight(1f)) { ModelPicker() }
+            } else Column(Modifier.weight(1f).verticalScroll(scroll).padding(VibeInset),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(t(chosen.title),fontWeight=FontWeight.SemiBold,fontSize=15.sp)
                 if (config == null) VAction(t("vibe.projects")) { go(Projects) }
@@ -306,12 +308,19 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
 }
 
 @Composable private fun VibeMemory.ModelChoices() {
-    if (overview.agents.none { it.active && it.models.isNotEmpty() }) {
-        Text(t("vibe.empty_models"), Modifier.padding(VibeInset))
+    if (overview.agents.none { it.selectable }) {
+        Column(Modifier.fillMaxWidth().padding(VibeInset)) {
+            Text(t(if (overview.checkingAgents.isEmpty()) "vibe.empty_models" else "vibe.discovering"))
+            ProjectAgentConnections()
+        }
+        return
     }
-    for (a in overview.agents.filter { it.active }) for ((model,levels) in a.models) {
+    VAction(t("vibe.agent_connections"), modifier = Modifier.padding(horizontal = VibeInset)) {
+        showCategory(VibeCategory.Agents)
+    }
+    for (a in overview.agents.filter { it.selectable }) for ((model,levels) in a.models) {
         VHeading("${agentName(a.agent)} · $model")
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=VibeInset)) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal=VibeInset)) {
             for (level in listOf("")+levels) VAction(level.ifEmpty {
                 if (levels.isEmpty()) t("vibe.use_model") else t("vibe.default")
             }) {
@@ -324,7 +333,6 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             }
         }
     }
-    VAction(t("vibe.setup"), modifier = Modifier.padding(horizontal = VibeInset)) { go(Settings) }
 }
 
 @Composable internal fun VibeMemory.TerminalPane(model: AppModel,prefs: Preferences) {

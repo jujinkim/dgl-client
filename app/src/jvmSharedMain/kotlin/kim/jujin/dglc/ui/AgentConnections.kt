@@ -78,7 +78,8 @@ internal class HookReview(
     }
     AlertDialog(onDismissRequest = dismiss, title = { Text(tr("agent.hooks_named", alias), maxLines = 2,
         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge) }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().height(440.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(t("agent.install_description"), style = MaterialTheme.typography.bodyMedium)
             if (changed) Text(t("agent.check_again"), color = MaterialTheme.colorScheme.error)
             when {
@@ -142,7 +143,7 @@ private fun connectionHint(config: JsonObject?, info: VibeAgent?): String = when
     var expanded by remember(project?.host, project?.overview?.project, token) { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
     val state = project?.overview
-    val enabled = project == null || (project.overview.connected && !project.overview.busy && !project.loadingPage)
+    val unlocked = project == null || (project.overview.connected && !project.overview.busy && !project.loadingPage)
     for (name in providers) {
         val info = state?.agents?.find { it.agent == name }
         val config = info?.config ?: configs.find { it.str("agent") == name }
@@ -151,13 +152,17 @@ private fun connectionHint(config: JsonObject?, info: VibeAgent?): String = when
         val version = info?.version ?: config.str("version")
         val receipt = info?.token ?: token
         val installed = config.flag("installed") || info?.installed == true
-        val waiting = state?.busy == true && state.busyAgent == name
+        val waiting = state != null && (name in state.checkingAgents || state.busy && state.busyAgent == name)
+        val enabled = unlocked && !waiting
+        val blocked = !info?.error.isNullOrEmpty()
         val canSetup = receipt.isNotEmpty() && config.flag("supported")
         val needsSetup = canSetup && (info?.canInstall ?: !installed)
         val open = expanded == name
         val path = info?.path ?: config.str("path")
         val status = when {
             waiting -> t("agent.inspecting")
+            info?.selectable == true -> tr("vibe.available", info.models.size)
+            blocked -> t("vibe.attention")
             config != null -> config.str("hook_status")
             installed || info?.active == true -> t("agent.hooks_installed")
             else -> t("agent.unchecked")
@@ -173,13 +178,14 @@ private fun connectionHint(config: JsonObject?, info: VibeAgent?): String = when
                 Icon(LauncherIcons.agent(name), null, Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
                     Text(displayName, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text(if (info?.active == true && !waiting) t("vibe.available") else status,
+                    Text(status,
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium,
-                        color = if (installed || waiting || info?.active == true) colors.primary else colors.onSurfaceVariant)
-                }
-                if (project != null && (!checked || open)) VAction(t("vibe.check"), enabled = enabled,
-                    modifier = Modifier.semantics { contentDescription = "$displayName · ${t("vibe.check")}"; stateDescription = status }) {
-                    project.submit(command("probe", "agent" to name))
+                        color = when {
+                            waiting || info?.selectable == true -> colors.primary
+                            blocked -> colors.error
+                            installed -> colors.primary
+                            else -> colors.onSurfaceVariant
+                        })
                 }
                 if (checked) {
                     val label = t(if (open) "common.collapse" else if (installed || info?.active == true ||
@@ -190,14 +196,25 @@ private fun connectionHint(config: JsonObject?, info: VibeAgent?): String = when
                 }
             }
             if (waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (open) {
-                if (version.isNotEmpty() && version != t("agent.unknown")) VLabel(version)
+            if (!waiting && (open || blocked)) {
                 connectionHint(config, info).takeIf(String::isNotEmpty)?.let { hint ->
                     Text(hint, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp, lineHeight = 18.sp,
                         color = if (info?.error.isNullOrEmpty() || needsSetup) colors.onSurfaceVariant else colors.error)
                 }
-                if (needsSetup) VAction(t(if (installed) "vibe.repair" else "vibe.hook"),
-                    style = VActionStyle.Primary, enabled = enabled) { review(true) }
+            }
+            if (open || project != null && info?.selectable != true && !waiting) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+                    if (needsSetup) VAction(t(if (installed) "vibe.repair" else "vibe.hook"),
+                        style = VActionStyle.Primary, enabled = enabled, maxLines = 2) { review(true) }
+                    if (project != null) VAction(t("vibe.check"), enabled = enabled, maxLines = 2,
+                        modifier = Modifier.semantics {
+                            contentDescription = "$displayName · ${t("vibe.check")}"
+                            stateDescription = status
+                        }) { project.submit(command("probe", "agent" to name)) }
+                }
+            }
+            if (open) {
+                if (version.isNotEmpty() && version != t("agent.unknown")) VLabel(version)
                 if (path.isNotEmpty()) SelectionContainer { Text(path, style = MaterialTheme.typography.bodySmall) }
                 if (project != null) Text(t("vibe.probe_hint"), style = MaterialTheme.typography.bodySmall)
                 config?.collection?.let { sc ->
@@ -223,6 +240,7 @@ private fun connectionHint(config: JsonObject?, info: VibeAgent?): String = when
                         VAction(t("agent.remove_hooks"), style = VActionStyle.Danger, enabled = enabled) { review(false) }
                 }
             }
+            if (project != null) HorizontalDivider()
         }
     }
 }
@@ -243,7 +261,8 @@ private fun connectionHint(config: JsonObject?, info: VibeAgent?): String = when
         Text(tr("agent.hooks_named", host), style = MaterialTheme.typography.titleLarge, maxLines = 2,
             overflow = TextOverflow.Ellipsis)
     }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().height(440.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(t(if (install) "agent.install_scope" else "agent.remove_scope"), style = MaterialTheme.typography.bodyMedium)
             review.configs.forEachIndexed { index, config ->
                 val name = config.str("agent")

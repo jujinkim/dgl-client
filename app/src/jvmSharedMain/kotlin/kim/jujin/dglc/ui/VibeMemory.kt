@@ -96,6 +96,12 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         } else closePopup()
     }
 
+    fun showCategory(item: VibeCategory) {
+        modelParent = null
+        category = item
+        go(VibeScreen.Settings)
+    }
+
     // Project setup is addressed independently of the editor and terminal.
     // Only these commands are allowed to use a browsed host.
     fun projectRequest(q: JsonObject, expected: Long = projectState.version): String? {
@@ -155,7 +161,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val old = hosts[id] ?: return
         val error = t(if (old.busy) "vibe.uncertain" else "vibe.offline")
         accept(id, old.copy(version = 0, connected = false, busy = false, progress = null, ack = "", error = error,
-            references = null, folders = null, homeLoading = false, detail = null))
+            references = null, folders = null, homeLoading = false, detail = null, checkingAgents = emptyList()))
     }
 
     fun bind(client: ClientConnection) {
@@ -469,7 +475,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         return id
     }
     fun confirm(label: String, q: JsonObject, context: String = "", hint: String = "", hooks: HookReview? = null) {
-        val version = overview.version
+        val original = overview
         val selected = host
         val client = source(host)
         val generation = client?.generation
@@ -478,6 +484,14 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                 warning = t("vibe.stale")
                 return@ask
             }
+            // Finishing a different agent's check does not invalidate the reviewed choice.
+            val agent = q.str("agent").ifEmpty { q.getField("profile").str("agent") }
+            val version = if (q.str("op") in setOf("hook", "model", "toggle", "removeRole") &&
+                original.checkingAgents != overview.checkingAgents &&
+                original.project == overview.project && original.conversation == overview.conversation &&
+                original.projects.find { it.id == original.project } == project &&
+                original.agents.find { it.agent == agent } == overview.agents.find { it.agent == agent })
+                overview.version else original.version
             submit(buildJsonObject {
                 q.forEach { (k,v) -> put(k,v) }; put("confirmed", true)
                 hooks?.detailChoice?.let { put("detailed", it) }
@@ -489,6 +503,11 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     fun send() {
         val draft = drafts[key] ?: return
         if (draft.composition != null || draft.text.isBlank()) return
+        if (composerProfile.isEmpty()) {
+            picker = "chat"
+            go(VibeScreen.Models)
+            return
+        }
         submit(command("send","text" to draft.text))
     }
     fun attach(value: String): Boolean {

@@ -2530,6 +2530,19 @@ def extend_path():
     os.environ['PATH'] = os.pathsep.join(entries)
 
 
+def quarantined(executable):
+    if sys.platform == 'darwin':
+        try:
+            # Apple's Python does not expose os.getxattr.
+            get_attr = getattr(os, 'getxattr', None)
+            flag = (get_attr(executable, 'com.apple.quarantine') if get_attr else
+                    run(['/usr/bin/xattr', '-p', 'com.apple.quarantine', os.path.abspath(executable)], timeout=1))
+            return bool(flag)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
 def cli_version(agent):
     """(version text, why it could not be read)."""
     executable = shutil.which(agent.lower())
@@ -2539,18 +2552,7 @@ def cli_version(agent):
         version = run([executable, '--version'], timeout=VERSION_SECONDS)
         return version, '' if version else 'failed'
     except subprocess.TimeoutExpired:
-        if sys.platform == 'darwin':
-            try:
-                # Apple's Python does not expose os.getxattr. This hint must
-                # never turn a single timeout into a failed inspection.
-                get_attr = getattr(os, 'getxattr', None)
-                flag = (get_attr(executable, 'com.apple.quarantine') if get_attr else
-                        run(['/usr/bin/xattr', '-p', 'com.apple.quarantine', os.path.abspath(executable)], timeout=1))
-                if flag:
-                    return '', 'version_timeout_macos'
-            except (OSError, subprocess.SubprocessError):
-                pass
-        return '', 'version_timeout'
+        return '', 'version_timeout_macos' if quarantined(executable) else 'version_timeout'
     except (OSError, subprocess.SubprocessError):
         return '', 'failed'
 

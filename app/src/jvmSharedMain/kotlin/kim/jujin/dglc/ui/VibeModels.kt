@@ -24,6 +24,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val conversations: List<VibeConversation> = emptyList(),
     val conversation: String = "",
     val agents: List<VibeAgent> = emptyList(),
+    val checkingAgents: List<String> = emptyList(),
     val homeEvents: List<VibeEvent> = emptyList(),
     val homeOlder: Boolean = false,
     val homeLoading: Boolean = false,
@@ -121,7 +122,9 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val installer: String? = null,
     val error: String? = null,
     val models: Map<String, List<String>> = emptyMap(),
-)
+) {
+    val selectable get() = active && models.isNotEmpty()
+}
 
 @Serializable internal data class VibePlan(
     val id: String = "",

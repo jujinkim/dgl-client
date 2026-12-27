@@ -388,6 +388,7 @@ impl Panel {
                     connected: false,
                     busy: false,
                     progress: None,
+                    checking_agents: vec![],
                     ack: String::new(),
                     references: None,
                     folders: None,
@@ -419,6 +420,37 @@ impl Panel {
             && s.selected().is_some()
         {
             self.enter_project(host, s.project.clone(), s.conversation.clone());
+        }
+        if let Some(f) = &mut self.prompt
+            && f.host == host
+            && matches!(
+                text(&f.command["op"]),
+                "hook" | "model" | "toggle" | "removeRole"
+            )
+            && let Some(old) = self.hosts.get(host)
+            && old.version == f.version
+            && old.checking_agents != s.checking_agents
+            && s.connected
+            && !s.busy
+            && old.selected() == s.selected()
+            && old.conversation == s.conversation
+            && f.generation
+                == self
+                    .connections
+                    .get(host)
+                    .map(|c| c.state().generation.connection)
+        {
+            // Another CLI may finish checking while a role name or hook choice
+            // is being edited. Keep the exact reviewed project and agent pinned.
+            let agent = f.command["agent"]
+                .as_str()
+                .or_else(|| f.command["profile"]["agent"].as_str());
+            if agent.is_none_or(|name| {
+                old.agents.iter().find(|a| a.agent == name)
+                    == s.agents.iter().find(|a| a.agent == name)
+            }) {
+                f.version = s.version;
+            }
         }
         if let Some(f) = &mut self.prompt
             && f.host == host
@@ -1245,8 +1277,11 @@ impl Desktop {
             f.input.update(cx, |i, _| i.palette = p);
             let register = f.command["op"] == "register";
             let mut prompt = column()
-                .w(px(480.))
+                .w(px(if f.hooks.is_some() { 680. } else { 480. }))
                 .max_w_full()
+                .when(f.hooks.is_some(), |d| {
+                    d.h(px((height - 24.).clamp(0., 600.))).max_h_full()
+                })
                 .p_3()
                 .gap_2()
                 .rounded_md()
@@ -1271,10 +1306,8 @@ impl Desktop {
                 prompt = prompt.child(
                     self.vibe
                         .list("v-hook-review")
-                        .flex_initial()
-                        .flex_shrink_0()
+                        .min_h_0()
                         .debug_selector(|| "v-hook-review".into())
-                        .max_h(px((height - 165.).clamp(80., 430.)))
                         .child(self.hook_review(review, true, cx)),
                 );
             } else if !f.context.is_empty() {

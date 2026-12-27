@@ -158,8 +158,10 @@ fn agent_connection_review_keeps_changes_local_and_controls_visible(cx: &mut Tes
     redraw(ui);
     let panel = ui.debug_bounds("v-setup-panel").unwrap();
     click(ui, "v-category-0");
-    assert!(ui.debug_bounds("v-hook-Codex-true").is_none());
+    assert!(panel.contains(&ui.debug_bounds("v-hook-Codex-true").unwrap().center()));
+    assert!(panel.contains(&ui.debug_bounds("agent-hint-Codex").unwrap().center()));
     click(ui, "agent-more-Codex");
+    assert_eq!(ui.debug_bounds("v-setup-panel").unwrap(), panel);
     for id in ["v-probe-Codex", "v-hook-Codex-true", "agent-more-Codex"] {
         let rect = ui.debug_bounds(id).unwrap();
         assert!(
@@ -237,7 +239,7 @@ fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext
     redraw(ui);
     let popup = bounds(ui, "v-setup-panel");
     assert_eq!(popup.center(), gpui::point(px(720.), px(450.)));
-    assert!(popup.size.width <= px(744.) && popup.size.height <= px(720.));
+    assert_eq!(popup.size, size(px(920.), px(680.)));
     assert_eq!(bounds(ui, "v-doc-save"), save);
     assert!(popup.contains(&bounds(ui, "v-probe-Grok").center()));
     let close = focus(ui, "v-setup-close");
@@ -266,8 +268,10 @@ fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext
         assert_eq!(s.vibe.setup, Some(super::Settings));
     });
     click(ui, "v-category-1");
+    assert_eq!(bounds(ui, "v-setup-panel"), popup);
     click(ui, "v-picker-main");
-    assert!(bounds(ui, "v-setup-panel").size.width < popup.size.width);
+    assert_eq!(bounds(ui, "v-setup-panel"), popup);
+    assert!(popup.contains(&bounds(ui, "v-category-3").center()));
     ui.simulate_keystrokes("escape");
     redraw(ui);
     view.read_with(ui, |s, _| assert_eq!(s.vibe.setup, Some(super::Settings)));
@@ -290,6 +294,123 @@ fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext
         assert_eq!(s.vibe.here.screen, super::Files);
         assert!(s.vibe.dirty(cx));
     });
+}
+
+#[gpui::test]
+fn settings_geometry_survives_agent_results_and_model_selection(cx: &mut TestAppContext) {
+    for (width, height) in [
+        (400., 300.),
+        (640., 480.),
+        (680., 520.),
+        (920., 680.),
+        (1440., 900.),
+    ] {
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(width), px(height)));
+        let mut state = view.update(ui, |s, cx| {
+            s.preview_vibe("settings", cx);
+            s.vibe.category = Some(1);
+            let mut state = s.vibe.state().clone();
+            state.agents.clear();
+            state.checking_agents = vec!["Codex".into(), "Claude".into()];
+            s.vibe.accept("Mac Studio", state.clone(), cx);
+            state
+        });
+        redraw(ui);
+        let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
+        let frame = bounds(ui, "v-setup-panel");
+        assert!(frame.left() >= px(12.) && frame.top() >= px(12.));
+        assert!(frame.right() <= px(width - 12.) && frame.bottom() <= px(height - 12.));
+        click(ui, "v-picker-main");
+        assert_eq!(bounds(ui, "v-setup-panel"), frame);
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.setup, Some(super::Models), "{width}")
+        });
+        assert!(ui.debug_bounds("v-probe-Codex").is_none(), "{width}");
+        state.version += 1;
+        state.checking_agents.remove(0);
+        state.agents.push(super::VibeAgent {
+            agent: "Codex".into(), installed: true, can_install: true, version: "test".into(),
+            token: Some("pinned".into()), error: Some(super::t("vibe.helper_repair").into()),
+            config: serde_json::json!({"agent":"Codex","supported":true,"installed":true,"path":"/config",
+                "events":["SessionStart", "Stop"], "status_collection":{"supported":true}}),
+            ..Default::default()
+        });
+        view.update(ui, |s, cx| s.vibe.accept("Mac Studio", state.clone(), cx));
+        redraw(ui);
+        assert_eq!(bounds(ui, "v-setup-panel"), frame);
+        let probe = bounds(ui, "v-probe-Codex");
+        let repair = bounds(ui, "v-hook-Codex-true");
+        let more = bounds(ui, "agent-more-Codex");
+        for rect in [probe, repair, more] {
+            assert!(
+                rect.left() >= frame.left()
+                    && rect.right() <= frame.right()
+                    && rect.bottom() <= frame.bottom(),
+                "{width}: {rect:?} in {frame:?}"
+            );
+        }
+        assert!(probe.right() <= repair.left() || probe.bottom() <= repair.top());
+        assert!(repair.right() <= more.left() || repair.bottom() <= more.top());
+        click(ui, "v-hook-Codex-true");
+        let review = bounds(ui, "v-hook-review");
+        let apply = bounds(ui, "v-yes");
+        assert!(review.bottom() <= apply.top() && apply.bottom() <= px(height - 12.));
+        if height >= 680. {
+            click(ui, "agent-events-Codex");
+            assert_eq!(bounds(ui, "v-hook-review"), review);
+            assert_eq!(bounds(ui, "v-yes"), apply);
+        }
+        state.version += 1;
+        state.checking_agents.clear();
+        state.agents.push(super::VibeAgent {
+            agent: "Claude".into(),
+            active: true,
+            models: [(
+                "Sonnet".into(),
+                vec!["low".into(), "medium".into(), "high".into(), "max".into()],
+            )]
+            .into(),
+            ..Default::default()
+        });
+        view.update(ui, |s, cx| s.vibe.accept("Mac Studio", state.clone(), cx));
+        redraw(ui);
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.prompt.as_ref().unwrap().version, state.version)
+        });
+        assert_eq!(bounds(ui, "v-hook-review"), review);
+        click(ui, "v-no");
+        assert_eq!(bounds(ui, "v-setup-panel"), frame);
+        let choice = bounds(ui, "v-model-Claude-Sonnet-max");
+        assert!(
+            choice.right() <= frame.right() && choice.bottom() <= frame.bottom(),
+            "{width}: {choice:?} in {frame:?}"
+        );
+        click(ui, "v-model-Claude-Sonnet-max");
+        assert_eq!(bounds(ui, "v-setup-panel"), frame);
+        view.read_with(ui, |s, _| {
+            assert_eq!(
+                s.vibe.state().selected().unwrap().settings["main"]["effort"],
+                "max"
+            );
+        });
+        for i in [2, 3, 0] {
+            if width < 680. {
+                click(ui, "v-category-back");
+            }
+            click(
+                ui,
+                [
+                    "v-category-0",
+                    "v-category-1",
+                    "v-category-2",
+                    "v-category-3",
+                ][i],
+            );
+            assert_eq!(bounds(ui, "v-setup-panel"), frame);
+        }
+        click(ui, "v-setup-close");
+    }
 }
 
 #[gpui::test]
@@ -1840,7 +1961,10 @@ fn import_live_ssh_session(cx: &mut TestAppContext) {
     click(ui, "v-session-use-root");
     wait_for_host(&view, ui, |v| v.prompt.is_none() && v.terminal.is_some());
     view.read_with(ui, |s, _| assert!(s.vibe.terminal_visible(s.tabs[0].id)));
-    click(ui, "v-add");
+    // The explorer switches from Projects to Files on import. Its previous
+    // header button is now Refresh. Use the persistent project action.
+    click(ui, "v-nav-Projects");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.setup, Some(Projects)));
     click(ui, "v-register");
     click(ui, "v-session-open");
     click(ui, "v-session-$0");
@@ -1874,11 +1998,17 @@ fn leave_question_for_android(cx: &mut TestAppContext) {
     );
     let (view, ui) = register_ssh_project(cx, &home.join("reconnect"));
     click(ui, "v-check");
-    click(ui, "v-probe-Codex");
-    wait_for_host(&view, ui, |v| !v.state().agents.is_empty());
+    wait_for_host(&view, ui, |v| {
+        v.state().agents.iter().any(|a| a.agent == "Codex")
+    });
     view.read_with(ui, |s, _| {
-        let agent = &s.vibe.state().agents[0];
-        assert_eq!(agent.agent, "Codex");
+        let agent = s
+            .vibe
+            .state()
+            .agents
+            .iter()
+            .find(|a| a.agent == "Codex")
+            .unwrap();
         assert!(agent.version.starts_with("dgl-fixture "));
         assert_eq!(
             std::path::Path::new(&agent.path),

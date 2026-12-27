@@ -8,6 +8,37 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun agentDiscoveryKeepsTheDraftAndUpdatesTheOpenPicker() {
+        val view = VibeMemory()
+        val state = vibeJson.decodeFromString<VibeHostOverview>("""{
+            "installed":true, "connected":true, "project":"p", "projects":[{"id":"p"}],
+            "checkingAgents":["Codex","Claude"],
+            "agents":[{"agent":"Agy","installed":true,"error":"needs attention","models":{"old":[]}}]
+        }""")
+        view.host = "test"
+        view.accept("test", state)
+        view.go(VibeScreen.Chat)
+        val draft = TextFieldValue("pending draft")
+        view.drafts[view.key] = draft
+        view.send()
+        assertEquals(VibeScreen.Models, view.popup)
+        assertEquals(listOf("Codex", "Claude"), view.overview.checkingAgents)
+        assertFalse(view.overview.agents.single().selectable)
+        view.accept("test", state.copy(checkingAgents=listOf("Claude"),
+            agents=state.agents + VibeAgent(agent="Codex", active=true, models=mapOf("test" to emptyList()))))
+        assertEquals("Codex", view.overview.agents.single { it.selectable }.agent)
+        assertEquals(VibeScreen.Models, view.popup)
+        view.showCategory(VibeCategory.ModelsRoles)
+        view.go(VibeScreen.Models)
+        assertTrue(view.modelsOverSettings)
+        view.showCategory(VibeCategory.Agents)
+        assertEquals(VibeScreen.Settings, view.popup)
+        assertEquals(VibeCategory.Agents, view.category)
+        assertFalse(view.modelsOverSettings)
+        assertEquals(draft, view.drafts[view.key])
+        assertTrue(view.pendingDrafts.isEmpty())
+    }
+
     @Test fun ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups() {
         assertEquals(listOf("vibe.chat","vibe.files","vibe.diff","vibe.shell","common.more"), phoneLabels)
         val d = VibeDocks()

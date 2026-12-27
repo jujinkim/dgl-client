@@ -12,6 +12,8 @@ pub(super) enum Source<'a> {
 
 fn note(label: impl Into<SharedString>, color: u32) -> Div {
     div()
+        .min_w_0()
+        .flex_shrink_0()
         .text_size(px(13.))
         .line_height(px(18.))
         .text_color(rgb(color))
@@ -258,39 +260,47 @@ impl Desktop {
                 }
                 Source::Project(s) => {
                     let a = s.agents.iter().find(|a| a.agent == key);
+                    let checking = s.checking_agents.iter().any(|name| name == key);
                     (
                         a.map_or(&Value::Null, |a| &a.config),
                         a,
                         a.and_then(|a| a.token.as_deref()),
                         self.vibe.expanded_agent,
-                        s.busy && s.busy_agent == key,
-                        s.busy || !s.connected,
+                        checking || s.busy && s.busy_agent == key,
+                        checking || s.busy || !s.connected,
                     )
                 }
             };
             let project = matches!(source, Source::Project(_));
             let installed = config["installed"] == true || info.is_some_and(|a| a.installed);
-            let ready = info.is_some_and(|a| a.active);
+            let ready = info.is_some_and(VibeAgent::selectable);
+            let blocked = info.is_some_and(|a| !a.error.as_deref().unwrap_or_default().is_empty());
             let open = expanded == Some(agent);
             let check = config.is_object();
             let version = info.map_or(text(&config["version"]), |a| &a.version);
-            let status = if ready && !waiting && project {
-                t("vibe.available")
-            } else if waiting {
-                t("agent.inspecting")
+            let status = if waiting {
+                t("agent.inspecting").to_owned()
+            } else if let Some(a) = info.filter(|a| a.selectable()) {
+                tr!("vibe.available", a.models.len())
+            } else if blocked {
+                t("vibe.attention").to_owned()
             } else if check {
-                text(&config["hook_status"])
-            } else if ready || installed {
-                t("agent.hooks_installed")
+                text(&config["hook_status"]).to_owned()
+            } else if installed {
+                t("agent.hooks_installed").to_owned()
             } else {
-                t("agent.unchecked")
+                t("agent.unchecked").to_owned()
             };
-            let color = if waiting || installed || ready {
+            let color = if blocked && !waiting {
+                p.caution
+            } else if waiting || installed || ready {
                 p.accent
             } else {
                 p.muted
             };
-            let mut header = row()
+            let identity = row()
+                .flex_1()
+                .min_w(px(186.))
                 .gap_2()
                 .child(self.agent_icon(agent, 17.))
                 .child(
@@ -306,9 +316,9 @@ impl Desktop {
                         .truncate()
                         .text_size(px(12.))
                         .text_color(rgb(color))
-                        .child(status.to_owned()),
+                        .child(status),
                 );
-            let mut tools = row().flex_wrap();
+            let mut tools = row().max_w_full().flex_wrap();
             let can_setup = token.is_some() && config["supported"] == true;
             let needs_setup = can_setup && info.map_or(!installed, |a| a.can_install);
             if locked {
@@ -328,7 +338,7 @@ impl Desktop {
                     button
                 });
             }
-            if needs_setup && (open || !project) {
+            if needs_setup {
                 let label = if installed {
                     t("vibe.repair")
                 } else {
@@ -372,9 +382,16 @@ impl Desktop {
                     },
                 ));
             }
-            header = header.flex_wrap().child(tools);
-            let mut card = column().flex_shrink_0().py_1().gap_1().child(header);
-            if !waiting && (open || !project) {
+            let header = row().flex_wrap().child(identity).child(tools);
+            let mut card = column()
+                .flex_shrink_0()
+                .py_1()
+                .gap_1()
+                .when(project, |card| {
+                    card.py_2().border_b_1().border_color(rgb(p.line))
+                })
+                .child(header);
+            if !waiting && (open || !project || blocked) {
                 let hint = if let Some(a) = info {
                     cli_status(a)
                 } else if config["error"].as_str().is_some_and(|e| !e.is_empty()) {
@@ -389,19 +406,22 @@ impl Desktop {
                     ""
                 };
                 if !hint.is_empty() {
-                    card = card.child(note(
-                        hint.to_owned(),
-                        if ready {
-                            p.accent
-                        } else if info
-                            .is_some_and(|a| !a.error.as_deref().unwrap_or_default().is_empty())
-                            || !can_setup
-                        {
-                            p.caution
-                        } else {
-                            p.muted
-                        },
-                    ));
+                    card = card.child(
+                        note(
+                            hint.to_owned(),
+                            if ready {
+                                p.accent
+                            } else if info
+                                .is_some_and(|a| !a.error.as_deref().unwrap_or_default().is_empty())
+                                || !can_setup
+                            {
+                                p.caution
+                            } else {
+                                p.muted
+                            },
+                        )
+                        .debug_selector(move || format!("agent-hint-{key}")),
+                    );
                 }
             }
             if open {
@@ -415,7 +435,12 @@ impl Desktop {
                     details = details.child(note(version.to_owned(), p.muted));
                 }
                 if !path.is_empty() {
-                    details = details.child(note(path.to_owned(), p.fg));
+                    details = details.child(
+                        note(path.to_owned(), p.fg)
+                            .id(SharedString::from(format!("agent-path-{key}")))
+                            .truncate()
+                            .native_tooltip(path.to_owned()),
+                    );
                 }
                 if let Some(collection) = collection_state(config) {
                     details = details.child(note(collection, p.muted));
@@ -683,7 +708,10 @@ impl Desktop {
             .items_center()
             .gap_1()
             .text_size(px(13.))
-            .h(px(CONTROL_HEIGHT))
+            .max_w_full()
+            .h_auto()
+            .min_h(px(CONTROL_HEIGHT))
+            .py_1()
             .child(if checked {
                 UiIcon::CheckboxChecked.render(p.accent)
             } else {

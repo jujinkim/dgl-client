@@ -660,7 +660,9 @@ class WorkspaceTest {
             val probe = created.single()
             assertSame(probe, selected())
             view.bind(probe)
-            val ready = VibeHostOverview(version=9, connected=true, installed=true, project="p", conversation="c")
+            val ready = VibeHostOverview(version=9, connected=true, installed=true, project="p", conversation="c",
+                projects=listOf(VibeProject("p", settings=vibeJson.parseToJsonElement(
+                    """{"main":{"agent":"Codex","model":"test","effort":""}}"""))))
             assertTrue(view.receive(probe, null, ready))
             view.host = host.id
             view.go(VibeScreen.Chat)

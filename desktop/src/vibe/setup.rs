@@ -131,8 +131,12 @@ impl Desktop {
     }
 
     fn settings_categories(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
-        let mut nav = self.vibe.list("v-categories").p_1();
         let current = self.vibe.category.or((!narrow).then_some(0));
+        let mut body = div().flex().min_h_0().min_w_0().flex_1();
+        if narrow && current.is_some() {
+            return body.child(self.vibe_settings(cx));
+        }
+        let mut nav = self.vibe.list("v-categories").p_1();
         for (i, label) in [
             "vibe.agent_connections",
             "vibe.models_roles",
@@ -144,6 +148,7 @@ impl Desktop {
         {
             nav = nav.child(
                 self.vrow(format!("v-category-{i}"), t(label), cx, move |s, _, _| {
+                    s.vibe.open_setup(Settings);
                     s.vibe.category = Some(i);
                     s.vibe.navigation.reset_scroll("v-settings");
                 })
@@ -155,16 +160,13 @@ impl Desktop {
                 }),
             );
         }
-        let mut body = div().flex().min_h_0().flex_1();
-        if !narrow || current.is_none() {
-            body = body.child(
-                column()
-                    .bg(rgb(self.palette.panel))
-                    .when(narrow, |d| d.flex_1())
-                    .when(!narrow, |d| d.w(px(164.)).flex_shrink_0())
-                    .child(nav),
-            );
-        }
+        body = body.child(
+            column()
+                .bg(rgb(self.palette.panel))
+                .when(narrow, |d| d.flex_1())
+                .when(!narrow, |d| d.w(px(184.)).flex_shrink_0())
+                .child(nav),
+        );
         if current.is_some() {
             body = body.child(self.vibe_settings(cx));
         }
@@ -182,18 +184,10 @@ impl Desktop {
         let (vw, vh) = (f32::from(size.width), f32::from(size.height));
         let narrow = vw < 680.;
         let v = &self.vibe;
-        let rows = v
-            .state()
-            .agents
-            .iter()
-            .filter(|a| a.active)
-            .map(|a| a.models.len())
-            .sum::<usize>();
-        let roles = v
-            .state()
-            .selected()
-            .and_then(|p| p.settings["roles"].as_object())
-            .map_or(0, |r| r.len());
+        // The model picker is a detail page in settings. Keep the frame and
+        // category rail stationary even while checks complete or rows expand.
+        let inside_settings = panel == Settings
+            || (panel == Models && v.picker != "chat" && !v.picker.starts_with("task:"));
         let (name, width, height, anchor): (&str, f32, f32, Option<&str>) = match panel {
             Projects => ("vibe.projects", 520., 480., None),
             Requests => ("vibe.approval", 560., 400., None),
@@ -208,30 +202,25 @@ impl Desktop {
                 },
                 Some("v-chat-menu"),
             ),
-            Settings => (
-                "vibe.setup",
-                744.,
-                match v.category {
-                    None if narrow => 198.,
-                    Some(1) => (194. + roles as f32 * 40.).max(232.),
-                    Some(2 | 3) => 224.,
-                    _ if v.expanded_agent.is_some() => 656.,
-                    _ => {
-                        154. + (dgl_core::agent::Agent::ALL.len() as f32)
-                            * if narrow { 70. } else { 48. }
-                    }
-                },
-                None,
-            ),
-            Models => (
+            Models if !inside_settings => (
                 "vibe.choose",
-                420.,
-                (116. + rows as f32 * 92.).min(520.),
+                600.,
+                560.,
                 (v.picker == "chat").then_some("v-model"),
+            ),
+            Settings | Models => (
+                if panel == Models {
+                    "vibe.choose"
+                } else {
+                    "vibe.setup"
+                },
+                920.,
+                680.,
+                None,
             ),
         };
         let width = width.min(vw - 24.);
-        let height = height.min(vh * 0.8);
+        let height = height.min(if inside_settings { vh - 24. } else { vh * 0.8 });
         let pos = anchor.and_then(|id| v.navigation.anchor(id)).map(|b| {
             let x = f32::from(b.left()).clamp(8., (vw - width - 8.).max(8.));
             let y = if panel == Models {
@@ -291,7 +280,8 @@ impl Desktop {
         });
         let content = match panel {
             Projects => self.projects(cx),
-            Settings => self.settings_categories(narrow, cx),
+            Models if !inside_settings => self.vibe_settings(cx),
+            Settings | Models => self.settings_categories(narrow, cx),
             Switcher => column()
                 .flex_1()
                 .child(
@@ -315,7 +305,6 @@ impl Desktop {
                         .map(|a| self.approval_row(a, true, cx)),
                 ),
             ),
-            Models => self.vibe_settings(cx),
         };
         let popup = column()
             .debug_selector(|| "v-setup-panel".into())
