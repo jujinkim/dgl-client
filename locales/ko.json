@@ -842,6 +842,7 @@
   "vibe.done": "완료",
   "vibe.edit": "편집 중",
   "vibe.empty": "작업 없음",
+  "vibe.empty_group": "프로젝트를 선택하거나 탭을 여기로 끌어오세요.",
   "vibe.enable": "켜기",
   "vibe.error": "실패했습니다. 호스트, CLI와 선택한 설정을 확인하세요.",
   "vibe.expand": "최대화",

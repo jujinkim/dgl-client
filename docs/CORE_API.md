@@ -66,6 +66,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 홈은 `summary = true`로 호스트별 프로젝트·요약·최근 이벤트를 약 5초마다 조회합니다. 선택한 호스트의 상세 구독은 약 900ms 간격입니다.
 조회가 멈추면 전용 SSH exec 또는 Local 프로세스의 표준 입출력 채널을 정리합니다. 관리자와 진행 중인 작업은 호스트에 남습니다.
 
+분할 화면에서 같은 호스트의 다른 대화가 보이면 `overview`와 함께 `Connection::vibe().preview(project, conversation, after)` 또는 `NativeConnection.vibePreview(project, conversation, after)`를 호출합니다. 기존 채널에서 한 주기에 최대 한 대화를 번갈아 읽고, 처리 중인 명령이 있으면 건너뜁니다. 4초 동안 갱신하지 않거나 연결 세대가 바뀌면 캐시를 비웁니다.
+미리보기의 `version`은 그 대화의 다음 조회에서 `after`로만 사용합니다. 미리보기는 `connected = false`이고 `ack`가 비어 있습니다. 전송·승인·저장에는 활성 그룹의 `overview`만 사용합니다.
+
 - `projects`, `conversations`, `agents`는 설정과 모델 선택에 사용합니다. `messages`는 `events`와 진행 중인 메인 작업 결과를 조합합니다. 시각을 모르면 `time`은 null입니다. `older`가 참이면 더 앞선 이벤트를 요청할 수 있습니다.
 - 사용자·모델의 `messages[].body`와 `tasks[].result`는 원문입니다. 코어가 두 필드에서 같은 방식으로 `blocks`와 `links`를 만듭니다. `text`는 굵게·기울임·인라인 코드를 구분하는 `spans`, `code`는 언어와 복사할 본문, `table`은 열의 정렬과 문자 폭 및 첫 행이 머리글인 `rows`를 담습니다. 블록이 비어 있으면 원문을 표시합니다. 도구 출력은 항상 원문입니다.
 - 파일 동작은 코드 밖의 Markdown 링크에서 검증한 프로젝트 상대 경로만 제공합니다. 중복을 제외하고 본문마다 최대 16개입니다. 표가 64열 또는 본문 합계 4,096셀을 넘는 등 표시 한도를 넘으면 링크 없이 원문으로 표시합니다.

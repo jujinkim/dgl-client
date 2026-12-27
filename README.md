@@ -9,7 +9,7 @@ Let DGL handle SSH reconnection and tmux reattachment, so you can pick up where 
 DaGaLi (DGL) is a graphical SSH terminal for Android, macOS, Windows, and Linux.
 Start a remote build from your laptop, then open the same tmux session on your phone to check its progress.
 
-**Vibe** brings SSH projects and desktop Local folders into one dashboard. Open a project to chat with agents, approve tools, edit code or start a project terminal. Review Git diffs line by line and apply a whole isolated task. Reopen the same host account on another device to continue. [Setup and safeguards (Korean)](docs/VIBE.md)
+**Vibe** brings SSH projects and desktop Local folders into one dashboard. Open a project to chat with agents, approve tools, edit code or start a project terminal. On large screens, drag tabs to view two chats or compare code and task progress side by side. Review Git diffs line by line and apply a whole isolated task. Reopen the same host account on another device to continue. [Setup and safeguards (Korean)](docs/VIBE.md)
 
 [Website · ddal.ggak.life](https://ddal.ggak.life) · [Desktop downloads](#downloads-and-platforms) · [User guide (Korean)](docs/USAGE.md)
 
@@ -51,7 +51,7 @@ Change the interface language under **Settings → General → Language**. DGL s
 ## Downloads and platforms
 
 Download desktop packages and SHA-256 checksums from the [v0.4.3.403 pre-release](https://github.com/jujinkim/dgl-client/releases/tag/v0.4.3.403).
-The source version is **0.4.5.437**. Check your installed version under **Settings → About app**.
+The source version is **0.4.5.441**. Check your installed version under **Settings → About app**.
 
 | Platform | Package and installation | Testing status |
 |---|---|---|

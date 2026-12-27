@@ -166,7 +166,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             val shell = vibe && model.vibe.screen == VibeScreen.Terminal && selected != null &&
                 selected === model.vibe.currentTerminal(connections)
             val toggleMode = {
-                if (!vibe) model.vibe.go(VibeScreen.Home)
+                if (!vibe && !model.vibe.tabs.wide) model.vibe.go(VibeScreen.Home)
                 model.modify { it.copy(preferences = it.preferences.copy(vibeMode = !it.preferences.vibeMode)) }
                 explorer = false
             }

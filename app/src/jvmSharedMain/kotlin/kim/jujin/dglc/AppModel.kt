@@ -13,7 +13,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
 ) {
     // A dialog or a bottom sheet takes window focus while the activity is still visible.
     val appVisible = MutableStateFlow(false)
-    internal val vibe = kim.jujin.dglc.ui.VibeMemory { client ->
+    internal val vibe = kim.jujin.dglc.ui.VibeMemory(repository.vibeWorkspace) { client ->
         appVisible.value && local.value.preferences.vibeMode && isVibeSource(client)
     }
     private fun isVibeSource(client: ClientConnection): Boolean {

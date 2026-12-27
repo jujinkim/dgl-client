@@ -39,9 +39,9 @@ pub(crate) fn scroll_thumb(viewport: f32, max_offset: f32, offset: f32) -> Optio
 }
 
 #[derive(Clone, Copy)]
-struct TabDropTarget {
-    group: GroupId,
-    edge: Option<DockEdge>,
+pub(super) struct TabDropTarget {
+    pub group: GroupId,
+    pub edge: Option<DockEdge>,
 }
 
 #[derive(Clone)]
@@ -65,6 +65,132 @@ impl Render for DragPreview {
             .child(self.0.clone())
     }
 }
+impl PointerState {
+    pub(super) fn tab_drop_target(
+        &self,
+        workspace: &Workspace,
+        tab: TabId,
+        position: Point<Pixels>,
+        header_height: f32,
+        reclaimed_width: f32,
+    ) -> Option<TabDropTarget> {
+        for group in workspace.layout.groups() {
+            let Some(bounds) = self.group_bounds.get(&group) else {
+                continue;
+            };
+            let content_top = bounds.top() + px(header_height + 1.);
+            if !bounds.contains(&position) || position.y < content_top {
+                continue;
+            }
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+            let x = f32::from(position.x - bounds.left()) / width;
+            let y = f32::from(position.y - content_top) / f32::from(bounds.bottom() - content_top);
+            let edge = [
+                (DockEdge::Left, x),
+                (DockEdge::Right, 1. - x),
+                (DockEdge::Top, y),
+                (DockEdge::Bottom, 1. - y),
+            ]
+            .into_iter()
+            .filter(|(edge, distance)| {
+                *distance <= 0.22
+                    && workspace.can_split_tab(tab, group, *edge, width + reclaimed_width, height)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(edge, _)| edge);
+            return Some(TabDropTarget { group, edge });
+        }
+        None
+    }
+
+    pub(super) fn resize(&self, layout: &mut Layout, point: Point<Pixels>) -> bool {
+        if let Some(path) = self.resizing.clone()
+            && let Some(bounds) = self.split_bounds.get(&path).copied()
+            && let Some(Layout::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            }) = layout.at_mut(&path)
+        {
+            let (a, b, length, position) = match axis {
+                Axis::Horizontal => (
+                    first.minimum().0,
+                    second.minimum().0,
+                    f32::from(bounds.size.width) - DIVIDER,
+                    f32::from(point.x - bounds.left()),
+                ),
+                Axis::Vertical => (
+                    first.minimum().1,
+                    second.minimum().1,
+                    f32::from(bounds.size.height) - DIVIDER,
+                    f32::from(point.y - bounds.top()),
+                ),
+            };
+            if length >= a + b {
+                *ratio =
+                    (position / length).clamp((a / length).max(0.05), (1. - b / length).min(0.95));
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn preview(
+        &self,
+        id: GroupId,
+        target: TabDropTarget,
+        p: theme::Palette,
+    ) -> Stateful<Div> {
+        let mut left = 0.;
+        let mut top = 0.;
+        let bounds = self.group_bounds.get(&id).copied().unwrap_or_default();
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        let mut preview_width = width - 2.;
+        let mut preview_height = height - 2.;
+        let label = match target.edge {
+            Some(DockEdge::Left) => t("workspace.split_left"),
+            Some(DockEdge::Right) => t("workspace.split_right"),
+            Some(DockEdge::Top) => t("workspace.split_above"),
+            Some(DockEdge::Bottom) => t("workspace.split_below"),
+            None => t("workspace.move_to_this_group"),
+        };
+        if let Some(edge) = target.edge {
+            match edge.axis() {
+                Axis::Horizontal => {
+                    preview_width = (preview_width - DIVIDER) / 2.;
+                    if !edge.leading() {
+                        left = preview_width + DIVIDER;
+                    }
+                }
+                Axis::Vertical => {
+                    preview_height = (preview_height - DIVIDER) / 2.;
+                    if !edge.leading() {
+                        top = preview_height + DIVIDER;
+                    }
+                }
+            }
+        }
+        div()
+            .id(SharedString::from(format!("tab-drop-preview-{id}")))
+            .debug_selector(move || format!("tab-drop-preview-{id}"))
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(preview_width))
+            .h(px(preview_height))
+            .bg(Hsla::from(rgb(p.accent)).opacity(0.22))
+            .border_2()
+            .border_color(rgb(p.accent))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().px_3().py_2().bg(rgb(p.panel)).child(label))
+    }
+}
+
 impl Desktop {
     pub(super) fn toggle_menu(&mut self, id: String) {
         self.menu = if self.menu.as_ref() == Some(&id) {
@@ -124,36 +250,8 @@ impl Desktop {
         if self.dialog.is_some() || self.snackbar.showing_action_feedback() {
             return None;
         }
-        for group in self.workspace.layout.groups() {
-            let Some(bounds) = self.pointer.group_bounds.get(&group) else {
-                continue;
-            };
-            let content_top = bounds.top() + px(TAB_BAR_HEIGHT + 1.);
-            if !bounds.contains(&position) || position.y < content_top {
-                continue;
-            }
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let x = f32::from(position.x - bounds.left()) / width;
-            let y = f32::from(position.y - content_top) / f32::from(bounds.bottom() - content_top);
-            let edge = [
-                (DockEdge::Left, x),
-                (DockEdge::Right, 1. - x),
-                (DockEdge::Top, y),
-                (DockEdge::Bottom, 1. - y),
-            ]
-            .into_iter()
-            .filter(|(edge, distance)| {
-                *distance <= 0.22
-                    && self
-                        .workspace
-                        .can_split_tab(tab, group, *edge, width, height)
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(edge, _)| edge);
-            return Some(TabDropTarget { group, edge });
-        }
-        None
+        self.pointer
+            .tab_drop_target(&self.workspace, tab, position, TAB_BAR_HEIGHT, 0.)
     }
     fn drop_tab(
         &mut self,
@@ -424,34 +522,8 @@ impl Desktop {
                     drag.move_to(e.position);
                     cx.notify();
                 }
-                if let Some(path) = s.pointer.resizing.clone()
-                    && let Some(bounds) = s.pointer.split_bounds.get(&path).copied()
-                    && let Some(Layout::Split {
-                        axis,
-                        ratio,
-                        first,
-                        second,
-                    }) = s.workspace.layout.at_mut(&path)
-                {
-                    let (a, b, length, position) = match axis {
-                        Axis::Horizontal => (
-                            first.minimum().0,
-                            second.minimum().0,
-                            f32::from(bounds.size.width) - DIVIDER,
-                            f32::from(e.position.x - bounds.left()),
-                        ),
-                        Axis::Vertical => (
-                            first.minimum().1,
-                            second.minimum().1,
-                            f32::from(bounds.size.height) - DIVIDER,
-                            f32::from(e.position.y - bounds.top()),
-                        ),
-                    };
-                    if length >= a + b {
-                        *ratio = (position / length)
-                            .clamp((a / length).max(0.05), (1. - b / length).min(0.95));
-                        cx.notify();
-                    }
+                if s.pointer.resize(&mut s.workspace.layout, e.position) {
+                    cx.notify();
                 }
             }))
             .capture_any_mouse_up(cx.listener(|s, e: &MouseUpEvent, w, cx| {
@@ -1052,7 +1124,15 @@ impl Desktop {
             )
         })
     }
-    fn render_layout(
+    fn layout_pointer(&mut self) -> &mut PointerState {
+        if self.showing_vibe() {
+            &mut self.vibe.tabs.pointer
+        } else {
+            &mut self.pointer
+        }
+    }
+
+    pub(super) fn render_layout(
         &mut self,
         layout: Layout,
         path: Vec<bool>,
@@ -1062,6 +1142,9 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match layout {
+            Layout::Group { id } if self.showing_vibe() => self
+                .vibe_group(id, preview.filter(|p| p.group == id), width, cx)
+                .into_any_element(),
             Layout::Group { id } => self
                 .render_group(
                     id,
@@ -1113,7 +1196,9 @@ impl Desktop {
                         canvas(
                             move |bounds, _, cx| {
                                 entity.update(cx, |s, _| {
-                                    s.pointer.split_bounds.insert(measure.clone(), bounds);
+                                    s.layout_pointer()
+                                        .split_bounds
+                                        .insert(measure.clone(), bounds);
                                 });
                             },
                             |_, _, _, _| {},
@@ -1149,7 +1234,7 @@ impl Desktop {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |s, _, _, cx| {
-                                    s.pointer.resizing = Some(drag.clone());
+                                    s.layout_pointer().resizing = Some(drag.clone());
                                     cx.stop_propagation();
                                 }),
                             ),
@@ -1818,58 +1903,7 @@ impl Desktop {
             );
         }
         if let Some(target) = preview {
-            let mut left = 0.;
-            let mut top = 0.;
-            let bounds = self
-                .pointer
-                .group_bounds
-                .get(&id)
-                .copied()
-                .unwrap_or_default();
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let mut preview_width = width - 2.;
-            let mut preview_height = height - 2.;
-            let label = match target.edge {
-                Some(DockEdge::Left) => t("workspace.split_left"),
-                Some(DockEdge::Right) => t("workspace.split_right"),
-                Some(DockEdge::Top) => t("workspace.split_above"),
-                Some(DockEdge::Bottom) => t("workspace.split_below"),
-                None => t("workspace.move_to_this_group"),
-            };
-            if let Some(edge) = target.edge {
-                match edge.axis() {
-                    Axis::Horizontal => {
-                        preview_width = (preview_width - DIVIDER) / 2.;
-                        if !edge.leading() {
-                            left = preview_width + DIVIDER;
-                        }
-                    }
-                    Axis::Vertical => {
-                        preview_height = (preview_height - DIVIDER) / 2.;
-                        if !edge.leading() {
-                            top = preview_height + DIVIDER;
-                        }
-                    }
-                }
-            }
-            body = body.child(
-                div()
-                    .id(SharedString::from(format!("tab-drop-preview-{id}")))
-                    .debug_selector(move || format!("tab-drop-preview-{id}"))
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(preview_width))
-                    .h(px(preview_height))
-                    .bg(Hsla::from(rgb(p.accent)).opacity(0.22))
-                    .border_2()
-                    .border_color(rgb(p.accent))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().px_3().py_2().bg(rgb(p.panel)).child(label)),
-            );
+            body = body.child(self.pointer.preview(id, target, p));
         }
         body
     }

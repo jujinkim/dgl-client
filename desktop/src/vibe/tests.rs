@@ -1666,3 +1666,153 @@ fn project_editor_round_trip(cx: &mut TestAppContext) {
         assert!(!fs::read_to_string(&s.path).unwrap().contains("draft.txt"));
     });
 }
+
+#[gpui::test]
+fn split_chat_tabs_keep_their_own_target_and_restore_only_geometry(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let key = view.update(ui, |s, cx| {
+        let key = s.vibe.key();
+        s.vibe.drafts[&key].update(cx, |i, cx| i.set_content("first draft", cx));
+        key
+    });
+    click(ui, "v-split-1-Horizontal");
+    ui.simulate_resize(size(px(600.), px(500.)));
+    redraw(ui);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.tabs.workspace.active, 2);
+        assert!(s.vibe.tabs.workspace.selected().is_none());
+        assert!(!s.vibe.home_summary());
+    });
+    click(ui, "v-new");
+    view.update(ui, |s, cx| {
+        let v = &s.vibe;
+        assert_eq!(v.tabs.workspace.visible_tabs(), vec![1, 2]);
+        assert_eq!(v.tabs.workspace.active, 2);
+        assert_eq!(v.here.conversation, "");
+        assert_eq!(s.workspace.groups.len(), 1);
+        v.drafts[&v.key()].update(cx, |i, cx| i.set_content("second draft", cx));
+        let path = s.path.with_file_name("vibe-layout.json");
+        assert_eq!(super::Layout::load(&path), v.tabs.workspace.layout);
+        assert!(!fs::read_to_string(path).unwrap().contains("draft"));
+    });
+    assert!(
+        ui.debug_bounds("v-group-1").unwrap().right()
+            < ui.debug_bounds("v-group-2").unwrap().left()
+    );
+    click(ui, "v-page-1");
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.key(), key);
+        assert_eq!(s.vibe.drafts[&key].read(cx).content.as_ref(), "first draft");
+        assert_eq!(s.vibe.tabs.workspace.active, 1);
+    });
+    click(ui, "v-new");
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.tabs.workspace.active, 2);
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), vec![1, 2]);
+        assert_eq!(
+            s.vibe.drafts[&s.vibe.key()].read(cx).content.as_ref(),
+            "second draft"
+        );
+    });
+    ui.simulate_resize(size(px(600.), px(500.)));
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert!(!s.vibe.tabs.tiled);
+        assert_eq!(s.vibe.tabs.workspace.active, 2);
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [1, 2]);
+    });
+    // The active group occupies the full viewport after the 40px navigation rail.
+    assert_eq!(ui.debug_bounds("v-group-2").unwrap().size.width, px(560.));
+    assert!(ui.debug_bounds("v-send").is_some());
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    redraw(ui);
+    click(ui, "v-merge-2");
+    click(ui, "v-close-tab-2");
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), vec![1]);
+        assert_eq!(s.vibe.key(), key);
+        assert_eq!(s.vibe.drafts.len(), 2);
+        assert_eq!(s.vibe.drafts[&key].read(cx).content.as_ref(), "first draft");
+    });
+}
+
+#[gpui::test]
+fn vibe_drag_to_edge_and_resize_keeps_the_chat_and_tasks(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1080.), px(1000.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    click(ui, "v-tasks");
+    let from = ui.debug_bounds("v-tab-1").unwrap().center();
+    let rect = ui.debug_bounds("v-group-1").unwrap();
+    let to = point(rect.center().x, rect.bottom() - px(10.));
+    ui.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    ui.simulate_mouse_move(
+        point(from.x + px(25.), from.y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    redraw(ui);
+    // Horizontal splitting is also possible here: it reclaims the automatic sidebar.
+    assert!(rect.size.width < px(560.));
+    ui.simulate_mouse_move(
+        point(rect.right() - px(8.), rect.center().y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    redraw(ui);
+    assert!(ui.debug_bounds("tab-drop-preview-1").unwrap().left() >= rect.center().x);
+    ui.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    redraw(ui);
+    assert!(ui.debug_bounds("tab-drop-preview-1").is_some());
+    ui.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.here.screen, super::Chat);
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [2, 1]);
+    });
+    let top = ui.debug_bounds("v-group-1").unwrap();
+    let bottom = ui.debug_bounds("v-group-2").unwrap();
+    assert!(top.bottom() < bottom.top());
+    assert!(ui.debug_bounds("v-stop").unwrap().bottom() <= bottom.bottom());
+    let boundary = point(top.center().x, top.bottom() + px(2.));
+    let moved = point(boundary.x, boundary.y - px(40.));
+    ui.simulate_mouse_down(boundary, MouseButton::Left, Modifiers::default());
+    ui.simulate_mouse_move(moved, MouseButton::Left, Modifiers::default());
+    ui.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+    redraw(ui);
+    assert!(ui.debug_bounds("v-group-1").unwrap().bottom() < top.bottom() - px(30.));
+    click(ui, "v-tab-2");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.here.screen, super::Tasks));
+}
+
+#[gpui::test]
+fn only_the_selected_conversation_receipt_can_resolve_a_tab(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1360.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    view.update(ui, |s, cx| {
+        let v = &mut s.vibe;
+        let previous = v.state().clone();
+        v.here.conversation = "next".into();
+        v.tabs.open(&v.here, false);
+        v.selecting = Some("selected".into());
+        v.accept("Mac Studio", previous.clone(), cx);
+        assert_eq!(v.here.conversation, "next");
+        assert!(v.switching_page());
+        let mut arriving = previous;
+        arriving.conversation = "next".into();
+        arriving.ack = "selected".into();
+        v.accept("Mac Studio", arriving, cx);
+        assert!(!v.switching_page());
+        assert_eq!(v.tabs.workspace.groups[&1].tabs, [1, 2]);
+        assert_eq!(v.tabs.workspace.selected(), Some(2));
+    });
+}

@@ -172,6 +172,76 @@ private data class TabDrag(val tab: String, val position: Offset)
     SideEffect { focuses.keys.retainAll(clients.toSet()) }
     fun focus(client: ClientConnection) = focuses.getOrPut(client) { TerminalFocus() }
     LaunchedEffect(activeClient) { withFrameNanos { }; activeClient?.let { focus(it).request() } }
+    Column(Modifier.fillMaxSize()) {
+        WorkspaceGroups(workspace, model::changeWorkspace, "workspace.terminal_group", visibleGroups = { ids ->
+            // A tab showing its SFTP browser hides its terminal like a tab in the background.
+            val shown = ids.mapNotNull { model.tabClient(workspace.groups[it]?.selected) }
+                .filter { model.filesKey(it) !in filesShown }.toSet()
+            val visibleClients = if (blocks.isEmpty()) shown else emptySet()
+            SideEffect { model.visibleConnections = visibleClients }
+            DisposableEffect(model) { onDispose { model.visibleConnections = emptySet() } }
+        }, tabLabel = { tab ->
+            model.tabClient(tab)?.let { displayTreeText(it.host.alias) + " · " + workspaceTabTitle(it) }
+        }, tabContent = { tab, title, chosen ->
+            model.tabClient(tab)?.let { client ->
+                TextButton({ model.selectConnection(client) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.widthIn(max = 220.dp).height(48.dp).semantics { contentDescription = title; selected = chosen }) {
+                    ConnectionTitle(client, draggable = true, dimmed = !chosen)
+                }
+                filesTabBadge(model, client)?.let { InfoBadge(it) }
+            }
+        }, tabActions = { tab ->
+            buildList {
+                val client = model.tabClient(tab) ?: return@buildList
+                if (model.fileTabs != null) {
+                    val key = model.filesKey(client)
+                    if (key in filesShown) add(t("files.terminal") to { model.showTerminal(key) })
+                    else add(t("files.open") to { model.showFiles(client) })
+                }
+                add(t("workspace.close_tab") to { closeFiles(model.filesKey(client)) { model.removeConnection(client) } })
+            }
+        }) { groupId, group, groupOcclusion ->
+            val client = model.tabClient(group.selected)
+            if (client != null) key(client) {
+                val browser = shownFiles(model, client)
+                // Pressing anywhere in the browser makes its tab the current one, as a terminal tap does.
+                if (browser != null) Box(Modifier.fillMaxSize().pointerInput(client) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (!model.inputBlocked()) model.selectConnection(client)
+                    }
+                }) { TabFilePanel(model, browser, back = false) }
+                else {
+                    val terminalFocus = focus(client)
+                    terminalFocus.activate = { if (!model.inputBlocked()) model.selectConnection(client) }
+                    CompositionLocalProvider(LocalTerminalOcclusion provides groupOcclusion) {
+                        ConnectionScreen(client, preferences, model, { showAgents(client, it) }, workspace = true, sharedFocus = terminalFocus) {
+                            model.selected.value === client
+                        }
+                    }
+                }
+            } else Box(Modifier.fillMaxSize().clickable { model.changeWorkspace { it.activate(groupId) } }, contentAlignment = Alignment.Center) {
+                Text(t("workspace.drop_hint"), Modifier.padding(16.dp))
+            }
+        }
+        // Terminal keys and pane tools only act on a shown terminal.
+        activeClient?.let { client -> key(client) {
+            if (shownFiles(model, client) == null) WorkspaceInputTools(client, model, preferences, focus(client), openShortcutSettings)
+        } }
+    }
+}
+
+/** Both workspaces share the same drag targets, size limits, divider and IME projection. */
+@Composable internal fun ColumnScope.WorkspaceGroups(
+    workspace: WorkspaceState,
+    change: ((WorkspaceState) -> WorkspaceState) -> Unit,
+    groupLabel: String,
+    visibleGroups: @Composable (Set<String>) -> Unit,
+    tabLabel: @Composable (String) -> String?,
+    tabContent: @Composable RowScope.(String, String, Boolean) -> Unit,
+    tabActions: (String) -> List<Pair<String, () -> Unit>>,
+    content: @Composable BoxScope.(String, WorkspaceGroup, WindowInsets) -> Unit,
+) {
     var drag by remember { mutableStateOf<TabDrag?>(null) }
     var preview by remember { mutableStateOf<WorkspaceState?>(null) }
     val tabBounds = remember { mutableMapOf<String, Rect>() }
@@ -179,7 +249,7 @@ private data class TabDrag(val tab: String, val position: Offset)
     val localDensity = LocalDensity.current
     val density = localDensity.density
     val occlusion = LocalTerminalOcclusion.current
-    Column(Modifier.fillMaxSize().onPreviewKeyEvent {
+    Column(Modifier.weight(1f).fillMaxWidth().onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.key == Key.Escape && (drag != null || preview != null)) {
             drag = null; preview = null; true
         } else false
@@ -200,12 +270,7 @@ private data class TabDrag(val tab: String, val position: Offset)
             val projection = layout.project(width, logicalHeight, logicalHeight)
             val fits = projection.fits
             val rects = projection.visible
-            // A tab showing its SFTP browser hides its terminal like a tab in the background.
-            val shown = rects.keys.mapNotNull { model.tabClient(workspace.groups[it]?.selected) }
-                .filter { model.filesKey(it) !in filesShown }.toSet()
-            val visibleClients = if (blocks.isEmpty()) shown else emptySet()
-            SideEffect { model.visibleConnections = visibleClients }
-            DisposableEffect(model) { onDispose { model.visibleConnections = emptySet() } }
+            visibleGroups(rects.keys)
             val candidate = drag?.let { moving ->
                 val point = (moving.position - origin) / density
                 visibleProjection().visible.entries.firstOrNull { it.value.contains(point.x, point.y) }?.let { (id, rect) ->
@@ -247,12 +312,12 @@ private data class TabDrag(val tab: String, val position: Offset)
                         val child = measurable.measure(Constraints.fixed(visible.width.dp.roundToPx(), visible.height.dp.roundToPx()))
                         layout(child.width, child.height) { child.place(visible.x.dp.roundToPx(), visible.y.dp.roundToPx()) }
                     }
+                        .clipToBounds()
                         .border(if (active) 2.dp else 1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                        .semantics { contentDescription = tr("workspace.terminal_group", workspace.root.leaves().indexOfFirst { it.id == groupId } + 1); selected = active }) {
+                        .semantics { contentDescription = tr(groupLabel, workspace.root.leaves().indexOfFirst { it.id == groupId } + 1); selected = active }) {
                         Row(Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                                group.tabs.forEach { tab -> key(tab) { model.tabClient(tab)?.let { client ->
-                                    val title = displayTreeText(client.host.alias) + " · " + workspaceTabTitle(client)
+                                group.tabs.forEach { tab -> key(tab) { tabLabel(tab)?.let { title ->
                                     var bounds by remember { mutableStateOf(Rect.Zero) }
                                     // Selecting from the session panel scrolls an off-screen tab into the strip.
                                     val reveal = remember { BringIntoViewRequester() }
@@ -263,65 +328,35 @@ private data class TabDrag(val tab: String, val position: Offset)
                                         .currentFrame(active && group.selected == tab)
                                         .workspaceTabDrag(tab, { bounds.topLeft }, { drag = TabDrag(tab, it) }, { drag = drag?.copy(position = it) }, {
                                             val moving = currentDrag; val target = currentCandidate
-                                            if (moving != null && target != null) model.changeWorkspace { it.drop(moving.tab, target, width, logicalHeight) }
+                                            if (moving != null && target != null) change { it.drop(moving.tab, target, width, logicalHeight) }
                                             drag = null
                                         }, { drag = null }), verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton({ model.selectConnection(client) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.widthIn(max = 220.dp).height(48.dp)
-                                            .semantics { contentDescription = title; selected = group.selected == tab }) {
-                                            ConnectionTitle(client, draggable = true, dimmed = group.selected != tab)
-                                        }
-                                        filesTabBadge(model, client)?.let { InfoBadge(it) }
+                                        tabContent(tab, title, group.selected == tab)
                                         TreeMenu(tr("workspace.tab_menu", title), buildList {
-                                            if (model.fileTabs != null) {
-                                                val key = model.filesKey(client)
-                                                if (key in filesShown) add(t("files.terminal") to { model.showTerminal(key) })
-                                                else add(t("files.open") to { model.showFiles(client) })
-                                            }
-                                            add(t("workspace.close_tab") to { closeFiles(model.filesKey(client)) { model.removeConnection(client) } })
+                                            addAll(tabActions(tab))
                                             val index = group.tabs.indexOf(tab)
-                                            if (index > 0) add(t("workspace.move_tab_earlier") to { model.changeWorkspace { it.move(tab, groupId, index - 1) } })
-                                            if (index < group.tabs.lastIndex) add(t("workspace.move_tab_later") to { model.changeWorkspace { it.move(tab, groupId, index + 1) } })
+                                            if (index > 0) add(t("workspace.move_tab_earlier") to { change { it.move(tab, groupId, index - 1) } })
+                                            if (index < group.tabs.lastIndex) add(t("workspace.move_tab_later") to { change { it.move(tab, groupId, index + 1) } })
                                             workspace.root.leaves().filter { it.id != groupId }.forEach { leaf ->
-                                                add(tr("workspace.move_to_group", workspace.root.leaves().indexOf(leaf) + 1) to { model.changeWorkspace { it.move(tab, leaf.id) } })
+                                                add(tr("workspace.move_to_group", workspace.root.leaves().indexOf(leaf) + 1) to { change { it.move(tab, leaf.id) } })
                                             }
                                         })
                                     }
                                 } } }
                             }
                             listOf(SplitAxis.Horizontal to t("workspace.split_app_left_right"), SplitAxis.Vertical to t("workspace.split_app_top_bottom")).forEach { (axis, label) ->
-                                IconButton({ model.changeWorkspace { it.split(groupId, axis, width, logicalHeight) } },
+                                IconButton({ change { it.split(groupId, axis, width, logicalHeight) } },
                                     enabled = workspace.split(groupId, axis, width, logicalHeight) != workspace,
                                     modifier = Modifier.size(48.dp).semantics { contentDescription = label }) {
                                     UiGlyph(if (axis == SplitAxis.Horizontal) UiIcons.splitHorizontal else UiIcons.splitVertical)
                                 }
                             }
                             TreeMenu(t("workspace.app_split_menu"), buildList {
-                                if (workspace.groups.size > 1) add(t("workspace.merge_adjacent") to { model.changeWorkspace { it.merge(groupId) } })
+                                if (workspace.groups.size > 1) add(t("workspace.merge_adjacent") to { change { it.merge(groupId) } })
                             }, enabled = workspace.groups.size > 1)
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            val client = model.tabClient(group.selected)
-                            if (client != null) key(client) {
-                                val browser = shownFiles(model, client)
-                                // Pressing anywhere in the browser makes its tab the current one, as a terminal tap does.
-                                if (browser != null) Box(Modifier.fillMaxSize().pointerInput(client) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                        if (!model.inputBlocked()) model.selectConnection(client)
-                                    }
-                                }) { TabFilePanel(model, browser, back = false) }
-                                else {
-                                    val terminalFocus = focus(client)
-                                    terminalFocus.activate = { if (!model.inputBlocked()) model.selectConnection(client) }
-                                    CompositionLocalProvider(LocalTerminalOcclusion provides groupOcclusion) {
-                                        ConnectionScreen(client, preferences, model, { showAgents(client, it) }, workspace = true, sharedFocus = terminalFocus) {
-                                            model.selected.value === client
-                                        }
-                                    }
-                                }
-                            } else Box(Modifier.fillMaxSize().clickable { model.changeWorkspace { it.activate(groupId) } }, contentAlignment = Alignment.Center) {
-                                Text(t("workspace.drop_hint"), Modifier.padding(16.dp))
-                            }
+                            content(groupId, group, groupOcclusion)
                         }
                     }
                 } }
@@ -345,7 +380,7 @@ private data class TabDrag(val tab: String, val position: Offset)
                         .semantics { contentDescription = t("workspace.resize_split_boundary") }
                         .pointerInput(id, width, height, workspace.root) {
                             detectDragGestures(onDragStart = { original = workspace; delta = 0f }, onDragCancel = { preview = null },
-                                onDragEnd = { preview?.let { value -> model.changeWorkspace {
+                                onDragEnd = { preview?.let { value -> change {
                                     if (it.root == original?.root) it.copy(root = value.root) else it
                                 } }; preview = null }) { change, amount ->
                                 change.consume(); delta += (if (horizontal) amount.x else amount.y) / density
@@ -371,10 +406,6 @@ private data class TabDrag(val tab: String, val position: Offset)
                 } }
             }
         }
-        // Terminal keys and pane tools only act on a shown terminal.
-        activeClient?.let { client -> key(client) {
-            if (shownFiles(model, client) == null) WorkspaceInputTools(client, model, preferences, focus(client), openShortcutSettings)
-        } }
     }
 }
 

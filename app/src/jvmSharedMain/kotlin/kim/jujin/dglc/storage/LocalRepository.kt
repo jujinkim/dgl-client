@@ -8,6 +8,7 @@ import java.nio.file.StandardCopyOption
 
 class LocalRepository(private val directory: File) {
     val workspace = WorkspaceRepository(directory)
+    val vibeWorkspace = WorkspaceRepository(directory, "vibe-layout")
     private val file = File(directory, "settings.json")
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     @Synchronized fun read(): LocalState {

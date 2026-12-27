@@ -8,8 +8,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /** Device-local geometry only. Never serialize runtime tabs, hosts, connections or drafts. */
-class WorkspaceRepository(private val directory: File) {
-    private val file = File(directory, "workspace-layout.json")
+class WorkspaceRepository(private val directory: File, private val name: String = "workspace-layout") {
+    private val file = File(directory, "$name.json")
     private val json = Json { encodeDefaults = true }
     @Serializable private data class Layout(val version: Int = 1, val root: WorkspaceNode)
     @Synchronized fun read(): WorkspaceState = runCatching {
@@ -30,7 +30,7 @@ class WorkspaceRepository(private val directory: File) {
     }.getOrElse { WorkspaceState() }
     @Synchronized fun save(root: WorkspaceNode) {
         directory.mkdirs()
-        val temporary = File(directory, "workspace-layout.tmp")
+        val temporary = File(directory, "$name.tmp")
         temporary.writeText(json.encodeToString(Layout.serializer(), Layout(root = root)))
         try { Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
         catch (_: java.nio.file.AtomicMoveNotSupportedException) { Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING) }

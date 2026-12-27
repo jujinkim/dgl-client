@@ -8,6 +8,98 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class VibeWorkspaceTest {
+    @Test fun splitTabsKeepChatTargetsDraftsAndLocalGeometrySeparate() {
+        val directory = java.nio.file.Files.createTempDirectory("dgl-vibe-tabs").toFile()
+        try {
+            val repository = kim.jujin.dglc.storage.LocalRepository(directory)
+            val view = VibeMemory(repository.vibeWorkspace)
+            val first = VibeHostOverview(connected = true, installed = true, project = "project", conversation = "first",
+                messages = listOf(VibeMessage(seq = 1, body = "private message")))
+            view.host = "lab"
+            view.accept("lab", first)
+            view.go(VibeScreen.Chat)
+            val tabs = view.tabs
+            tabs.resize(true, view)
+            val left = tabs.workspace.activeGroup
+            val a = assertNotNull(tabs.workspace.activeTab)
+            val original = assertNotNull(tabs.selected)
+            view.drafts[view.key] = TextFieldValue("private draft")
+            tabs.change(view) { it.split(left, SplitAxis.Horizontal, 1000f, 640f, newId = "right") }
+            assertNull(tabs.selected)
+            tabs.resize(false, view)
+            tabs.resize(true, view)
+            assertNull(tabs.selected)
+            assertEquals("right", tabs.workspace.activeGroup)
+            tabs.showing(setOf(left, "right"))
+            view.openProject("lab", "project", "second")
+            val b = assertNotNull(tabs.workspace.activeTab)
+            assertNotEquals(a, b)
+            assertTrue(view.loadingPage)
+            view.pending = null
+            assertTrue(view.loadingPage, "previous chat must remain unavailable before the snapshot changes")
+            val second = first.copy(conversation = "second", messages = listOf(VibeMessage(seq = 2, body = "second")))
+            view.accept("lab", second)
+            assertFalse(view.loadingPage)
+            view.drafts[view.key] = TextFieldValue("second draft")
+            assertEquals(first.messages, tabs.snapshot(original, second)?.messages)
+            tabs.change(view) { it.select(a) }
+            assertEquals("first", view.pending.str("conversation"))
+            assertTrue(view.loadingPage)
+            view.pending = null
+            view.accept("lab", first)
+            assertEquals("private draft", view.drafts[view.key]?.text)
+            assertEquals(b, tabs.workspace.groups.getValue("right").selected)
+            tabs.resize(false, view)
+            assertTrue(tabs.background.isEmpty())
+            tabs.resize(true, view)
+            assertEquals(a, tabs.workspace.activeTab)
+            assertEquals(2, tabs.workspace.groups.size)
+            assertFalse(directory.resolve("workspace-layout.json").exists())
+            assertFalse(directory.resolve("vibe-layout.json").readText().contains("private"))
+            val restored = repository.vibeWorkspace.read()
+            assertEquals(tabs.workspace.root, restored.root)
+            assertTrue(restored.groups.values.all { it.tabs.isEmpty() })
+            tabs.change(view) { it.merge("right") }
+            assertEquals(listOf(a,b), tabs.workspace.groups.getValue(left).tabs)
+            tabs.change(view) { it.close(a) }
+            assertEquals(b, tabs.workspace.activeTab)
+            assertEquals("second", view.pending.str("conversation"))
+            assertEquals(2, view.drafts.size)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun splitPagesReuseTheRightGroupAndFollowFirstSendReceipts() {
+        val view = VibeMemory()
+        val tabs = view.tabs
+        view.host = "host"
+        val draft = VibeHostOverview(connected = true, installed = true, project = "p")
+        view.accept(view.host, draft)
+        view.go(VibeScreen.Chat)
+        tabs.resize(true, view)
+        val chat = assertNotNull(tabs.workspace.activeTab)
+        val top = tabs.workspace.activeGroup
+        view.go(VibeScreen.Tasks)
+        val tasks = assertNotNull(tabs.workspace.activeTab)
+        tabs.change(view) { it.drop(chat, WorkspaceDrop(top, DropEdge.Bottom), 640f, 800f) }
+        assertEquals(VibeScreen.Chat, view.screen)
+        val bottom = tabs.workspace.activeGroup
+        view.pendingDrafts[view.host] = PendingDraft("sent", view.key, "hello")
+        view.go(VibeScreen.Tasks)
+        assertEquals(top, tabs.workspace.activeGroup)
+        view.accept(view.host, draft.copy(conversation = "created", ack = "sent"))
+        assertEquals("created", tabs.page(chat)?.conversation)
+        assertEquals("created", tabs.page(tasks)?.conversation)
+        view.go(VibeScreen.Chat)
+        assertEquals(bottom, tabs.workspace.activeGroup)
+        assertEquals(chat, tabs.workspace.activeTab)
+        assertEquals(2, tabs.workspace.groups.values.sumOf { it.tabs.size })
+        tabs.change(view) { it.close(chat) }
+        assertNull(tabs.selected)
+        tabs.change(view) { it.merge(top) }
+        assertEquals(tasks, tabs.workspace.activeTab)
+        assertEquals(VibeScreen.Tasks, view.screen)
+    }
+
     @Test fun handoffDecisionsBelongToTheUserEvenWithAnAgentOnTheTask() {
         for (role in listOf("user", "answer", "approved", "declined")) {
             val message = vibeJson.decodeFromString<VibeMessage>("""{"role":"$role","agent":"Codex"}""")

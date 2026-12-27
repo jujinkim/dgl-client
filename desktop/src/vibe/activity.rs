@@ -237,6 +237,9 @@ impl Desktop {
     }
     pub(super) fn vibe_tree(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut tree = self.vibe.list("v-tree");
+        if self.vibe.switching_page() {
+            return tree.child(self.projects_list(false, cx));
+        }
         match self.vibe.here.screen {
             Files | Changes => tree = tree.child(self.file_tree(cx)),
             Tasks => {

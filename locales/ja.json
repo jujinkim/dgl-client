@@ -842,6 +842,7 @@
   "vibe.done": "完了",
   "vibe.edit": "編集中",
   "vibe.empty": "作業なし",
+  "vibe.empty_group": "プロジェクトを選択するか、タブをここにドラッグしてください。",
   "vibe.enable": "有効にする",
   "vibe.error": "処理に失敗しました。ホスト、CLI、設定を確認してください。",
   "vibe.expand": "最大化",

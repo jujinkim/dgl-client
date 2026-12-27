@@ -47,6 +47,7 @@ impl Panel {
     pub(super) fn enter_project(&mut self, host: &str, project: String, conversation: String) {
         self.close_setup();
         self.requested = None;
+        self.selecting = None;
         self.back.push(self.here.clone());
         self.forward.clear();
         self.here = Place {
@@ -55,6 +56,7 @@ impl Panel {
             conversation,
             screen: Chat,
         };
+        self.tabs.open(&self.here, false);
         self.maximized = None;
         self.terminal = self
             .terminals

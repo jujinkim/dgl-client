@@ -37,7 +37,7 @@ impl Desktop {
             return;
         }
         self.vibe.tick = now;
-        let home = visible && self.vibe.here.screen == Home && self.vibe.setup.is_none();
+        let home = visible && self.vibe.home_summary() && self.vibe.setup.is_none();
         let refresh = now.saturating_sub(self.vibe.home_tick) >= 5000;
         if home && refresh {
             self.vibe.home_tick = now;
@@ -59,9 +59,10 @@ impl Desktop {
         for host in hosts {
             let id = &host.id;
             let selected = visible && !home && id == self.vibe.target_host();
+            let watching = visible && self.vibe.tabs.background().any(|page| &page.host == id);
             let pending =
                 self.vibe.sent.contains_key(id) || self.vibe.hosts.get(id).is_some_and(|s| s.busy);
-            if !home && !selected && !pending {
+            if !home && !selected && !pending && !watching {
                 self.vibe.auto.remove(id);
                 continue;
             }
@@ -95,7 +96,7 @@ impl Desktop {
                 }
                 continue;
             };
-            if selected && self.host_tab(id).is_none() {
+            if (selected || watching) && self.host_tab(id).is_none() {
                 self.touch_probe(id);
             }
             let same = self
@@ -107,7 +108,7 @@ impl Desktop {
                 if self.vibe.connections.contains_key(id) {
                     self.vibe.disconnect_host(id, cx);
                 }
-                if !home && !selected {
+                if !home && !selected && !watching {
                     // A replacement cannot complete the old connection's requests.
                     continue;
                 }
@@ -156,6 +157,12 @@ impl Desktop {
                 self.vibe.accept(id, s, cx);
                 cx.notify();
             }
+            if watching
+                && let Some(state) = self.vibe.hosts.get(id)
+                && self.vibe.tabs.refresh(id, state, home, &conn)
+            {
+                cx.notify();
+            }
             if selected {
                 self.advance_session_import(&conn, cx);
             }
@@ -170,7 +177,10 @@ impl Desktop {
                     let q = request.clone();
                     self.vibe.requested = None;
                     if s.installed {
-                        self.dispatch(s.version, q, cx);
+                        let receipt = self.dispatch(s.version, q, cx);
+                        if self.vibe.tabs.wide() {
+                            self.vibe.selecting = receipt;
+                        }
                     } else {
                         self.vibe.open_setup(Projects);
                     }
@@ -264,7 +274,8 @@ impl Desktop {
                 && q["op"] != "folders"
                 && q["op"] != "sessionFolder"
                 && q["op"] != "importSession"
-                && (host != self.vibe.here.host
+                && (self.vibe.selecting.is_some()
+                    || host != self.vibe.here.host
                     || state.project != self.vibe.here.project
                     || state.conversation != self.vibe.here.conversation))
             || state.version != version
@@ -330,7 +341,13 @@ impl Desktop {
         self.vibe.back.push(self.vibe.here.clone());
         self.vibe.forward.clear();
         self.vibe.maximized = None;
-        self.vibe.here.screen = Chat;
+        self.vibe.here = Place {
+            host: host.clone(),
+            project: project.clone(),
+            conversation: chat.clone().unwrap_or_default(),
+            screen: Chat,
+        };
+        self.vibe.tabs.open(&self.vibe.here, chat.is_none());
         self.select_vibe(host, project, chat, cx)
     }
     pub(super) fn select_vibe(
@@ -341,6 +358,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.vibe.reference = None;
+        self.vibe.selecting = None;
         self.vibe.here.host = host.clone();
         self.vibe.here.project = project.clone();
         // A project shortcut opens the latest chat. History and New chat can

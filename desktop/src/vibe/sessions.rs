@@ -50,6 +50,7 @@ impl Desktop {
             host: host.into(),
             ..Default::default()
         };
+        self.vibe.tabs.open(&self.vibe.here, false);
         self.vibe.open_setup(Projects);
         self.vibe.back.clear();
         self.vibe.forward.clear();

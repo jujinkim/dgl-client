@@ -50,7 +50,14 @@ internal data class HomeLogRow(val host: String, val source: String, val event: 
 }
 
 // One owner per AppModel. Neither the Android saved-state registry nor LocalState owns these buffers.
-internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { true }) {
+internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? = null,
+                          private val live: (ClientConnection) -> Boolean = { true }) {
+    val tabs = VibeTabs(geometry)
+    private var selecting by mutableStateOf<String?>(null)
+    val loadingPage get() = pending != null || selecting != null ||
+        (tabs.wide && screen in listOf(VibeScreen.Chat, VibeScreen.Code, VibeScreen.Files, VibeScreen.Changes,
+            VibeScreen.Diff, VibeScreen.Tasks, VibeScreen.Logs) &&
+            tabs.selected?.let { it.host != host || !it.matches(overview) } == true)
     var screen by mutableStateOf(VibeScreen.Home)
     val onHome get() = screen == VibeScreen.Home || screen == VibeScreen.HomeLogs
     private val history = mutableListOf<VibePlace>()
@@ -74,6 +81,7 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
             prompt = null
             warning = t("vibe.session_error")
         }
+        if (id == host) selecting = null
         clients.remove(id)
         generations.remove(id)
         val old = hosts[id] ?: return
@@ -87,9 +95,13 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
         val generation = client.generation
         if (clients[id] === client && generations[id] == generation) return
         if (id in clients) unbind(id)
-        if (id == host && !onHome && pending == null && overview.project.isNotEmpty()) {
+        if (id == host && !onHome && pending == null) {
+            // The visible page may have changed while the previous connection was busy.
             // Only restore selection. A lost mutation is never queued on a new connection.
-            pending = command("snapshot", "project" to overview.project, "conversation" to overview.conversation)
+            val page = tabs.selected?.takeIf { tabs.wide && it.host == id && it.screen == screen }
+            if (page != null) pending = page.selection()
+            else if (overview.project.isNotEmpty())
+                pending = command("snapshot", "project" to overview.project, "conversation" to overview.conversation)
         }
         clients[id] = client
         generations[id] = generation
@@ -257,6 +269,7 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
             return
         }
         val receipt = submit(request)
+        if (tabs.wide) selecting = receipt
         if (openingLog != null) {
             logReceipt = receipt
             if (receipt == null) {
@@ -278,10 +291,36 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
             history.add(VibePlace(screen, host, overview.project, overview.conversation, active[scope]))
         }
         screen = to
+        if (to == VibeScreen.Home || switching) selecting = null
+        if (!switching) tabs.show(this)
     }
+
+    fun activatePage(page: VibeTab?) {
+        reference = null
+        openingLog = null
+        projectSheet = false
+        warning = ""
+        search = false
+        query = ""
+        selecting = null
+        pending = null
+        if (page == null || page.screen == VibeScreen.Home) {
+            screen = VibeScreen.Home
+            return
+        }
+        val wasHome = onHome
+        host = page.host
+        screen = page.screen
+        if (wasHome || !page.matches(overview) || !overview.connected || overview.busy) {
+            pending = page.selection()
+        }
+        refresh++
+    }
+
     fun back() {
         reference = null
         openingLog = null
+        selecting = null
         val place = history.removeLastOrNull()
         pending = null
         warning = ""
@@ -301,13 +340,15 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
             }
         }
         screen = place.screen
+        tabs.show(this)
     }
     fun ask(label: String, hint: String = "", context: String = "", confirm: (String) -> Unit) {
         response = TextFieldValue()
         prompt = VibePrompt(label, hint, context, confirm)
     }
     fun submit(q: JsonObject, expected: Long = overview.version): String? {
-        if (!overview.connected || overview.busy || pending!=null || expected != overview.version) {
+        if (!overview.connected || overview.busy || pending != null || expected != overview.version ||
+            (q.str("op") != "snapshot" && loadingPage)) {
             warning=t("vibe.stale");return null
         }
         val client = source(host)
@@ -371,6 +412,16 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
     }
     fun accept(id: String, state: VibeHostOverview) {
         val previous = hosts.put(id, state)
+        if (previous != null && (previous.project != state.project || previous.conversation != state.conversation))
+            tabs.remember(id, previous)
+        if (id == host && !state.busy && pending == null) {
+            val target = selecting
+            selecting = null
+            if (state.connected && (target == null || state.ack == target) &&
+                screen !in listOf(VibeScreen.Home, VibeScreen.HomeLogs, VibeScreen.Projects) && prompt?.sessions == null &&
+                (target != null || pendingDrafts[id]?.id == state.ack || previous?.conversation != state.conversation))
+                tabs.resolved(id, state)
+        }
         if (id == host && prompt?.folders != null && (!state.connected || !state.installed)) prompt = null
         // Don't expose the previous conversation while an explicit event target is loading.
         val target = openingLog
@@ -395,6 +446,7 @@ internal class VibeMemory(private val live: (ClientConnection) -> Boolean = { tr
         if (id == host && (!state.connected || !state.installed || reference?.key != chatKey)) reference = null
         if (!state.busy) {
             pendingDrafts.remove(id)?.let { sent ->
+                if (state.connected && sent.id == state.ack) tabs.sent(sent.key, state.conversation)
                 val draft = drafts[sent.key]
                 if (state.connected && sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() && draft?.composition == null) {
                     if (sent.value != null) {

@@ -3,6 +3,7 @@ mod markdown;
 pub use markdown::{VibeAlignment, VibeBlock, VibeColumn, VibeSpan};
 mod model;
 pub use model::*;
+mod preview;
 mod request;
 use crate::i18n::t;
 
@@ -171,6 +172,7 @@ fn remove_home_events(state: &mut VibeHostOverview, remove: impl Fn(&VibeEvent) 
 
 #[derive(Default)]
 struct Board {
+    previews: Vec<preview::Preview>,
     snapshot: VibeHostOverview,
     version: u64,
     generation: Option<u64>,
@@ -244,6 +246,7 @@ impl Board {
         Ok(q)
     }
     fn invalidate(&mut self) {
+        self.previews.clear();
         self.generation = None;
         self.detail_ready = false;
         self.snapshot.ack.clear();
@@ -707,6 +710,33 @@ impl Client {
                     }
                     _ => false,
                 };
+                if success && let Some(client) = &mut pipe {
+                    let request = self.board.lock().unwrap().next_preview();
+                    if let Some(request) = request {
+                        match tokio::time::timeout(
+                            Duration::from_secs(5),
+                            client.exchange(&request),
+                        )
+                        .await
+                        {
+                            Ok(Ok(reply)) => {
+                                let latest = state();
+                                if latest.generation.connection == generation
+                                    && latest.browses_sessions()
+                                    && !latest.checking
+                                {
+                                    self.board
+                                        .lock()
+                                        .unwrap()
+                                        .accept_preview(generation, &request, reply);
+                                }
+                            }
+                            // The stream may have an unread reply. Reopen on the next
+                            // foreground poll, without altering the primary receipt.
+                            _ => pipe = None,
+                        }
+                    }
+                }
                 if !success {
                     pipe = None;
                     absent = false;

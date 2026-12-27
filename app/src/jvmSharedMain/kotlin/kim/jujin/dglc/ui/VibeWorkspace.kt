@@ -37,6 +37,7 @@ internal fun VibeMemory.openProject(id: String, project: String, conversation: S
     host = id
     warning = ""
     pending = command("snapshot", "project" to project, "conversation" to conversation.orEmpty(), "latest" to (conversation == null))
+    tabs.show(this)
     refresh++
 }
 internal fun VibeMemory.showScreen(target: VibeScreen) {
@@ -51,7 +52,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
     val visible by model.appVisible.collectAsState()
     val editHost by rememberUpdatedState(edit)
     // The full-screen list on a phone has the same summary lease as the home panel.
-    val onHome = this.onHome
+    val onHome = this.onHome && !(screen == Home && this.tabs.multiple && this.tabs.selected == null)
     LaunchedEffect(tabs) {
         for ((scope, previous) in terminals.toMap()) {
             val open = previous.filter { it in tabs }
@@ -97,9 +98,10 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
             for ((id,client) in connections) {
                 bind(client)
                 if (source(id) !== client) continue
-                if (id!=host && !onHome && id !in pendingDrafts && hosts[id]?.busy!=true) continue
+                val watching = this@Subscribe.tabs.background.any { it.host == id }
+                if (!watching && id!=host && !onHome && id !in pendingDrafts && hosts[id]?.busy!=true) continue
                 val selected = id==host && !onHome
-                if (selected && model.appVisible.value) model.touchProbe(id)
+                if ((selected || watching) && model.appVisible.value) model.touchProbe(id)
                 val before = hosts[id]
                 val snapshot = withContext(Dispatchers.Default) {
                     runCatching { client.vibeOverview(before?.version ?: 0,onHome && before?.busy!=true)
@@ -123,6 +125,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                 }
                 if (selected && source(id) === client && overview.connected && !overview.busy) submitSelection()
                 if (selected) advanceSessionImport(model)
+                if (watching && source(id) === client) this@Subscribe.tabs.refresh(this@Subscribe, client)
             }
             delay(250)
         }
@@ -149,18 +152,22 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
+        SideEffect { m.tabs.resize(wide, m) }
+        val grouped = wide && m.screen !in listOf(Terminal, HomeLogs, Projects, Settings)
+        val split = grouped && m.tabs.multiple
         val medium = !wide && maxWidth >= 600.dp
         val triple = maxWidth >= 1200.dp
         val openingLog = m.openingLog
-        val projectMode = openingLog == null && !m.onHome && m.screen !in listOf(Projects,Settings) && m.project != null
+        val switching = grouped && m.loadingPage && !m.onHome
+        val projectMode = !switching && openingLog == null && !m.onHome && m.screen !in listOf(Projects,Settings) && m.project != null
         val code = m.screen in listOf(Code,Diff)
         val compact = maxHeight < 420.dp
         val showNavigation = !compact || (projectMode && maxHeight >= 240.dp)
-        val dock = triple && maxHeight >= 620.dp && projectMode && m.screen !in listOf(Terminal, Logs)
-        val sideChat = wide && code
+        val dock = !split && triple && maxHeight >= 620.dp && projectMode && m.screen !in listOf(Terminal, Logs)
+        val sideChat = wide && !switching && !split && code
         val searchable = m.screen in listOf(Home, Projects, Chat, Changes, Files) ||
             (m.screen == Tasks && m.project == null) || sideChat
-        val sideProjects = wide && (!code || triple) && m.screen !in listOf(Terminal,Logs,HomeLogs,Settings,Projects)
+        val sideProjects = wide && (!code || triple || split) && m.screen !in listOf(Terminal,Logs,HomeLogs,Settings,Projects)
         Column(Modifier.fillMaxSize()) {
             if (!compact || !projectMode) Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
                 .background(MaterialTheme.colorScheme.surfaceContainer).padding(end = VibeInset),
@@ -168,7 +175,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                 if (m.screen == Home) VIcon(UiIcons.projects, t("vibe.projects")) { m.go(Projects) }
                 else VIcon(UiIcons.arrowLeft, t("vibe.previous")) { focus.clearFocus(); m.back() }
                 Column(Modifier.weight(1f).padding(start=6.dp)) {
-                    val title = when (m.screen) {
+                    val title = if (switching) t("vibe.projects") else when (m.screen) {
                         Home -> "DGL · ${t("vibe.home")}"
                         HomeLogs -> t("vibe.home_logs")
                         Projects -> t("vibe.projects")
@@ -182,7 +189,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                         else -> m.chat?.name ?: t("vibe.new")
                     }
                     Text(openingLog?.source ?: title,fontSize = 14.sp,fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (!m.onHome && openingLog == null) VLabel(listOfNotNull(m.project?.name, client?.host?.alias).joinToString(" · "))
+                    if (!switching && !m.onHome && openingLog == null) VLabel(listOfNotNull(m.project?.name, client?.host?.alias).joinToString(" · "))
                 }
                 if (searchable) VIcon(UiIcons.search, t("vibe.search"), m.search) {
                     m.search = !m.search
@@ -201,7 +208,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 if (sideProjects) {
                     Column(Modifier.width(232.dp).background(MaterialTheme.colorScheme.surfaceContainer)) {
-                        when (m.screen) {
+                        if (switching) m.ProjectList(model, edit) else when (m.screen) {
                             Code -> m.FilesView()
                             Diff -> m.ChangeList()
                             else -> m.ProjectList(model, edit)
@@ -209,8 +216,10 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                     }
                     VerticalDivider()
                 }
-                Column(Modifier.weight(1f)) {
-                    when (m.screen) {
+                val page: @Composable ColumnScope.() -> Unit = {
+                    if (switching) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(t("vibe.connect")) }
+                    } else when (m.screen) {
                         Home -> {
                             val dockHome = wide && !compact
                             val expanded = dockHome && m.homeLogPanel
@@ -240,7 +249,10 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
                         Terminal -> m.TerminalPane(model,local.preferences)
                     }
                 }
-                if (sideChat || (triple && m.screen == Chat)) {
+                Column(Modifier.weight(1f)) {
+                    if (grouped) VibeGroups(m, page) else page()
+                }
+                if (sideChat || (!switching && !split && triple && m.screen == Chat)) {
                     VerticalDivider()
                     Column(Modifier.width(336.dp)) {
                         if (sideChat) m.Conversation() else m.TaskList()
@@ -255,7 +267,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
             }
             // A short landscape or split window still needs a route out of the project.
             // Reserve the last few rows for editing when the keyboard covers most of it.
-            if (showNavigation && m.screen !in listOf(Terminal,HomeLogs)) {
+            if (showNavigation && !switching && m.screen !in listOf(Terminal,HomeLogs)) {
                 HorizontalDivider()
                 m.Navigation(this@BoxWithConstraints.maxWidth, projectMode, compact, dock, manual) {
                     focus.clearFocus()

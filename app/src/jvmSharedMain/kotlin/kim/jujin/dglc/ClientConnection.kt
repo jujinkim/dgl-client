@@ -9,6 +9,7 @@ data class SessionListing(val revision: Long, val ids: Set<String>)
 
 interface ClientConnection {
     fun vibeOverview(after: Long, summary: Boolean): String? = null
+    fun vibePreview(project: String, conversation: String, after: Long): String? = null
     fun vibeRequest(version: Long, command: String): String? = null
     val sessionListing: StateFlow<SessionListing?>? get() = null
     /** Queries already in flight when the current tab target was requested. */

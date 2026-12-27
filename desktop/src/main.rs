@@ -332,7 +332,7 @@ impl Desktop {
         }
         Self {
             runtime,
-            vibe: Default::default(),
+            vibe: vibe::Panel::with_layout(&path),
             path,
             composer_history: composer::History::new(local.preferences.composer_history_limit),
             local,

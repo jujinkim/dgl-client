@@ -140,6 +140,17 @@ impl NativeConnection {
             .overview(after, summary)
             .map(|v| serde_json::to_string(&v).unwrap())
     }
+    pub fn vibe_preview(
+        &self,
+        project: String,
+        conversation: String,
+        after: u64,
+    ) -> Option<String> {
+        self.inner
+            .vibe()
+            .preview(&project, &conversation, after)
+            .map(|v| serde_json::to_string(&v).unwrap())
+    }
     pub fn vibe_request(&self, version: u64, command: String) -> Result<String, CoreError> {
         let q = serde_json::from_str(&command).map_err(|_| dgl_core::Error::InvalidArgument)?;
         Ok(self.inner.vibe_request(version, q)?)

@@ -25,6 +25,8 @@ class RustClientConnection(
     private val updateLocal: ((LocalState) -> LocalState) -> Unit,
 ) : ClientConnection {
     override fun vibeOverview(after: Long, summary: Boolean): String? = native?.vibeOverview(after.toULong(), summary)
+    override fun vibePreview(project: String, conversation: String, after: Long): String? =
+        native?.vibePreview(project, conversation, after.toULong())
     override fun vibeRequest(version: Long, command: String): String? = native?.vibeRequest(version.toULong(), command)
     override val agents = MutableStateFlow(AgentSnapshot())
     override val agentSetup = MutableStateFlow<String?>(null)

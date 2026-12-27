@@ -91,7 +91,7 @@ data class WorkspaceState(val root: WorkspaceNode = WorkspaceNode.Leaf(),
         val destination = if (parent.first.id == group) sibling.leaves().first().id else sibling.leaves().last().id
         val source = groups.getValue(group); val target = groups.getValue(destination)
         return copy(root = root.replace(parent.id, sibling), groups = (groups - group) +
-            (destination to WorkspaceGroup(target.tabs + source.tabs, if (activeGroup == group) source.selected ?: target.selected else target.selected)),
+            (destination to WorkspaceGroup(target.tabs + source.tabs, if (activeGroup == group) source.selected ?: target.selected else target.selected ?: source.selected)),
             activeGroup = if (activeGroup == group) destination else activeGroup)
     }
     fun drop(tab: String, target: WorkspaceDrop, width: Float, height: Float): WorkspaceState {

@@ -842,6 +842,7 @@
   "vibe.done": "Complete",
   "vibe.edit": "Editing",
   "vibe.empty": "No activity",
+  "vibe.empty_group": "Select a project or drag a tab here.",
   "vibe.enable": "Enable",
   "vibe.error": "Operation failed. Check the host, CLI and selected configuration.",
   "vibe.expand": "Maximize",

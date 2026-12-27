@@ -16,6 +16,7 @@ mod references;
 mod sample;
 mod sessions;
 mod setup;
+mod tabs;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -65,12 +66,14 @@ struct PendingDraft {
 }
 #[derive(Default)]
 pub(super) struct Panel {
+    pub(crate) tabs: tabs::Tabs,
     here: Place,
     back: Vec<Place>,
     forward: Vec<Place>,
     hosts: BTreeMap<String, VibeHostOverview>,
     connections: HashMap<String, Arc<Connection>>,
     requested: Option<(String, Value)>,
+    selecting: Option<String>,
     tick: u64,
     home_tick: u64,
     drafts: HashMap<String, Entity<TextInput>>,
@@ -236,10 +239,10 @@ impl Panel {
             .unwrap_or_else(|| EMPTY.get_or_init(Default::default))
     }
     fn scope(&self) -> String {
-        format!("{}:{}", self.here.host, self.here.project)
+        self.here.scope()
     }
     fn key(&self) -> String {
-        format!("{}:{}", self.scope(), self.here.conversation)
+        self.here.key()
     }
     fn initial_options(&self) -> Option<&Value> {
         if self.here.conversation.is_empty()
@@ -312,19 +315,23 @@ impl Panel {
     }
     fn go(&mut self, screen: Screen) {
         self.close_setup();
-        if self.here.screen == screen {
+        if self.here.screen == screen
+            && (!self.tabs.multiple() || self.tabs.workspace.selected().is_some())
+        {
             self.hide_left = !self.hide_left;
             return;
         }
         self.back.push(self.here.clone());
         self.forward.clear();
         self.here.screen = screen;
+        self.tabs.open(&self.here, false);
         self.reference = None;
         self.maximized = None;
         self.prompt = None;
         if screen == Home {
             self.home_tick = 0;
             self.requested = None;
+            self.selecting = None;
         }
     }
     fn query(&self, cx: &App) -> String {
@@ -406,6 +413,7 @@ impl Panel {
             && s.connected
             && s.ack == sent.id
         {
+            self.tabs.sent(&sent.key, &s.conversation);
             let unchanged = match self.drafts.get(&sent.key) {
                 Some(input) => input.update(cx, |i, cx| {
                     if i.is_composing()
@@ -424,12 +432,19 @@ impl Panel {
                 self.initial.remove(&sent.key);
             }
         }
+        // A late snapshot of the old conversation must not rename the selected tab.
+        if host == self.here.host
+            && (!s.connected || (!s.busy && self.selecting.as_ref() == Some(&s.ack)))
+        {
+            self.selecting = None;
+        }
         // An import must verify the session and the registration receipt
         // before switching the workspace to the returned project.
         if host == self.here.host
             && s.connected
             && !s.busy
             && self.requested.is_none()
+            && self.selecting.is_none()
             && !self.prompt.as_ref().is_some_and(|f| f.sessions.is_some())
         {
             if self.here.project != s.project {
@@ -440,6 +455,7 @@ impl Panel {
             }
             self.here.project = s.project.clone();
             self.here.conversation = s.conversation.clone();
+            self.tabs.resolved(&self.here);
             let selected = self.task();
             if !selected.is_empty() && !s.tasks.iter().any(|t| t.id == selected) {
                 self.select_log_task(String::new());
@@ -496,6 +512,11 @@ impl Panel {
                 self.receive_document(scope, doc, &s, cx);
             }
         }
+        if let Some(old) = self.hosts.get(host)
+            && (old.project != s.project || old.conversation != s.conversation)
+        {
+            self.tabs.remember(host, old);
+        }
         self.hosts.insert(host.to_string(), s);
     }
 }
@@ -512,8 +533,11 @@ impl Desktop {
         self.vibe.reference = None;
         if on {
             self.vibe.auto.clear();
-            self.vibe.requested = None;
-            self.vibe.here.screen = Home;
+            if !self.vibe.tabs.wide() {
+                self.vibe.requested = None;
+                self.vibe.selecting = None;
+                self.vibe.here.screen = Home;
+            }
             self.vibe.home_tick = 0;
             w.focus(&self.focus)
         } else {
@@ -796,6 +820,9 @@ impl Desktop {
         if let Some(place) = from.pop() {
             to.push(v.here.clone());
             v.here = place.clone();
+            v.tabs.open(&v.here, false);
+            v.requested = None;
+            v.selecting = None;
             v.reference = None;
             v.prompt = None;
             v.maximized = None;
@@ -823,10 +850,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         self.vibe.navigation.begin_frame();
-        self.poll_vibe(cx);
         let p = self.palette;
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
+        self.vibe.prepare_tabs(width, height, w, cx);
+        self.poll_vibe(cx);
         if self.vibe.sizes[0] == 0. {
             self.vibe.sizes = [224., 320., 180.];
             self.vibe.tool = if height >= 680. { 2 } else { 0 };
@@ -851,6 +879,10 @@ impl Desktop {
         }
         self.prepare_logs(cx);
         let screen = self.vibe.here.screen;
+        let strip = self
+            .vibe
+            .single_strip()
+            .then(|| self.vibe_strip(self.vibe.tabs.workspace.active, cx));
         let state = self.vibe.state();
         let count: usize = self
             .vibe
@@ -860,7 +892,9 @@ impl Desktop {
             .flat_map(|s| &s.summaries)
             .map(|s| s.approvals as usize)
             .sum();
-        let path = if screen == Home {
+        let path = if self.vibe.switching_page() {
+            t("vibe.connect").to_string()
+        } else if screen == Home {
             t("vibe.home").to_string()
         } else {
             [
@@ -892,7 +926,7 @@ impl Desktop {
                 cx,
                 |s, _, cx| s.history_vibe(true, cx),
             ))
-            .child(title(path))
+            .child(strip.unwrap_or_else(|| title(path)))
             .child(
                 self.vicon(
                     "v-search",
@@ -915,7 +949,9 @@ impl Desktop {
                     cx,
                     |s, _, _| {
                         s.vibe.filter = 1;
-                        s.vibe.here.screen = Home;
+                        if s.vibe.here.screen != Home {
+                            s.vibe.go(Home);
+                        }
                     },
                 )
                 .native_tooltip(t("vibe.approval"))
@@ -996,7 +1032,9 @@ impl Desktop {
         }
         let max = self.vibe.maximized;
         let left = max == Some(0) || (max.is_none() && !self.vibe.hide_left && width >= 700.);
-        let can_dock_right = width >= 1020.
+        let can_dock_right = !self.vibe.tabs.multiple()
+            && !self.vibe.switching_page()
+            && width >= 1020.
             && (matches!(screen, Chat | Files | Changes | Tasks)
                 || (screen == Home && state.connected && !state.tasks.is_empty()));
         let right = max == Some(1) || (max.is_none() && !self.vibe.hide_right && can_dock_right);
@@ -1052,13 +1090,36 @@ impl Desktop {
                         ),
                 );
             }
-            center = center.child(match screen {
-                Home => self.overview(center_width, cx),
-                Chat => self.chat_view(center_width, false, cx),
-                Files => self.code_view(cx),
-                Tasks => self.task_view(false, center_width >= 520., cx),
-                Changes => self.review_view(cx),
-            });
+            let tabs = &mut self.vibe.tabs;
+            tabs.extra_width = right_width;
+            let (min_w, min_h) = tabs.workspace.layout.minimum();
+            let tray = if self.vibe.tool == 0 {
+                TOOLBAR_HEIGHT
+            } else {
+                self.vibe.sizes[2].clamp(
+                    MIN_TRAY_HEIGHT,
+                    (height * 0.48).min(height - 288.).max(MIN_TRAY_HEIGHT),
+                ) + 4.
+            };
+            tabs.tiled = tabs.multiple()
+                && center_width >= min_w
+                && height - TOOLBAR_HEIGHT - STATUS_HEIGHT - tray >= min_h;
+            let layout = if tabs.tiled {
+                tabs.workspace.layout.clone()
+            } else {
+                Layout::Group {
+                    id: tabs.workspace.active,
+                }
+            };
+            let preview = tabs.preview;
+            center = center.child(div().flex_1().min_h_0().min_w_0().child(self.render_layout(
+                layout,
+                vec![],
+                preview,
+                center_width,
+                None,
+                cx,
+            )));
             main = main.child(center);
         }
         if right {
@@ -1282,7 +1343,19 @@ impl Desktop {
             .bg(rgb(p.bg))
             .text_color(rgb(p.fg))
             .capture_any_mouse_down(|_, _, _| crate::cadence::wake())
+            .on_drag_move::<tabs::DragPage>(cx.listener(|_, _, _, cx| {
+                cx.notify();
+                cx.stop_propagation();
+            }))
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if e.dragging()
+                    && s.vibe
+                        .tabs
+                        .pointer
+                        .resize(&mut s.vibe.tabs.workspace.layout, e.position)
+                {
+                    cx.notify();
+                }
                 if let Some(i) = s.vibe.drag {
                     if !e.dragging() {
                         s.vibe.drag = None;
@@ -1298,7 +1371,10 @@ impl Desktop {
                     cx.notify();
                 }
             }))
-            .capture_any_mouse_up(cx.listener(|s, _, _, _| s.vibe.drag = None))
+            .capture_any_mouse_up(cx.listener(|s, e, w, cx| {
+                s.vibe.drag = None;
+                s.finish_vibe_drag(e, w, cx);
+            }))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 if s.dialog.is_some() {
                     if e.keystroke.key == "escape" {
@@ -1307,6 +1383,23 @@ impl Desktop {
                     return;
                 }
                 let key = &e.keystroke;
+                if key.key == "escape" && s.vibe.tabs.pointer.dragging_tab.take().is_some() {
+                    cx.stop_active_drag(w);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if key.key == "escape"
+                    && s.vibe.prompt.is_none()
+                    && s.vibe.setup.is_none()
+                    && s.vibe.tabs.menu.take().is_some()
+                {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if let Some(prompt) = &s.vibe.prompt {
                     match key.key.as_str() {
                         "tab" => {
