@@ -21,6 +21,11 @@
 - JVM/Android 테스트 이름 변경 시 결과 검증기의 명시적 목록도 갱신한다. 미실행·skip·ignore를 통과로 기록하지 않는다.
 - `KICKOFF_PROMPT.md`/체크섬과 제3자 라이선스 원문·해시 증거는 보존한다. 현재 기능·범위에는 후속 사용자 지시를 우선한다.
 
+## Rust 빌드 캐시
+
+- Android Rust 빌드와 데스크톱 패키징 스크립트는 성공 후 오래된 DGL 중간 산출물을 자동으로 정리한다. `cargo build`·`test`·`check`·`clippy` 등을 직접 실행하면 한 묶음의 작업을 마칠 때 `python3 scripts/prune_rust_cache.py --apply`를 실행한다.
+- [보관 기준](docs/DEVELOPMENT.md#rust-빌드-캐시)에 따라 최근 산출물과 공용 의존성을 재사용한다. 일상적인 용량 정리에 `cargo clean`이나 `target/` 전체 삭제를 사용하지 않는다.
+
 ## 브랜치 운영
 
 - 2026-10-23 사용자 요청에 따라 당분간 `main` 브랜치만 운영한다.

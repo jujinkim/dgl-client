@@ -19,6 +19,7 @@ import zipfile
 
 from app_version import from_cargo, msix_version, version_code
 from collect_rust_notices import collect
+from prune_rust_cache import after_build
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-pc-windows-msvc"
@@ -148,6 +149,7 @@ def main():
     binary = Path(metadata["target_directory"]) / TARGET / "release/dgl-desktop.exe"
     for path in package(binary, ROOT / "artifacts/rust-candidate/windows", version, msix=args.msix):
         print(path)
+    after_build(ROOT, metadata["target_directory"])
 
 
 if __name__ == "__main__":

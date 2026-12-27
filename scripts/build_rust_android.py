@@ -5,6 +5,7 @@ import platform
 from pathlib import Path
 import shutil
 import subprocess
+from prune_rust_cache import after_build
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {"arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
@@ -66,6 +67,7 @@ def main():
         output = ROOT / "coreBindings/src/main/jniLibs" / abi
         output.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "target/android" / target / "release/libdgl_uniffi.so", output)
+    after_build(ROOT, ROOT / "target")
 
 if __name__ == "__main__":
     main()

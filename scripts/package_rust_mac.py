@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from app_version import from_cargo, version_code
 from collect_rust_notices import collect, host_target
+from prune_rust_cache import after_build
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,6 +46,7 @@ def main():
         "profile": "release" if args.release else "debug", "arch": "aarch64-apple-darwin",
         "signing": "local-ad-hoc", "notarized": False, "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest()}, indent=2) + "\n")
     print(app.parent)
+    after_build(ROOT, metadata["target_directory"])
 
 if __name__ == "__main__":
     main()

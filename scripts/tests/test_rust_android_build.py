@@ -36,9 +36,11 @@ class AndroidRustBuildTest(unittest.TestCase):
                         output.write_bytes(target.encode())
 
                 with patch.object(build, "ROOT", root), patch.object(build.platform, "system", return_value=system), \
-                     patch.dict(os.environ, {"ANDROID_HOME": str(sdk)}, clear=True), patch.object(build, "run", side_effect=run):
+                     patch.dict(os.environ, {"ANDROID_HOME": str(sdk)}, clear=True), patch.object(build, "run", side_effect=run), \
+                     patch.object(build, "after_build") as cleanup:
                     build.main()
 
+                cleanup.assert_called_once_with(root, root / "target")
                 self.assertEqual(commands[0][1]["CARGO_TARGET_DIR"], str(root / "target"))
                 bindgen = commands[1][0]
                 self.assertEqual(bindgen[0], str(root / "target/debug" / binary))

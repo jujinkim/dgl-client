@@ -19,6 +19,7 @@ val buildRustBindings by tasks.registering(Exec::class) {
         environment("ANDROID_NDK_HOME", androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath)
     }
     inputs.files(rootProject.file("scripts/build_rust_android.py"), rootProject.fileTree("crates"), rootProject.fileTree("locales"), rootProject.file("Cargo.toml"), rootProject.file("Cargo.lock"))
+    inputs.file(rootProject.file("scripts/prune_rust_cache.py"))
     outputs.dir("src/main/jniLibs")
     outputs.dir("src/main/kotlin/uniffi")
 }

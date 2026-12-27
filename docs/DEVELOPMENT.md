@@ -23,6 +23,21 @@ Gradle daemon은 `gradle/gradle-daemon-jvm.properties`에 따라 JDK 25로 실�
 macOS Rust GUI 빌드는 명령별 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`를 사용합니다.
 Windows 앱만 빌드할 때 JDK·Android SDK는 필요하지 않습니다.
 
+## Rust 빌드 캐시
+
+앱 revision이 달라지면 이전 버전의 컴파일 결과가 `target/`에 남을 수 있습니다.
+Android의 `build_rust_android.py`와 데스크톱의 `package_rust_mac.py`, `package_rust_linux.py`, `package_rust_windows.py`는 성공 후 [정리 도구](../scripts/prune_rust_cache.py)를 실행합니다.
+Cargo 명령을 직접 사용하는 경우에는 빌드와 테스트를 한 묶음 마친 뒤 아래 명령으로 정리합니다.
+
+```sh
+python3 scripts/prune_rust_cache.py          # 대상 수 미리보기
+python3 scripts/prune_rust_cache.py --apply  # 오래된 중간 파일 정리
+```
+
+- 플랫폼·프로필별로 DGL의 라이브러리, 실행 파일, 각 테스트 등 종류별 최근 컴파일 결과 3개를 남깁니다. 증분 캐시도 종류별로 최근 3개를 보관하며 30분 이내에 생성·갱신한 결과는 추가로 보호합니다.
+- 저장소의 기본 `target/`과 그 아래 `android/`, `dgl-run-build/`에서 Cargo가 만든 디렉터리만 검사합니다. 외부 의존성, 최종 실행 파일과 배포 패키지, 별도로 지정한 외부 빌드 경로는 유지합니다.
+- 다른 빌드가 사용 중이거나 구조를 확인할 수 없는 경로는 건너뜁니다. 정리 중 파일이 잠겨 있으면 다음 실행에서 다시 시도합니다.
+
 ## 기본 검사
 
 ```sh

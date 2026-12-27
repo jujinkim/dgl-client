@@ -13,6 +13,7 @@ import tempfile
 import urllib.request
 from app_version import from_cargo, version_code
 from collect_rust_notices import collect
+from prune_rust_cache import after_build
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
 DOC_DIR = Path("usr/share/doc/dagali")
@@ -193,6 +194,7 @@ def main():
             path.replace(output / path.name)
     print(output / deb.name)
     print(output / image.name)
+    after_build(ROOT, metadata["target_directory"])
 
 
 if __name__ == "__main__":
