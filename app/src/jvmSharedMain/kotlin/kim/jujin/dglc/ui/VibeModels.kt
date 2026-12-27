@@ -35,6 +35,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val workspaces: List<VibeChanges> = emptyList(),
     val run: String = "",
     val status: String = "",
+    val progress: VibeProgress? = null,
     val target: String = "",
     val seq: Long = 0,
     val git: JsonElement = JsonNull,
@@ -42,6 +43,14 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val references: VibeReferences? = null,
     val folders: VibeFolders? = null,
     val older: Boolean = false,
+)
+
+@Serializable internal data class VibeProgress(
+    val phase: String,
+    val agents: String = "",
+    val detail: String = "",
+    val started: Double? = null,
+    val animated: Boolean = false,
 )
 
 @Serializable internal data class VibeFolders(

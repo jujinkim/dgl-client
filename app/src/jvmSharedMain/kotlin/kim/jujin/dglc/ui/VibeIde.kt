@@ -101,7 +101,9 @@ import kim.jujin.dglc.ui.VibeScreen.*
             }
             if (search) OutlinedTextField(query,{ query=it },Modifier.fillMaxWidth(),singleLine=true,
                 placeholder={ Text(t("vibe.search")) })
-            if (s.busy || openingLog != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            val chatReceipt = projectMode && (screen == Chat || right == Chat) &&
+                s.progress?.phase in listOf("vibe.sending", "vibe.stopping")
+            if ((s.busy && !chatReceipt) || openingLog != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (openingLog != null) return@Column
             val error = warning.ifEmpty { if (onHome || s.error == t("vibe.offline")) "" else s.error }
             if (projectMode && !s.connected) VAction(t("vibe.offline"),true) { go(Projects) }

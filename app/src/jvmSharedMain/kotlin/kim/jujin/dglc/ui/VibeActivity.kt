@@ -101,7 +101,9 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     val approvalCount = s.approvals.size
     LaunchedEffect(approvalCount, popup) { if (approvalCount == 0 && popup == Approval) dismissPopup() }
     val colors = MaterialTheme.colorScheme
-    val inline = height < 192.dp || (reference?.key == key && height < 256.dp)
+    val progress = s.progress.takeIf { s.connected }
+    val sending = progress?.phase == "vibe.sending"
+    val inline = height < 192.dp || (progress != null && height < 232.dp) || (reference?.key == key && height < 256.dp)
     if (!inline) {
         Row(Modifier.fillMaxWidth().background(colors.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
             ChatShortcut("${t("vibe.tasks")} ${s.tasks.count { it.status=="done" }}/${s.tasks.size}") { showScreen(Tasks) }
@@ -118,8 +120,10 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
         val messages = remember(s.messages, query) {
             if (query.isEmpty()) s.messages else s.messages.filter { it.body.contains(query, true) }
         }
-        val actions = !running && chat != null && (s.status == "failed" || s.restartRequest() != null)
-        val tail = messages.size + approvalCount + listOf(s.older, s.messages.isEmpty(), actions).count { it }
+        val start = s.messages.isEmpty() && !sending && !running
+        val finished = !sending && query.isEmpty() && s.status in listOf("done", "stopped")
+        val actions = !sending && !running && chat != null && (s.status == "failed" || s.restartRequest() != null)
+        val tail = messages.size + approvalCount + listOf(s.older, start, finished, actions).count { it }
         var following by remember(key) { mutableStateOf(!list.canScrollForward) }
         LaunchedEffect(list) {
             snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling,more) ->
@@ -127,7 +131,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             }
         }
         // Follow the end marker even when the final block is taller than the viewport.
-        LaunchedEffect(list, tail, messages.lastOrNull(), s.approvals) {
+        LaunchedEffect(list, tail, messages.lastOrNull(), s.approvals, progress != null) {
             if (following && !list.isScrollInProgress) list.scrollToItem(tail)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(vertical=4.dp)) {
@@ -137,7 +141,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                     submit(command("older"))
                 }
             }
-            if (s.messages.isEmpty()) item {
+            if (start) item {
                 VGroup(Modifier.padding(VibeInset)) {
                     Text(t(if (composerProfile.isEmpty()) "vibe.start" else "vibe.first_message"))
                     VAction(t("vibe.setup")) { go(Settings) }
@@ -182,6 +186,11 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                 }
             }
             items(s.approvals,key={it.id}) { ApprovalRequest(it) }
+            if (finished) item {
+                Box(Modifier.padding(VibeInset, 4.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                    VStatus(s.status)
+                }
+            }
             if (actions) item {
                 VStrip {
                     if (s.status == "failed") VAction(t("vibe.setup")) { go(Settings) }
@@ -192,6 +201,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             }
             item { Spacer(Modifier.height(1.dp)) }
         }
+        if (progress != null) ChatProgress(progress, height)
         val focus = remember(key) { FocusRequester() }
         val primary: @Composable () -> Unit = {
             val available = s.connected && !s.busy && pending == null

@@ -154,7 +154,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         generations.remove(id)
         val old = hosts[id] ?: return
         val error = t(if (old.busy) "vibe.uncertain" else "vibe.offline")
-        accept(id, old.copy(version = 0, connected = false, busy = false, ack = "", error = error,
+        accept(id, old.copy(version = 0, connected = false, busy = false, progress = null, ack = "", error = error,
             references = null, folders = null, homeLoading = false, detail = null))
     }
 
@@ -463,7 +463,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                 pendingDrafts[host] = PendingDraft(id, key, text, initial)
             }
             // Lock controls before the next frame can deliver another click.
-            hosts[host] = overview.copy(busy = true, busyAgent = q.str("agent"))
+            hosts[host] = overview.accepting(q)
             refresh++
         }
         return id

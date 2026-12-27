@@ -1,0 +1,346 @@
+//! Live chat feedback is a projection of the selected run, never a history event.
+//! In particular, neither an unrelated busy operation nor a tool start is a new run.
+use super::{VibeHostOverview, VibeProgress, VibeTask};
+
+fn summary(text: &str) -> String {
+    text.lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(160)
+        .collect()
+}
+
+fn names<'a>(tasks: impl IntoIterator<Item = &'a VibeTask>) -> String {
+    let mut agents = Vec::new();
+    for task in tasks {
+        if let Some(agent) = task.profile["agent"].as_str()
+            && !agent.is_empty()
+            && !agents.contains(&agent)
+        {
+            agents.push(agent);
+        }
+    }
+    agents.join(", ")
+}
+
+impl VibeHostOverview {
+    /// Also used by the desktop immediately after a request is accepted locally.
+    /// The operation is meaningful only until the receipt is resolved.
+    pub fn update_progress(&mut self, operation: &str) {
+        self.progress = None;
+        if !self.connected {
+            return;
+        }
+        if self.busy {
+            let phase = match operation {
+                "send" | "restart" | "revise" | "decide" => Some("vibe.sending"),
+                "stop" => Some("vibe.stopping"),
+                _ => None,
+            };
+            if let Some(phase) = phase {
+                self.progress = Some(VibeProgress {
+                    phase: phase.into(),
+                    animated: true,
+                    ..Default::default()
+                });
+                return;
+            }
+        }
+        if self.running() {
+            self.progress = Some(self.run_progress());
+        }
+    }
+
+    fn run_progress(&self) -> VibeProgress {
+        // Permission and question callbacks keep a worker in "running" while
+        // blocked. Other workers in the same plan may still be doing work.
+        let blocked = |task: &VibeTask| self.approvals.iter().any(|a| a.task == task.id);
+        let active: Vec<_> = self
+            .tasks
+            .iter()
+            .filter(|task| task.status == "running" && task.wait.is_empty() && !blocked(task))
+            .collect();
+        let queued = self
+            .tasks
+            .iter()
+            .filter(|task| task.status == "queued")
+            .min_by_key(|task| match task.wait.as_str() {
+                "review" => 0,
+                "" => 1,
+                "depends" => 3,
+                _ => 2,
+            });
+        let (phase, agents, animated) = if self.status == "stopping" {
+            ("vibe.stopping", names(active.iter().copied()), true)
+        } else if let Some(request) = self.approvals.first() {
+            let phase = match request.kind.as_str() {
+                _ if self.approvals.iter().any(|a| a.kind != request.kind) => "vibe.attention",
+                "question" => "vibe.wait_answer",
+                "plan" => "vibe.wait_plan",
+                "limit" => "vibe.wait_limit",
+                "permission" => "vibe.wait_permission",
+                _ => "vibe.waiting",
+            };
+            (
+                phase,
+                names(self.tasks.iter().filter(|task| blocked(task))),
+                !active.is_empty(),
+            )
+        } else if self.status == "waiting" {
+            ("vibe.waiting", String::new(), false)
+        } else if let Some(task) = active.first() {
+            let phase = match task.kind.as_str() {
+                "plan" => "vibe.planning",
+                "review" => "vibe.reviewing",
+                "main" if !task.result.is_empty() => "vibe.responding",
+                _ => "vibe.working",
+            };
+            (phase, names(active.iter().copied()), true)
+        } else if let Some(task) = queued {
+            let phase = match task.wait.as_str() {
+                "review" => "vibe.wait_review",
+                "depends" => "vibe.depends",
+                "slots" => "vibe.slots",
+                "writer" => "vibe.writer",
+                _ => "vibe.preparing",
+            };
+            (phase, names([task]), task.wait.is_empty())
+        } else {
+            // The manager may be between the final worker and the review.
+            ("vibe.preparing", String::new(), true)
+        };
+
+        let mut detail = Vec::new();
+        if self.approvals.len() > 1 {
+            detail.push(crate::tr!("vibe.pending_requests", self.approvals.len()));
+        }
+        if self.tasks.len() > 1 {
+            let done = self
+                .tasks
+                .iter()
+                .filter(|task| task.status == "done")
+                .count();
+            detail.push(crate::tr!("vibe.completed_tasks", done, self.tasks.len()));
+            if !active.is_empty() && self.status == "running" {
+                let mut working = crate::tr!("vibe.active_tasks", active.len());
+                if !self.approvals.is_empty() {
+                    let workers = names(active.iter().copied());
+                    if !workers.is_empty() {
+                        working.push_str(&format!(" ({workers})"));
+                    }
+                }
+                detail.push(working);
+            }
+        }
+
+        // Tool events are starts only. Never claim the last tool is still running,
+        // and never copy earlier runs, tool output or approval payloads here.
+        if self.status == "running" && !active.is_empty() {
+            let latest_tool = self
+                .events
+                .iter()
+                .rev()
+                .take_while(|event| event.kind != "user")
+                .find(|event| {
+                    event.kind == "tool"
+                        && !event.task.is_empty()
+                        && active.iter().any(|task| task.id == event.task)
+                });
+            if let [task] = active.as_slice() {
+                if task.kind == "main" && !task.result.is_empty() {
+                    detail.push(crate::tr!(
+                        "vibe.response_chars",
+                        task.result.chars().count()
+                    ));
+                } else if latest_tool.is_none() && task.kind == "work" && !task.spec.goal.is_empty()
+                {
+                    detail.push(summary(&task.spec.goal));
+                }
+            }
+            if let Some(event) = latest_tool {
+                let tool = summary(&event.body);
+                if !tool.is_empty() {
+                    detail.push(crate::tr!("vibe.last_tool", tool));
+                }
+            }
+        }
+        let started = self
+            .summaries
+            .iter()
+            .find(|s| s.project == self.project && s.conversation == self.conversation)
+            .and_then(|s| s.started)
+            .or_else(|| {
+                self.events
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind == "user")
+                    .and_then(|e| e.time)
+            })
+            .filter(|start| start.is_finite() && *start > 0.);
+        VibeProgress {
+            phase: phase.into(),
+            agents,
+            detail: detail.join("  ·  "),
+            started,
+            animated,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::vibe::*;
+    use serde_json::json;
+
+    fn view() -> VibeHostOverview {
+        serde_json::from_value(json!({
+            "connected":true,"installed":true,"project":"p","conversation":"c","status":"running","run":"r",
+            "events":[{"seq":1,"kind":"user","time":10.25,"body":"goal"}],
+            "tasks":[{"id":"a","status":"running","kind":"main","profile":{"agent":"Codex"}}]
+        })).unwrap()
+    }
+
+    #[test]
+    fn receipts_are_transient_and_scoped_to_the_active_detail() {
+        let client = Client::default();
+        let mut board = client.board.lock().unwrap();
+        board
+            .accept(
+                json!({"project":"p","installed":true, "progress":{"phase":"fake"}}),
+                &json!({"op":"snapshot"}),
+                1,
+            )
+            .unwrap();
+        board.busy = true;
+        board.busy_op = "file".into();
+        drop(board);
+        assert!(client.overview(0, false).unwrap().progress.is_none());
+        let mut board = client.board.lock().unwrap();
+        board.busy_op = "send".into();
+        drop(board);
+        let s = client.overview(0, false).unwrap();
+        assert!(s.messages.is_empty() && s.ack.is_empty());
+        assert_eq!(s.progress.unwrap().phase, "vibe.sending");
+        let mut board = client.board.lock().unwrap();
+        board
+            .accept(
+                serde_json::to_value(view()).unwrap(),
+                &json!({"op":"send", "id":"sent"}),
+                1,
+            )
+            .unwrap();
+        drop(board);
+        let s = client.overview(0, false).unwrap();
+        assert_eq!(s.ack, "sent");
+        assert_eq!(s.messages.len(), 1);
+        assert_eq!(s.progress.unwrap().phase, "vibe.working");
+        assert!(client.overview(0, true).unwrap().progress.is_none());
+        client.disconnect();
+        assert!(client.overview(0, false).unwrap().progress.is_none());
+    }
+
+    #[test]
+    fn phase_and_details_follow_only_the_current_run() {
+        let mut s = view();
+        s.summaries.push(VibeSummary {
+            started: Some(1.),
+            conversation: "other".into(),
+            ..Default::default()
+        });
+        s.events.push(VibeEvent {
+            kind: "tool".into(),
+            task: "old".into(),
+            body: "old command".into(),
+            ..Default::default()
+        });
+        for (kind, phase) in [
+            ("plan", "vibe.planning"),
+            ("review", "vibe.reviewing"),
+            ("main", "vibe.working"),
+        ] {
+            s.tasks[0].kind = kind.into();
+            s.update_progress("");
+            let p = s.progress.as_ref().unwrap();
+            assert_eq!(p.phase, phase);
+            assert_eq!(p.started, Some(10.25));
+            assert_eq!(p.agents, "Codex");
+            assert!(p.animated && p.detail.is_empty());
+        }
+        s.events.push(VibeEvent {
+            kind: "tool".into(),
+            task: "a".into(),
+            body: "Read   src/lib.rs\nextra".into(),
+            ..Default::default()
+        });
+        s.tasks[0].result = "오늘🙂".into();
+        s.update_progress("");
+        let p = s.progress.as_ref().unwrap();
+        assert_eq!(p.phase, "vibe.responding");
+        assert!(p.detail.contains("Read src/lib.rs"));
+        assert!(p.detail.contains(&crate::tr!("vibe.response_chars", 3)));
+        assert!(!p.detail.contains("extra"));
+        s.status = "stopping".into();
+        s.update_progress("");
+        assert_eq!(s.progress.as_ref().unwrap().phase, "vibe.stopping");
+        for status in ["done", "failed", "stopped", ""] {
+            s.status = status.into();
+            s.update_progress("");
+            assert!(s.progress.is_none());
+        }
+    }
+
+    #[test]
+    fn an_approval_pauses_only_its_worker_and_queue_reasons_stay_distinct() {
+        let mut s = view();
+        for (kind, phase) in [
+            ("permission", "vibe.wait_permission"),
+            ("question", "vibe.wait_answer"),
+            ("plan", "vibe.wait_plan"),
+            ("limit", "vibe.wait_limit"),
+        ] {
+            s.approvals = vec![VibeApproval {
+                task: "a".into(),
+                kind: kind.into(),
+                ..Default::default()
+            }];
+            s.update_progress("");
+            let p = s.progress.as_ref().unwrap();
+            assert_eq!(p.phase, phase);
+            assert!(!p.animated);
+        }
+        s.approvals[0].kind = "permission".into();
+        s.tasks.push(VibeTask {
+            id: "b".into(),
+            kind: "work".into(),
+            status: "running".into(),
+            profile: json!({"agent":"Claude"}),
+            ..Default::default()
+        });
+        s.update_progress("");
+        let p = s.progress.as_ref().unwrap();
+        assert!(p.animated && p.detail.contains("Claude"));
+        assert_eq!(p.agents, "Codex");
+        assert!(p.detail.contains(&crate::tr!("vibe.active_tasks", 1)));
+        s.approvals.clear();
+        s.tasks[0].status = "done".into();
+        s.tasks[1].status = "queued".into();
+        for (wait, phase) in [
+            ("", "vibe.preparing"),
+            ("depends", "vibe.depends"),
+            ("writer", "vibe.writer"),
+            ("review", "vibe.wait_review"),
+            ("slots", "vibe.slots"),
+        ] {
+            s.tasks[1].wait = wait.into();
+            s.update_progress("");
+            let p = s.progress.as_ref().unwrap();
+            assert_eq!(p.phase, phase);
+            assert_eq!(p.animated, wait.is_empty());
+            assert!(p.detail.contains(&crate::tr!("vibe.completed_tasks", 1, 2)));
+        }
+    }
+}

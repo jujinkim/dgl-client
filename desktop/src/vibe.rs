@@ -13,6 +13,7 @@ mod folders;
 mod logs;
 mod markdown;
 mod navigation;
+mod progress;
 mod provider;
 mod references;
 #[cfg(debug_assertions)]
@@ -83,6 +84,8 @@ pub(super) struct Panel {
     selecting: Option<String>,
     tick: u64,
     home_tick: u64,
+    progress_due: Option<u64>,
+    compact_chat: bool,
     drafts: HashMap<String, Entity<TextInput>>,
     reference: Option<references::Search>,
     initial: HashMap<String, Value>,
@@ -384,6 +387,7 @@ impl Panel {
                     version: 0,
                     connected: false,
                     busy: false,
+                    progress: None,
                     ack: String::new(),
                     references: None,
                     folders: None,
@@ -398,6 +402,15 @@ impl Panel {
         }
     }
     fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
+        // Debug fixtures bypass Client::overview and supply raw task state.
+        #[cfg(debug_assertions)]
+        let s = if self.sample {
+            let mut state = s;
+            state.update_progress("");
+            state
+        } else {
+            s
+        };
         if !s.busy
             && let Some((_, id)) = self.registration.take_if(|(target, _)| target == host)
             && self.target_host() == host
@@ -905,6 +918,8 @@ impl Desktop {
         let p = self.palette;
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
+        self.vibe.progress_due = None;
+        self.vibe.compact_chat = height < COMPACT_HEIGHT;
         self.vibe.prepare_tabs(width, height, w, cx);
         self.poll_vibe(cx);
         if self.vibe.setup == Some(Requests) && self.vibe.state().approvals.is_empty() {

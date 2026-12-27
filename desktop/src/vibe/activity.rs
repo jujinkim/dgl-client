@@ -42,6 +42,7 @@ enum ChatRow {
     Start,
     Message { seq: u64, index: usize },
     Approval(String),
+    Finished,
     Restart,
 }
 
@@ -715,6 +716,9 @@ impl Desktop {
                         s.vibe.open_setup(Settings)
                     }))
             }
+            ChatRow::Finished => item
+                .debug_selector(|| "v-chat-finished".into())
+                .child(badge(p, &state.status)),
             ChatRow::Restart => {
                 let mut buttons = row().flex_wrap();
                 if state.status == "failed" {
@@ -885,14 +889,25 @@ impl Desktop {
                     }),
                 );
         }
+        let mut progress = self.chat_progress(cx);
+        let v = &self.vibe;
+        let state = v.state();
         let bar = (!side).then(|| {
-            self.vstrip("v-chat-bar")
-                .child(title(
+            // In short windows keep the approval buttons and composer visible together.
+            let heading = if v.compact_chat
+                && let Some(strip) = progress.take()
+            {
+                strip.border_t_0().w_auto().flex_1()
+            } else {
+                title(
                     state
                         .chat()
                         .map(|c| c.name.clone())
                         .unwrap_or_else(|| t("vibe.new").into()),
-                ))
+                )
+            };
+            self.vstrip("v-chat-bar")
+                .child(heading)
                 .when(!side && width >= 480., |bar| {
                     bar.child(self.vicon(
                         "v-review",
@@ -920,6 +935,11 @@ impl Desktop {
                 ))
         });
         let query = v.query(cx);
+        let sending = state.connected
+            && state
+                .progress
+                .as_ref()
+                .is_some_and(|p| p.phase == "vibe.sending");
         let model = profile(v.composer_profile());
         let model = if model.is_empty() {
             t("vibe.choose").to_owned()
@@ -930,7 +950,7 @@ impl Desktop {
         if state.older {
             rows.push(ChatRow::More);
         }
-        if state.messages.is_empty() {
+        if state.messages.is_empty() && !sending && !state.running() {
             rows.push(ChatRow::Start);
         }
         for (index, m) in state.messages.iter().enumerate() {
@@ -944,7 +964,10 @@ impl Desktop {
                 .iter()
                 .map(|a| ChatRow::Approval(a.id.clone())),
         );
-        if matches!(state.status.as_str(), "failed" | "stopped") {
+        if !sending && query.is_empty() && matches!(state.status.as_str(), "done" | "stopped") {
+            rows.push(ChatRow::Finished);
+        }
+        if !sending && matches!(state.status.as_str(), "failed" | "stopped") {
             rows.push(ChatRow::Restart);
         }
         let controls = self
@@ -1031,6 +1054,7 @@ impl Desktop {
             .items_center()
             .children(bar)
             .child(chat)
+            .children(progress)
             .child(
                 column()
                     .w_full()

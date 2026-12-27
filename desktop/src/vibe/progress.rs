@@ -1,0 +1,144 @@
+use super::*;
+
+impl Panel {
+    // Use the existing foreground cadence. Long turns don't need to keep
+    // the whole IDE at the display's refresh rate, or run a background timer.
+    pub(crate) fn tick_progress(&mut self, cx: &mut Context<Desktop>) {
+        if self
+            .progress_due
+            .is_some_and(|due| dgl_core::agent::now_ms() >= due)
+        {
+            self.progress_due = None;
+            cx.notify();
+        }
+    }
+}
+
+fn elapsed(start: f64, now: u64) -> Option<String> {
+    let seconds = now.checked_sub((start * 1000.) as u64)? / 1000;
+    Some(format!("{:02}:{:02}", seconds / 60, seconds % 60))
+}
+
+impl Desktop {
+    pub(super) fn chat_progress(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let state = self.vibe.state();
+        if !state.connected {
+            return None;
+        }
+        let progress = state.progress.as_ref()?;
+        let p = self.palette;
+        let now = dgl_core::agent::now_ms();
+        let clock = progress.started.and_then(|start| elapsed(start, now));
+        let approval = !state.approvals.is_empty();
+        let review = progress.phase == "vibe.wait_review";
+        let pending = matches!(progress.phase.as_str(), "vibe.sending" | "vibe.stopping");
+        let color = if !pending && (approval || review) {
+            p.caution
+        } else {
+            p.accent
+        };
+        let mut label = t(&progress.phase).to_string();
+        if !progress.agents.is_empty() {
+            label.push_str("  ·  ");
+            label.push_str(&progress.agents);
+        }
+        let mut info = column().flex_1().child(
+            div()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(color))
+                .child(label.clone()),
+        );
+        let detailed = !self.vibe.compact_chat && !progress.detail.is_empty();
+        if detailed {
+            info = info.child(
+                div()
+                    .truncate()
+                    .text_color(rgb(p.muted))
+                    .child(progress.detail.clone()),
+            );
+        }
+        let mut line = row().w_full().gap_2().text_size(px(12.));
+        if progress.animated {
+            // A short moving segment indicates activity, never a percentage.
+            let pos = (now % 2000) as f32 / 1000.;
+            let offset = (1. - (pos - 1.).abs()) * 26.;
+            line = line.child(
+                div()
+                    .debug_selector(|| "v-progress-track".into())
+                    .relative()
+                    .flex_shrink_0()
+                    .w(px(40.))
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(rgb(p.line))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(offset))
+                            .w(px(14.))
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(p.accent)),
+                    ),
+            );
+        } else {
+            line = line.child(
+                if approval {
+                    UiIcon::Approval
+                } else {
+                    UiIcon::Tasks
+                }
+                .render(color),
+            );
+        }
+        line = line.child(info).when_some(clock, |line, time| {
+            line.child(div().flex_shrink_0().text_color(rgb(p.muted)).child(time))
+        });
+        let mut strip = column()
+            .debug_selector(|| "v-chat-progress".into())
+            .flex_shrink_0()
+            .w_full()
+            .max_w(px(840.))
+            .bg(rgb(p.panel))
+            .border_t_1()
+            .border_color(rgb(p.line));
+        if pending {
+            strip = strip.child(line.px(px(GUTTER)).h(px(28.)));
+        } else {
+            let action = t(if approval {
+                "vibe.approval"
+            } else if review {
+                "vibe.changes"
+            } else {
+                "vibe.tasks"
+            });
+            let spoken = format!("{label}\n{}\n{action}", progress.detail);
+            strip = strip.child(
+                self.vbutton(
+                    "v-progress-details".into(),
+                    spoken.clone().into(),
+                    cx,
+                    move |s, _, cx| {
+                        if approval {
+                            s.vibe.open_setup(Requests);
+                        } else {
+                            s.navigate(if review { Changes } else { Tasks }, cx);
+                        }
+                    },
+                )
+                .native_tooltip(spoken)
+                .w_full()
+                .px(px(GUTTER))
+                .h(px(if detailed { 46. } else { 30. }))
+                .child(line.child(UiIcon::ChevronRight.render(p.muted))),
+            );
+        }
+        self.vibe.progress_due = if progress.animated {
+            Some(now + 50)
+        } else {
+            progress.started.map(|_| now + 1000)
+        };
+        Some(strip)
+    }
+}

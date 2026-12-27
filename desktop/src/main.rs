@@ -455,6 +455,9 @@ impl Desktop {
             cx.update_window(h, |_, w, _| w.is_window_active())
                 .unwrap_or(false)
         });
+        if foreground && self.showing_vibe() {
+            self.vibe.tick_progress(cx);
+        }
         self.sync_title_updates(foreground);
         self.sync_paste_buffers(foreground, cx);
         let resumed = self.resume.update(foreground, SystemTime::now());

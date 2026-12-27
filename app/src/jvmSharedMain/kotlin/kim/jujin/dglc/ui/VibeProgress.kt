@@ -1,0 +1,90 @@
+package kim.jujin.dglc.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kim.jujin.dglc.core.t
+import kim.jujin.dglc.ui.VibeScreen.*
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+
+// Bridge the frame between a local receipt and the next native snapshot.
+// File reads, history paging, etc. must not look like a new turn.
+internal fun VibeHostOverview.accepting(request: JsonObject) = copy(
+    busy = true, busyAgent = request.str("agent"),
+    progress = when (request.str("op")) {
+        "send", "restart", "revise", "decide" -> VibeProgress("vibe.sending", animated = true)
+        "stop" -> VibeProgress("vibe.stopping", animated = true)
+        else -> progress
+    },
+)
+
+internal fun elapsedTurn(start: Double, now: Long): String? {
+    if (!start.isFinite() || start <= 0) return null
+    val ms = now - (start * 1000).toLong()
+    if (ms < 0) return null
+    return (ms / 60000).toString().padStart(2, '0') + ":" + (ms / 1000 % 60).toString().padStart(2, '0')
+}
+
+@Composable private fun TurnClock(start: Double) {
+    val now by produceState(System.currentTimeMillis(), start) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    // Announce phase changes, not every second on the clock.
+    elapsedTurn(start, now)?.let { VLabel(it, Modifier.clearAndSetSemantics {}) }
+}
+
+@Composable internal fun VibeMemory.ChatProgress(progress: VibeProgress, height: Dp) {
+    val colors = MaterialTheme.colorScheme
+    val compact = height < 280.dp
+    val label = t(progress.phase) + if (progress.agents.isEmpty()) "" else "  ·  " + progress.agents
+    val target = when {
+        progress.phase == "vibe.sending" || progress.phase == "vibe.stopping" -> null
+        overview.approvals.isNotEmpty() -> Approval
+        progress.phase == "vibe.wait_review" -> Changes
+        else -> Tasks
+    }
+    val action = when (target) {
+        Approval -> t("vibe.approval")
+        Changes -> t("vibe.changes")
+        else -> t("vibe.tasks")
+    }
+    val attention = target == Approval || target == Changes
+    val surface = if (attention) colors.secondaryContainer else colors.surfaceContainer
+    val ink = if (attention) colors.onSecondaryContainer else colors.primary
+    if (height < 88.dp) {
+        val track = Modifier.fillMaxWidth().height(4.dp).semantics { contentDescription = label }
+        if (progress.animated) LinearProgressIndicator(track)
+        else Box(track.background(ink))
+        return
+    }
+    val open = if (target == null || compact) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = action) {
+        showScreen(target)
+    }
+    Row(Modifier.fillMaxWidth().background(surface).then(open)
+        .heightIn(min = if (compact) 24.dp else VibeTarget).padding(horizontal = VibeInset),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (progress.animated) {
+            LinearProgressIndicator(Modifier.width(40.dp).height(4.dp).clearAndSetSemantics {})
+        } else UiGlyph(if (target == Approval) UiIcons.approval else UiIcons.tasks, tint = ink)
+        Column(Modifier.weight(1f)) {
+            Text(label, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = ink, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!compact && progress.detail.isNotEmpty()) VLabel(progress.detail)
+        }
+        progress.started?.let { TurnClock(it) }
+        if (target != null && !compact) UiGlyph(UiIcons.chevronRight, tint = ink)
+    }
+}

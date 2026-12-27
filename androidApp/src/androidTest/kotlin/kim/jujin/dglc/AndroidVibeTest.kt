@@ -48,6 +48,7 @@ class AndroidVibeTest {
         }
         @Synchronized fun publishWhileReading() {
             fixture.put("version", fixture.getLong("version") + 1)
+            fixture.put("progress", JSONObject().put("phase", "vibe.wait_permission").put("agents", "Codex"))
             fixture.getJSONArray("messages").put(JSONObject().put("role", "assistant")
                 .put("streaming", true).put("body", "**未完 " + "src/한글/".repeat(80) + " [link](path"))
             fixture.getJSONArray("approvals").put(JSONObject().put("id", "new").put("kind", "permission")
@@ -108,8 +109,10 @@ class AndroidVibeTest {
                 "decide" -> {
                     decision = q
                     fixture.put("approvals",org.json.JSONArray())
+                    fixture.put("progress", JSONObject().put("phase", "vibe.working").put("agents", "Codex")
+                        .put("animated", true).put("started", System.currentTimeMillis() / 1000.0))
                 }
-                "stop" -> fixture.put("status","stopped")
+                "stop" -> fixture.put("status","stopped").remove("progress")
                 "restart" -> restart = q
                 "save" -> fixture.getJSONObject("detail").getJSONObject("document")
                     .put("revision",id).put("text",q.getString("text"))
@@ -132,11 +135,14 @@ class AndroidVibeTest {
                     fixture.put("project",q.getString("project")).put("conversation",q.optString("conversation","0"))
                     if (fixture.getString("conversation").isEmpty()) {
                         fixture.put("status","").put("run","")
+                        fixture.remove("progress")
                         for (key in listOf("approvals","tasks","messages")) fixture.put(key, org.json.JSONArray())
                     }
                 }
                 "send" -> {
                     lastSend = q
+                    fixture.put("status","running").put("run","first-run").put("progress", JSONObject()
+                        .put("phase", "vibe.preparing").put("agents", "Codex").put("animated", true))
                     if (fixture.getString("conversation").isEmpty()) {
                         val initial = q.getJSONObject("initial")
                         fixture.getJSONArray("conversations").put(JSONObject().put("id",id).put("name","New request")
@@ -442,6 +448,7 @@ class AndroidVibeTest {
         typeInEditor("첫 요청")
         awaitNode(t("vibe.send"),true)
         awaitNode("New request")
+        awaitNode(t("vibe.preparing") + "  ·  Codex")
         val q = checkNotNull(sample.lastSend)
         assertEquals(0,sample.edits)
         assertEquals("첫 요청",q.getString("text"))
@@ -685,6 +692,7 @@ class AndroidVibeTest {
         assertTrue(checkNotNull(editable(root())).isFocused)
         sample.publishWhileReading()
         awaitNode("${t("vibe.approval")} 1")
+        awaitNode(t("vibe.wait_permission") + "  ·  Codex")
         instrumentation.waitForIdleSync()
         val after = root()
         assertEquals(y, bounds(checkNotNull(find(after, label))).top)
@@ -709,7 +717,7 @@ class AndroidVibeTest {
             automation.clearCache()
             assertNull(find(checkNotNull(automation.rootInActiveWindow), label))
         }
-        awaitNode(t("vibe.approval") + " 1", true)
+        awaitNode(t("vibe.wait_answer") + "  ·  Codex", true)
         awaitNode("Which file?")
         awaitNode(t("vibe.answer"), true)
         awaitNode(t("common.cancel"))
@@ -718,6 +726,12 @@ class AndroidVibeTest {
         capture("question")
         awaitNode(t("vibe.answer"), true)
         awaitNode(t("vibe.approval") + " 0")
+        awaitNode(t("vibe.working") + "  ·  Codex")
+        sample.publish {
+            getJSONObject("progress").put("phase", "vibe.responding").put("detail", tr("vibe.response_chars", "28"))
+        }
+        awaitNode(t("vibe.responding") + "  ·  Codex")
+        awaitNode(tr("vibe.response_chars", "28"))
         val reply = checkNotNull(sample.decision)
         assertEquals("qa", reply.getString("approval"))
         assertEquals(1, reply.getInt("revision"))
@@ -730,9 +744,10 @@ class AndroidVibeTest {
                 .put("role", "failed").put("body", t("vibe.interrupted"))))
         }
         awaitNode(t("vibe.offline"))
+        absent(t("vibe.responding") + "  ·  Codex")
         absent(t("vibe.restart"))
         capture("offline")
-        sample.publish { put("connected", true) }
+        sample.publish { put("connected", true).remove("progress") }
         awaitNode(t("vibe.interrupted"))
         awaitNode(t("vibe.restart"), true)
         awaitNode(t("vibe.restart_hint"))
@@ -762,6 +777,7 @@ class AndroidVibeTest {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
         if (recovery) {
             data.getJSONArray("approvals").getJSONObject(0).put("kind", "question").put("body", "Which file?")
+            data.put("progress", JSONObject().put("phase", "vibe.wait_answer").put("agents", "Codex"))
         }
         if (tasks) {
             data.put("status", "waiting")
@@ -807,6 +823,9 @@ class AndroidVibeTest {
                 app.local.value = previous.copy(hosts=saved,preferences=Preferences(vibeMode=true,
                     keepConnectionsInBackground=false, language=lang,theme=InstrumentationRegistry.getArguments().getString("dgl.vibe.theme",if(lang=="ko") "light" else "dark")))
                 app.languageChanged(lang)
+                if (ide) data.put("progress", JSONObject().put("phase", "vibe.wait_permission")
+                    .put("agents", "Codex").put("animated", true).put("started", System.currentTimeMillis() / 1000.0)
+                    .put("detail", tr("vibe.completed_tasks", "1", "4") + "  ·  " + tr("vibe.active_tasks", "1") + " (AGY)"))
                 app.connections.value = listOfNotNull(sample,build)
                 app.selected.value = sample
             }

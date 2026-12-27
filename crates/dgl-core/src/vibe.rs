@@ -4,6 +4,7 @@ pub use markdown::{VibeAlignment, VibeBlock, VibeColumn, VibeSpan};
 mod model;
 pub use model::*;
 mod preview;
+mod progress;
 mod request;
 use crate::i18n::t;
 
@@ -245,6 +246,7 @@ struct Board {
     home_error: String,
     busy: bool,
     busy_agent: String,
+    busy_op: String,
     error: String,
     selected_tasks: std::collections::BTreeMap<String, String>,
 }
@@ -603,6 +605,7 @@ impl Board {
         state.folders = None;
         state.connected = false;
         state.busy = false;
+        state.progress = None;
         state.home_loading = false;
         state.home_error.clear();
         state.error.clear();
@@ -675,6 +678,9 @@ impl Client {
         state.home_error = error(&b.home_error).into();
         state.connected = b.generation.is_some();
         state.error = error(&b.error).into();
+        if !summary && b.detail_ready {
+            state.update_progress(&b.busy_op);
+        }
         for agent in &mut state.agents {
             localize_agent(agent);
         }
@@ -929,6 +935,7 @@ impl Connection {
             b.error.clear();
             b.busy = true;
             b.busy_agent = q["agent"].as_str().unwrap_or_default().to_owned();
+            b.busy_op = input["op"].as_str().unwrap_or_default().to_owned();
         }
         b.pending = Some(q);
         b.changed();

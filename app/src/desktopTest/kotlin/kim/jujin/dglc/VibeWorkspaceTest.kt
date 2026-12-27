@@ -214,6 +214,36 @@ class VibeWorkspaceTest {
         }
     }
 
+    @Test fun chatProgressFollowsReceiptsAndStopsOnDisconnect() {
+        val view = VibeMemory()
+        view.host = "lab"
+        val draft = VibeHostOverview(project = "p", connected = true, installed = true)
+        assertNull(draft.accepting(command("file")).progress)
+        val sending = draft.accepting(command("send"))
+        assertEquals(VibeProgress("vibe.sending", animated = true), sending.progress)
+        view.accept(view.host, sending)
+        val live = vibeJson.decodeFromString<VibeHostOverview>("""{
+            "project":"p","conversation":"new","status":"running","connected":true,"installed":true,
+            "progress":{"phase":"vibe.working","agents":"Codex","detail":"Read file","started":10.5,"animated":true}
+        }""")
+        view.accept(view.host, live)
+        val activity = assertNotNull(view.overview.progress)
+        assertEquals("vibe.working", activity.phase)
+        assertEquals("Codex", activity.agents)
+        assertEquals("Read file", activity.detail)
+        assertTrue(activity.animated)
+        val start = assertNotNull(activity.started)
+        assertNull(elapsedTurn(start, 9000))
+        assertEquals("00:00", elapsedTurn(start, 10500))
+        assertEquals("01:03", elapsedTurn(start, 74000))
+        assertEquals(activity, live.accepting(command("older")).progress)
+        assertEquals("vibe.stopping", live.accepting(command("stop")).progress?.phase)
+        view.unbind(view.host)
+        assertNull(view.overview.progress)
+        view.accept(view.host, draft)
+        assertNull(view.overview.progress)
+    }
+
     @Test fun failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun() {
         val state = vibeJson.decodeFromString<VibeHostOverview>("""{
             "connected":true,"installed":true,"project":"p","conversation":"c","status":"failed","run":"first",

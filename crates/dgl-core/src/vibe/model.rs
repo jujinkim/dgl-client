@@ -18,9 +18,12 @@ record!(VibeHostOverview {
     conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>,
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
-    workspaces:Vec<VibeChanges>, run:String, status:String, target:String, seq:u64,
+    workspaces:Vec<VibeChanges>, run:String, status:String, progress:Option<VibeProgress>, target:String, seq:u64,
     git:Value, detail:Option<VibeDetail>, older:bool, references:Option<VibeReferences>,
     folders:Option<VibeFolders>
+});
+record!(VibeProgress {
+    phase:String, agents:String, detail:String, started:Option<f64>, animated:bool
 });
 record!(VibeFolders {
     id: String,

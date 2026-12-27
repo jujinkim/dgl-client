@@ -10,6 +10,7 @@ TESTS = {
                           'splitTabsKeepChatTargetsDraftsAndLocalGeometrySeparate',
                           'splitPagesReuseTheRightGroupAndFollowFirstSendReceipts',
                           'chatAndTaskResultsDecodeTheSameNativeBlocks',
+                          'chatProgressFollowsReceiptsAndStopsOnDisconnect',
                           'failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun',
                           'handoffDecisionsBelongToTheUserEvenWithAnAgentOnTheTask',
                           'historyUpdatesKeepTheReaderDraftAndExpandedToolsScoped',

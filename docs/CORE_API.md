@@ -79,6 +79,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 - 홈 이벤트의 `project`, `conversation`, `conversationName`은 해당 대화에서 가져옵니다. 보관 등으로 `summaries`에 없는 대화도 포함됩니다. `seq`는 호스트 안에서만 고유하므로 행의 키는 호스트 ID와 `seq`의 쌍입니다. 이동할 때는 그 호스트로 `snapshot`에 두 ID와 `latest = false`를 보냅니다.
 - `tasks[].id`는 상세 조회·재배정·이벤트의 작업 ID입니다. `kind=work`인 작업의 `spec.id`와 `spec.depends`는 같은 `run`과 `round` 안에서만 대조합니다. `stage`는 선행 작업이 없으면 0, 있으면 가장 늦은 선행 단계에 1을 더한 값입니다. 같은 단계여도 권한이나 동시 실행 한도에 따라 시작 시각이 다를 수 있습니다.
 - `spec`은 역할·목표·경로·완료 조건과 요청한 권한을 담습니다. 작업의 `access`는 실제 실행 시 적용할 읽기·쓰기 구분입니다. `wait`는 선행 작업(`depends`), 변경 검토(`review`), 쓰기 순서(`writer`), 동시 실행 한도(`slots`), 계획 승인(`approval`), 도구 권한(`permission`) 또는 질문(`question`) 대기를 나타냅니다.
+- `progress`는 활성 대화의 상세 조회에서 코어가 계산합니다. `phase`는 번역 키, `agents`는 담당 에이전트, `detail`은 작업 수·응답 글자 수·최근 도구 등을 조합한 한 줄입니다. `started`는 마지막 사용자 요청의 Unix 시각(초)이며 모르면 null입니다. 경과 시간은 화면에서 갱신합니다. `animated`는 전송·실행 또는 중지가 진행 중일 때 참입니다. 질문·승인을 기다리는 작업은 실행 수에서 제외합니다. 종료·연결 단절·홈 요약에서는 `progress`가 null이고, 대화 기록에 진행 행을 저장하지 않습니다.
 - `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
 - `messages[].role`이 `user`, `answer`, `approved`, `declined`이면 사용자 입력 또는 결정입니다. `agent`는 작업을 담당한 CLI로 유지합니다. 코어는 대화와 로그를 조회할 때만 빈 `approved`·`declined` 본문을 번역합니다. 사용자가 입력한 답변과 호스트에 저장한 이벤트는 그대로 둡니다.
 - 실행 실패는 `messages[].role=failed`로 표시합니다. 코어는 조회할 때만 실행기의 오류 코드를 번역해 `body`에 담습니다. Markdown과 파일 링크는 만들지 않습니다. `events`·`homeEvents`의 `kind=failed`, `tasks[].error`, `agents[].error`도 같은 번역을 사용합니다.

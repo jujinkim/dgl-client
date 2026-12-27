@@ -327,6 +327,7 @@ impl Desktop {
                 {
                     s.busy = true;
                     s.busy_agent = agent;
+                    s.update_progress(&op);
                 }
                 self.vibe.tick = 0;
                 cx.notify();

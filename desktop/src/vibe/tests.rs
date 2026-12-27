@@ -371,6 +371,54 @@ fn project_popup_switches_hosts_only_after_a_confirmed_registration(cx: &mut Tes
 }
 
 #[gpui::test]
+fn chat_progress_stays_visible_and_links_to_the_current_request_or_tasks(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(480.), px(640.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
+    let progress = bounds(ui, "v-chat-progress");
+    assert!(progress.top() >= bounds(ui, "v-chat-body").bottom());
+    assert!(progress.bottom() < bounds(ui, "v-stop").top());
+    assert!(bounds(ui, "v-progress-track").size.width > px(0.));
+    click(ui, "v-progress-details");
+    assert!(ui.debug_bounds("v-popup-approve-qa").is_some());
+    ui.simulate_keystrokes("escape");
+    view.update(ui, |s, cx| {
+        let mut state = s.vibe.state().clone();
+        state.tasks.truncate(2);
+        state.summaries[0].started = Some(dgl_core::agent::now_ms() as f64 / 1000. - 65.);
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    // GPUI retains previously painted debug bounds. Inspect the live state
+    // when an indicator is removed, and use bounds for visible elements.
+    view.read_with(ui, |s, _| {
+        let progress = s.vibe.state().progress.as_ref().unwrap();
+        assert_eq!(progress.phase, "vibe.wait_permission");
+        assert!(!progress.animated);
+    });
+    assert!(ui.debug_bounds("v-progress-details").is_some());
+    click(ui, "v-approve-qa");
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.state().progress.as_ref().unwrap().animated)
+    });
+    assert!(ui.debug_bounds("v-progress-track").is_some());
+    click(ui, "v-progress-details");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.here.screen, super::Tasks));
+    click(ui, "v-back");
+    ui.simulate_resize(size(px(400.), px(300.)));
+    redraw(ui);
+    assert!(bounds(ui, "v-chat-progress").right() <= bounds(ui, "v-chat-menu").left());
+    assert!(bounds(ui, "v-chat-progress").bottom() <= bounds(ui, "v-chat-body").top());
+    click(ui, "v-stop");
+    view.read_with(ui, |s, _| assert!(s.vibe.state().progress.is_none()));
+    assert!(ui.debug_bounds("v-chat-finished").is_some());
+    assert!(ui.debug_bounds("v-send").is_some());
+    view.read_with(ui, |s, _| assert!(s.vibe.progress_due.is_none()));
+}
+
+#[gpui::test]
 fn vibe_controls_share_baselines_and_reserve_space_for_send_and_stop(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1440.), px(900.)));
