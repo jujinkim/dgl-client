@@ -37,7 +37,8 @@ CODEX_MODES = {
     'auto': dict(sandbox='workspace-write', approvalPolicy='on-request', approvalsReviewer='auto_review'),
     None: dict(sandbox='workspace-write', approvalPolicy='on-request', approvalsReviewer='user'),
 }
-GROK_MODES = {'auto': dict(autoMode=True), 'yolo': dict(yoloMode=True)}
+# Always send both. An omitted yoloMode follows the host's own Grok default, even always-approve.
+GROK_MODES = {'auto': dict(yoloMode=False, autoMode=True), 'yolo': dict(yoloMode=True, autoMode=False)}
 
 
 def nonempty(value):
@@ -293,7 +294,10 @@ class Protocol:
         elif self.agent == 'Claude':
             args = ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
                     '--include-partial-messages', '--permission-mode', self.claude_mode(),
-                    '--permission-prompts', 'host', '--disallowedTools', 'Agent,Task,TeamCreate,EnterWorktree']
+                    # "stdio" makes this client the prompt host, as the Agent SDK does. Without it, print mode
+                    # denies whatever needs approval and removes AskUserQuestion.
+                    '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
+                    '--disallowedTools', 'Agent,Task,TeamCreate,EnterWorktree']
             if self.readonly:
                 args += ['--strict-mcp-config', '--tools', 'Read,Grep,Glob']
             if self.session:

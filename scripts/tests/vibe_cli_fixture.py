@@ -46,6 +46,8 @@ if exe == 'claude':
         assert mode == 'ask'
         mode = 'read'
     assert args[args.index('--permission-prompts') + 1] == 'host'
+    # Claude 2.1.358 denies approvals and drops AskUserQuestion unless a prompt tool is named.
+    assert args[args.index('--permission-prompt-tool') + 1] == 'stdio'
     if '--resume' in args:
         assert args[args.index('--resume') + 1] == session
     if '--model' in args:
@@ -329,8 +331,12 @@ for line in sys.stdin:
             result['sessionId'] = session
         if exe == 'grok':
             meta = params.get('_meta')
-            mode = {None: 'ask', 'autoMode': 'auto', 'yoloMode': 'yolo'}[next(iter(meta)) if meta else None]
-            assert not meta or list(meta.values()) == [True]
+            if meta:
+                # Without an explicit yoloMode, Grok follows the host's own default mode.
+                assert set(meta) == {'yoloMode', 'autoMode'} and meta['yoloMode'] is not meta['autoMode']
+                mode = 'yolo' if meta['yoloMode'] else 'auto'
+            else:
+                mode = 'ask'
             assert ('--always-approve' in args) == (mode == 'yolo')
         if exe == 'agy' and scenario != 'limited':
             offered = ['default', 'accept-edits', *([] if no_auto else ['auto']), 'plan']
