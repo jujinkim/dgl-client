@@ -889,6 +889,48 @@ class HostTest(unittest.TestCase):
         self.assertIn('Do not delegate, launch another agent, commit, push', work)
         self.assertIn('handle it yourself with {"direct":true}', plan)
 
+    def test_main_agent_knows_its_team_and_which_changes_still_wait(self):
+        scope = self.start_plan()
+        db, key = self.db, scope['project']
+        def prompt():
+            _, (task, _) = jobs.schedule(db, key, '')
+            job = store.one(db, "SELECT t.*,r.goal,r.settings FROM task t JOIN run r ON t.run=r.id WHERE t.id=?", task)
+            text = jobs.instruction(db, dict(job, path=str(self.path)))
+            with db:
+                db.execute("UPDATE task SET status='queued' WHERE id=?", (task,))
+            return text, json.loads(text.split('\n')[-1])
+        text, data = prompt()
+        self.assertEqual((data['phase'], data['roles']), ('plan', {'implementation': CLAUDE}))
+        # An answer that this phase does not accept would fail the whole request.
+        self.assertNotIn('{"complete":', text)
+        state = self.propose(scope, {'waits': [], 'here': []})
+        text, _ = prompt()
+        self.assertIn('completed, partial or blocked', text)
+        self.assertIn(f'only the first {jobs.REPORT} characters', text)
+        tasks = {t['spec']['id']: t['id'] for t in state['tasks'] if t['kind'] == 'work'}
+        with db:
+            db.execute("UPDATE task SET status='done',result='completed' WHERE kind='work'")
+            db.execute("INSERT INTO workspace(id,task,path,status) VALUES('w',?,'x','review')", (tasks['waits'],))
+        self.assertIsNone(jobs.schedule(db, key, '')[1])  # enqueue review
+        text, data = prompt()
+        self.assertIn('{"complete":', text)
+        self.assertEqual((data['phase'], [(json.loads(r['spec'])['id'], r['workspace']) for r in data['reports']]),
+                         ('review', [('waits', 'review'), ('here', None)]))
+
+    def test_the_example_in_the_instructions_is_a_valid_plan(self):
+        # The example is all a model sees of the format, so it has to pass the same check as its answer.
+        decoder, examples = json.JSONDecoder(), {}
+        for text in (jobs.PLAN, jobs.REVIEW, jobs.TALK):
+            for start in (i for i, c in enumerate(text) if c == '{'):
+                try:
+                    example, _ = decoder.raw_decode(text[start:])
+                    examples.setdefault(next(iter(example)), example)
+                except ValueError:
+                    self.fail(text[start:start + 60])
+        self.assertLessEqual({'direct', 'parallel', 'complete', 'discuss'}, examples.keys())
+        jobs.validate_plan(examples['parallel'], SETTINGS, self.path)
+        jobs.discussion(examples['discuss']['discuss'], dict(SETTINGS, discuss=True, roles=dict(a=CODEX, b=CLAUDE)))
+
     def test_committed_files_are_only_attributed_to_commits_added_on_the_same_branch(self):
         self.assertEqual(workspace.committed(self.path, ''), [])
         git(self.path, 'init', '-q')
