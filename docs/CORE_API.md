@@ -70,7 +70,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 `summaries[].asks[]`는 답을 기다리는 항목의 `id`, `kind`, 요청한 `agent`이며 본문은 없습니다. `Notice.chat`이 있으면 `endpoint`는 호스트 ID이고 이벤트의 세션·pane은 비어 있습니다. 화면에 보이는 대화는 `chat_key(conversation)`으로 `tick`에 알립니다.
 
 분할 화면에서 같은 호스트의 다른 대화가 보이면 `overview`와 함께 `Connection::vibe().preview(project, conversation, after)` 또는 `NativeConnection.vibePreview(project, conversation, after)`를 호출합니다. 기존 채널에서 한 주기에 최대 한 대화를 번갈아 읽고, 처리 중인 명령이 있으면 건너뜁니다. 4초 동안 갱신하지 않거나 연결 세대가 바뀌면 캐시를 비웁니다.
-미리보기의 `version`은 그 대화의 다음 조회에서 `after`로만 사용합니다. 미리보기는 `connected = false`이고 `ack`가 비어 있습니다. 전송·승인·저장에는 활성 그룹의 `overview`만 사용합니다.
+미리보기의 `version`은 그 대화의 다음 조회에서 `after`로만 사용합니다. 미리보기는 `connected = false`이고 `ack`가 비어 있습니다. 메시지·작업·승인·실행 상태와 `older`까지 그 대화의 화면에 필요한 값을 담고, 열려 있던 대화가 바뀌거나 새 페이지가 도착해도 이미 불러온 이전 페이지를 유지합니다. 열린 대화는 상세 구독이 읽으므로 따로 조회하지 않습니다. 전송·승인·저장에는 활성 그룹의 `overview`만 사용합니다.
 
 - `projects`, `conversations`, `agents`는 설정과 모델 선택에 사용합니다. `messages`는 `events`와 진행 중인 메인 작업 결과를 조합합니다. 시각을 모르면 `time`은 null입니다. `events[]`와 `messages[]`의 `agent`·`model`은 그 항목을 실제로 만든 에이전트와 모델입니다. 이전 실행기가 모델을 남기지 않은 항목은 `model`이 빈 문자열입니다. 도구 항목의 `state`는 `running`, `done`, `failed`, `declined`, `stopped` 중 하나이고, CLI가 결과를 알리지 않았으면 빈 문자열입니다. `messages[]`에서는 작업이 끝난 `running`을 비우고, 승인이나 답변을 기다리면 `waiting`으로 바꿉니다. `older`가 참이면 더 앞선 이벤트를 요청할 수 있습니다.
 - `agents[].config`는 호스트의 `AgentSetup` 검사 결과인 `configs[]`와 같은 형식입니다. 훅이 설치되어도 `active`가 참이고 `models`에 항목이 있어야 모델을 선택할 수 있습니다. 같은 계정에서 DGL 훅 설정이 바뀌면 해당 CLI의 이전 검사 결과는 무효가 됩니다.

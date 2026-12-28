@@ -968,6 +968,7 @@ fn chat_progress_stays_visible_and_links_to_the_current_request_or_tasks(cx: &mu
     assert!(progress.top() >= bounds(ui, "v-chat-body").bottom());
     assert!(progress.bottom() < bounds(ui, "v-stop").top());
     assert!(bounds(ui, "v-progress-track").size.width > px(0.));
+    view.read_with(ui, |s, _| assert!(s.vibe.progress_due.is_some()));
     click(ui, "v-progress-details");
     assert!(ui.debug_bounds("v-popup-approve-qa").is_some());
     ui.simulate_keystrokes("escape");
@@ -1742,7 +1743,7 @@ fn selected_task_keeps_the_reading_offset_when_a_permission_arrives(cx: &mut Tes
         state.tasks[0].result = "처리 중 · 処理中\n".repeat(180);
         state.build_messages();
         s.vibe.accept("Mac Studio", state, cx);
-        (s.vibe.task_scroll.clone(), ticket)
+        (s.vibe.task_scroll(), ticket)
     });
     redraw(ui);
     click(ui, "v-job-0");
@@ -1804,12 +1805,12 @@ fn task_graph_list_tree_and_both_logs_select_the_same_job(cx: &mut TestAppContex
     ui.simulate_resize(size(px(400.), px(600.)));
     redraw(ui);
     let header = view.read_with(ui, |s, _| {
-        s.vibe.task_scroll.bounds_for_item(0).unwrap().size.height
+        s.vibe.task_scroll().bounds_for_item(0).unwrap().size.height
     });
     assert!(ui.debug_bounds("v-job-logs-0").is_some());
     click(ui, "v-graph-toggle");
     view.read_with(ui, |s, _| {
-        assert!(s.vibe.task_scroll.bounds_for_item(0).unwrap().size.height > header + px(100.));
+        assert!(s.vibe.task_scroll().bounds_for_item(0).unwrap().size.height > header + px(100.));
     });
 }
 
@@ -2935,7 +2936,7 @@ fn import_live_ssh_session(cx: &mut TestAppContext) {
         assert!(s.vibe.state().projects.is_empty());
     });
     click(ui, "v-session-use-root");
-    wait_for_host(&view, ui, |v| v.prompt.is_none() && v.terminal.is_some());
+    wait_for_host(&view, ui, |v| v.prompt.is_none() && v.terminal().is_some());
     view.read_with(ui, |s, _| assert!(s.vibe.terminal_visible(s.tabs[0].id)));
     // The explorer switches from Projects to Files on import. Its previous
     // header button is now Refresh. Use the persistent project action.
@@ -3177,22 +3178,17 @@ fn split_preview_keeps_new_chat_and_activates_without_editing(cx: &mut TestAppCo
     click(ui, "v-tab-1");
     view.read_with(ui, |s, _| {
         assert!(!s.vibe.tabs.snapshots.contains_key("Mac Studio:0:"));
-        assert!(!s.vibe.drafts.contains_key("Mac Studio:0:"));
     });
     let page = ui.debug_bounds("v-page-2").unwrap();
-    for id in [
-        "v-preview-title-2",
-        "v-preview-start-2",
-        "v-preview-placeholder-2",
-        "v-preview-model-2",
-    ] {
+    for id in ["v-chat-menu@2", "v-check@2", "v-model@2", "v-send@2"] {
         let bounds = ui
             .debug_bounds(id)
             .unwrap_or_else(|| panic!("missing {id}"));
         assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
-        assert!(page.contains(&bounds.center()), "{id} outside the preview");
+        assert!(page.contains(&bounds.center()), "{id} outside its page");
     }
-    click(ui, "v-preview-placeholder-2");
+    click(ui, "v-model@2");
+    view.read_with(ui, |s, _| assert!(s.vibe.setup.is_none()));
     click(ui, "v-model");
     click(ui, "v-model-Claude-Sonnet-low");
     let (draft, new_chat) = view.update(ui, |s, cx| {
@@ -3201,14 +3197,22 @@ fn split_preview_keeps_new_chat_and_activates_without_editing(cx: &mut TestAppCo
         (draft, s.vibe.here.clone())
     });
     click(ui, "v-tab-1");
-    assert!(ui.debug_bounds("v-preview-draft-2").is_some());
-    view.read_with(ui, |s, _| {
+    view.update(ui, |s, _| {
         assert_eq!(s.vibe.composer_profile()["model"], "gpt-5");
-        assert_eq!(new_chat.preview_profile(&s.vibe)["model"], "Sonnet");
-        assert_eq!(new_chat.preview_profile(&s.vibe)["effort"], "low");
+        s.with_page(2, |s| {
+            assert_eq!(s.vibe.key(), new_chat.key());
+            assert_eq!(s.vibe.composer_profile()["model"], "Sonnet");
+            assert_eq!(s.vibe.composer_profile()["effort"], "low");
+        });
+        assert_eq!(s.vibe.composer_profile()["model"], "gpt-5");
         assert_eq!(s.vibe.tabs.workspace.active, 1);
     });
-    click(ui, "v-preview-model-2");
+    // Neither a click nor Tab reaches the controls of a page without focus.
+    for _ in 0..80 {
+        ui.simulate_keystrokes("tab");
+        ui.update(|w, cx| assert!(!draft.focus_handle(cx).is_focused(w)));
+    }
+    click(ui, "v-model@2");
     view.read_with(ui, |s, cx| {
         let v = &s.vibe;
         assert_eq!(v.tabs.workspace.active, 2);
@@ -3245,8 +3249,7 @@ fn split_preview_snapshots_follow_open_tabs_across_maximize_and_resize(cx: &mut 
         redraw(ui);
         view.read_with(ui, check_transcript);
     }
-    assert!(ui.debug_bounds("v-preview-message-1-6").is_some());
-    assert!(ui.debug_bounds("v-preview-approval-1-qa").is_some());
+    assert!(ui.debug_bounds("v-approve-qa@1").is_some());
     click(ui, "v-tab-1");
     for width in [600., 1440.] {
         ui.simulate_resize(size(px(width), px(900.)));
@@ -3255,7 +3258,7 @@ fn split_preview_snapshots_follow_open_tabs_across_maximize_and_resize(cx: &mut 
             assert!(s.vibe.tabs.snapshots.contains_key("Mac Studio:0:"))
         });
     }
-    assert!(ui.debug_bounds("v-preview-start-2").is_some());
+    assert!(ui.debug_bounds("v-check@2").is_some());
     click(ui, "v-close-tab-2");
     view.read_with(ui, |s, _| {
         assert!(!s.vibe.tabs.snapshots.contains_key("Mac Studio:0:"))
@@ -3274,10 +3277,8 @@ fn split_preview_waits_for_latest_and_unloaded_conversations(cx: &mut TestAppCon
     });
     redraw(ui);
     click(ui, "v-tab-1");
-    assert!(ui.debug_bounds("v-preview-loading-2").is_some());
-    assert!(ui.debug_bounds("v-preview-start-2").is_none());
-    assert!(ui.debug_bounds("v-preview-draft-2").is_none());
-    click(ui, "v-preview-loading-2");
+    assert!(ui.debug_bounds("v-send@2").is_none());
+    click(ui, "v-loading-2");
     view.read_with(ui, |s, _| {
         assert_eq!(s.vibe.key(), "Mac Studio:1:3");
         assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [1, 2]);
@@ -3285,7 +3286,7 @@ fn split_preview_waits_for_latest_and_unloaded_conversations(cx: &mut TestAppCon
     view.update(ui, |s, cx| queue_chat(s, "0", Some("1"), cx));
     redraw(ui);
     click(ui, "v-tab-1");
-    assert!(ui.debug_bounds("v-preview-loading-3").is_some());
+    view.read_with(ui, |s, _| assert!(!s.vibe.can_show(3, false)));
 }
 
 #[gpui::test]
@@ -3379,8 +3380,8 @@ fn split_preview_approval_and_code_only_activate_their_host(cx: &mut TestAppCont
         s.open_vibe("Lab".into(), "0".into(), Some("0".into()), cx);
     });
     redraw(ui);
-    assert!(ui.debug_bounds("v-preview-1-6-code-0-copy").is_none());
-    for selector in ["v-preview-message-1-6", "v-preview-approval-1-qa"] {
+    ui.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    for selector in ["v-msg-6-code-0-copy@1", "v-approve-qa@1"] {
         view.read_with(ui, |s, _| assert_eq!(s.vibe.here.host, "Lab"));
         click(ui, selector);
         view.read_with(ui, |s, _| {
@@ -3389,6 +3390,7 @@ fn split_preview_approval_and_code_only_activate_their_host(cx: &mut TestAppCont
             assert!(s.vibe.setup.is_none() && s.vibe.prompt.is_none());
             assert!(s.vibe.sent.is_empty());
         });
+        assert_eq!(ui.read_from_clipboard().unwrap().text().unwrap(), "before");
         click(ui, "v-tab-2");
     }
 }
@@ -3407,7 +3409,8 @@ fn split_preview_keeps_the_chat_model_until_its_host_is_removed(cx: &mut TestApp
     redraw(ui);
     view.update(ui, |s, cx| {
         assert_eq!(s.vibe.composer_profile()["model"], "gpt-5");
-        assert_eq!(chat.preview_profile(&s.vibe)["model"], "Sonnet");
+        let shown = s.with_page(1, |s| s.vibe.composer_profile()["model"].clone());
+        assert_eq!(shown, "Sonnet");
         s.vibe.disconnect_host("Mac Studio", cx);
     });
     redraw(ui);
@@ -3452,13 +3455,13 @@ fn split_preview_resolves_latest_while_the_strip_is_hidden(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn split_preview_shows_an_empty_or_loading_notice_for_other_pages(cx: &mut TestAppContext) {
+fn split_pages_wait_only_for_what_belongs_to_their_chat(cx: &mut TestAppContext) {
     let (view, ui) = split_chat(cx);
     click(ui, "v-tab-1");
-    for (screen, selector) in [
-        (super::Files, "v-preview-empty-2"),
-        (super::Changes, "v-preview-loading-3"),
-        (super::Tasks, "v-preview-loading-4"),
+    for (tab, screen, shown) in [
+        (2, super::Files, true),
+        (3, super::Changes, true),
+        (4, super::Tasks, false),
     ] {
         view.update(ui, |s, _| {
             let tabs = &mut s.vibe.tabs;
@@ -3475,9 +3478,10 @@ fn split_preview_shows_an_empty_or_loading_notice_for_other_pages(cx: &mut TestA
             tabs.workspace.select(1, 1);
         });
         redraw(ui);
-        let page = ui.debug_bounds("v-page-2").unwrap();
-        assert!(page.contains(&ui.debug_bounds(selector).unwrap().center()));
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.can_show(tab, false), shown));
     }
+    let page = ui.debug_bounds("v-page-2").unwrap();
+    assert!(page.contains(&ui.debug_bounds("v-loading-2").unwrap().center()));
 }
 
 fn asks(chat: &str, id: &str) -> std::sync::Arc<dgl_core::vibe::VibeQuestions> {
@@ -3611,12 +3615,60 @@ fn split_preview_fits_in_a_short_vertical_group(cx: &mut TestAppContext) {
     redraw(ui);
     view.read_with(ui, |s, _| assert!(s.vibe.tabs.tiled));
     let page = ui.debug_bounds("v-page-2").unwrap();
-    let start = ui.debug_bounds("v-preview-start-2").unwrap();
-    let input = ui.debug_bounds("v-preview-placeholder-2").unwrap();
-    let model = ui.debug_bounds("v-preview-model-2").unwrap();
-    assert!(start.top() >= ui.debug_bounds("v-preview-title-2").unwrap().bottom());
+    let menu = ui.debug_bounds("v-chat-menu@2").unwrap();
+    let model = ui.debug_bounds("v-model@2").unwrap();
+    let send = ui.debug_bounds("v-send@2").unwrap();
+    let input = view.read_with(ui, |s, cx| {
+        s.vibe.drafts["Mac Studio:0:"].read(cx).text_bounds()
+    });
+    assert!(page.top() <= menu.top() && menu.bottom() < model.top());
+    assert!(
+        model.bottom() <= page.bottom(),
+        "{page:?} {model:?} {input:?} {menu:?}"
+    );
+    assert!(send.bottom() <= page.bottom() && send.right() <= page.right());
+    let start = ui.debug_bounds("v-check@2").unwrap();
+    assert!(start.top() >= menu.bottom(), "{menu:?} {start:?}");
     assert!(start.bottom() <= input.top() && input.bottom() <= model.top());
-    assert!(model.bottom() <= page.bottom());
+    assert!(input.size.height >= px(24.));
+    // Focus moves nothing, however little room there is.
+    click(ui, "v-page-2");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.tabs.workspace.active, 2));
+    for (id, bounds) in [
+        ("v-page-2", page),
+        ("v-chat-menu", menu),
+        ("v-check", start),
+        ("v-model", model),
+        ("v-send", send),
+    ] {
+        assert_eq!(ui.debug_bounds(id).unwrap(), bounds, "{id}");
+    }
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.drafts[&s.vibe.key()].read(cx).text_bounds(), input)
+    });
+    // A ratio saved in a taller window must also respect the minimum after resize.
+    view.update(ui, |s, _| {
+        // The sample provider clears the run when switching conversations.
+        s.vibe
+            .tabs
+            .snapshots
+            .get_mut("Mac Studio:0:0")
+            .unwrap()
+            .status = "running".into();
+        let super::Layout::Split { ratio, .. } = &mut s.vibe.tabs.workspace.layout else {
+            unreachable!()
+        };
+        *ratio = 0.72;
+    });
+    redraw(ui);
+    let small = ui.debug_bounds("v-page-2").unwrap();
+    assert!(small.size.height >= px(crate::workspace::MIN_HEIGHT - super::TOOLBAR_HEIGHT - 2.));
+    assert!(ui.debug_bounds("v-model").unwrap().bottom() <= small.bottom());
+    assert!(ui.debug_bounds("v-send").unwrap().bottom() <= small.bottom());
+    assert!(
+        ui.debug_bounds("v-stop@1").unwrap().bottom()
+            <= ui.debug_bounds("v-page-1").unwrap().bottom()
+    );
 }
 
 #[gpui::test]
@@ -3695,5 +3747,960 @@ fn only_the_selected_conversation_receipt_can_resolve_a_tab(cx: &mut TestAppCont
         assert!(!v.switching_page());
         assert_eq!(v.tabs.workspace.groups[&1].tabs, [1, 2]);
         assert_eq!(v.tabs.workspace.selected(), Some(2));
+    });
+}
+
+/// The tool rows drawn in the first group, as number and vertical position. Only the chat view
+/// has these marks. Bounds outlive their frame, so every call moves the group and skips the
+/// rows that stayed behind.
+fn tool_rows(view: &gpui::Entity<Desktop>, ui: &mut VisualTestContext) -> Vec<(u64, gpui::Pixels)> {
+    view.update(ui, |s, _| s.vibe.sizes[0] += 24.);
+    redraw(ui);
+    let left = ui.debug_bounds("v-group-1").unwrap().left();
+    (1..=60)
+        .filter_map(|seq| {
+            let mark: &'static str = Box::leak(format!("v-tool-{seq}-mark").into_boxed_str());
+            Some((seq, ui.debug_bounds(mark)?))
+        })
+        .filter(|(_, bounds)| bounds.left() - left == px(44.))
+        .map(|(seq, bounds)| (seq, bounds.top()))
+        .collect()
+}
+
+fn long_chat(state: &mut super::VibeHostOverview) {
+    state.events = (1..=60)
+        .map(|seq| super::VibeEvent {
+            seq,
+            kind: "tool".into(),
+            body: format!("cargo test step {seq}"),
+            state: "done".into(),
+            ..Default::default()
+        })
+        .collect();
+    state.seq = 60;
+    state.build_messages();
+}
+
+fn wheel(ui: &mut VisualTestContext, id: &'static str, by: f32) {
+    let position = ui.debug_bounds(id).unwrap().center();
+    ui.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(by))),
+        ..Default::default()
+    });
+    redraw(ui);
+}
+
+#[gpui::test]
+fn split_offline_focus_keeps_only_the_requested_chat_read_only(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, _| {
+        let first = s.vibe.hosts.get_mut("Mac Studio").unwrap();
+        first.approvals.clear();
+        long_chat(first);
+    });
+    click(ui, "v-new");
+    view.update(ui, |s, cx| s.vibe.disconnect_host("Mac Studio", cx));
+    redraw(ui);
+    wheel(ui, "v-page-1", 300.);
+    let rows = tool_rows(&view, ui);
+    assert!(rows.len() > 5 && rows.last().unwrap().0 < 60);
+    click(ui, "v-tab-1");
+    assert_eq!(tool_rows(&view, ui), rows);
+    assert!(ui.debug_bounds("v-offline").is_some());
+    view.update(ui, |s, cx| {
+        // A real reconnect keeps the selection queued until the host is ready.
+        queue_chat(s, "0", Some("0"), cx);
+        assert!(s.vibe.can_show(1, true));
+        assert!(s.vibe.switching_page() && !s.vibe.can_send());
+        assert!(s.vibe.state().conversation.is_empty());
+        assert_eq!(s.vibe.requested.as_ref().unwrap().1["conversation"], "0");
+    });
+    assert_eq!(tool_rows(&view, ui), rows);
+    click(ui, "v-chat-menu@1");
+    view.update(ui, |s, cx| {
+        assert!(s.vibe.setup.is_none() && s.vibe.sent.is_empty());
+        queue_chat(s, "1", Some("0"), cx);
+        assert!(
+            !s.vibe
+                .can_show(s.vibe.tabs.workspace.selected().unwrap(), true)
+        );
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-select-project").is_some());
+}
+
+#[gpui::test]
+fn split_offline_files_keep_the_editor(cx: &mut TestAppContext) {
+    check_offline_page(cx, super::Files, "v-doc-save@2");
+}
+
+#[gpui::test]
+fn split_offline_changes_keep_the_diff(cx: &mut TestAppContext) {
+    check_offline_page(cx, super::Changes, "v-line-1@2");
+}
+
+#[gpui::test]
+fn split_offline_new_chat_keeps_the_draft(cx: &mut TestAppContext) {
+    check_offline_page(cx, super::Chat, "v-chat-menu@2");
+}
+
+fn check_offline_page(cx: &mut TestAppContext, screen: super::Screen, marker: &'static str) {
+    use gpui::AppContext;
+
+    let (view, ui) = split_chat(cx);
+    let place = view.update(ui, |s, cx| {
+        let v = &mut s.vibe;
+        let place = super::Place {
+            screen,
+            conversation: if screen == super::Chat { "" } else { "1" }.into(),
+            ..v.here.clone()
+        };
+        match screen {
+            super::Files => {
+                let doc = v.docs.get_mut(&v.document()).unwrap();
+                doc.editing = true;
+                doc.input.update(cx, |i, cx| i.set_content("unsaved", cx));
+            }
+            super::Changes => {
+                v.changes.insert(place.key(), v.changes[&v.key()].clone());
+                v.diff.insert(place.key(), v.diff[&v.key()].clone());
+            }
+            super::Chat => {
+                let draft = cx.new(super::TextInput::vibe);
+                draft.update(cx, |i, cx| i.set_content("unsent", cx));
+                v.drafts.insert(place.key(), draft);
+            }
+            _ => unreachable!(),
+        }
+        v.tabs.open(&place, false);
+        v.disconnect_host("Mac Studio", cx);
+        place
+    });
+    redraw(ui);
+    click(ui, "v-tab-1");
+    let before = ui.debug_bounds(marker).unwrap();
+    click(ui, "v-tab-2");
+    view.update(ui, |s, cx| {
+        // Hold the real reconnect request until the host is available.
+        s.vibe.sample = false;
+        s.select_vibe(
+            place.host.clone(),
+            place.project.clone(),
+            Some(place.conversation.clone()),
+            cx,
+        );
+        s.vibe.sample = true;
+        assert!(!s.vibe.tabs.snapshots.contains_key(&place.key()));
+        assert!(s.vibe.switching_page() && !s.vibe.can_send());
+        assert!(s.vibe.can_show(2, true));
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-offline").is_some());
+    assert_eq!(ui.debug_bounds(marker), Some(before));
+    assert!(ui.debug_bounds("v-select-project").is_none());
+    click(ui, marker);
+    view.read_with(ui, |s, cx| {
+        let v = &s.vibe;
+        assert_eq!(
+            v.requested.as_ref().unwrap().1["conversation"],
+            place.conversation
+        );
+        assert!(v.sent.is_empty() && v.setup.is_none() && v.start.is_none());
+        if screen == super::Files {
+            let doc = &v.docs[&v.document()];
+            assert!(doc.dirty(cx) && doc.saving.is_none());
+            assert_eq!(doc.input.read(cx).content.as_ref(), "unsaved");
+        } else if screen == super::Chat {
+            assert_eq!(v.drafts[&place.key()].read(cx).content.as_ref(), "unsent");
+        }
+    });
+    view.update(ui, |s, cx| {
+        s.vibe.accept("Mac Studio", Default::default(), cx);
+        assert!(s.vibe.can_show(2, true) && !s.vibe.can_send());
+        // Identical project and chat IDs on another host can't use this cache.
+        s.vibe.here.host = "Lab".into();
+        s.vibe.tabs.pages.get_mut(&2).unwrap().place.host = "Lab".into();
+        assert!(!s.vibe.can_show(2, true));
+    });
+}
+
+#[gpui::test]
+fn split_offline_host_keeps_its_open_chat_across_a_blank_reconnect(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        let first = s.vibe.hosts.get_mut("Mac Studio").unwrap();
+        let mut other = first.clone();
+        first.approvals.clear();
+        long_chat(first);
+        other.messages.clear();
+        other.approvals.clear();
+        s.vibe.accept("Lab", other, cx);
+        s.open_vibe("Lab".into(), "0".into(), Some("0".into()), cx);
+        s.vibe.disconnect_host("Mac Studio", cx);
+        assert!(!s.vibe.tabs.snapshots.contains_key("Mac Studio:0:0"));
+    });
+    redraw(ui);
+    wheel(ui, "v-page-1", 240.);
+    let rows = tool_rows(&view, ui);
+    assert!(rows.len() > 5 && rows.last().unwrap().0 < 60);
+    let height = ui.debug_bounds("v-page-1").unwrap().size.height;
+    click(ui, "v-page-1");
+    assert_eq!(ui.debug_bounds("v-page-1").unwrap().size.height, height);
+    assert_eq!(tool_rows(&view, ui), rows);
+    view.update(ui, |s, cx| {
+        assert_eq!(s.vibe.key(), "Mac Studio:0:0");
+        assert!(!s.vibe.can_send());
+        s.vibe.accept("Mac Studio", Default::default(), cx);
+        assert!(!s.vibe.state().connected && !s.vibe.can_send());
+        assert_eq!(s.vibe.tabs.snapshots["Mac Studio:0:0"].messages.len(), 60);
+    });
+    assert_eq!(tool_rows(&view, ui), rows);
+    click(ui, "v-offline");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.setup, Some(Projects)));
+}
+
+#[gpui::test]
+fn split_home_keeps_loaded_rows_and_the_reading_position(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, _| s.vibe.go(super::Home));
+    redraw(ui);
+    click(ui, "v-tab-1");
+    let mut detail = view.update(ui, |s, cx| {
+        let mut detail = s.vibe.state().clone();
+        detail.approvals.clear();
+        long_chat(&mut detail);
+        // Paging the focused chat does not advance the host's event number.
+        let mut tail = detail.clone();
+        tail.messages.drain(..50);
+        tail.older = true;
+        s.vibe.tabs.remember("Mac Studio", tail);
+        s.vibe.accept("Mac Studio", detail.clone(), cx);
+        detail
+    });
+    redraw(ui);
+    wheel(ui, "v-page-1", 360.);
+    let rows = tool_rows(&view, ui);
+    assert!(rows.len() > 5 && rows[0].0 > 1 && rows.last().unwrap().0 < 51);
+    click(ui, "v-tab-2");
+    view.read_with(ui, |s, _| assert!(s.vibe.home_summary()));
+    assert_eq!(tool_rows(&view, ui), rows);
+
+    // A same-sequence preview can contain an edited message.
+    view.update(ui, |s, _| {
+        detail.events[59].body = "updated".into();
+        detail.build_messages();
+        s.vibe.tabs.remember("Mac Studio", detail.clone());
+        s.with_page(1, |s| {
+            assert_eq!(s.vibe.state().messages[59].body, "updated")
+        });
+    });
+    // Only the preview received the new output.
+    view.update(ui, |s, cx| {
+        let mut home = s.vibe.state().clone();
+        home.cached_detail_seq = Some(home.seq);
+        home.seq = 61;
+        s.vibe.accept("Mac Studio", home, cx);
+        detail.seq = 61;
+        detail.events.push(super::VibeEvent {
+            seq: 61,
+            kind: "tool".into(),
+            body: "new".into(),
+            ..Default::default()
+        });
+        detail.build_messages();
+        s.vibe.tabs.remember("Mac Studio", detail.clone());
+        s.with_page(1, |s| {
+            let chat = s.vibe.state();
+            assert_eq!(chat.messages[59].body, "updated");
+            assert_eq!(chat.messages[60].body, "new");
+            assert!(!chat.older);
+        });
+    });
+    assert_eq!(tool_rows(&view, ui), rows);
+    // The next host-wide summary can arrive ahead of this chat's next poll.
+    view.update(ui, |s, cx| {
+        let mut home = s.vibe.state().clone();
+        home.seq = 62;
+        s.vibe.accept("Mac Studio", home, cx);
+        s.with_page(1, |s| {
+            assert_eq!(s.vibe.state().messages.last().unwrap().body, "new")
+        });
+    });
+    view.update(ui, |s, cx| queue_chat(s, "0", Some("0"), cx));
+    assert_eq!(tool_rows(&view, ui), rows);
+    view.update(ui, |s, cx| {
+        s.with_page(1, |s| assert_eq!(s.vibe.state().messages[60].body, "new"));
+        s.vibe.requested = None;
+        detail.seq = 62;
+        s.vibe.accept("Mac Studio", detail, cx);
+    });
+    assert_eq!(tool_rows(&view, ui), rows);
+}
+
+#[gpui::test]
+fn split_home_ahead_of_preview_refocuses_the_same_chat(cx: &mut TestAppContext) {
+    focus_after_home_summary(cx, "a");
+}
+
+#[gpui::test]
+fn split_home_ahead_of_preview_selects_another_chat(cx: &mut TestAppContext) {
+    focus_after_home_summary(cx, "b");
+}
+
+fn focus_after_home_summary(cx: &mut TestAppContext, target: &str) {
+    use serde_json::json;
+    let runtime = std::sync::Arc::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let (view, ui) = crate::ui_tests::setup_with_runtime(cx, runtime.clone());
+    ui.simulate_resize(size(px(1900.), px(900.)));
+    let host = crate::ui_tests::ordered_host("lab", None);
+    let (conn, runner) = super::Connection::vibe_fixture(host.clone(), &runtime);
+    let page = |chat: &str, seq: u64, ids: std::ops::RangeInclusive<u64>, older: bool| {
+        let events = ids
+            .map(|n| {
+                let body = format!("{chat} step {n}");
+                json!({"seq":n,"kind":"tool","state":"done","body":body})
+            })
+            .collect::<Vec<_>>();
+        json!({"installed":true,"projects":[{"id":"p","name":"P"}],"project":"p",
+            "conversation":chat,"conversations":[{"id":"a","name":"A"},{"id":"b","name":"B"}],
+            "seq":seq,"events":events,"older":older})
+    };
+    let home = |seq| {
+        json!({"installed":true,"projects":[{"id":"p","name":"P"}],
+        "project":"p","conversation":"a","seq":seq,"events":[]})
+    };
+    let poll = |ui: &mut VisualTestContext| {
+        view.update(ui, |s, cx| {
+            s.vibe.tick = 0;
+            s.poll_vibe(cx);
+        });
+        redraw(ui);
+    };
+    runner.reply(json!({"installed":true,"projects":[{"id":"p","name":"P"}]}));
+    view.update(ui, |s, cx| {
+        s.local.hosts.push(host.clone());
+        s.install_tab(host, conn, Default::default(), cx);
+        s.local.preferences.vibe_mode = true;
+        s.local.preferences.vibe_yolo = Some(true);
+        s.vibe.here = super::Place {
+            host: "lab".into(),
+            project: "p".into(),
+            conversation: "a".into(),
+            screen: super::Chat,
+        };
+        s.vibe.hide_left = true;
+    });
+    poll(ui);
+    assert_eq!(
+        runner.reply(page("a", 60, 21..=60, true))["conversation"],
+        "a"
+    );
+    poll(ui);
+    view.update(ui, |s, cx| {
+        assert_eq!(s.vibe.state().messages.len(), 40);
+        s.dispatch(s.vibe.state().version, json!({"op":"older"}), cx)
+            .unwrap();
+    });
+    assert_eq!(runner.reply(page("a", 60, 1..=20, false))["before"], 21);
+    poll(ui);
+    assert_eq!(view.read_with(ui, |s, _| s.vibe.state().messages.len()), 60);
+
+    click(ui, "v-split-1-Horizontal");
+    if target == "b" {
+        view.update(ui, |s, _| {
+            let mut other = s.vibe.tabs.pages[&1].place.clone();
+            other.conversation = "b".into();
+            s.vibe.tabs.open(&other, false);
+        });
+        redraw(ui);
+        click(ui, "v-split-2-Horizontal");
+    }
+    view.update(ui, |s, _| s.vibe.go(super::Home));
+    poll(ui);
+    assert_eq!(runner.reply(home(90))["summary"], true);
+    runner.preview(page("a", 90, 51..=90, true));
+    poll(ui);
+    let scroll = view.read_with(ui, |s, _| s.vibe.chats["lab:p:a"].scroll.clone());
+    assert_eq!(scroll.item_count(), 90);
+    let reading = gpui::ListOffset {
+        item_ix: 52,
+        offset_in_item: px(7.),
+    };
+    scroll.scroll_to(reading);
+    redraw(ui);
+    let top = scroll.bounds_for_item(reading.item_ix).unwrap().top();
+
+    // New work elsewhere advances only the host. A's next read is still outstanding.
+    if target == "b" {
+        assert_eq!(runner.reply(home(91))["summary"], true);
+        runner.preview(page("b", 91, 91..=91, false));
+        poll(ui);
+    }
+    assert_eq!(runner.reply(home(93))["summary"], true);
+    poll(ui);
+    let check = |ui: &mut VisualTestContext, step: &str, status: &str| {
+        let expected = (1..=90)
+            .chain((!status.is_empty()).then_some(94))
+            .collect::<Vec<_>>();
+        let rows = expected.len() + usize::from(status == "done"); // Finished row
+        let pos = scroll.logical_scroll_top();
+        assert_eq!(
+            (scroll.item_count(), pos.item_ix, pos.offset_in_item),
+            (rows, reading.item_ix, reading.offset_in_item),
+            "{step}"
+        );
+        assert_eq!(
+            scroll.bounds_for_item(reading.item_ix).unwrap().top(),
+            top,
+            "{step}"
+        );
+        view.update(ui, |s, _| {
+            assert!(s.vibe.tabs.tiled && s.vibe.tabs.workspace.visible_tabs().contains(&1));
+            s.with_page(1, |s| {
+                let a = s.vibe.state();
+                assert!(!a.older);
+                let ids = a.messages.iter().map(|m| m.seq).collect::<Vec<_>>();
+                assert_eq!(a.status, status, "{step}");
+                assert_eq!(ids, expected, "{step}");
+                assert!(
+                    a.messages
+                        .iter()
+                        .all(|m| m.body == format!("a step {}", m.seq))
+                );
+            });
+        });
+    };
+    check(ui, "Home", "");
+    click(ui, if target == "a" { "v-tab-1" } else { "v-tab-2" });
+    check(ui, "click", "");
+    poll(ui);
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.switching_page() && !s.vibe.can_send() && s.vibe.state().busy);
+        assert_eq!(s.vibe.here.conversation, target);
+        let host = s.vibe.state();
+        assert_eq!((host.seq, host.detail_seq()), (93, 60));
+    });
+    check(ui, "before receipt", "");
+    let reply = if target == "a" {
+        page("a", 93, 51..=90, true)
+    } else {
+        page("b", 93, 91..=93, false)
+    };
+    let request = runner.reply(reply);
+    assert_eq!(request["conversation"], target);
+    assert!(request["id"].is_string());
+    poll(ui);
+    check(ui, "after receipt, before next preview", "");
+    view.read_with(ui, |s, _| {
+        assert!(!s.vibe.switching_page() && s.vibe.can_send());
+        if target == "b" {
+            assert_eq!(s.vibe.tabs.snapshots["lab:p:a"].detail_seq(), 90);
+            assert_eq!(s.vibe.state().messages.len(), 3);
+            assert!(
+                s.vibe
+                    .state()
+                    .messages
+                    .iter()
+                    .all(|m| m.body.starts_with("b "))
+            );
+        }
+    });
+    let mut last = page("a", 94, 51..=90, true);
+    last["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"seq":94,"kind":"tool","state":"done","body":"a step 94"}));
+    // Completion can follow the new output without another sequence increment.
+    last["run"] = "run-a".into();
+    for status in ["running", "done"] {
+        last["status"] = status.into();
+        if target == "a" {
+            runner.reply(last.clone());
+        } else {
+            runner.preview(last.clone());
+        }
+        poll(ui);
+        check(ui, "new output and completion", status);
+    }
+}
+
+#[gpui::test]
+fn split_offline_chat_keeps_the_newer_preview_when_leaving_home(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        let v = &mut s.vibe;
+        v.tabs.open(&v.here, false);
+        assert!(v.home_summary());
+        let mut preview = v.state().clone();
+        preview.approvals.clear();
+        long_chat(&mut preview);
+        assert!(preview.seq > v.state().seq);
+        v.tabs.remember("Mac Studio", preview);
+        v.disconnect_host("Mac Studio", cx);
+    });
+    let rows = tool_rows(&view, ui);
+    assert_eq!(rows.last().unwrap().0, 60);
+    click(ui, "v-tab-1");
+    assert_eq!(tool_rows(&view, ui), rows);
+}
+
+#[gpui::test]
+fn split_running_chat_only_schedules_animation_while_focused(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    click(ui, "v-new");
+    assert!(ui.debug_bounds("v-progress-details@1").is_some());
+    view.update(ui, |s, _| {
+        assert!(
+            s.vibe.tabs.snapshots["Mac Studio:0:0"]
+                .progress
+                .as_ref()
+                .unwrap()
+                .animated
+        );
+        assert!(s.vibe.state().progress.is_none());
+        assert!(s.vibe.progress_due.is_none());
+        let first = s.vibe.tabs.snapshots.get_mut("Mac Studio:0:0").unwrap();
+        first.approvals.clear();
+        long_chat(first);
+    });
+    assert_eq!(tool_rows(&view, ui).last().unwrap().0, 60);
+    view.update(ui, |s, _| {
+        let first = s.vibe.tabs.snapshots.get_mut("Mac Studio:0:0").unwrap();
+        first.status = "done".into();
+        first.progress = None;
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-chat-finished").is_some());
+    view.read_with(ui, |s, _| assert!(s.vibe.progress_due.is_none()));
+}
+
+#[gpui::test]
+fn split_reference_picker_cannot_edit_a_waiting_page(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    click(ui, "v-new");
+    click(ui, "v-attach");
+    ui.simulate_input("input");
+    redraw(ui);
+    assert!(ui.debug_bounds("v-ref-pick").is_some());
+    let draft = view.update(ui, |s, _| {
+        s.vibe.selecting = Some(super::PageSelection {
+            latest: false,
+            receipt: Some("waiting".into()),
+        });
+        s.vibe.drafts[&s.vibe.key()].clone()
+    });
+    ui.update(|w, cx| w.focus(&view.read(cx).focus));
+    redraw(ui);
+    click(ui, "v-ref-pick@2");
+    let position = draft.read_with(ui, |i, _| i.text_bounds().center());
+    ui.simulate_click(position, Modifiers::default());
+    redraw(ui);
+    ui.update(|w, cx| {
+        assert!(!draft.focus_handle(cx).is_focused(w));
+        assert_eq!(draft.read(cx).content.as_ref(), "@input");
+    });
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.sent.is_empty() && s.vibe.reference.is_some())
+    });
+}
+
+#[gpui::test]
+fn losing_focus_keeps_the_rows_and_scroll_position_of_a_split_chat(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        let first = s.vibe.hosts.get_mut("Mac Studio").unwrap();
+        let mut other = first.clone();
+        long_chat(first);
+        other.approvals.clear();
+        other.messages.clear();
+        s.vibe.accept("Lab", other, cx);
+        s.open_vibe("Lab".into(), "0".into(), Some("0".into()), cx);
+    });
+    redraw(ui);
+    click(ui, "v-tab-1");
+    for _ in 0..7 {
+        wheel(ui, "v-group-1", 100.);
+    }
+    let before = view.read_with(ui, |s, _| {
+        let chat = &s.vibe.chats["Mac Studio:0:0"];
+        chat.scroll.logical_scroll_top().item_ix
+    });
+    assert!(before > 1 && before < 40);
+    click(ui, "v-tab-2");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.here.host, "Lab"));
+    let unfocused = tool_rows(&view, ui);
+    assert!(unfocused.len() > 5, "the group no longer shows its chat");
+    for _ in 0..3 {
+        click(ui, "v-tab-1");
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.here.host, "Mac Studio"));
+        assert_eq!(tool_rows(&view, ui), unfocused);
+        click(ui, "v-tab-2");
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.here.host, "Lab"));
+        assert_eq!(tool_rows(&view, ui), unfocused);
+    }
+    view.read_with(ui, |s, _| {
+        let chat = &s.vibe.chats["Mac Studio:0:0"];
+        assert_eq!(chat.scroll.logical_scroll_top().item_ix, before);
+    });
+}
+
+// The subscription of one host follows the focused chat, so the other chat is drawn from its
+// snapshot, and the one that gets focus from its own until the host answers.
+#[gpui::test]
+fn chats_of_one_host_keep_their_rows_until_and_after_the_host_answers(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    let first = view.update(ui, |s, _| {
+        let first = s.vibe.hosts.get_mut("Mac Studio").unwrap();
+        first.approvals.clear();
+        long_chat(first);
+        first.clone()
+    });
+    click(ui, "v-tab-1");
+    for _ in 0..4 {
+        wheel(ui, "v-group-1", 100.);
+    }
+    view.update(ui, |s, cx| {
+        s.open_vibe("Mac Studio".into(), "0".into(), Some(String::new()), cx);
+        // This new chat belongs to the second group.
+        let tab = s.vibe.tabs.workspace.selected().unwrap();
+        s.vibe.tabs.workspace.move_tab(tab, 2, None);
+        let mut next = first.clone();
+        next.conversation.clear();
+        next.messages.clear();
+        s.vibe.accept("Mac Studio", next, cx);
+        assert_eq!(s.vibe.tabs.snapshots["Mac Studio:0:0"].messages.len(), 60);
+    });
+    redraw(ui);
+    let rows = tool_rows(&view, ui);
+    assert!(rows.len() > 5 && rows.last().unwrap().0 < 60);
+    view.read_with(ui, |s, _| assert!(s.vibe.here.conversation.is_empty()));
+
+    // Focus returns while the host still describes the new chat.
+    view.update(ui, |s, cx| queue_chat(s, "0", Some("0"), cx));
+    assert_eq!(tool_rows(&view, ui), rows);
+    view.update(ui, |s, cx| {
+        assert_eq!(s.vibe.tabs.workspace.active, 1);
+        assert!(s.vibe.switching_page() && !s.vibe.can_send());
+        // Nothing on the page can act before that.
+        assert!(s.vibe.state().conversation.is_empty());
+        s.vibe.requested = None;
+        s.vibe.selecting = None;
+        s.vibe.accept("Mac Studio", first, cx);
+        assert!(!s.vibe.switching_page());
+    });
+    assert_eq!(tool_rows(&view, ui), rows);
+}
+
+#[gpui::test]
+fn a_page_without_focus_scrolls_and_shows_new_output(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        let first = s.vibe.hosts.get_mut("Mac Studio").unwrap();
+        let mut other = first.clone();
+        first.approvals.clear();
+        long_chat(first);
+        // Its tail is followed until somebody scrolls.
+        first.events.truncate(50);
+        first.build_messages();
+        other.approvals.clear();
+        other.messages.clear();
+        s.vibe.accept("Lab", other, cx);
+        s.open_vibe("Lab".into(), "0".into(), Some("0".into()), cx);
+    });
+    redraw(ui);
+    let last = tool_rows(&view, ui).last().unwrap().1;
+    view.update(ui, |s, _| {
+        long_chat(s.vibe.hosts.get_mut("Mac Studio").unwrap())
+    });
+    let rows = tool_rows(&view, ui);
+    assert_eq!(*rows.last().unwrap(), (60, last));
+    // The wheel moves the page under the pointer, but never the focus.
+    wheel(ui, "v-page-1", 300.);
+    let scrolled = tool_rows(&view, ui);
+    assert!(scrolled[0].0 < rows[0].0);
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.here.host, "Lab");
+        assert_eq!(s.vibe.tabs.workspace.active, 2);
+    });
+}
+
+#[gpui::test]
+fn files_changes_and_tasks_keep_their_own_scroll_beside_another_page(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    let input = view.update(ui, |s, cx| {
+        s.preview_vibe("files", cx);
+        let state = s.vibe.state().clone();
+        let doc = s.vibe.document();
+        let input = s.vibe.docs[&doc].input.clone();
+        input.update(cx, |i, cx| {
+            i.set_content(&"let resume = true;\n".repeat(200), cx);
+            i.go_to_line(90, cx);
+        });
+        let mut other = state.clone();
+        other.approvals.clear();
+        s.vibe.accept("Lab", other, cx);
+        s.vibe.tabs.workspace.select(1, 1);
+        s.vibe.tabs.pages.get_mut(&1).unwrap().place.screen = super::Files;
+        input
+    });
+    redraw(ui);
+    let position = |ui: &mut VisualTestContext| input.read_with(ui, |i, _| i.scroll_position());
+    let left = position(ui);
+    assert!(left > px(500.));
+    view.update(ui, |s, cx| {
+        s.vibe.tabs.workspace.active = 2;
+        s.open_vibe("Lab".into(), "0".into(), Some("0".into()), cx);
+    });
+    redraw(ui);
+    assert_eq!(position(ui), left);
+    click(ui, "v-page-1");
+    assert_eq!(position(ui), left);
+
+    // Lists of the same kind side by side, and the task list of a chat that is selected again.
+    let list = |s: &Desktop, tab: super::TabId| {
+        let nav = &s.vibe.navigation;
+        nav.page.replace(s.vibe.tabs.pages[&tab].place.page());
+        let scroll = nav.scroll("v-diff-lines");
+        nav.page.replace(String::new());
+        scroll
+    };
+    view.update(ui, |s, cx| {
+        list(s, 1).set_offset(gpui::point(px(0.), px(-40.)));
+        assert_eq!(list(s, 2).offset().y, px(0.));
+        s.vibe
+            .task_scroll()
+            .set_offset(gpui::point(px(0.), px(-70.)));
+        let here = s.vibe.here.clone();
+        s.open_vibe("Lab".into(), "0".into(), Some("0".into()), cx);
+        assert_eq!(s.vibe.task_scroll().offset().y, px(0.));
+        s.open_vibe(here.host, here.project, Some(here.conversation), cx);
+        assert_eq!(s.vibe.task_scroll().offset().y, px(-70.));
+        assert_eq!(list(s, 1).offset().y, px(-40.));
+    });
+}
+
+fn shared_editor(
+    cx: &mut TestAppContext,
+) -> (
+    gpui::Entity<Desktop>,
+    gpui::Entity<super::TextInput>,
+    &mut VisualTestContext,
+) {
+    let (view, ui) = split_chat(cx);
+    let input = view.update(ui, |s, cx| {
+        s.preview_vibe("edit", cx);
+        let input = s.vibe.docs[&s.vibe.document()].input.clone();
+        for (tab, conversation) in [(1, "0"), (2, "1")] {
+            s.vibe.tabs.workspace.active = tab;
+            let mut place = s.vibe.here.clone();
+            place.screen = super::Files;
+            place.conversation = conversation.into();
+            if tab == 1 {
+                s.vibe.tabs.pages.get_mut(&1).unwrap().place = place;
+            } else {
+                s.vibe.tabs.open(&place, false);
+            }
+        }
+        s.vibe.tabs.workspace.select(1, 1);
+        input
+    });
+    (view, input, ui)
+}
+
+#[gpui::test]
+fn split_inactive_editor_keeps_its_position_across_resize_and_refocus(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    let input = view.update(ui, |s, cx| {
+        s.vibe.go(super::Home);
+        s.vibe.tabs.workspace.select(1, 1);
+        s.vibe.tabs.pages.get_mut(&1).unwrap().place.screen = super::Files;
+        s.preview_vibe("edit", cx);
+        let input = s.vibe.docs[&s.vibe.document()].input.clone();
+        input.update(cx, |i, cx| {
+            i.set_content(&"line\n".repeat(180), cx);
+            i.go_to_line(90, cx);
+        });
+        input
+    });
+    redraw(ui);
+    let position = |ui: &mut VisualTestContext| {
+        input.read_with(ui, |i, _| {
+            (i.scroll_position(), i.text_bounds().size.height)
+        })
+    };
+    let cursor = position(ui).0;
+    wheel(ui, "v-page-1", 300.);
+    let (reading, tall) = position(ui);
+    assert_eq!(reading, cursor - px(300.));
+    click(ui, "v-tab-2");
+    assert_eq!(position(ui).0, reading);
+    ui.simulate_resize(size(px(1440.), px(730.)));
+    redraw(ui);
+    let (after, short) = position(ui);
+    assert!(short < tall);
+    assert_eq!(after, reading);
+    click(ui, "v-tab-1");
+    assert_eq!(position(ui).0, reading);
+    ui.update(|w, cx| w.focus(&input.focus_handle(cx)));
+    ui.simulate_input("edited");
+    redraw(ui);
+    assert_eq!(position(ui).0 + short, cursor + tall);
+
+    click(ui, "v-tab-2");
+    wheel(ui, "v-page-1", -10000.);
+    let bottom = position(ui).0 + short;
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    redraw(ui);
+    assert_eq!(position(ui).0 + tall, bottom);
+    click(ui, "v-tab-1");
+    assert_eq!(position(ui).0 + tall, bottom);
+}
+
+#[gpui::test]
+fn split_same_file_scrolls_each_size_independently_and_reveals_edits(cx: &mut TestAppContext) {
+    let (view, input, ui) = shared_editor(cx);
+    view.update(ui, |s, cx| {
+        let super::Layout::Split { ratio, .. } = &mut s.vibe.tabs.workspace.layout else {
+            unreachable!()
+        };
+        *ratio = 0.35;
+        input.update(cx, |i, cx| {
+            i.set_content(&"let resume = true;\n".repeat(220), cx);
+            i.go_to_line(90, cx);
+        });
+    });
+    redraw(ui);
+    let position = |ui: &mut VisualTestContext| input.read_with(ui, |i, _| i.scroll_position());
+    let left_bounds = input.read_with(ui, |i, _| i.text_bounds());
+    let cursor = position(ui);
+    wheel(ui, "v-page-1", 330.);
+    let left = position(ui);
+    assert_eq!(left, cursor - px(330.));
+    click(ui, "v-tab-2");
+    let initial_right = position(ui);
+    click(ui, "v-tab-1");
+    assert_eq!(position(ui), left);
+    wheel(ui, "v-page-2", -125.);
+    assert_eq!(position(ui), left);
+    click(ui, "v-tab-2");
+    let right = position(ui);
+    let right_bounds = input.read_with(ui, |i, _| i.text_bounds());
+    assert!(right_bounds.size.width > left_bounds.size.width);
+    assert_eq!(right, initial_right + px(125.));
+    assert_ne!(right, left);
+    wheel(ui, "v-page-1", 100.);
+    assert_eq!(position(ui), right);
+    click(ui, "v-tab-1");
+    assert_eq!(position(ui), left - px(100.));
+    assert_eq!(input.read_with(ui, |i, _| i.text_bounds()), left_bounds);
+    ui.update(|w, cx| w.focus(&input.focus_handle(cx)));
+    ui.simulate_input("shared edit");
+    redraw(ui);
+    assert_eq!(position(ui), cursor);
+    // The first click on Save in the other group only activates that group.
+    click(ui, "v-doc-save@2");
+    assert_eq!(position(ui), right);
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.tabs.workspace.active, 2);
+        let doc = &s.vibe.docs[&s.vibe.document()];
+        assert!(doc.dirty(cx) && doc.saving.is_none());
+        assert_eq!(doc.input, input);
+        assert_eq!(
+            doc.input.read(cx).content.lines().nth(89),
+            Some("shared edit")
+        );
+    });
+}
+
+#[gpui::test]
+fn split_same_file_clamps_each_wheel_to_its_own_height(cx: &mut TestAppContext) {
+    let (view, input, ui) = shared_editor(cx);
+    view.update(ui, |s, cx| {
+        let super::Layout::Split { axis, ratio, .. } = &mut s.vibe.tabs.workspace.layout else {
+            unreachable!()
+        };
+        *axis = super::Axis::Vertical;
+        *ratio = 0.38;
+        input.update(cx, |i, cx| {
+            i.set_content(&"same file\n".repeat(180), cx);
+            i.go_to_line(1, cx);
+        });
+    });
+    redraw(ui);
+    let end = |ui: &mut VisualTestContext| {
+        input.read_with(ui, |i, _| {
+            (i.scroll_position(), i.text_bounds().size.height)
+        })
+    };
+    wheel(ui, "v-page-1", -10000.);
+    let (top, short) = end(ui);
+    wheel(ui, "v-page-2", -10000.);
+    assert_eq!(end(ui), (top, short));
+    click(ui, "v-tab-2");
+    let (bottom, tall) = end(ui);
+    assert!(tall > short && bottom > px(0.));
+    assert_eq!(top + short, bottom + tall);
+    click(ui, "v-tab-1");
+    assert_eq!(end(ui), (top, short));
+}
+
+#[gpui::test]
+fn one_file_in_two_groups_keeps_the_editor_of_the_focused_one(cx: &mut TestAppContext) {
+    let (view, input, ui) = shared_editor(cx);
+    redraw(ui);
+    let group = ui.debug_bounds("v-group-1").unwrap();
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [1, 2]);
+        assert!(s.vibe.tabs.repeats_file(&s.vibe.here));
+    });
+    // The other group is drawn later. The mouse and the caret still use this editor.
+    let bounds = input.read_with(ui, |i, _| i.text_bounds());
+    assert!(group.contains(&bounds.center()));
+    ui.simulate_click(
+        bounds.origin + gpui::point(px(4.), px(30.)),
+        Modifiers::default(),
+    );
+    redraw(ui);
+    ui.update(|w, cx| assert!(input.focus_handle(cx).is_focused(w)));
+    input.read_with(ui, |i, _| assert_eq!(i.selection().1, 2));
+}
+
+#[gpui::test]
+fn focus_keeps_the_chosen_terminal_and_the_size_of_the_groups(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        let scope = s.vibe.scope();
+        s.vibe.attached(scope.clone(), 41);
+        s.vibe.attached(scope.clone(), 42);
+        assert_eq!(s.vibe.terminal(), Some(42));
+        s.vibe.terminal.insert(scope.clone(), 41);
+        // Another chat of the project, another project and back.
+        s.open_vibe("Mac Studio".into(), "0".into(), Some(String::new()), cx);
+        assert_eq!(s.vibe.terminal(), Some(41));
+        s.open_vibe("Mac Studio".into(), "1".into(), Some("3".into()), cx);
+        assert_eq!(s.vibe.terminal(), None);
+        s.open_vibe("Mac Studio".into(), "0".into(), Some("0".into()), cx);
+        assert_eq!(s.vibe.terminal(), Some(41));
+        s.vibe
+            .terminals
+            .get_mut(&scope)
+            .unwrap()
+            .retain(|id| *id != 41);
+        assert_eq!(s.vibe.terminal(), Some(42));
+
+        // An inspector that split tabs can't show must not fold the left panel.
+        assert!(s.vibe.tabs.multiple());
+        s.vibe.docks.opened_left = true;
+        s.vibe.docks.prefer_inspector = true;
+        for screen in [super::Chat, super::Files, super::Tasks, super::Changes] {
+            s.vibe.here.screen = screen;
+            assert!(s.vibe.left_visible(900.));
+        }
     });
 }

@@ -75,11 +75,6 @@ impl Panel {
         self.tabs.open(&self.here, false);
         self.reveal_chat();
         self.docks.left = None;
-        self.terminal = self
-            .terminals
-            .get(&self.scope())
-            .and_then(|tabs| tabs.last().copied());
-        self.task_scroll = ScrollHandle::new();
     }
 }
 

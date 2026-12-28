@@ -347,8 +347,8 @@ impl Desktop {
         let focused_files = self.focused_files(window, cx);
         let terminal_area = {
             let layout = self.workspace.layout.clone();
-            let workspace =
-                self.render_layout(layout, vec![], preview, workspace_width, focused_files, cx);
+            let area = size(workspace_width, f32::from(window.viewport_size().height));
+            let workspace = self.render_layout(layout, vec![], preview, area, focused_files, cx);
             // The shortcut bar draws the active terminal's sticky modifiers, which change
             // without a `Desktop` notification.
             let modifiers = self
@@ -1145,19 +1145,19 @@ impl Desktop {
         layout: Layout,
         path: Vec<bool>,
         preview: Option<TabDropTarget>,
-        width: f32,
+        area: Size<f32>,
         focused_files: Option<FileId>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match layout {
             Layout::Group { id } if self.showing_vibe() => self
-                .vibe_group(id, preview.filter(|p| p.group == id), width, cx)
+                .vibe_group(id, preview.filter(|p| p.group == id), area, cx)
                 .into_any_element(),
             Layout::Group { id } => self
                 .render_group(
                     id,
                     preview.filter(|p| p.group == id),
-                    width,
+                    area.width,
                     focused_files,
                     cx,
                 )
@@ -1170,26 +1170,41 @@ impl Desktop {
             } => {
                 let p = self.palette;
                 let horizontal = axis == Axis::Horizontal;
-                let available = (width - DIVIDER).max(0.);
-                let (first_width, second_width, ratio) = if horizontal {
-                    let (a, b) = (first.minimum().0, second.minimum().0);
-                    let ratio = if available >= a + b {
-                        ratio.clamp(a / available, 1. - b / available)
-                    } else {
-                        ratio
-                    };
-                    (available * ratio, available * (1. - ratio), ratio)
+                let (length, a, b) = if horizontal {
+                    (area.width, first.minimum().0, second.minimum().0)
                 } else {
-                    (width, width, ratio)
+                    (area.height, first.minimum().1, second.minimum().1)
+                };
+                let available = (length - DIVIDER).max(0.);
+                // A saved split can become too small on resize. Vibe reserves the tray
+                // and status bar before splitting, so its vertical minima apply here too.
+                let ratio = if (horizontal || self.showing_vibe()) && available >= a + b {
+                    let min = a / available;
+                    ratio.clamp(min, (1. - b / available).max(min))
+                } else {
+                    ratio
+                };
+                let child_area = |fraction| {
+                    if horizontal {
+                        size(available * fraction, area.height)
+                    } else {
+                        size(area.width, available * fraction)
+                    }
                 };
                 let mut left = path.clone();
                 left.push(false);
                 let mut right = path.clone();
                 right.push(true);
                 let first =
-                    self.render_layout(*first, left, preview, first_width, focused_files, cx);
-                let second =
-                    self.render_layout(*second, right, preview, second_width, focused_files, cx);
+                    self.render_layout(*first, left, preview, child_area(ratio), focused_files, cx);
+                let second = self.render_layout(
+                    *second,
+                    right,
+                    preview,
+                    child_area(1. - ratio),
+                    focused_files,
+                    cx,
+                );
                 let entity = cx.entity();
                 let measure = path.clone();
                 let drag = path.clone();

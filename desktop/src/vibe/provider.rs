@@ -198,9 +198,10 @@ impl Desktop {
                 self.vibe.accept(id, s, cx);
                 cx.notify();
             }
+            let waiting = self.vibe.switching_page().then_some(&self.vibe.here);
             if watching
                 && let Some(state) = self.vibe.hosts.get(id)
-                && self.vibe.tabs.refresh(id, state, home, &conn)
+                && self.vibe.tabs.refresh(id, state, home, waiting, &conn)
             {
                 cx.notify();
             }
@@ -426,13 +427,7 @@ impl Desktop {
         self.vibe.here.conversation = chat.unwrap_or_default();
         let request = json!({"op":"snapshot","project":project,
             "conversation":self.vibe.here.conversation,"latest":latest});
-        self.vibe.terminal = self
-            .vibe
-            .terminals
-            .get(&self.vibe.scope())
-            .and_then(|t| t.last().copied());
         self.vibe.prompt = None;
-        self.vibe.task_scroll = ScrollHandle::new();
         #[cfg(debug_assertions)]
         if self.vibe.sample {
             self.dispatch_selection(self.vibe.state().version, request, cx);

@@ -248,6 +248,10 @@ struct Desktop {
     window_size: window_size::Tracker,
     chrome: chrome::Chrome,
 }
+fn button_box(button: Stateful<Div>) -> Stateful<Div> {
+    button.px_2().py_1().flex_shrink_0().border_1()
+}
+
 impl Desktop {
     fn new(
         runtime: DesktopRuntime,
@@ -1181,6 +1185,10 @@ impl Desktop {
             .rounded_sm()
             .border_color(rgb(self.palette.control_border))
     }
+    /// The box of `button_base` for a control that only shows its state.
+    fn still_button(&self, id: impl Into<SharedString>) -> Stateful<Div> {
+        button_box(div().id(ElementId::Name(id.into()))).border_color(gpui::transparent_black())
+    }
     fn button_base(
         &self,
         id: impl Into<SharedString>,
@@ -1208,7 +1216,7 @@ impl Desktop {
                 "cancel-dialog" | "save-host" | "close-notifications" | "close-agent-status"
             )
         });
-        div()
+        let button = div()
             .when_some(reveal, |d, focus| {
                 if nav {
                     d.on_children_prepainted(self.settings.reveal_nav_on_focus(focus))
@@ -1216,11 +1224,9 @@ impl Desktop {
                     d.on_children_prepainted(self.modal.reveal_on_focus(focus))
                 }
             })
-            .id(ElementId::Name(id.clone()))
+            .id(ElementId::Name(id.clone()));
+        button_box(button)
             .debug_selector(|| id.to_string())
-            .px_2()
-            .py_1()
-            .flex_shrink_0()
             .cursor_pointer()
             .hover(move |s| {
                 let s = s.bg(rgb(palette.selection)).text_color(rgb(palette.fg));
@@ -1241,7 +1247,6 @@ impl Desktop {
                         palette.accent
                     }))
             })
-            .border_1()
             .border_color(if bottom {
                 rgb(palette.bg).into()
             } else {

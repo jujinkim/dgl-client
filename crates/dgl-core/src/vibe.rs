@@ -242,6 +242,22 @@ fn localize_event(kind: &str, state: &str, body: &mut String) {
     *body = text.into();
 }
 
+/// The runner's codes in what a conversation shows, in the language of this device.
+fn localize(state: &mut VibeHostOverview) {
+    for task in &mut state.tasks {
+        task.error = error(&task.error).into();
+    }
+    for a in &mut state.approvals {
+        localize_approval(&a.kind, &mut a.body);
+    }
+    for event in state.events.iter_mut().chain(&mut state.home_events) {
+        localize_event(&event.kind, &event.state, &mut event.body);
+    }
+    for message in &mut state.messages {
+        localize_event(&message.role, &message.state, &mut message.body);
+    }
+}
+
 fn cursor(events: &[VibeEvent]) -> Result<u64> {
     events
         .iter()
@@ -639,14 +655,21 @@ impl Board {
             return Ok(());
         }
         state.ack.clear();
-        let prior = &self.snapshot;
-        let moved = prior.project != state.project || prior.conversation != state.conversation;
-        if !moved && state.seq < prior.seq && state.installed {
+        let moved = self.snapshot.project != state.project
+            || self.snapshot.conversation != state.conversation;
+        if !moved && state.seq < self.snapshot.seq && state.installed {
             return Err(Error::StaleGeneration);
         }
+        let detail_ready = request["summary"] != true && state.installed;
+        let preview = if detail_ready {
+            self.take_preview(&state)?
+        } else {
+            None
+        };
+        let prior = &self.snapshot;
         if !state.installed {
             self.selected_tasks.clear();
-        } else if request["summary"] != true {
+        } else if detail_ready {
             if request["op"] == "delete" && state.error.is_empty() {
                 self.selected_tasks.remove(&prior.conversation);
             }
@@ -683,6 +706,9 @@ impl Board {
             state.ack = prior.ack.clone();
         }
         if request["summary"] == true && state.installed {
+            // Keep seq for rejecting stale runner replies. Only a detail read
+            // can advance the sequence of the cached chat, including while busy.
+            state.cached_detail_seq = Some(if moved { 0 } else { prior.detail_seq() });
             // A project can disappear while Home is open. Its replacement's
             // cross-project previews must never be interpreted as chat messages.
             state.home_events = std::mem::take(&mut state.events);
@@ -714,14 +740,19 @@ impl Board {
                 if request["op"] == "delete" && state.error.is_empty() {
                     remove_home_events(&mut state, |e| e.conversation == prior.conversation);
                 }
+            }
+            // A preview can also have continued the same conversation while on Home.
+            let known = preview.as_ref().or_else(|| (!moved).then_some(prior));
+            let (events, messages) = known.map_or((&[][..], &[][..]), |s| (&s.events, &s.messages));
+            if state.installed {
                 state.older = merge_page(
-                    if moved { &[] } else { &prior.events },
+                    events,
                     &mut state.events,
                     request["before"].as_u64(),
                     state.older,
                 );
             }
-            state.rebuild_messages(if moved { &[] } else { &prior.messages });
+            state.rebuild_messages(messages);
         }
         if let Some(d) = &mut state.detail {
             if !d.file.is_empty() {
@@ -729,7 +760,7 @@ impl Board {
                 d.text.clear();
             }
         } else if !moved && !action {
-            state.detail = prior.detail.clone();
+            state.detail = self.snapshot.detail.clone();
         }
         // The runner cannot set client-side connectivity, version or operation state.
         state.version = 0;
@@ -742,13 +773,15 @@ impl Board {
         state.home_loading = false;
         state.home_error.clear();
         state.error.clear();
-        let detail_ready = request["summary"] != true && state.installed;
         if action
             || self.generation != Some(generation)
             || self.snapshot != state
             || self.detail_ready != detail_ready
         {
             self.detail_ready = detail_ready;
+            if moved {
+                self.leave_open();
+            }
             self.snapshot = state;
             self.generation = Some(generation);
             self.changed();
@@ -760,6 +793,25 @@ impl Board {
 pub struct Client {
     board: Mutex<Board>,
     wake: Notify,
+}
+
+/// Supplies runner replies to an isolated desktop fixture, one read at a time.
+#[cfg(feature = "vibe-test-support")]
+pub struct TestRunner(pub(crate) Arc<Connection>);
+
+#[cfg(feature = "vibe-test-support")]
+impl TestRunner {
+    pub fn reply(&self, mut reply: Value) -> Value {
+        let mut board = self.0.vibe().board.lock().unwrap();
+        let request = board.pending.take().unwrap_or_else(|| board.scope());
+        if let Some(id) = request.get("id") {
+            reply["requestId"] = id.clone();
+        }
+        board
+            .receive(reply, &request, self.0.state().generation.connection)
+            .unwrap();
+        request
+    }
 }
 
 impl Default for Client {
@@ -820,18 +872,7 @@ impl Client {
         if !summary && b.detail_ready {
             state.build_imports();
         }
-        for task in &mut state.tasks {
-            task.error = error(&task.error).into();
-        }
-        for a in &mut state.approvals {
-            localize_approval(&a.kind, &mut a.body);
-        }
-        for event in state.events.iter_mut().chain(&mut state.home_events) {
-            localize_event(&event.kind, &event.state, &mut event.body);
-        }
-        for message in &mut state.messages {
-            localize_event(&message.role, &message.state, &mut message.body);
-        }
+        localize(&mut state);
         Some(state)
     }
 
@@ -2328,7 +2369,9 @@ mod tests {
         }
         let first = client.overview(0, true).unwrap();
         assert_eq!(first.messages[0].body, "chat only");
+        assert_eq!((first.seq, first.detail_seq()), (2, 1));
         let wire = serde_json::to_value(&first).unwrap();
+        assert!(wire.get("cachedDetailSeq").is_none());
         for key in ["seq", "project", "conversation", "conversationName", "time"] {
             assert_eq!(wire["homeEvents"][0][key], home["events"][0][key]);
         }
@@ -2348,6 +2391,7 @@ mod tests {
             .unwrap();
         let restored = client.overview(offline.version, true).unwrap();
         assert!(restored.connected);
+        assert_eq!(restored.detail_seq(), 1);
         assert_eq!(restored.home_events, first.home_events);
         let mut b = client.board.lock().unwrap();
         let mut empty = home.clone();
@@ -2360,6 +2404,7 @@ mod tests {
         moved["conversation"] = "".into();
         b.accept(moved, &summary, 2).unwrap();
         assert_eq!(b.snapshot.home_events, first.home_events);
+        assert_eq!(b.snapshot.detail_seq(), 0);
         assert!(b.snapshot.events.is_empty() && b.snapshot.messages.is_empty());
     }
     #[test]

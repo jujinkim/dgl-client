@@ -6,12 +6,20 @@ const LINE_HEIGHT: f32 = 24.;
 #[derive(Default)]
 pub(super) struct Multiline {
     lines: Vec<EditorLine>,
+    view: Viewport,
+    reveal: bool,
+    group: Option<GroupId>,
+    // Only geometry survives a frame for the other views of this editor.
+    others: std::collections::HashMap<GroupId, Viewport>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Viewport {
     bounds: Bounds<Pixels>,
     scroll: Pixels,
     left: Pixels,
     width: Pixels,
     height: Pixels,
-    reveal: bool,
 }
 
 struct EditorLine {
@@ -21,6 +29,13 @@ struct EditorLine {
 }
 
 impl Multiline {
+    fn other_group(&self, drawn: Drawn) -> Option<GroupId> {
+        match drawn {
+            Drawn::Copy(id) if self.group != Some(id) => Some(id),
+            _ => None,
+        }
+    }
+
     fn position(&self, index: usize) -> Point<Pixels> {
         let Some(line) = self.lines.iter().rev().find(|line| index >= line.start) else {
             return point(px(0.), px(0.));
@@ -46,7 +61,7 @@ impl Multiline {
 
     pub(super) fn index_at(&self, position: Point<Pixels>, len: usize) -> usize {
         self.local_index(
-            position - self.bounds.origin + point(self.left, self.scroll),
+            position - self.view.bounds.origin + point(self.view.left, self.view.scroll),
             len,
         )
     }
@@ -57,7 +72,7 @@ impl Multiline {
         }
         let start = self.position(range.start);
         let end = self.position(range.end);
-        let origin = self.bounds.origin - point(self.left, self.scroll);
+        let origin = self.view.bounds.origin - point(self.view.left, self.view.scroll);
         Some(Bounds::new(
             origin + start,
             size(
@@ -73,6 +88,29 @@ impl Multiline {
 }
 
 impl TextInput {
+    pub fn editor_group(&mut self, group: GroupId, exists: impl Fn(GroupId) -> bool) {
+        let editor = self.multiline.as_mut().unwrap();
+        editor.others.retain(|id, _| exists(*id));
+        if editor.group == Some(group) {
+            return;
+        }
+        if let Some(old) = editor.group.replace(group).filter(|id| exists(*id)) {
+            editor.others.insert(old, editor.view);
+        }
+        if let Some(view) = editor.others.remove(&group) {
+            editor.view = view;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn scroll_position(&self) -> Pixels {
+        self.multiline.as_ref().unwrap().view.scroll
+    }
+    #[cfg(test)]
+    pub fn text_bounds(&self) -> Bounds<Pixels> {
+        self.multiline.as_ref().unwrap().view.bounds
+    }
+
     pub(super) fn reveal_cursor(&mut self) {
         if let Some(multiline) = &mut self.multiline {
             multiline.reveal = true;
@@ -119,21 +157,26 @@ impl TextInput {
 
     pub(super) fn scroll_multiline(
         &mut self,
+        drawn: Drawn,
         event: &ScrollWheelEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(multiline) = &mut self.multiline {
+            let view = if let Some(id) = multiline.other_group(drawn) {
+                let Some(view) = multiline.others.get_mut(&id) else {
+                    return;
+                };
+                view
+            } else {
+                multiline.reveal = false;
+                &mut multiline.view
+            };
             let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
-            multiline.left = (multiline.left - delta.x).clamp(
-                px(0.),
-                (multiline.width - multiline.bounds.size.width).max(px(0.)),
-            );
-            multiline.scroll = (multiline.scroll - delta.y).clamp(
-                px(0.),
-                (multiline.height - multiline.bounds.size.height).max(px(0.)),
-            );
-            multiline.reveal = false;
+            view.left = (view.left - delta.x)
+                .clamp(px(0.), (view.width - view.bounds.size.width).max(px(0.)));
+            view.scroll = (view.scroll - delta.y)
+                .clamp(px(0.), (view.height - view.bounds.size.height).max(px(0.)));
             cx.stop_propagation();
             cx.notify();
         }
@@ -142,6 +185,7 @@ impl TextInput {
 
 pub(super) struct MultilineElement {
     pub input: Entity<TextInput>,
+    pub drawn: Drawn,
 }
 impl IntoElement for MultilineElement {
     type Element = Self;
@@ -151,7 +195,8 @@ impl IntoElement for MultilineElement {
 }
 impl Element for MultilineElement {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    /// The layout of a copy. Every other one is kept by the field itself.
+    type PrepaintState = Option<Multiline>;
     fn id(&self) -> Option<ElementId> {
         None
     }
@@ -178,7 +223,7 @@ impl Element for MultilineElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Option<Multiline> {
         let style = window.text_style();
         self.input.update(cx, |input, _| {
             let mut bounds = bounds;
@@ -242,11 +287,19 @@ impl Element for MultilineElement {
                 )
                 .unwrap();
             let cursor = input.cursor_offset();
-            let multiline = input.multiline.as_mut().unwrap();
-            if multiline.bounds.size != bounds.size {
+            let editor = input.multiline.as_mut().unwrap();
+            let other = editor.other_group(self.drawn);
+            let mut copy = other.map(|id| Multiline {
+                view: editor.others.get(&id).copied().unwrap_or(editor.view),
+                ..Default::default()
+            });
+            let multiline = copy.as_mut().unwrap_or(editor);
+            // A still page can own the primary viewport. Resizing it must only
+            // clamp the reading position, even when this editor has no copies.
+            if self.drawn == Drawn::Live && multiline.view.bounds.size != bounds.size {
                 multiline.reveal = true;
             }
-            multiline.bounds = bounds;
+            multiline.view.bounds = bounds;
             let mut start = 0;
             let mut y = px(0.);
             multiline.lines = shaped
@@ -258,8 +311,8 @@ impl Element for MultilineElement {
                     line
                 })
                 .collect();
-            multiline.height = y;
-            multiline.width = if wrap {
+            multiline.view.height = y;
+            multiline.view.width = if wrap {
                 px(0.)
             } else {
                 multiline
@@ -271,26 +324,32 @@ impl Element for MultilineElement {
             };
             if multiline.reveal {
                 let p = multiline.position(cursor);
-                if p.x < multiline.left {
-                    multiline.left = p.x;
-                } else if p.x + px(2.) > multiline.left + bounds.size.width {
-                    multiline.left = p.x + px(2.) - bounds.size.width;
+                let view = &mut multiline.view;
+                if p.x < view.left {
+                    view.left = p.x;
+                } else if p.x + px(2.) > view.left + bounds.size.width {
+                    view.left = p.x + px(2.) - bounds.size.width;
                 }
-                if p.y < multiline.scroll {
-                    multiline.scroll = p.y;
+                if p.y < view.scroll {
+                    view.scroll = p.y;
                 }
-                if p.y + px(LINE_HEIGHT) > multiline.scroll + bounds.size.height {
-                    multiline.scroll = p.y + px(LINE_HEIGHT) - bounds.size.height;
+                if p.y + px(LINE_HEIGHT) > view.scroll + bounds.size.height {
+                    view.scroll = p.y + px(LINE_HEIGHT) - bounds.size.height;
                 }
                 multiline.reveal = false;
             }
-            multiline.left = multiline
+            let view = &mut multiline.view;
+            view.left = view
                 .left
-                .clamp(px(0.), (multiline.width - bounds.size.width).max(px(0.)));
-            multiline.scroll = multiline
+                .clamp(px(0.), (view.width - bounds.size.width).max(px(0.)));
+            view.scroll = view
                 .scroll
                 .clamp(px(0.), (y - bounds.size.height).max(px(0.)));
-        });
+            if let (Some(id), Some(copy)) = (other, &copy) {
+                editor.others.insert(id, copy.view);
+            }
+            copy
+        })
     }
     fn paint(
         &mut self,
@@ -298,24 +357,28 @@ impl Element for MultilineElement {
         _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        copy: &mut Option<Multiline>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        let live = self.drawn == Drawn::Live;
+        if live {
+            let focus = self.input.read(cx).focus_handle.clone();
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.input.clone()),
+                cx,
+            );
+        }
         self.input.update(cx, |input, cx| {
-            let multiline = input.multiline.as_ref().unwrap();
+            let multiline = copy.as_ref().or(input.multiline.as_ref()).unwrap();
+            let view = &multiline.view;
             if input.code.is_some() {
                 let style = window.text_style();
                 let gutter = Bounds::new(bounds.origin, size(px(50.), bounds.size.height));
                 window.with_content_mask(Some(ContentMask { bounds: gutter }), |window| {
                     for (index, line) in multiline.lines.iter().enumerate() {
-                        let y = bounds.top() + line.y - multiline.scroll;
+                        let y = bounds.top() + line.y - view.scroll;
                         if y > bounds.bottom() {
                             break;
                         }
@@ -343,8 +406,8 @@ impl Element for MultilineElement {
                     }
                 });
             }
-            let bounds = multiline.bounds;
-            let origin = bounds.origin - point(multiline.left, multiline.scroll);
+            let bounds = view.bounds;
+            let origin = bounds.origin - point(view.left, view.scroll);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 if !input.selected_range.is_empty() {
                     let start = multiline.position(input.selected_range.start);
@@ -355,7 +418,7 @@ impl Element for MultilineElement {
                         let right = if y == end.y {
                             end.x
                         } else {
-                            bounds.size.width + multiline.left
+                            bounds.size.width + view.left
                         };
                         window.paint_quad(fill(
                             Bounds::new(
@@ -377,20 +440,19 @@ impl Element for MultilineElement {
                             .unwrap();
                     }
                 }
-                if input.focus_handle.is_focused(window) {
+                if live && input.focus_handle.is_focused(window) {
                     let p = origin + multiline.position(input.cursor_offset());
                     window.paint_quad(fill(
                         Bounds::new(p, size(px(1.), px(LINE_HEIGHT))),
                         rgb(input.palette.fg),
                     ));
                 }
-                if multiline.height > bounds.size.height {
+                if view.height > bounds.size.height {
                     let height = (bounds.size.height
-                        * (f32::from(bounds.size.height) / f32::from(multiline.height)))
+                        * (f32::from(bounds.size.height) / f32::from(view.height)))
                     .max(px(8.));
                     let y = (bounds.size.height - height)
-                        * (f32::from(multiline.scroll)
-                            / f32::from(multiline.height - bounds.size.height));
+                        * (f32::from(view.scroll) / f32::from(view.height - bounds.size.height));
                     window.paint_quad(fill(
                         Bounds::new(
                             point(bounds.right() - px(3.), bounds.top() + y),
@@ -488,7 +550,7 @@ mod tests {
         let (caret, index) = cx.update(|w, cx| {
             input.update(cx, |i, cx| {
                 let range = i.selected_text_range(false, w, cx).unwrap().range;
-                let bounds = i.multiline.as_ref().unwrap().bounds;
+                let bounds = i.text_bounds();
                 let caret = i.bounds_for_range(range, bounds, w, cx).unwrap();
                 (
                     caret,
@@ -522,10 +584,10 @@ mod tests {
         input.read_with(cx, |i, _| {
             let m = i.multiline.as_ref().unwrap();
             assert!(!m.lines[0].shaped.wrap_boundaries().is_empty());
-            assert!(m.height > m.bounds.size.height);
-            assert!(m.scroll > px(0.));
+            assert!(m.view.height > m.view.bounds.size.height);
+            assert!(m.view.scroll > px(0.));
         });
-        let bounds = input.read_with(cx, |i, _| i.multiline.as_ref().unwrap().bounds);
+        let bounds = input.read_with(cx, |i, _| i.text_bounds());
         cx.simulate_event(ScrollWheelEvent {
             position: bounds.center(),
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(2000.))),
@@ -533,10 +595,7 @@ mod tests {
             touch_phase: gpui::TouchPhase::Moved,
         });
         cx.run_until_parked();
-        assert_eq!(
-            input.read_with(cx, |i, _| i.multiline.as_ref().unwrap().scroll),
-            px(0.)
-        );
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_position()), px(0.));
         let point = bounds.origin + point(px(3.), px(4.));
         cx.simulate_click(point, Modifiers::default());
         assert!(input.read_with(cx, |i, _| i.cursor_offset()) < 10);

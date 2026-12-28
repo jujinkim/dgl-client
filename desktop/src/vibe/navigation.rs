@@ -1,12 +1,17 @@
 //! GPUI tabs can focus a control outside a clipped strip. Reveal it once on
 //! keyboard traversal, without fighting wheel scrolling or live chat updates.
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
 pub(super) struct Navigation {
     buttons: RefCell<HashMap<SharedString, (FocusHandle, bool)>>,
-    scrolls: RefCell<HashMap<&'static str, ScrollHandle>>,
+    /// By page and list. Split groups can show the same kind of page side by side.
+    scrolls: RefCell<HashMap<(String, &'static str), ScrollHandle>>,
+    /// The page being drawn. Panels around the groups have none.
+    pub(super) page: RefCell<String>,
+    /// The tab being drawn without focus. Its controls only show their state.
+    pub(super) still: Cell<Option<TabId>>,
     reveal: RefCell<Option<FocusHandle>>,
     anchors: std::rc::Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
 }
@@ -28,13 +33,13 @@ impl Navigation {
     }
 
     pub(super) fn reset_scroll(&self, id: &'static str) {
-        self.scrolls.borrow_mut().remove(id);
+        self.scrolls.borrow_mut().retain(|(_, list), _| *list != id);
     }
 
     // Read-only comparisons have no controls to reveal between the first and last rows.
     pub(super) fn scroll_key(&self, id: &'static str, key: &str) -> bool {
         let scrolls = self.scrolls.borrow();
-        let Some(scroll) = scrolls.get(id) else {
+        let Some(scroll) = scrolls.get(&(self.page.borrow().clone(), id)) else {
             return false;
         };
         let mut offset = scroll.offset();
@@ -87,8 +92,14 @@ impl Navigation {
         used.then(|| focus.clone())
     }
 
+    /// The position of this list on the page being drawn.
+    pub(super) fn scroll(&self, id: &'static str) -> ScrollHandle {
+        let list = (self.page.borrow().clone(), id);
+        self.scrolls.borrow_mut().entry(list).or_default().clone()
+    }
+
     fn viewport(&self, view: Div, id: &'static str, horizontal: bool) -> Stateful<Div> {
-        let scroll = self.scrolls.borrow_mut().entry(id).or_default().clone();
+        let scroll = self.scroll(id);
         let handle = scroll.clone();
         view.on_children_prepainted(move |_, window, _| {
             let Some(item) = window.take_autoscroll() else {

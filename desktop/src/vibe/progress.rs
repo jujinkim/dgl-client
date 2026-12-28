@@ -20,7 +20,7 @@ fn elapsed(start: f64, now: u64) -> Option<String> {
 }
 
 impl Desktop {
-    pub(super) fn chat_progress(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn chat_progress(&mut self, compact: bool, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.vibe.state();
         if !state.connected {
             return None;
@@ -49,7 +49,7 @@ impl Desktop {
                 .text_color(rgb(color))
                 .child(label.clone()),
         );
-        let detailed = !self.vibe.compact_chat && !progress.detail.is_empty();
+        let detailed = !compact && !progress.detail.is_empty();
         if detailed {
             info = info.child(
                 div()
@@ -133,11 +133,15 @@ impl Desktop {
                 .child(line.child(UiIcon::ChevronRight.render(p.muted))),
             );
         }
-        self.vibe.progress_due = if progress.animated {
-            Some(now + 50)
-        } else {
-            progress.started.map(|_| now + 1000)
-        };
+        // A read-only page advances with incoming output and other redraws. Only the
+        // active chat needs to wake the whole window for its animation or clock.
+        if self.vibe.navigation.still.get().is_none() {
+            self.vibe.progress_due = if progress.animated {
+                Some(now + 50)
+            } else {
+                progress.started.map(|_| now + 1000)
+            };
+        }
         Some(strip)
     }
 }

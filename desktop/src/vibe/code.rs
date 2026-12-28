@@ -37,7 +37,7 @@ impl Buffer {
     }
 }
 impl Panel {
-    fn document(&self) -> (String, String) {
+    pub(super) fn document(&self) -> (String, String) {
         let k = self.scope();
         let name = self.files.get(&k).cloned().unwrap_or_default();
         (k, name)
@@ -96,7 +96,8 @@ impl Desktop {
             return;
         };
         let i = doc.input.read(cx);
-        if !doc.editing
+        if self.vibe.switching_page()
+            || !doc.editing
             || i.is_composing()
             || !doc.dirty(cx)
             || doc.saving.is_some()
@@ -413,6 +414,14 @@ impl Desktop {
         let input = d.input.clone();
         input.update(cx, |i, _| {
             i.palette = p;
+            let workspace = &v.tabs.workspace;
+            let still = v.navigation.still.get();
+            if still.is_none() || !v.tabs.repeats_file(&v.here) {
+                let group = still
+                    .and_then(|tab| workspace.group_for(tab))
+                    .unwrap_or(workspace.active);
+                i.editor_group(group, |id| workspace.groups.contains_key(&id));
+            }
             i.read_only = !d.editing || d.saving.is_some()
         });
         let (selection, line, col) = input.read(cx).selection();
@@ -533,9 +542,9 @@ impl Desktop {
             for i in [&d.find, &d.replace] {
                 i.update(cx, |i, _| i.palette = p);
             }
-            tools = tools.child(div().w(px(124.)).child(d.find.clone()));
+            tools = tools.child(div().w(px(124.)).child(self.page_input(&d.find)));
             if d.editing {
-                tools = tools.child(div().w(px(115.)).child(d.replace.clone()));
+                tools = tools.child(div().w(px(115.)).child(self.page_input(&d.replace)));
             }
             for (n, label) in [
                 "editor.next",
@@ -616,6 +625,7 @@ impl Desktop {
             d.base.newline,
             if d.dirty(cx) { t("editor.unsaved") } else { "" }
         );
+        let input = self.page_input(&input);
         body.child(div().flex_1().min_h_0().child(input)).child(
             div()
                 .w_full()

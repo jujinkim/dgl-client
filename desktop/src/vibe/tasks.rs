@@ -125,7 +125,7 @@ impl Desktop {
             .is_some()
         {
             self.vibe.select_log_task(id.to_owned());
-            let scroll = &self.vibe.task_scroll;
+            let scroll = self.vibe.task_scroll();
             // Approvals and the graph share the first list item.
             if scroll.bounds_for_item(index + 1).is_none_or(|bounds| {
                 let top = bounds.top() + scroll.offset().y;
@@ -320,7 +320,8 @@ impl Desktop {
         }
         // The graph and approvals are above the jobs. If their height changes
         // while a result is being read, keep the same point within that job.
-        let scroll = v.task_scroll.clone();
+        let scroll = v.task_scroll();
+        let handle = scroll.clone();
         let (top, inset) = scroll.logical_scroll_top();
         let previous = scroll.offset();
         let reading = top > 0 && state.tasks.get(top - 1).is_some_and(|t| t.id == current);
@@ -342,7 +343,7 @@ impl Desktop {
             })
             .id("v-tasks-list")
             .overflow_y_scroll()
-            .track_scroll(&v.task_scroll)
+            .track_scroll(&handle)
             .child(header);
         let mut files = std::collections::BTreeSet::new();
         for task in &state.tasks {

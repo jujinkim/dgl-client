@@ -55,7 +55,6 @@ impl Desktop {
         self.vibe.back.clear();
         self.vibe.forward.clear();
         self.vibe.maximized = None;
-        self.vibe.terminal = None;
         self.form(
             t("vibe.import_session"),
             "",

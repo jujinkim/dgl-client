@@ -88,13 +88,9 @@ impl Desktop {
             .drafts
             .entry(key.clone())
             .or_insert_with(|| {
-                let draft = cx.new(|cx| {
-                    let mut i = TextInput::vibe(cx);
-                    i.compact = true;
-                    i
-                });
+                let draft = cx.new(TextInput::vibe);
                 cx.observe(&draft, move |s, field, cx| {
-                    if key != s.vibe.key() || s.vibe.requested.is_some() {
+                    if key != s.vibe.key() || s.vibe.switching_page() {
                         return;
                     }
                     let i = field.read(cx);
@@ -175,7 +171,7 @@ impl Desktop {
         if v.reference
             .as_ref()
             .is_none_or(|r| r.key != v.key() || r.id.is_some())
-            || v.requested.is_some()
+            || v.switching_page()
             || state.busy
             || !state.connected
             || !state.installed
@@ -191,6 +187,7 @@ impl Desktop {
 
     pub(super) fn composer_accepts_key(&self, w: &Window, cx: &App) -> bool {
         self.dialog.is_none()
+            && !self.vibe.switching_page()
             && self.vibe.setup.is_none()
             && self.vibe.prompt.is_none()
             && self.vibe.drafts.get(&self.vibe.key()).is_some_and(|draft| {
@@ -216,7 +213,7 @@ impl Desktop {
             return false;
         };
         if v.key() != search.key
-            || v.requested.is_some()
+            || v.switching_page()
             || token(draft.read(cx)).as_ref() != Some(&search.token)
         {
             return false;
@@ -259,27 +256,30 @@ impl Desktop {
         draft: Entity<TextInput>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut area = column()
-            .key_context("VibeComposer")
-            .flex_shrink_0()
-            .capture_action(cx.listener(|s, _: &crate::text_input::Up, w, cx| {
-                s.reference_key("up", w, cx);
-            }))
-            .capture_action(cx.listener(|s, _: &crate::text_input::Down, w, cx| {
-                s.reference_key("down", w, cx);
-            }))
-            .capture_action(cx.listener(|s, _: &crate::text_input::Newline, w, cx| {
-                if !s.composer_accepts_key(w, cx) || s.reference_action("enter", w, cx) {
-                    return;
-                }
-                if s.local.preferences.vibe_enter_sends {
-                    s.send_vibe(cx);
-                    cx.notify();
-                    // Even a blocked send must not insert a newline.
-                    w.prevent_default();
-                    cx.stop_propagation();
-                }
-            }));
+        let live = self.vibe.navigation.still.get().is_none();
+        let mut area = column().flex_shrink_0();
+        if live {
+            area = area
+                .key_context("VibeComposer")
+                .capture_action(cx.listener(|s, _: &crate::text_input::Up, w, cx| {
+                    s.reference_key("up", w, cx);
+                }))
+                .capture_action(cx.listener(|s, _: &crate::text_input::Down, w, cx| {
+                    s.reference_key("down", w, cx);
+                }))
+                .capture_action(cx.listener(|s, _: &crate::text_input::Newline, w, cx| {
+                    if !s.composer_accepts_key(w, cx) || s.reference_action("enter", w, cx) {
+                        return;
+                    }
+                    if s.local.preferences.vibe_enter_sends {
+                        s.send_vibe(cx);
+                        cx.notify();
+                        // Even a blocked send must not insert a newline.
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }));
+        }
         let key = self.vibe.key();
         let Some(search) = self
             .vibe
@@ -287,10 +287,10 @@ impl Desktop {
             .as_mut()
             .filter(|s| s.key == key && !draft.read(cx).is_composing())
         else {
-            return area.child(draft);
+            return area.child(self.page_input(&draft));
         };
         let state = &self.vibe.hosts[&self.vibe.here.host];
-        if search.id.is_none() && state.connected && !state.busy && state.installed {
+        if live && search.id.is_none() && state.connected && !state.busy && state.installed {
             let view = cx.entity();
             cx.defer(move |cx| view.update(cx, |s, cx| s.load_references(cx)));
         }
@@ -298,7 +298,7 @@ impl Desktop {
             .references
             .as_ref()
             .filter(|r| Some(&r.id) == search.id.as_ref());
-        if let Some(r) = result.filter(|r| !r.loading && !search.ready) {
+        if let Some(r) = result.filter(|r| live && !r.loading && !search.ready) {
             search.matches = r
                 .paths
                 .iter()
@@ -373,6 +373,6 @@ impl Desktop {
                 s.reference_action("escape", w, cx);
             })),
         )
-        .child(draft)
+        .child(self.page_input(&draft))
     }
 }

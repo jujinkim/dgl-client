@@ -246,7 +246,7 @@ impl Desktop {
     }
 
     /// One card for each instruction, report, topic and statement. Answers are indented below.
-    pub(super) fn exchange(&self, m: &VibeMessage, x: &VibeExchange, body: Div) -> Div {
+    fn exchange(&self, m: &VibeMessage, x: &VibeExchange, body: Div) -> Div {
         let p = self.palette;
         let tag = t(match m.role.as_str() {
             "delegate" => "vibe.delegated",

@@ -1,3 +1,4 @@
+use crate::GroupId;
 use dgl_core::i18n::t;
 // Adapted from GPUI 0.2.2 examples/input.rs (Apache-2.0). See desktop/NOTICE.
 use std::ops::Range;
@@ -44,7 +45,7 @@ pub struct TextInput {
     code: Option<code::Code>,
     strict_single_line: bool,
     pub read_only: bool,
-    pub compact: bool,
+    pub compact_height: Option<f32>,
     secret: bool,
     secret_visible: bool,
     pub palette: crate::theme::Palette,
@@ -66,7 +67,7 @@ impl TextInput {
             code: None,
             strict_single_line: false,
             read_only: false,
-            compact: false,
+            compact_height: None,
             secret,
             secret_visible: false,
             palette: crate::theme::Palette::new(true),
@@ -588,6 +589,7 @@ impl EntityInputHandler for TextInput {
 
 struct TextElement {
     input: Entity<TextInput>,
+    drawn: Drawn,
 }
 
 struct PrepaintState {
@@ -751,11 +753,14 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus_handle,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        let live = self.drawn == Drawn::Live;
+        if live {
+            window.handle_input(
+                &focus_handle,
+                ElementInputHandler::new(bounds, self.input.clone()),
+                cx,
+            );
+        }
         if let Some(selection) = prepaint.selection.take() {
             window.paint_quad(selection)
         }
@@ -763,29 +768,26 @@ impl Element for TextElement {
         line.paint(bounds.origin, window.line_height(), window, cx)
             .unwrap();
 
-        if focus_handle.is_focused(window)
+        if live
+            && focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
         }
 
-        self.input.update(cx, |input, _cx| {
-            input.last_layout = Some(line);
-            input.last_bounds = Some(bounds);
-        });
+        if live {
+            self.input.update(cx, |input, _cx| {
+                input.last_layout = Some(line);
+                input.last_bounds = Some(bounds);
+            });
+        }
     }
 }
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let multiline = self.multiline.is_some();
-        div()
-            .flex()
-            .min_w_0()
-            .when(self.code.is_some(), |d| {
-                d.size_full().font_family(crate::platform::TERMINAL_FONT)
-            })
-            .key_context(if multiline {
+        self.face(cx.entity(), Drawn::Live, window)
+            .key_context(if self.multiline.is_some() {
                 "MultilineInput"
             } else {
                 "TextInput"
@@ -811,15 +813,41 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
-            .on_scroll_wheel(cx.listener(Self::scroll_multiline))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .focus(|s| s.border_color(rgb(self.palette.accent)))
+    }
+}
+
+/// What one drawing of a field may do with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drawn {
+    /// Takes the keyboard, the mouse and text from an input method.
+    Live,
+    /// Shows the same text at the same scroll position and only scrolls.
+    Still,
+    /// A second viewport of the same editor, with its own wheel and layout.
+    Copy(GroupId),
+}
+
+impl TextInput {
+    fn face(&self, input: Entity<Self>, drawn: Drawn, window: &Window) -> gpui::Div {
+        let multiline = self.multiline.is_some();
+        let scrolled = input.clone();
+        div()
+            .flex()
+            .min_w_0()
+            .when(self.code.is_some(), |d| {
+                d.size_full().font_family(crate::platform::TERMINAL_FONT)
+            })
+            .on_scroll_wheel(move |event, w, cx| {
+                scrolled.update(cx, |input, cx| input.scroll_multiline(drawn, event, w, cx))
+            })
             .bg(rgb(self.palette.input))
             .border_1()
             .border_color(rgb(self.palette.line))
-            .focus(|s| s.border_color(rgb(self.palette.accent)))
             .text_color(rgb(self.palette.fg))
             .line_height(px(30.))
             .text_size(px(14.))
@@ -830,20 +858,39 @@ impl Render for TextInput {
                     } else {
                         30. + 4. * 2.
                     }))
-                    .when(self.compact, |d| {
-                        d.h(px(if multiline { 60. } else { 29. })).py_0()
-                    })
+                    .when_some(self.compact_height, |d, height| d.h(px(height)).py_0())
                     .when(self.code.is_some(), |d| d.h_full())
                     .w_full()
                     .p(px(4.))
                     .bg(rgb(self.palette.input))
                     .overflow_hidden()
                     .child(if multiline {
-                        MultilineElement { input: cx.entity() }.into_any_element()
+                        MultilineElement { input, drawn }.into_any_element()
                     } else {
-                        TextElement { input: cx.entity() }.into_any_element()
+                        TextElement { input, drawn }.into_any_element()
                     }),
             )
+    }
+}
+
+/// A field on a page without focus: it looks the same but is no tab stop and takes no input.
+#[derive(IntoElement)]
+pub struct StillInput {
+    input: Entity<TextInput>,
+    drawn: Drawn,
+}
+
+impl StillInput {
+    pub fn new(input: Entity<TextInput>, group: Option<GroupId>) -> Self {
+        let drawn = group.map_or(Drawn::Still, Drawn::Copy);
+        Self { input, drawn }
+    }
+}
+
+impl RenderOnce for StillInput {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let input = self.input.clone();
+        self.input.read(cx).face(input, self.drawn, window)
     }
 }
 

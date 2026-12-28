@@ -38,7 +38,7 @@ pub(super) fn goal(task: &VibeTask) -> String {
     .into()
 }
 
-pub(super) fn start_hint(model: &str, state: Option<&VibeHostOverview>) -> &'static str {
+fn start_hint(model: &str, state: Option<&VibeHostOverview>) -> &'static str {
     if !model.is_empty() {
         t("vibe.first_message")
     } else if state.is_some_and(|s| {
@@ -50,7 +50,7 @@ pub(super) fn start_hint(model: &str, state: Option<&VibeHostOverview>) -> &'sta
     }
 }
 
-pub(super) fn model_label(model: String) -> String {
+fn model_label(model: String) -> String {
     if model.is_empty() {
         t("vibe.choose").into()
     } else {
@@ -58,7 +58,7 @@ pub(super) fn model_label(model: String) -> String {
     }
 }
 
-pub(super) fn composer_panel(p: theme::Palette) -> Div {
+fn composer_panel(p: theme::Palette) -> Div {
     column()
         .w_full()
         .flex_shrink_0()
@@ -81,7 +81,7 @@ fn aside_tag(p: theme::Palette) -> Div {
         .child("/btw")
 }
 
-pub(super) fn message(
+fn message(
     p: theme::Palette,
     m: &VibeMessage,
     connected: bool,
@@ -894,7 +894,7 @@ impl Desktop {
                 }))),
         )
     }
-    fn chat_row(&self, key: &str, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn chat_row(&self, key: &str, index: usize, short: bool, cx: &mut Context<Self>) -> AnyElement {
         let chat = &self.vibe.chats[key];
         let v = &self.vibe;
         let state = v.state();
@@ -908,6 +908,7 @@ impl Desktop {
                 cx,
             ))),
             ChatRow::Start => item
+                .when(short, |d| d.flex_row().items_center().py_0())
                 .child(start_hint(&profile(v.composer_profile()), Some(state)))
                 .child(fit(self
                     .vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
@@ -1083,13 +1084,24 @@ impl Desktop {
         .into_any_element()
     }
 
-    pub(super) fn chat_view(&mut self, width: f32, side: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn chat_view(
+        &mut self,
+        width: f32,
+        height: f32,
+        side: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let key = self.vibe.key();
         let p = self.palette;
+        let compact = height < COMPACT_HEIGHT;
+        // At the minimum split height leave room for one message row, both toolbars
+        // and a full line of editable text (24px plus 4px padding on each side).
+        let short = height < 200.;
         let draft = self.composer(cx);
         let running = self.vibe.state().running();
         draft.update(cx, |i, _| {
             i.palette = p;
+            i.compact_height = Some(if short { 32. } else { 60. });
             i.set_placeholder(if running {
                 "vibe.message_running"
             } else {
@@ -1115,14 +1127,12 @@ impl Desktop {
                     }),
                 );
         }
-        let mut progress = self.chat_progress(cx);
+        let mut progress = self.chat_progress(compact, cx);
         let v = &self.vibe;
         let state = v.state();
         let bar = (!side).then(|| {
             // In short windows keep the approval buttons and composer visible together.
-            let heading = if v.compact_chat
-                && let Some(strip) = progress.take()
-            {
+            let heading = if compact && let Some(strip) = progress.take() {
                 strip.border_t_0().w_auto().flex_1()
             } else {
                 title(
@@ -1133,7 +1143,7 @@ impl Desktop {
                 )
             };
             self.vstrip("v-chat-bar")
-                .when(v.compact_chat, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
+                .when(compact, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
                 .child(heading)
                 .when(!side && width >= 480., |bar| {
                     bar.child(self.vicon(
@@ -1194,7 +1204,7 @@ impl Desktop {
         }
         let controls = self
             .vstrip("v-compose-controls")
-            .when(v.compact_chat, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
+            .when(compact, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
             .px_0()
             .border_b_0()
             .child(
@@ -1259,6 +1269,8 @@ impl Desktop {
         let connected = state.connected;
         let chat = self.vibe.chats.entry(key.clone()).or_default();
         chat.sync(rows);
+        // The rows are built while the list is laid out, after this page has been drawn.
+        let still = self.vibe.navigation.still.get();
         let chat = div()
             .debug_selector(|| "v-chat-body".into())
             .id(SharedString::from(format!("v-messages-{key}")))
@@ -1268,7 +1280,10 @@ impl Desktop {
             .child(
                 gpui::list(
                     chat.scroll.clone(),
-                    cx.processor(move |s, i, _, cx| s.chat_row(&key, i, cx)),
+                    cx.processor(move |s, i, _, cx| match still {
+                        Some(tab) => s.with_page(tab, |s| s.chat_row(&key, i, short, cx)),
+                        None => s.chat_row(&key, i, short, cx),
+                    }),
                 )
                 .size_full(),
             );
@@ -1281,6 +1296,7 @@ impl Desktop {
             .children(progress)
             .child(
                 composer_panel(p)
+                    .when(short, |d| d.pt_0())
                     .children(hint)
                     .child(self.reference_view(draft, cx))
                     .when(connected, |composer| {
@@ -1378,13 +1394,13 @@ impl Desktop {
                             format!(">_ {id}"),
                             cx,
                             move |s, w, cx| {
-                                s.vibe.terminal = Some(id);
+                                s.vibe.terminal.insert(s.vibe.scope(), id);
                                 if let Some(t) = s.tabs.iter().find(|t| t.id == id) {
                                     w.focus(&t.terminal.focus_handle(cx));
                                 }
                             },
                         )
-                        .when(v.terminal == Some(id), |d| d.bg(rgb(p.selection))),
+                        .when(v.terminal() == Some(id), |d| d.bg(rgb(p.selection))),
                     );
                 }
             }

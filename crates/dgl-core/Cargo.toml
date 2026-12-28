@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+vibe-test-support = []
+
 [dependencies]
 base64 = "=0.22.1"
 pulldown-cmark = { version = "=0.13.6", default-features = false }

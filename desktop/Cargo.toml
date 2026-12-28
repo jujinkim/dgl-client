@@ -45,6 +45,7 @@ cc = "=1.10.0"
 embed-resource = "=3.0.12"
 
 [dev-dependencies]
+dgl-core = { path = "../crates/dgl-core", features = ["vibe-test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 gpui = { version = "=0.2.2", features = ["test-support"] }
 russh.workspace = true

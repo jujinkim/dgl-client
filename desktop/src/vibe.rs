@@ -103,7 +103,6 @@ pub(super) struct Panel {
     tick: u64,
     home_tick: u64,
     progress_due: Option<u64>,
-    compact_chat: bool,
     drafts: HashMap<String, Entity<TextInput>>,
     reference: Option<references::Search>,
     initial: HashMap<String, Value>,
@@ -128,7 +127,8 @@ pub(super) struct Panel {
     search: bool,
     sort: bool,
     filter: usize,
-    task_scroll: ScrollHandle,
+    /// Where each chat's task list was left.
+    task_scrolls: std::cell::RefCell<HashMap<String, ScrollHandle>>,
     graph_open: Option<bool>,
     assignment: Option<VibeApproval>,
     picker: String,
@@ -153,7 +153,8 @@ pub(super) struct Panel {
     maximized: Option<usize>,
     pub(super) creating: HashMap<(u64, u64), (String, u64)>,
     terminals: HashMap<String, Vec<TabId>>,
-    terminal: Option<TabId>,
+    /// The terminal shown for each project.
+    terminal: HashMap<String, TabId>,
     reveal_terminal: bool,
     chats: HashMap<String, activity::ChatList>,
     auto: HashMap<String, u64>,
@@ -200,10 +201,11 @@ fn cli_status(agent: &VibeAgent) -> &str {
         agent.error.as_deref().unwrap_or_default()
     }
 }
+const FIELD_HEIGHT: f32 = 29.;
 fn field(hint: &str, cx: &mut Context<Desktop>) -> Entity<TextInput> {
     let value = cx.new(|cx| {
         let mut input = TextInput::new("", hint, false, cx).with_tab_stop();
-        input.compact = true;
+        input.compact_height = Some(FIELD_HEIGHT);
         input
     });
     cx.observe(&value, |_, _, cx| cx.notify()).detach();
@@ -280,17 +282,25 @@ impl Panel {
             !tabs.is_empty()
         });
         self.terminals.entry(scope.clone()).or_default().push(id);
-        if self.scope() == scope {
-            self.terminal = Some(id);
-        }
+        self.terminal.insert(scope, id);
+    }
+    /// The chosen terminal of this project, whichever of its chats has focus.
+    fn terminal(&self) -> Option<TabId> {
+        let scope = self.scope();
+        let tabs = self.terminals.get(&scope)?;
+        self.terminal
+            .get(&scope)
+            .filter(|id| tabs.contains(id))
+            .or(tabs.last())
+            .copied()
+    }
+    fn task_scroll(&self) -> ScrollHandle {
+        let mut scrolls = self.task_scrolls.borrow_mut();
+        scrolls.entry(self.key()).or_default().clone()
     }
     pub(super) fn terminal_visible(&self, id: TabId) -> bool {
         self.tool == 1
-            && self.terminal == Some(id)
-            && self
-                .terminals
-                .get(&self.scope())
-                .is_some_and(|tabs| tabs.contains(&id))
+            && self.terminal() == Some(id)
             && self.here.screen != Home
             && self.maximized.is_none_or(|i| i == 2)
             && self.prompt.is_none()
@@ -541,29 +551,36 @@ impl Panel {
             && self.selecting.is_none()
             && !self.prompt.as_ref().is_some_and(|f| f.sessions.is_some())
         {
-            if self.here.project != s.project {
-                self.terminal = self
-                    .terminals
-                    .get(&scope)
-                    .and_then(|tabs| tabs.last().copied());
-            }
             self.here.project = s.project.clone();
             self.here.conversation = s.conversation.clone();
             self.tabs.resolved(&self.here, resolved_latest);
             let selected = self.task();
             if !selected.is_empty() && !s.tasks.iter().any(|t| t.id == selected) {
                 self.select_log_task(String::new());
-                self.task_scroll = ScrollHandle::new();
+                let key = self.key();
+                self.task_scrolls.get_mut().remove(&key);
             }
         }
-        if host == self.here.host
-            && (!s.connected
-                || !s.installed
-                || self.key() != key
-                || self.hosts.get(host).is_some_and(|prev| {
-                    prev.project != s.project || prev.conversation != s.conversation
-                }))
+        let mut s = s;
+        let prior = self.hosts.get(host);
+        let left =
+            prior.is_some_and(|old| old.project != s.project || old.conversation != s.conversation);
+        // A summary can still be delivered after focus has left Home.
+        if s.cached_detail_seq.is_none()
+            && s.connected
+            && s.installed
+            && !s.busy
+            && (host != self.here.host || (self.requested.is_none() && self.selecting.is_none()))
+            && self
+                .tabs
+                .snapshots
+                .get(&key)
+                .is_some_and(|p| p.detail_seq() <= s.detail_seq())
         {
+            // Paging can supersede the preview without advancing the counter.
+            self.tabs.snapshots.remove(&key);
+        }
+        if host == self.here.host && (!s.connected || !s.installed || self.key() != key || left) {
             self.reference = None;
         }
         if !s.busy {
@@ -606,12 +623,20 @@ impl Panel {
                 self.receive_document(scope, doc, &s, cx);
             }
         }
-        if let Some(old) = self.hosts.get(host)
-            && (old.project != s.project || old.conversation != s.conversation)
+        // A replacement connection starts with a blank, offline overview. Keep the
+        // project metadata needed to render cached chats until it has a real reply.
+        if !s.connected
+            && s.project.is_empty()
+            && s.projects.is_empty()
+            && let Some(old) = self.hosts.get_mut(host)
+        {
+            s.projects = std::mem::take(&mut old.projects);
+        }
+        if let Some(old) = self.hosts.insert(host.to_string(), s)
+            && left
         {
             self.tabs.remember(host, old);
         }
-        self.hosts.insert(host.to_string(), s);
         self.refresh_import(host);
     }
 }
@@ -805,6 +830,21 @@ impl Desktop {
         cx: &mut Context<Self>,
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        let sized = |button: Stateful<Div>| {
+            button
+                .py_0()
+                .px(px(6.))
+                .h(px(CONTROL_HEIGHT))
+                .flex()
+                .items_center()
+                .max_w_full()
+                .text_size(px(13.))
+        };
+        // The actions belong to the focused page. Elsewhere a click only focuses the page,
+        // and nothing joins the focus ring, the panel anchors or the accessibility tree.
+        if let Some(tab) = self.vibe.navigation.still.get() {
+            return sized(self.still_button(id.clone())).debug_selector(|| format!("{id}@{tab}"));
+        }
         let action: launcher_accessibility::WorkspaceAction = std::rc::Rc::new(f);
         let click = action.clone();
         let keyboard = action.clone();
@@ -817,8 +857,7 @@ impl Desktop {
             self.vibe.setup_modal.input(focus.clone());
         }
         let reveal = self.vibe.navigation.take_reveal(&focus);
-        let button = self
-            .button_base(id.clone(), cx, move |s, w, cx| click(s, w, cx))
+        let button = sized(self.button_base(id.clone(), cx, move |s, w, cx| click(s, w, cx)))
             .track_focus(&focus)
             .when(
                 matches!(
@@ -850,14 +889,7 @@ impl Desktop {
                     cx.stop_propagation();
                     cx.notify();
                 }
-            }))
-            .py_0()
-            .px(px(6.))
-            .h(px(CONTROL_HEIGHT))
-            .flex()
-            .items_center()
-            .max_w_full()
-            .text_size(px(13.));
+            }));
         if self.launch_access.active()
             && (in_prompt
                 || (self.vibe.prompt.is_none() && (in_setup || self.vibe.setup.is_none())))
@@ -1073,7 +1105,6 @@ impl Desktop {
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
         self.vibe.progress_due = None;
-        self.vibe.compact_chat = height < COMPACT_HEIGHT;
         self.vibe.prepare_tabs(width, height, w, cx);
         self.poll_vibe(cx);
         if self.vibe.setup == Some(Requests) && self.vibe.state().approvals.is_empty() {
@@ -1289,9 +1320,17 @@ impl Desktop {
                     (height * 0.48).min(height - 288.).max(MIN_TRAY_HEIGHT),
                 ) + 4.
             };
-            tabs.tiled = tabs.multiple()
-                && center_width >= min_w
-                && height - TOOLBAR_HEIGHT - STATUS_HEIGHT - tray >= min_h;
+            let center_height = if tabs.multiple() {
+                let search = if self.vibe.search {
+                    FIELD_HEIGHT + 2.
+                } else {
+                    0.
+                };
+                height - TOOLBAR_HEIGHT - STATUS_HEIGHT - tray - search
+            } else {
+                height
+            };
+            tabs.tiled = tabs.multiple() && center_width >= min_w && center_height >= min_h;
             let layout = if tabs.tiled {
                 tabs.workspace.layout.clone()
             } else {
@@ -1304,7 +1343,7 @@ impl Desktop {
                 layout,
                 vec![],
                 preview,
-                center_width,
+                size(center_width, center_height),
                 None,
                 cx,
             )));
@@ -1326,6 +1365,7 @@ impl Desktop {
                     } else {
                         right_width - 4.
                     },
+                    height,
                     true,
                     cx,
                 ),
@@ -1500,15 +1540,18 @@ impl Desktop {
         });
         let state = self.vibe.state();
         let offline = screen != Home && !state.connected && !self.vibe.here.host.is_empty();
-        if offline {
-            content = content.child(
-                fit(self
-                    .vbtn("v-offline", t("vibe.offline"), cx, |s, _, _| {
-                        s.vibe.open_setup(Projects)
-                    })
-                    .text_color(rgb(p.caution)))
-                .px(px(INSET)),
-            );
+        let mut reconnect = offline.then(|| {
+            self.vbtn("v-offline", t("vibe.offline"), cx, |s, _, _| {
+                s.vibe.open_setup(Projects)
+            })
+            .text_color(rgb(p.caution))
+        });
+        // The split groups already show their own connection status. Avoid resizing all
+        // pages whenever focus crosses between an online and an offline host.
+        if !self.vibe.tabs.multiple()
+            && let Some(button) = reconnect.take()
+        {
+            content = content.child(fit(button).px(px(INSET)));
         }
         if screen != Home
             && !state.error.is_empty()
@@ -1522,7 +1565,7 @@ impl Desktop {
                     .child(state.error.clone()),
             );
         }
-        if !status.is_empty() || state.busy {
+        if !status.is_empty() || state.busy || self.vibe.tabs.multiple() {
             content = content.child(
                 row()
                     .px(px(GUTTER))
@@ -1530,6 +1573,7 @@ impl Desktop {
                     .text_size(px(12.))
                     .bg(rgb(p.session_header))
                     .child(div().flex_1().min_w(px(48.)).truncate().child(status))
+                    .children(reconnect.map(|button| button.h(px(STATUS_HEIGHT))))
                     .when(state.busy, |d| d.child("…"))
                     .children(
                         (screen != Home)

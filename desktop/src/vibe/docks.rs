@@ -22,7 +22,7 @@ pub(super) struct Docks {
     pub right: Option<Inspector>,
     pub opened_left: bool,
     // Between the two- and three-column breakpoints only one side fits.
-    prefer_inspector: bool,
+    pub(super) prefer_inspector: bool,
     pub requested_tree: Option<String>,
     pub suspended_tray: Option<usize>,
 }
@@ -68,8 +68,10 @@ impl Panel {
                 && (width >= 1020.
                     || (self.docks.opened_left
                         && width >= 840.
+                        // Split tabs leave no room for an inspector, whichever page has focus.
                         && !(self.docks.prefer_inspector
                             && !self.hide_right
+                            && !self.tabs.multiple()
                             && self.inspector().is_some()))))
     }
 

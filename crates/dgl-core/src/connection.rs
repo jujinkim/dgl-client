@@ -606,6 +606,22 @@ impl Shared {
     }
 }
 impl Connection {
+    /// Desktop tests drive this runtime only at teardown, after closing the connection.
+    #[cfg(feature = "vibe-test-support")]
+    pub fn vibe_fixture(
+        host: HostProfile,
+        runtime: &tokio::runtime::Runtime,
+    ) -> (Arc<Self>, crate::vibe::TestRunner) {
+        assert_eq!(
+            runtime.handle().runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::CurrentThread
+        );
+        let _guard = runtime.enter();
+        let conn = Self::start(host, Credential::default(), None);
+        conn.shared.phase(Phase::Selecting);
+        (conn.clone(), crate::vibe::TestRunner(conn))
+    }
+
     pub fn start(host: HostProfile, credential: Credential, trusted: Option<String>) -> Arc<Self> {
         Self::start_target(host, credential, trusted, None)
     }

@@ -7,10 +7,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 macro_rules! record {
-    ($name:ident { $($key:ident : $ty:ty),* $(,)? }) => {
+    ($name:ident { $($(#[$attr:meta])* $key:ident : $ty:ty),* $(,)? }) => {
         #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
         #[serde(default, rename_all="camelCase")]
-        pub struct $name { $(pub $key: $ty,)* }
+        pub struct $name { $($(#[$attr])* pub $key: $ty,)* }
     };
 }
 record!(VibeHostOverview {
@@ -21,6 +21,8 @@ record!(VibeHostOverview {
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, progress:Option<VibeProgress>, target:String, seq:u64,
+    /// A Home summary carries forward the last detail at its original sequence.
+    #[serde(skip)] cached_detail_seq:Option<u64>,
     git:Value, detail:Option<VibeDetail>, older:bool, references:Option<VibeReferences>,
     folders:Option<VibeFolders>, imports:Vec<VibeImport>
 });
@@ -250,6 +252,11 @@ pub fn collaboration_level(settings: &Value) -> u8 {
 }
 
 impl VibeHostOverview {
+    /// Sequence of the chat data even when a more recent host summary has arrived.
+    pub fn detail_seq(&self) -> u64 {
+        self.cached_detail_seq.unwrap_or(self.seq)
+    }
+
     pub fn selected(&self) -> Option<&VibeProject> {
         self.projects.iter().find(|p| p.id == self.project)
     }
