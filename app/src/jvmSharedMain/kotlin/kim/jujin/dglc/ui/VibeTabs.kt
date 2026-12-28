@@ -277,7 +277,7 @@ private fun VibeMemory.tabTitle(page: VibeTab): String {
     val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!message.isUserAction) AgentLogo(message.agent, 14.dp)
-        VLabel(if (message.isUserAction) t("vibe.you") else agentName(message.agent).ifEmpty { t("vibe.main") })
+        VLabel(if (message.isUserAction) t("vibe.you") else message.author.ifEmpty { t("vibe.main") })
     }
     if (message.blocks.isEmpty()) Text(message.body, fontSize = 14.sp, lineHeight = 20.sp)
     for (block in message.blocks) when (block) {

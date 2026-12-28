@@ -1838,7 +1838,14 @@ class HostTest(unittest.TestCase):
         row = store.one(db, 'SELECT * FROM task WHERE id=?', reader)
         self.assertEqual((row['writer'], json.loads(row['profile']), json.loads(row['origin'])), (1, agy, CODEX))
         events = runner.snapshot(db, dict(project=key, conversation='chat'))['events']
-        self.assertEqual([(e['kind'], e['agent']) for e in events], [('tool', 'Codex'), ('fallback', 'Agy')])
+        # The log keeps who really ran the tool, not who has the task now.
+        self.assertEqual([(e['kind'], e['agent'], e['model']) for e in events],
+                         [('tool', 'Codex', CODEX['model']), ('fallback', 'Agy', agy['model'])])
+        with db:
+            # An older runner stored the agent alone. Never guess its model from the task.
+            db.execute("UPDATE event SET model=NULL WHERE kind='tool'")
+        events = runner.snapshot(db, dict(project=key, conversation='chat'))['events']
+        self.assertEqual((events[0]['agent'], events[0]['model']), ('Codex', ''))
         self.assertEqual({e['agent'] for e in runner.home_page(db, 99)['events']}, {'Codex', 'Agy'})
         with db:
             db.execute("UPDATE run SET status='stopping'")
@@ -2236,10 +2243,10 @@ class LiveRunner(unittest.TestCase):
         # The chat can show who asked whom, and what came back.
         told, answered = (next(e for e in state['events'] if e['kind'] == kind) for kind in ('delegate', 'report'))
         spec, result = next((t['spec'], t['result']) for t in state['tasks'] if t['kind'] == 'work')
-        self.assertEqual((told['agent'], told['body']), ('Codex', spec['goal']))
+        self.assertEqual((told['agent'], told['model'], told['body']), ('Codex', CODEX['model'], spec['goal']))
         self.assertEqual(told['exchange'], dict(peer='Claude', name=spec['id'], role=spec['role'], done=spec['done'],
                                                 depends=spec['depends']))
-        self.assertEqual((answered['agent'], answered['body']), ('Claude', result))
+        self.assertEqual((answered['agent'], answered['model'], answered['body']), ('Claude', CLAUDE['model'], result))
         self.assertEqual(answered['exchange'], dict(peer='Codex', name=spec['id'], role=spec['role']))
         self.assertEqual((self.home / 'prompts').read_text().splitlines(), ['codex', 'claude', 'codex'])
         work = state['workspaces'][0]
@@ -2495,7 +2502,8 @@ class LiveRunner(unittest.TestCase):
                 body = json.loads(moved[-1]['body'])
                 self.assertEqual((body['from'], body['to'], body['reason']), (main['agent'], other, 'usage_limit'))
                 self.assertAlmostEqual(body['until'], time.time() + 7200, delta=120)
-                self.assertEqual(state['events'][-1]['agent'], other['agent'])
+                last = state['events'][-1]
+                self.assertEqual((last['agent'], last['model']), (other['agent'], other['model']))
                 self.assertNotIn('failed', [e['kind'] for e in state['events']])
                 # The new agent learns what the conversation was about and where the work stopped.
                 query = (self.home / (other['agent'].lower() + '-prompt')).read_text()

@@ -10,14 +10,8 @@ const LEVELS: [(&str, &str); 3] = [
     ("vibe.level_2", "vibe.level_2_hint"),
 ];
 
-fn find(name: &str) -> Option<Agent> {
-    Agent::ALL
-        .into_iter()
-        .find(|a| a.key().eq_ignore_ascii_case(name))
-}
-
 pub(super) fn agent_label(name: &str) -> &str {
-    find(name).map_or(name, |agent| agent.label())
+    Agent::named(name).map_or(name, |agent| agent.label())
 }
 
 impl Panel {
@@ -31,7 +25,7 @@ impl Panel {
 impl Desktop {
     /// Always beside the agent's name, so it needs no description of its own.
     pub(super) fn logo(&self, name: &str, size: f32) -> Option<Svg> {
-        find(name).map(|agent| self.agent_icon(agent, size))
+        Agent::named(name).map(|agent| self.agent_icon(agent, size))
     }
 
     fn agent_name(&self, name: &str, size: f32) -> Div {
@@ -252,7 +246,16 @@ impl Desktop {
             .flex_1()
             .gap_2()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(self.agent_name(&m.agent, 18.));
+            .child(self.agent_name(&m.agent, 18.))
+            .when(!m.model.is_empty(), |d| {
+                d.child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(rgb(p.muted))
+                        .child(m.model.clone()),
+                )
+            });
         if !x.peer.is_empty() {
             who = who
                 .child(UiIcon::ArrowRight.render(p.muted))

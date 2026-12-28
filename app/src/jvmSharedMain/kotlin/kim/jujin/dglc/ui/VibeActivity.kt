@@ -175,7 +175,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             items(messages, key={ it.seq }) { msg ->
                 if (msg.role == "failed") {
                     VGroup(Modifier.padding(VibeInset, 4.dp), edge = colors.error) {
-                        Text("${t("vibe.failed")}  ${msg.agent}  ${timeOf(msg.time)}",
+                        Text("${t("vibe.failed")}  ${msg.author}  ${timeOf(msg.time)}",
                             fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                         Text(msg.body, fontSize = 14.sp)
                     }
@@ -195,9 +195,16 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                             .clickable(role = Role.Button) { toggleTool(msg.seq) }.padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight)
-                            Text("${t("vibe.tools")}  $summary", fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                                Text("${t("vibe.tools")}  $summary", fontSize = 12.sp, lineHeight = 17.sp,
+                                    fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = colors.onSurfaceVariant)
+                                if (msg.author.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    AgentLogo(msg.agent, 12.dp)
+                                    VLabel(msg.author)
+                                }
+                            }
                         }
                         if (expanded) OutputBlock(t("vibe.tools"), msg.body, tool = true)
                     }
@@ -207,7 +214,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                     Column(Modifier.fillMaxWidth().padding(VibeInset, 4.dp).then(surface).padding(VibeInset, 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val name = if (msg.isUserAction) t("vibe.you") else agentName(msg.agent).ifEmpty { t("vibe.main") }
+                            val name = if (msg.isUserAction) t("vibe.you") else msg.author.ifEmpty { t("vibe.main") }
                             if (!msg.isUserAction) AgentLogo(msg.agent)
                             Text(name + if (msg.streaming) " …" else "", Modifier.weight(1f), fontSize = 13.sp,
                                 lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,

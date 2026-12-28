@@ -137,6 +137,7 @@ private fun VibeMessage.tag(x: VibeExchange) = t(when (role) {
                     Text(agentName(agent), fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
                 name(message.agent)
+                if (message.model.isNotEmpty()) VLabel(message.model)
                 if (x.peer.isNotEmpty()) {
                     Icon(UiIcons.arrowRight, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                     name(x.peer)

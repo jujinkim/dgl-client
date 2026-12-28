@@ -36,6 +36,11 @@ impl Agent {
             _ => self.key(),
         }
     }
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|agent| agent.key().eq_ignore_ascii_case(name))
+    }
     /// A CLI's own executable name, as `ps` or tmux `pane_current_command` reports it.
     pub fn from_command(command: &str) -> Option<Self> {
         let name = command.rsplit(['/', '\\']).next()?.to_ascii_lowercase();

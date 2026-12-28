@@ -38,6 +38,14 @@ fn discuss(state: &mut VibeHostOverview) {
         seq: i as u64 + 1,
         kind: kind.into(),
         agent: agent.into(),
+        model: match agent {
+            "Claude" => "Sonnet",
+            "Codex" => "gpt-5",
+            "Grok" => "grok-code",
+            "AGY" => "Gemini Pro",
+            _ => "",
+        }
+        .into(),
         body: body.into(),
         time: Some(time + i as f64 * 40.),
         task: if exchange["peer"].is_string() { "1" } else { "" }.into(),

@@ -297,35 +297,40 @@
       "kind": "assistant",
       "body": "## Recovery plan\nThe client can reuse a **stale session** after sleep. I will check the generation before restoring input.",
       "task": "1",
-      "agent": "Claude"
+      "agent": "Claude",
+      "model": "Sonnet"
     },
     {
       "seq": 3,
       "kind": "tool",
       "body": "Read    src/connection.rs",
       "task": "2",
-      "agent": "AGY"
+      "agent": "AGY",
+      "model": "Gemini Pro"
     },
     {
       "seq": 4,
       "kind": "tool",
       "body": "Search    reconnect",
       "task": "0",
-      "agent": "Codex"
+      "agent": "Codex",
+      "model": "gpt-5"
     },
     {
       "seq": 5,
       "kind": "tool",
       "body": "Edit    src/model.rs",
       "task": "1",
-      "agent": "Claude"
+      "agent": "Claude",
+      "model": "Sonnet"
     },
     {
       "seq": 6,
       "kind": "assistant",
       "body": "The fix is in [connection.rs](src/connection.rs). I am checking the UI and the retry tests in parallel.",
       "task": "2",
-      "agent": "AGY"
+      "agent": "AGY",
+      "model": "Gemini Pro"
     }
   ],
   "messages": [
@@ -344,6 +349,7 @@
       "body": "## Recovery plan\nThe client can reuse a **stale session** after sleep. I will check the generation before restoring input.",
       "task": "1",
       "agent": "Claude",
+      "model": "Sonnet",
       "role": "assistant",
       "links": [],
       "blocks": [
@@ -379,6 +385,7 @@
       "body": "Read    src/connection.rs",
       "task": "2",
       "agent": "AGY",
+      "model": "Gemini Pro",
       "role": "tool",
       "links": []
     },
@@ -388,6 +395,7 @@
       "body": "Search    reconnect",
       "task": "0",
       "agent": "Codex",
+      "model": "gpt-5",
       "role": "tool",
       "links": []
     },
@@ -397,6 +405,7 @@
       "body": "Edit    src/model.rs",
       "task": "1",
       "agent": "Claude",
+      "model": "Sonnet",
       "role": "tool",
       "links": []
     },
@@ -406,6 +415,7 @@
       "body": "The fix is in [connection.rs](src/connection.rs). I am checking the UI and the retry tests in parallel.",
       "task": "2",
       "agent": "AGY",
+      "model": "Gemini Pro",
       "role": "assistant",
       "links": [
         "src/connection.rs"

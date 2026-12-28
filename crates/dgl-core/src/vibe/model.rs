@@ -1,6 +1,7 @@
 //! The runner, native clients and isolated fixtures share this data contract.
 //! UI state (including unsent content) never enters the connection state stream.
 use super::VibeBlock;
+use crate::agent::Agent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -98,12 +99,24 @@ record!(VibeMember {
 // its members and their statements. The event's agent is the sender.
 record!(VibeExchange { peer:String, name:String, role:String, done:String, depends:Vec<String>, turn:u32,
     members:Vec<VibeMember>, excerpt:String });
-record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String,
+record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String, model:String,
     exchange:Option<VibeExchange>, truncated:bool, more_before:bool,
     project:String, conversation:String, conversation_name:String });
-record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, blocks:Vec<VibeBlock>, links:Vec<String>,
+record!(VibeMessage { seq:u64, role:String, body:String, agent:String, model:String, time:Option<f64>, streaming:bool, blocks:Vec<VibeBlock>, links:Vec<String>,
     task:String, exchange:Option<VibeExchange> });
+/// Who did something, as every view names it. Entries of older runners lack the model.
+pub fn agent_model(agent: &str, model: &str) -> String {
+    let agent = Agent::named(agent).map_or(agent, |a| a.label());
+    [agent, model]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
 impl VibeMessage {
+    pub fn author(&self) -> String {
+        agent_model(&self.agent, &self.model)
+    }
     pub fn is_user_action(&self) -> bool {
         matches!(
             self.role.as_str(),
@@ -236,6 +249,7 @@ impl VibeHostOverview {
                     && old.body == e.body
                     && old.role == e.kind
                     && old.agent == e.agent
+                    && old.model == e.model
                     && old.time == e.time
                     && old.exchange.is_some() == e.exchange.is_some()
                 {
@@ -255,6 +269,7 @@ impl VibeHostOverview {
                     role: e.kind.clone(),
                     body: e.body.clone(),
                     agent: e.agent.clone(),
+                    model: e.model.clone(),
                     seq: e.seq,
                     time: e.time,
                     blocks,
@@ -272,6 +287,7 @@ impl VibeHostOverview {
                     role: "assistant".into(),
                     streaming: true,
                     agent: task.profile["agent"].as_str().unwrap_or_default().into(),
+                    model: task.profile["model"].as_str().unwrap_or_default().into(),
                     body: task.result.clone(),
                     blocks: task.blocks.clone(),
                     links: task.links.clone(),

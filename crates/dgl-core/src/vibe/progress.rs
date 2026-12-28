@@ -1,6 +1,6 @@
 //! Live chat feedback is a projection of the selected run, never a history event.
 //! In particular, neither an unrelated busy operation nor a tool start is a new run.
-use super::{VibeHostOverview, VibeProgress, VibeTask};
+use super::{VibeHostOverview, VibeProgress, VibeTask, agent_model};
 
 fn summary(text: &str) -> String {
     text.lines()
@@ -17,10 +17,9 @@ fn summary(text: &str) -> String {
 fn names<'a>(tasks: impl IntoIterator<Item = &'a VibeTask>) -> String {
     let mut agents = Vec::new();
     for task in tasks {
-        if let Some(agent) = task.profile["agent"].as_str()
-            && !agent.is_empty()
-            && !agents.contains(&agent)
-        {
+        let field = |key: &str| task.profile[key].as_str().unwrap_or_default();
+        let agent = agent_model(field("agent"), field("model"));
+        if !agent.is_empty() && !agents.contains(&agent) {
             agents.push(agent);
         }
     }
@@ -146,10 +145,10 @@ impl VibeHostOverview {
                 .iter()
                 .rev()
                 .take_while(|event| event.kind != "user")
-                .find(|event| {
-                    event.kind == "tool"
-                        && !event.task.is_empty()
-                        && active.iter().any(|task| task.id == event.task)
+                .filter(|event| event.kind == "tool" && !event.task.is_empty())
+                .find_map(|event| {
+                    let task = active.iter().find(|task| task.id == event.task)?;
+                    Some((event, *task))
                 });
             if let [task] = active.as_slice() {
                 if task.kind == "main" && !task.result.is_empty() {
@@ -162,9 +161,13 @@ impl VibeHostOverview {
                     detail.push(summary(&task.spec.goal));
                 }
             }
-            if let Some(event) = latest_tool {
-                let tool = summary(&event.body);
+            if let Some((event, task)) = latest_tool {
+                let mut tool = summary(&event.body);
                 if !tool.is_empty() {
+                    // One worker is already named beside the phase.
+                    if active.len() > 1 {
+                        tool = format!("{}  {tool}", names([task]));
+                    }
                     detail.push(crate::tr!("vibe.last_tool", tool));
                 }
             }
@@ -292,6 +295,49 @@ mod tests {
             s.update_progress("");
             assert!(s.progress.is_none());
         }
+    }
+
+    #[test]
+    fn running_agents_and_the_last_tool_are_named_with_their_model() {
+        let mut s = view();
+        s.tasks[0].profile = json!({"agent":"Claude","model":"opus","effort":"high"});
+        s.events.push(VibeEvent {
+            seq: 2,
+            kind: "tool".into(),
+            task: "a".into(),
+            body: "cargo test".into(),
+            agent: "Claude".into(),
+            model: "opus".into(),
+            ..Default::default()
+        });
+        s.update_progress("");
+        let p = s.progress.as_ref().unwrap();
+        assert_eq!(p.agents, "Claude · opus");
+        assert_eq!(p.detail, crate::tr!("vibe.last_tool", "cargo test"));
+        // The same CLI with another model is another worker, and so is the tool's owner.
+        for (id, agent, model) in [("b", "Claude", "sonnet"), ("c", "Agy", "")] {
+            s.tasks.push(VibeTask {
+                id: id.into(),
+                kind: "work".into(),
+                status: "running".into(),
+                profile: json!({"agent":agent,"model":model}),
+                ..Default::default()
+            });
+        }
+        s.update_progress("");
+        let p = s.progress.as_ref().unwrap();
+        assert_eq!(p.agents, "Claude · opus, Claude · sonnet, AGY");
+        let tool = crate::tr!("vibe.last_tool", "Claude · opus  cargo test");
+        assert!(p.detail.ends_with(&tool), "{}", p.detail);
+        // Finished and streaming messages name the model that wrote them.
+        s.tasks[0].result = "partial".into();
+        s.build_messages();
+        let authors: Vec<_> = s.messages.iter().map(VibeMessage::author).collect();
+        assert_eq!(authors, ["", "Claude · opus", "Claude · opus"]);
+        s.events[1].model = "sonnet".into();
+        let prior = s.messages.clone();
+        s.rebuild_messages(&prior);
+        assert_eq!(s.messages[1].author(), "Claude · sonnet");
     }
 
     #[test]

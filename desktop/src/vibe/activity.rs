@@ -71,11 +71,11 @@ pub(super) fn composer_panel(p: theme::Palette) -> Div {
 
 pub(super) fn message(p: theme::Palette, m: &VibeMessage, logo: Option<Svg>, body: Div) -> Div {
     let who = if m.is_user_action() {
-        t("vibe.you")
+        t("vibe.you").into()
     } else if m.agent.is_empty() {
-        t("vibe.main")
+        t("vibe.main").into()
     } else {
-        team::agent_label(&m.agent)
+        m.author()
     };
     let message = if m.is_user_action() {
         group(p).gap_1()
@@ -852,7 +852,7 @@ impl Desktop {
                                     .child(format!(
                                         "{}  {}  {}",
                                         t("vibe.failed"),
-                                        m.agent,
+                                        m.author(),
                                         stamp(m.time)
                                     )),
                             )
@@ -888,10 +888,11 @@ impl Desktop {
                         .take(180)
                         .collect();
                     let target = key.to_owned();
+                    let author = m.author();
                     let mut tool = item.py(px(1.)).child(
                         self.vbutton(
                             format!("v-tool-{seq}").into(),
-                            format!("{}  {summary}", t("vibe.tools")).into(),
+                            format!("{}  {summary}  {author}", t("vibe.tools")).into(),
                             cx,
                             move |s, _, _| s.vibe.toggle_row(&target, seq),
                         )
@@ -908,10 +909,21 @@ impl Desktop {
                         )
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .child(format!("{}  {summary}", t("vibe.tools"))),
                         )
+                        .when(!author.is_empty(), |d| {
+                            d.child(
+                                row()
+                                    .debug_selector(move || format!("v-tool-{seq}-author"))
+                                    .max_w(relative(0.5))
+                                    .font_family(platform::UI_FONT)
+                                    .children(self.logo(&m.agent, 14.))
+                                    .child(div().min_w_0().truncate().child(author)),
+                            )
+                        })
                         .text_size(px(12.))
                         .font_family(platform::TERMINAL_FONT)
                         .text_color(rgb(p.muted)),

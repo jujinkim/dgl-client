@@ -310,10 +310,10 @@ def at_capacity(db, project_id, parallel):
 
 
 def lead(db, run):
-    """The agent that wrote the current plan. A usage limit may have moved it from the chosen one."""
+    """Whoever wrote the current plan. A usage limit may have moved it from the chosen agent."""
     row = one(db, """SELECT profile FROM task WHERE run=? AND kind IN ('plan','review') AND status='done'
                      ORDER BY rowid DESC LIMIT 1""", run)
-    return json.loads(row['profile'])['agent']
+    return json.loads(row['profile'])
 
 
 def admit(db, project, run):
@@ -544,8 +544,8 @@ class Worker:
                 if job['writer'] or not writer or not busy(db, job['cwd']):
                     partial = one(db, 'SELECT result FROM task WHERE id=?', job['id'])['result']
                     # Log entries follow the task's agent. Keep the earlier ones with the agent that wrote them.
-                    db.execute('UPDATE event SET agent=? WHERE conversation=? AND task=? AND agent IS NULL',
-                               (source['agent'], job['conversation'], job['id']))
+                    db.execute('UPDATE event SET agent=?,model=? WHERE conversation=? AND task=? AND agent IS NULL',
+                               (source['agent'], source['model'], job['conversation'], job['id']))
                     db.execute("""UPDATE task SET profile=?,origin=coalesce(origin,?),writer=?,result='',provider=''
                                   WHERE id=?""", (encode(target), encode(source), int(writer), job['id']))
                     event(db, job['conversation'], job['id'], 'fallback',
@@ -689,7 +689,7 @@ class Worker:
                 turn = spec.get('turn')
                 exchange.update(dict(turn=turn) if turn else dict(peer=settings['main']['agent']))
                 event(db, job['conversation'], job['id'], 'statement' if turn else 'report',
-                      result[:REPORT] + ('\n\n…' if len(result) > REPORT else ''), self.agent, exchange)
+                      result[:REPORT] + ('\n\n…' if len(result) > REPORT else ''), self.profile, exchange)
         if work and settings['autoApply'] and len(files) < 50000 and git.in_scope(files, json.loads(job['spec'])['paths']):
             with db:
                 db.execute('BEGIN IMMEDIATE')

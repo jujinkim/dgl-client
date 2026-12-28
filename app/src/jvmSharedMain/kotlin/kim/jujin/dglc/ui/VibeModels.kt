@@ -1,5 +1,6 @@
 package kim.jujin.dglc.ui
 
+import kim.jujin.dglc.core.agentName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -166,6 +167,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val body: String = "",
     val time: Double? = null,
     val agent: String = "",
+    val model: String = "",
     val project: String = "",
     val conversation: String = "",
     val conversationName: String = "",
@@ -191,6 +193,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val role: String = "",
     val body: String = "",
     val agent: String = "",
+    val model: String = "",
     val time: Double? = null,
     val streaming: Boolean = false,
     val blocks: List<VibeBlock> = emptyList(),
@@ -202,6 +205,9 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
         "user", "answer", "approved", "declined" -> true
         else -> false
     }
+
+    /** Who did it. Entries of older runners lack the model. */
+    val author: String get() = listOf(agentName(agent), model).filter(String::isNotEmpty).joinToString(" · ")
 }
 
 @Serializable internal data class VibeApproval(

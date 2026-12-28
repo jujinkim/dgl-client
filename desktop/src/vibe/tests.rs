@@ -1360,6 +1360,50 @@ fn chat_and_selected_result_share_table_scrolling_copy_and_file_actions(cx: &mut
 }
 
 #[gpui::test]
+fn tool_rows_name_the_agent_and_model_beside_the_command(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
+    let tool = |seq, agent: &str, model: &str| super::VibeEvent {
+        seq,
+        kind: "tool".into(),
+        body: "cargo test --workspace ".repeat(20),
+        agent: agent.into(),
+        model: model.into(),
+        ..Default::default()
+    };
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        let mut state = s.vibe.state().clone();
+        state.approvals.clear();
+        state.events = vec![
+            tool(701, "Claude", "Sonnet"),
+            tool(702, "Codex", &"long-model".repeat(30)),
+            tool(703, "", ""),
+        ];
+        state.build_messages();
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    for width in [420., 1240.] {
+        ui.simulate_resize(size(px(width), px(920.)));
+        redraw(ui);
+        for (row, author) in [
+            ("v-tool-701", "v-tool-701-author"),
+            ("v-tool-702", "v-tool-702-author"),
+        ] {
+            let (row, author) = (bounds(ui, row), bounds(ui, author));
+            assert!(author.size.width > px(40.), "{width}");
+            // The command keeps at least the other half.
+            assert!(
+                author.left() >= row.left() + row.size.width * 0.45,
+                "{width}"
+            );
+            assert!(author.right() <= row.right(), "{width}");
+        }
+        assert!(ui.debug_bounds("v-tool-703-author").is_none());
+    }
+}
+
+#[gpui::test]
 fn paging_streaming_and_approvals_keep_the_same_chat_line_and_composer(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(420.), px(720.)));
