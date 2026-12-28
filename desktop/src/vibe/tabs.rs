@@ -441,7 +441,7 @@ impl Panel {
             }
         }
         if width >= WIDE
-            && (self.raised == Some(Raised::Left)
+            && ((self.raised == Some(Raised::Left) && !tabs.multiple())
                 || (self.raised == Some(Raised::Right)
                     && (!tabs.multiple()
                         || match self.docks.right {

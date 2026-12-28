@@ -75,10 +75,18 @@ impl Panel {
             })
     }
 
+    fn explorer_width(&self, width: f32) -> f32 {
+        self.sizes[0].min((width * 0.26).max(190.))
+    }
+
     pub(super) fn left_visible(&self, width: f32) -> bool {
         self.raised == Some(Raised::Left)
             || (self.raised != Some(Raised::Tray)
                 && !self.hide_left
+                // Never let the automatic explorer turn a split into a single group.
+                && (!self.tabs.multiple()
+                    || width - RAIL * 2. - self.explorer_width(width) - 4.
+                        >= self.tabs.workspace.layout.minimum().0)
                 && (width >= 1020.
                     || (self.raised.is_none() && self.docks.opened_left
                         && width >= 840.
@@ -102,7 +110,7 @@ impl Panel {
     pub(super) fn dock_widths(&self, width: f32) -> DockWidths {
         let available = (width - RAIL * 2.).max(0.);
         let mut left = if self.left_visible(width) {
-            self.sizes[0].min((width * 0.26).max(190.))
+            self.explorer_width(width)
         } else {
             0.
         };
@@ -171,7 +179,7 @@ impl Desktop {
         v.docks.prefer_inspector = false;
         v.hide_left = active;
         v.docks.opened_left = !active;
-        v.raised = (!active && width < 840.).then_some(Raised::Left);
+        v.raised = (!active && (width < 840. || v.tabs.multiple())).then_some(Raised::Left);
         if !active && tool == Explorer::Changes {
             self.load_changes(cx);
         }

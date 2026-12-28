@@ -370,6 +370,19 @@ fn opening_side_tools_preserves_the_center_in_small_and_split_windows(cx: &mut T
     redraw(ui);
     assert_eq!(bounds(ui, "v-group-2"), group);
     view.read_with(ui, |s, _| assert!(!s.vibe.right_visible(880.)));
+    // At the first width with a tab strip even the narrower explorer needs
+    // to float. Closing it must not fold either group or move the divider.
+    ui.simulate_resize(size(px(840.), px(620.)));
+    redraw(ui);
+    let groups = |ui: &mut VisualTestContext| [bounds(ui, "v-group-1"), bounds(ui, "v-group-2")];
+    let before = groups(ui);
+    click(ui, "v-nav-List");
+    assert!(bounds(ui, "v-left-dock").right() < before[0].right());
+    assert_eq!(groups(ui), before);
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    assert_eq!(groups(ui), before);
+    view.read_with(ui, |s, _| assert!(!s.vibe.left_visible(840.)));
     ui.simulate_resize(size(px(400.), px(520.)));
     redraw(ui);
     let page = bounds(ui, "v-page-2");
