@@ -51,7 +51,7 @@ internal fun AppModel.setVibeYolo(on: Boolean): Boolean = runCatching {
 }
 
 /** Shown once before the first workspace. Only Start saves the choice; back returns to manual mode. */
-@Composable internal fun VibeIntro(model: AppModel, manual: () -> Unit) {
+@Composable internal fun VibeIntro(model: AppModel, manual: () -> Unit, settings: () -> Unit) {
     var yolo by remember { mutableStateOf(true) }
     fun leave() {
         // A session handed over from manual mode must not reopen on the next visit.
@@ -62,12 +62,11 @@ internal fun AppModel.setVibeYolo(on: Boolean): Boolean = runCatching {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).onPreviewKeyEvent {
         (it.type == KeyEventType.KeyDown && it.key == Key.Escape).also { escape -> if (escape) leave() }
     }) {
-        Row(Modifier.fillMaxWidth().height(VibeTarget).background(MaterialTheme.colorScheme.surfaceContainer),
-            verticalAlignment = Alignment.CenterVertically) {
-            VIcon(UiIcons.terminal, t("vibe.manual"), click = ::leave)
-            Text(t("vibe.title"), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            WorkspaceToolbar(maxWidth, vibe = true, ::leave, settings) {
+                Text(t("vibe.title"), Modifier.padding(start = VibeInset), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
         }
-        HorizontalDivider()
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {

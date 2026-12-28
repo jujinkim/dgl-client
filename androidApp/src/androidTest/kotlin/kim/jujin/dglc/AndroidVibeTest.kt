@@ -244,8 +244,12 @@ class AndroidVibeTest {
         assertEquals("compared", sent.getString("token"))
         assertTrue(sent.getBoolean("confirmed"))
     }
+    private val wideWorkspace get() = with(instrumentation.targetContext.resources.configuration) {
+        screenWidthDp >= 840 && screenHeightDp >= 440
+    }
+
     private fun checkIdeTools(scenario: ActivityScenario<MainActivity>, sample: Sample) {
-        val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 840
+        val wide = wideWorkspace
         val back = { instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) }
         if (!wide) awaitNode(t("common.more"),true)
         awaitNode(t("vibe.setup"),true)
@@ -291,7 +295,8 @@ class AndroidVibeTest {
         automation.clearCache()
         val root = automation.rootInActiveWindow
         val minTouch = (48 * resources.displayMetrics.density).toInt()
-        val items = listOf("vibe.chat", "vibe.files", "vibe.diff", "vibe.shell", "common.more")
+        val items = listOf("vibe.chat", "vibe.files", "vibe.diff", "vibe.tasks", "vibe.shell") +
+            (if (config.screenWidthDp >= 480) listOf("vibe.logs") else emptyList()) + "common.more"
         val bounds = items.map { label ->
             // Compose exposes the current tab as selected without a redundant click action.
             val text = checkNotNull(find(root, t(label))) { label }
@@ -308,7 +313,8 @@ class AndroidVibeTest {
             assertTrue(left.right <= right.left)
         }
         awaitNode(t("common.more"), true)
-        for (label in listOf("vibe.projects", "vibe.tasks", "vibe.logs", "vibe.setup", "vibe.home")) awaitNode(t(label))
+        for (label in listOf("vibe.projects", "vibe.usage", "vibe.setup", "vibe.home")) awaitNode(t(label))
+        if (config.screenWidthDp < 480) awaitNode(t("vibe.logs"))
         automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         awaitNode(t("vibe.approval") + " 1")
     }
@@ -499,7 +505,7 @@ class AndroidVibeTest {
             val automation = instrumentation.uiAutomation
             automation.clearCache()
             if (find(automation.rootInActiveWindow,newChat,true) == null) {
-                if (instrumentation.targetContext.resources.configuration.screenWidthDp < 840)
+                if (find(automation.rootInActiveWindow, t("vibe.projects"), true) == null)
                     awaitNode(t("common.more"),true)
                 awaitNode(t("vibe.projects"),true)
             }
@@ -975,8 +981,7 @@ class AndroidVibeTest {
                 assertEquals("src/connection.rs", sample.file)
                 capture("read")
                 if (ide) {
-                    val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 840
-                    if (wide) {
+                    if (wideWorkspace) {
                         awaitNode(t("vibe.chat"),true)
                         awaitNode(t("common.edit"))
                         awaitNode(t("vibe.chat"),true)
@@ -1004,7 +1009,7 @@ class AndroidVibeTest {
                     awaitNode("// changed on host")
                     capture("conflict")
                 }
-                if (ide && instrumentation.targetContext.resources.configuration.screenWidthDp >= 840) {
+                if (ide && wideWorkspace) {
                     awaitNode(t("common.cancel"),true)
                     awaitNode(t("common.close"),true)
                     awaitNode(t("vibe.stop"))

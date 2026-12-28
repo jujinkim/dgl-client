@@ -15,8 +15,17 @@ import kim.jujin.dglc.core.*
 import kim.jujin.dglc.ui.VibeScreen.*
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // Tokens and remaining quota of every agent on a host, always side by side.
+
+private fun withClock(label: String, seconds: Double): String {
+    if (!seconds.isFinite() || seconds <= 0 || seconds >= Long.MAX_VALUE / 1000.0) return label
+    val time = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date((seconds * 1000).toLong()))
+    return "$label · $time"
+}
 
 /** Input includes the cached part. */
 @Serializable internal data class VibeTokens(val input: Long = 0, val cached: Long = 0, val output: Long = 0) {
@@ -35,6 +44,14 @@ import kotlinx.serialization.Serializable
     val remaining get() = if (used.isFinite()) (100 - used).coerceIn(0.0, 100.0) else 0.0
     /** The last bit of an allowance is never rounded to nothing. */
     val percent get() = agentPercentText(if (remaining > 0) maxOf(1.0, remaining) else 0.0)
+    val windowOrder get() = when (window) {
+        "five_hour" -> 0
+        "seven_day" -> 1
+        else -> 2
+    }
+    fun resetLabel(nowMs: Long): String? = limit.resetsInS(nowMs)?.let {
+        withClock(tr("agent_status.limit.resets_in", formatDurationS(it)), resetsAt ?: return null)
+    }
 }
 
 @Serializable internal data class VibeUsage(
@@ -49,19 +66,22 @@ import kotlinx.serialization.Serializable
 ) {
     /** One limit for every window: the model family with the least left. */
     val tightest get() = limits.groupBy { it.window }.values.map { group -> group.minBy { it.remaining } }
+        .sortedBy { it.windowOrder }
+    val cardLimits get() = limits.groupBy { it.scope }.entries.sortedBy { it.key.isNotEmpty() }
+        .flatMap { group -> group.value.sortedBy { it.windowOrder } }
 
     /** Seconds until the provider accepts this agent again, null if it does now. */
     fun blockedFor(nowMs: Long): Long? = (blocked.toLong() - nowMs / 1000).takeIf { blocked > 0 && it > 0 }
 
     fun retry(nowMs: Long): String? = blockedFor(nowMs)?.let { wait ->
         (blockedModels.joinToString().takeIf(String::isNotEmpty)?.plus("  ").orEmpty()) +
-            tr("vibe.usage_blocked", formatDurationS(wait))
+            withClock(tr("vibe.usage_blocked", formatDurationS(wait)), blocked)
     }
 }
 
 /** A dock beside the work on a wide screen, a sheet or dialog everywhere else. */
 internal fun VibeMemory.showUsage(id: String = host) {
-    if (tabs.wide && !onHome) docks.inspect(Usage, null, tabs.multiple)
+    if (tabs.wide && !onHome) docks.inspect(Usage, null)
     else { usageHost = id; go(Usage) }
 }
 
@@ -86,7 +106,7 @@ internal fun VibeMemory.refreshUsage(id: String) {
     val now by clock()
     val spoken = t("vibe.usage") + ": " + state.usage.joinToString { usage ->
         listOfNotNull(agentName(usage.agent), usage.retry(now)).plus(usage.tightest.map {
-            "${it.limit.title()} ${tr("vibe.usage_left", it.percent)}"
+            listOfNotNull(it.limit.title(), tr("vibe.usage_left", it.percent), it.resetLabel(now)).joinToString(" ")
         }).joinToString(" ")
     }
     Row(modifier.fillMaxWidth().heightIn(min = VibeTarget)
@@ -137,15 +157,16 @@ internal fun VibeMemory.refreshUsage(id: String) {
         }
         usage.retry(now)?.let { Text(it, fontSize = 13.sp, color = colors.error) }
         if (usage.limits.isEmpty() && !checking) VLabel(t("vibe.usage_none"))
-        usage.limits.forEachIndexed { index, limit ->
+        val limits = usage.cardLimits
+        limits.forEachIndexed { index, limit ->
             // AGY has one pair of windows for every model family.
-            if (limit.scope.isNotEmpty() && limit.scope != usage.limits.getOrNull(index - 1)?.scope) VLabel(limit.scope)
+            if (limit.scope.isNotEmpty() && limit.scope != limits.getOrNull(index - 1)?.scope) VLabel(limit.scope)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(limit.limit.title(), Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(tr("vibe.usage_left", limit.percent), fontSize = 13.sp, color = remainingColor(limit))
-                limit.limit.resetsInS(now)?.let { VLabel(tr("agent_status.limit.resets_in", formatDurationS(it))) }
             }
+            limit.resetLabel(now)?.let { Text(it, fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant) }
             Gauge(limit.remaining / 100, color = gaugeColor(limit.used))
         }
         for ((label, spent) in listOf("vibe.usage_chat" to usage.chat.takeIf { chat },

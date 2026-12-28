@@ -31,39 +31,55 @@ private val chatTool = Destination(Chat, "vibe.chat", UiIcons.response)
 private val terminal = Destination(Terminal, "vibe.shell", UiIcons.terminal)
 private val usage = Destination(Usage, "vibe.usage", UiIcons.usage)
 private val logs = Destination(Logs, "vibe.logs", UiIcons.history)
-private val primary = listOf(chatTool, files, changesTool, terminal)
+private val primary = listOf(chatTool, files, changesTool, tasks, terminal)
 internal val phoneLabels get() = primary.map { it.label } + "common.more"
 
-@Composable internal fun VibeMemory.Navigation(width: Dp, compact: Boolean, manual: () -> Unit) {
-    val medium = width >= 600.dp
-    val labels = !compact && width / 5 >= 52.dp * LocalDensity.current.fontScale
+/** A section switch returns to the open document, a second tap opens its tree. */
+internal fun VibeMemory.openSection(to: VibeScreen) {
+    when {
+        to == screen -> Unit
+        to in listOf(Home, HomeLogs, Settings, Projects) -> go(to)
+        to == Usage -> showUsage()
+        project == null || onHome -> go(Projects)
+        to == Files && screen != Code && current != null -> go(Code, tab = true)
+        else -> showScreen(to, tab = true)
+    }
+}
+
+@Composable internal fun VibeMemory.Navigation(width: Dp, compact: Boolean) {
+    val focus = LocalFocusManager.current
     var menu by remember(screen) { mutableStateOf(false) }
     fun open(to: VibeScreen) {
         menu = false
-        when {
-            to == Home || to == Settings || to == Projects -> go(to)
-            to == Usage -> showUsage()
-            project == null || onHome -> go(Projects)
-            to == Files && screen == Chat && current != null -> go(Code, tab = true)
-            else -> showScreen(to, tab = true)
-        }
+        focus.clearFocus()
+        openSection(to)
     }
+    // The overview has no active project. Give its buttons real destinations.
+    val direct = when {
+        onHome -> listOf(home, projects, logs.copy(screen = HomeLogs), settings)
+        width < 288.dp -> primary - tasks
+        width >= 600.dp -> primary + listOf(logs, projects, usage)
+        width >= 480.dp -> primary + logs
+        else -> primary
+    }
+    val count = direct.size + if (onHome) 0 else 1
+    val labels = !compact && width / count >= 52.dp * LocalDensity.current.fontScale
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer),
         verticalAlignment = Alignment.CenterVertically) {
-        for (page in primary) {
-            val active = page.screen == screen || page.screen == Files && screen == Code ||
+        for (page in direct) {
+            val active = page.screen == screen || page.screen == popup || page.screen == Files && screen == Code ||
                 page.screen == Changes && screen == Diff
-            NavItem(t(page.label), page.icon, active, labels, Modifier.weight(1f)) { open(page.screen) }
+            val label = if (page == settings) t("vibe.agent") else t(page.label)
+            val description = if (page.screen == HomeLogs) t("vibe.home_logs") else t(page.label)
+            NavItem(label, page.icon, active, labels, Modifier.weight(1f), description = description) { open(page.screen) }
         }
-        if (medium) NavItem(t(projects.label), projects.icon, popup == Projects, labels, Modifier.weight(1f)) { open(Projects) }
-        Box(Modifier.weight(1f)) {
-            NavItem(t("common.more"), UiIcons.more, menu, labels, Modifier.fillMaxWidth(), menu = true) { menu = true }
+        if (!onHome) Box(Modifier.weight(1f)) {
+            val others = listOf(projects, tasks, usage, logs, settings, home) - direct.toSet()
+            val active = menu || others.any { it.screen == screen || it.screen == popup }
+            NavItem(t("common.more"), UiIcons.more, active, labels, Modifier.fillMaxWidth(), menu = true) { menu = true }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                for (page in listOf(projects, tasks, usage, logs, settings, home)) {
-                    DropdownMenuItem(text = { Text(t(page.label)) }, leadingIcon = { UiGlyph(page.icon) },
-                        onClick = { open(page.screen) })
-                }
-                DropdownMenuItem(text = { Text(t("vibe.manual")) }, onClick = { menu = false; manual() })
+                for (page in others) DropdownMenuItem(text = { Text(t(page.label)) }, leadingIcon = { UiGlyph(page.icon) },
+                    onClick = { open(page.screen) })
             }
         }
     }
@@ -89,7 +105,7 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
                         if (page.screen == Changes && !docks.hideExplorer) loadChanges()
                     }
                     screen == page.screen -> docks.close(Dock.Right)
-                    else -> docks.inspect(page.screen,layout.right,tabs.multiple)
+                    else -> docks.inspect(page.screen, layout.right)
                 }
             }
         }
@@ -115,8 +131,12 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
 }
 
 @Composable internal fun VibeMemory.DockButtons(dock: Dock) {
-    val full = docks.maximized == dock
-    VIcon(if (full) UiIcons.restore else UiIcons.expand, t(if (full) "vibe.restore" else "vibe.expand")) { docks.maximize(dock) }
+    if (dock == Dock.Bottom) {
+        val full = docks.trayMaximized
+        VIcon(if (full) UiIcons.restore else UiIcons.expand, t(if (full) "vibe.restore" else "vibe.expand")) {
+            docks.trayMaximized = !full
+        }
+    }
     VIcon(UiIcons.close, t("vibe.close_panel")) { docks.close(dock) }
 }
 
@@ -138,7 +158,7 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
     }
 }
 
-@Composable internal fun VibeMemory.ProjectPicker(model: AppModel) {
+@Composable internal fun VibeMemory.ProjectPicker(model: AppModel, title: String? = null) {
     val local by model.local.collectAsState()
     var open by remember { mutableStateOf(false) }
     Box {
@@ -147,9 +167,14 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
                 contentDescription = "${project?.name} · ${clients[host]?.host?.alias ?: host}"
         }.clickable(role = Role.Button) { open = true }
             .padding(horizontal = 8.dp),verticalAlignment = Alignment.CenterVertically) {
-            Text(if (onHome || loadingPage) t("vibe.projects") else project?.name ?: t("vibe.projects"),
-                Modifier.weight(1f,fill=false), maxLines=1, overflow=TextOverflow.Ellipsis,
-                fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+            val name = if (onHome || loadingPage) t("vibe.projects") else project?.name ?: t("vibe.projects")
+            val twoLines = title != null && !onHome && LocalDensity.current.fontScale <= 1.3f
+            Column(Modifier.weight(1f, fill = title != null)) {
+                if (twoLines) Text(name, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
+                Text(title ?: name, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 18.sp,
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
             Icon(UiIcons.chevronDown,null,Modifier.size(20.dp))
         }
         DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.widthIn(max = 360.dp).heightIn(max = 384.dp)) {
@@ -170,7 +195,7 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
 
 @Composable internal fun VibeMemory.BottomTools(layout: VibeLayout) {
     val focus = LocalFocusManager.current
-    Row(Modifier.fillMaxWidth().height(VibeTarget).background(MaterialTheme.colorScheme.surfaceContainer),
+    Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget).background(MaterialTheme.colorScheme.surfaceContainer),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),verticalAlignment = Alignment.CenterVertically) {
             if (!onHome) VTab(t("vibe.shell"),layout.bottom==Terminal,toggle = true) {

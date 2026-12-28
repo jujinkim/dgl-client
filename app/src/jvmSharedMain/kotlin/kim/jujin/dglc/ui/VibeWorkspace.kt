@@ -60,7 +60,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen, tab: Boolean = false) {
             docks.explore(target, null)
         }
         tabs.wide && target == Tasks && screen!=Tasks -> {
-            docks.inspect(Tasks,null,tabs.multiple)
+            docks.inspect(Tasks, null)
         }
         tabs.wide && target in listOf(Logs,Terminal) -> docks.openBottom(target)
         else -> go(target, tab = tab)
@@ -169,16 +169,16 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
     val m = model.vibe
     val local by model.local.collectAsState()
     if (local.preferences.vibeYolo == null) {
-        VibeIntro(model, manual)
+        VibeIntro(model, manual, settings)
         return
     }
     m.Subscribe(model,edit)
     m.LogFilters()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val exit = rememberVibeExit()
-    VibeBack(m.prompt == null && m.popup == null && (m.screen != Home || m.dirty || m.docks.bottom!=null || m.docks.maximized!=null || m.search)) {
+    VibeBack(m.prompt == null && m.popup == null && (m.screen != Home || m.dirty || m.docks.bottom!=null || m.docks.trayMaximized || m.search)) {
         if (m.search) { m.query="";m.search=false }
-        else if (m.screen != Home || m.docks.bottom!=null || m.docks.maximized!=null) { focus.clearFocus(); m.back() }
+        else if (m.screen != Home || m.docks.bottom!=null || m.docks.trayMaximized) { focus.clearFocus(); m.back() }
         else m.ask(t("editor.discard"),context=t("editor.discard_note")) {
             m.documents.clear()
             m.active.clear()

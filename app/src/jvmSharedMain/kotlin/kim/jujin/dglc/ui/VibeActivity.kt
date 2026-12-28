@@ -134,9 +134,10 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
 }
 
 /** Finished tools stay in the background. Only their mark tells them apart. */
-@Composable private fun ToolRow(
-    msg: VibeMessage, summary: String, state: String, expanded: Boolean, authorWidth: Dp, toggle: () -> Unit,
+@Composable internal fun ToolRow(
+    msg: VibeMessage, author: String, state: String, authorWidth: Dp, expanded: Boolean = false, toggle: (() -> Unit)? = null,
 ) {
+    val summary = msg.body.lineSequence().first().take(180)
     val colors = MaterialTheme.colorScheme
     val muted = colors.onSurfaceVariant
     val status = statusStyle(state)
@@ -147,22 +148,28 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
         "running", "waiting" -> colors.primary
         else -> muted
     }
-    val spoken = listOf(t("vibe.tools"), summary, msg.author, label).filter(String::isNotEmpty).joinToString("  ")
+    val spoken = listOf(t("vibe.tools"), summary, author, label).filter(String::isNotEmpty).joinToString("  ")
     @Composable fun text(value: String, modifier: Modifier = Modifier, tint: Color = muted, font: FontFamily? = null) =
         Text(value, modifier, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = tint, fontFamily = font)
-    Row(Modifier.fillMaxWidth().heightIn(min = 26.dp).clickable(role = Role.Button, onClick = toggle)
+    val control = if (toggle == null) Modifier else Modifier.clickable(role = Role.Button, onClick = toggle)
+    Row(Modifier.fillMaxWidth().heightIn(min = 26.dp).then(control)
         .semantics { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight, Modifier.requiredSize(14.dp), muted)
+        if (toggle != null) UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight, Modifier.requiredSize(14.dp), muted)
         text(status?.first.orEmpty(), Modifier.width(12.dp), color)
         text(summary, Modifier.weight(1f), font = FontFamily.Monospace)
         if (state != "done" && label.isNotEmpty()) text(label, tint = color)
-        if (msg.author.isNotEmpty()) Row(Modifier.widthIn(max = authorWidth), verticalAlignment = Alignment.CenterVertically,
+        if (author.isNotEmpty() && !expanded) Row(Modifier.widthIn(max = authorWidth), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             AgentLogo(msg.agent, 12.dp)
-            text(msg.author)
+            text(author)
         }
+    }
+    if (author.isNotEmpty() && expanded) Row(Modifier.padding(start = 18.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        AgentLogo(msg.agent, 12.dp)
+        Text(author, fontSize = 12.sp, lineHeight = 16.sp, color = muted)
     }
 }
 
@@ -202,13 +209,13 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        val messages = remember(s.messages, query) {
-            if (query.isEmpty()) s.messages else s.messages.filter { it.body.contains(query, true) }
+        val rows = remember(s.messages, query, unfoldedTools, expandedTools) {
+            vibeChatRows(s.messages, query, unfoldedTools, expandedTools)
         }
         val start = s.messages.isEmpty() && !sending && !running
         val finished = !sending && query.isEmpty() && s.status in listOf("done", "stopped")
         val actions = !sending && !running && chat != null && (s.status == "failed" || s.restartRequest() != null)
-        val tail = messages.size + approvalCount + listOf(s.older, start, finished, actions).count { it }
+        val tail = rows.size + approvalCount + listOf(s.older, start, finished, actions).count { it }
         var following by remember(key) { mutableStateOf(!list.canScrollForward) }
         LaunchedEffect(list) {
             snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling,more) ->
@@ -216,7 +223,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             }
         }
         // Follow the end marker even when the final block is taller than the viewport.
-        LaunchedEffect(list, tail, messages.lastOrNull(), s.approvals, progress != null) {
+        LaunchedEffect(list, tail, rows.lastOrNull(), s.approvals, progress != null) {
             if (following && !list.isScrollInProgress) list.scrollToItem(tail)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(vertical=4.dp)) {
@@ -232,7 +239,17 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                     VAction(t("vibe.setup")) { go(Settings) }
                 }
             }
-            items(messages, key={ it.seq }) { msg ->
+            items(rows, key = { it.id }) { row ->
+                if (row is VibeChatRow.Tools) {
+                    Box(Modifier.padding(horizontal = VibeInset)) {
+                        ToolGroup(row, s.connected) {
+                            following = false
+                            toggleGroup(row)
+                        }
+                    }
+                    return@items
+                }
+                val msg = (row as VibeChatRow.Message).message
                 if (msg.role == "failed") {
                     VGroup(Modifier.padding(VibeInset, 4.dp), edge = colors.error) {
                         Text("${t("vibe.failed")}  ${msg.author}  ${timeOf(msg.time)}",
@@ -248,9 +265,8 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                     Exchange(msg, msg.exchange)
                 } else if (msg.role=="tool") {
                     val expanded = toolExpanded(msg.seq)
-                    val summary = msg.body.lineSequence().first().take(180)
                     Column(Modifier.fillMaxWidth().padding(horizontal = VibeInset)) {
-                        ToolRow(msg, summary, msg.toolState(s.connected), expanded, width * 0.4f) { toggleTool(msg.seq) }
+                        ToolRow(msg, msg.toolAuthor(s.tasks), msg.toolState(s.connected), width * 0.45f, expanded) { toggleTool(msg.seq) }
                         if (expanded) OutputBlock(t("vibe.tools"), msg.body, tool = true)
                     }
                 } else {

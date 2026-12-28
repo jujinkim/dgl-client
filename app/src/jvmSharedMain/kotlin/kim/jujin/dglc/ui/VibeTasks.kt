@@ -216,7 +216,7 @@ internal fun VibeTask.details(target: String) = buildList {
             items(s.workspaces) { w ->
                 VAction("${t("vibe.changes")} · ${w.base.take(8)}", modifier = Modifier.padding(horizontal = VibeInset)) {
                     submit(command("git","workspace" to w.id))
-                    if (tabs.wide) { docks.explorer=Changes;docks.hideExplorer=false;docks.maximized=null } else go(Changes)
+                    if (tabs.wide) docks.explore(Changes, null) else go(Changes)
                 }
             }
         }

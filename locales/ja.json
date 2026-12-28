@@ -952,7 +952,6 @@
   "vibe.logs_empty": "表示する実行ログはありません。",
   "vibe.main": "メインエージェント",
   "vibe.manage_projects": "プロジェクトとホストを管理",
-  "vibe.manual": "手動",
   "vibe.message": "メインエージェントにメッセージ",
   "vibe.message_running": "追加メッセージ、または /btw で質問",
   "vibe.mine": "編集中の内容",

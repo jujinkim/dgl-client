@@ -830,7 +830,10 @@ class WorkspaceTest {
                     val toggle = nodes.vibeControl(t("vibe.yolo"))
                     assertEquals(Role.Switch, toggle.config[SemanticsProperties.Role])
                     assertEquals(androidx.compose.ui.state.ToggleableState.On, toggle.config[SemanticsProperties.ToggleableState])
-                    val back = nodes.single { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t("vibe.manual")) == true }
+                    val back = nodes.single { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t("vibe.switch_manual")) == true }
+                    val gear = nodes.single { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t("common.settings")) == true }
+                    assertEquals(0f, back.boundsInRoot.left)
+                    assertEquals(width.toFloat(), gear.boundsInRoot.right)
                     assertTrue(back.config[SemanticsActions.OnClick].action!!.invoke())
                     assertEquals(1, left)
                     assertNull(model.local.value.preferences.vibeYolo)

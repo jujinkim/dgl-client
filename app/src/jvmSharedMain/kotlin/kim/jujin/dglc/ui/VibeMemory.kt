@@ -306,11 +306,17 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     val diffs = mutableStateMapOf<String,VibeDetail>()
     val comments = mutableStateMapOf<String,List<VibeReviewComment>>()
     val lists = mutableMapOf<String,LazyListState>()
-    private val tools = mutableStateMapOf<Pair<String, Long>, Boolean>()
-    fun toolExpanded(seq: Long) = tools[key to seq] == true
+    private val tools = mutableStateMapOf<String, Set<Long>>()
+    private val groups = mutableStateMapOf<String, Set<Long>>()
+    val expandedTools get() = tools[key].orEmpty()
+    val unfoldedTools get() = groups[key].orEmpty()
+    fun toolExpanded(seq: Long) = seq in expandedTools
     fun toggleTool(seq: Long) {
-        val item = key to seq
-        if (tools.remove(item) == null) tools[item] = true
+        tools[key] = if (toolExpanded(seq)) expandedTools - seq else expandedTools + seq
+    }
+    fun toggleGroup(run: VibeChatRow.Tools) {
+        groups[key] = if (run.open) unfoldedTools - run.anchor else unfoldedTools + run.anchor
+        if (run.open && expandedTools.isNotEmpty()) tools[key] = expandedTools - run.older.map { it.seq }.toSet()
     }
     val terminals = mutableStateMapOf<String, List<ClientConnection>>()
     var terminal by mutableStateOf<ClientConnection?>(null)
@@ -500,7 +506,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     fun back() {
         if (draftExpanded) { collapseDraft(); return }
         if (popup != null) { dismissPopup(); return }
-        if (docks.maximized != null) { docks.maximized = null; return }
+        if (docks.trayMaximized) { docks.trayMaximized = false; return }
         if (tabs.wide && docks.bottom != null) { docks.close(Dock.Bottom); return }
         previousPage()
     }
@@ -659,6 +665,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val next = documents.keys.firstOrNull { it.first == scope }
         if (next == null) {
             active.remove(scope)
+            // The Files tab remains an empty editor beside its conversation.
+            if (tabs.wide && screen == VibeScreen.Code) return
             tabs.closeFiles(scope)
             screen = VibeScreen.Chat
             if (history.lastOrNull() == place()) history.removeLast()

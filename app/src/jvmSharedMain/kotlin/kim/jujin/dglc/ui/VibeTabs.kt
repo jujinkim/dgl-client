@@ -297,8 +297,10 @@ private fun VibeMemory.tabTitle(page: VibeTab): String {
     val colors = MaterialTheme.colorScheme
     val profile = previewProfile(page)
     val draft = drafts[page.key]?.text.orEmpty()
+    val rows = remember(state?.messages) { vibeChatRows(state?.messages.orEmpty()).takeLast(PreviewRows).asReversed() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxHeight < 200.dp
+        val authorWidth = maxWidth * 0.45f
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().background(colors.surfaceContainer).padding(VibeInset, VibeGap),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
@@ -312,7 +314,17 @@ private fun VibeMemory.tabTitle(page: VibeTab): String {
                     VStatus("waiting")
                     Text(it.body)
                 }
-                items(state?.messages.orEmpty().asReversed().take(PreviewRows), key = { it.seq }) { PreviewMessage(it, current.connected) }
+                items(rows, key = { it.id }) { row ->
+                    when (row) {
+                        is VibeChatRow.Tools -> ToolGroup(row, current.connected)
+                        is VibeChatRow.Message -> {
+                            val msg = row.message
+                            if (msg.role == "tool" && msg.exchange == null)
+                                ToolRow(msg, msg.toolAuthor(state?.tasks.orEmpty()), msg.toolState(current.connected), authorWidth)
+                            else PreviewMessage(msg, current.connected)
+                        }
+                    }
+                }
                 if (state == null && page.conversation != "") notice("preview.loading")
                 else if (state?.messages.isNullOrEmpty() && state?.approvals.isNullOrEmpty()) item {
                     Text(startHint(profile, current.takeIf { it.project == page.project }),

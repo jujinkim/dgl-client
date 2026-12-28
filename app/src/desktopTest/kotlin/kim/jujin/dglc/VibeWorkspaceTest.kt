@@ -287,7 +287,7 @@ class VibeWorkspaceTest {
     }
 
     @Test fun ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups() {
-        assertEquals(listOf("vibe.chat","vibe.files","vibe.diff","vibe.shell","common.more"), phoneLabels)
+        assertEquals(listOf("vibe.chat","vibe.files","vibe.diff","vibe.tasks","vibe.shell","common.more"), phoneLabels)
         val d = VibeDocks()
         fun layout(width: Int, screen: VibeScreen = VibeScreen.Code, keyboard: Boolean = false,
                    split: Boolean = false) = d.layout(width,680,screen,split,keyboard)
@@ -307,7 +307,7 @@ class VibeWorkspaceTest {
         }
         d.leftWidth = 213f
         d.explore(VibeScreen.Changes,null)
-        d.inspect(VibeScreen.Tasks,layout(900).right,false)
+        d.inspect(VibeScreen.Tasks, layout(900).right)
         d.openBottom(VibeScreen.Logs)
         assertNull(layout(900).left)
         assertEquals(VibeScreen.Tasks, layout(900).right)
@@ -320,14 +320,18 @@ class VibeWorkspaceTest {
         assertEquals(VibeScreen.Logs,previous.bottom)
         assertNull(layout(900,keyboard=true).bottom)
         assertNull(layout(900,keyboard=true).left)
-        for (dock in Dock.entries) {
-            d.maximize(dock)
-            assertFalse(layout(900).center)
-            assertTrue(layout(390).center)
-            d.maximize(dock)
-            assertEquals(previous,layout(1240))
-        }
-        d.inspect(VibeScreen.Tasks,previous.right,false)
+        d.trayMaximized = true
+        assertFalse(layout(900).center)
+        assertTrue(layout(390).center)
+        d.trayMaximized = false
+        assertEquals(previous,layout(1240))
+        d.inspect(VibeScreen.Tasks, null)
+        assertEquals(VibeScreen.Tasks, layout(900, split = true).right)
+        assertTrue(layout(900, split = true).center)
+        d.explore(VibeScreen.Changes, null)
+        assertEquals(VibeScreen.Changes, layout(900, split = true).left)
+        assertTrue(layout(900, split = true).center)
+        d.inspect(VibeScreen.Tasks, previous.right)
         assertNull(layout(1240).right)
         d.revealChat()
         assertNull(layout(900).right)
@@ -336,6 +340,98 @@ class VibeWorkspaceTest {
         assertFalse(d.layout(852,115,VibeScreen.Chat,false,true,windowHeight=390).wide)
         assertTrue(d.layout(900,250,VibeScreen.Code,false,true,windowHeight=700).wide)
         assertEquals(213f,d.leftWidth)
+    }
+
+    @Test fun phoneSectionsUseTheActiveTitleAndReturnToTheOpenFileAndDraft() = withIdeModel { model ->
+        val view = VibeMemory()
+        val client = client()
+        view.host = client.host.id
+        view.bind(client)
+        val doc = VibeDocument(file = "src/main.kt", text = "hello")
+        val chat = VibeConversation("c", "오늘 할 일", profile = buildJsonObject { put("model", "test") })
+        val ready = VibeHostOverview(connected = true, installed = true, project = "p", conversation = chat.id,
+            projects = listOf(VibeProject("p", "Workspace")), conversations = listOf(chat),
+            messages = listOf(VibeMessage(1, "user", "Read the file")), detail = VibeDetail(document = doc))
+        view.accept(view.host, ready)
+        view.go(VibeScreen.Chat)
+        val draft = TextFieldValue("다음 요청", TextRange(3))
+        view.editDraft(view.key, draft)
+        var manual = 0
+        var settings = 0
+        val content: @Composable () -> Unit = { view.Ide(model, { manual++ }, { settings++ }, {}) }
+        fun SemanticsNode.press() = assertTrue(config[SemanticsActions.OnClick].action!!.invoke())
+        for ((width, height, scale) in listOf(Triple(320, 640, 1f), Triple(390, 740, 2f), Triple(600, 800, 1f),
+            Triple(844, 390, 1f))) {
+            inspectVibePanel(width, height, scale, content) { nodes ->
+                val mode = nodes.described(t("vibe.switch_manual")).single()
+                val gear = nodes.described(t("common.settings")).single()
+                assertEquals(0f, mode.boundsInRoot.left)
+                assertEquals(width.toFloat(), gear.boundsInRoot.right)
+                assertTrue(nodes.withText(chat.name).any { it.boundsInRoot.top <= 32 })
+                val buttons = nodes.filter { it.boundsInRoot.bottom == height.toFloat() &&
+                    it.config.contains(SemanticsActions.OnClick) }.sortedBy { it.boundsInRoot.left }
+                assertTrue(buttons.size >= 6, "$width x $height ${buttons.map { it.boundsInRoot }}")
+                assertTrue(buttons.all { it.boundsInRoot.width >= 48 && it.boundsInRoot.height >= 48 })
+                assertTrue(buttons.zipWithNext().all { (a,b) -> a.boundsInRoot.right <= b.boundsInRoot.left })
+                assertTrue(buttons.first().config[SemanticsProperties.Selected])
+                mode.press()
+                gear.press()
+                buttons[3].press()
+            }
+            assertEquals(VibeScreen.Tasks, view.screen)
+            view.openSection(VibeScreen.Files)
+            assertEquals(VibeScreen.Code, view.screen)
+            assertEquals("src/main.kt", view.current?.base?.file)
+            view.openSection(VibeScreen.Files)
+            assertEquals(VibeScreen.Files, view.screen)
+            view.accept(view.host, ready)
+            view.openSection(VibeScreen.Chat)
+            assertEquals(draft, view.drafts[view.key])
+        }
+        assertEquals(4, manual)
+        assertEquals(4, settings)
+        view.back()
+        assertEquals(VibeScreen.Home, view.screen)
+        inspectVibePanel(360, 640, content = content) { nodes ->
+            nodes.described(t("vibe.home_logs")).single().press()
+        }
+        assertEquals(VibeScreen.HomeLogs, view.screen)
+    }
+
+    @Test fun tabletSideToolsKeepTheEmptyEditorAndSplitGroupsOnScreen() = withIdeModel { model ->
+        val view = VibeMemory()
+        view.host = "lab"
+        val doc = VibeDocument(file = "src/main.kt", text = "hello")
+        view.accept(view.host, VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
+            projects = listOf(VibeProject("p", "Lab")), conversations = listOf(VibeConversation("c", "Chat title")),
+            detail = VibeDetail(folder = ".", document = doc)))
+        view.go(VibeScreen.Chat)
+        view.tabs.resize(true, view)
+        view.go(VibeScreen.Code)
+        view.closeFile(view.scope to doc.file)
+        val content: @Composable () -> Unit = { view.Ide(model, {}, {}, {}) }
+        inspectVibePanel(1200, 740, content = content) { nodes ->
+            val center = nodes.vibeControl(t("vibe.open_tree")).boundsInRoot
+            val draft = nodes.single { it.config.contains(SemanticsActions.SetText) }
+            assertTrue(center.left > 240 && center.right <= draft.boundsInRoot.left)
+            assertEquals(2, nodes.described(t("vibe.close_panel")).size)
+            assertTrue(nodes.described(t("vibe.expand")).isEmpty())
+        }
+        val left = view.tabs.workspace.activeGroup
+        val chatTab = view.tabs.workspace.groups.getValue(left).tabs.single { view.tabs.page(it)?.screen == VibeScreen.Chat }
+        view.tabs.change(view) {
+            val parts = it.split(left, SplitAxis.Horizontal, 900f, 540f)
+            parts.move(chatTab, parts.activeGroup)
+        }
+        val split = view.tabs.workspace
+        view.docks.inspect(VibeScreen.Tasks, null)
+        inspectVibePanel(900, 640, content = content) { nodes ->
+            assertEquals(2, view.tabs.workspace.groups.size)
+            assertTrue(view.tabs.background.any { it.screen == VibeScreen.Code })
+            assertTrue(nodes.described(t("vibe.close_panel")).any { it.boundsInRoot.left > 450 })
+            assertTrue(nodes.described(t("vibe.expand")).isEmpty())
+        }
+        assertEquals(split, view.tabs.workspace)
     }
 
     @Test fun popupAndFileLifecycleKeepTargetSelectionAndHistory() {
@@ -380,9 +476,12 @@ class VibeWorkspaceTest {
         assertEquals(VibeScreen.Logs,view.docks.bottom)
         view.next()
         view.closeFile(view.scope to doc.file)
-        assertEquals(VibeScreen.Chat,view.screen)
+        assertEquals(VibeScreen.Code,view.screen)
         assertNull(view.current)
-        assertTrue(view.tabs.workspace.groups.values.flatMap { it.tabs }.none { view.tabs.page(it)?.screen == VibeScreen.Code })
+        assertEquals(tab, view.tabs.selected)
+        assertTrue(view.docks.layout(1200, 680, view.screen, false, false).center)
+        view.go(VibeScreen.Chat)
+        assertEquals(VibeScreen.Chat, view.tabs.selected?.screen)
         assertEquals(draft,view.drafts[view.key])
         view.go(VibeScreen.Diff)
         assertTrue(view.attach("review"))
@@ -534,6 +633,15 @@ class VibeWorkspaceTest {
         assertEquals("0", VibeLimit(used = 100.0).percent)
         assertEquals("0", VibeLimit(used = Double.NaN).percent)
         assertEquals("Claude and GPT models", agy.tightest.single().scope)
+        val limits = VibeUsage(limits = listOf(VibeLimit("seven_day", scope = "a"), VibeLimit("seven_day"),
+            VibeLimit("credits", scope = "b"), VibeLimit("five_hour", scope = "a"), VibeLimit("five_hour")))
+        assertEquals(listOf("five_hour", "seven_day", "credits"), limits.tightest.map { it.window })
+        assertEquals(listOf("five_hour", "seven_day", "afive_hour", "aseven_day", "bcredits"),
+            limits.cardLimits.map { it.scope + it.window })
+        val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT).format(java.util.Date(4_102_444_800_000L))
+        assertTrue(codex.limits.first().resetLabel(0)!!.endsWith(" · $clock"))
+        assertTrue(claude.retry(0)!!.endsWith(" · $clock"))
+        assertNull(codex.limits.last().resetLabel(0))
         assertEquals(t("vibe.credits"), VibeLimit("credits").limit.title())
         assertEquals(60, VibeUsage(blocked = 1000.0).blockedFor(940_000))
         assertNull(VibeUsage(blocked = 1000.0).blockedFor(1_000_000))
@@ -1136,6 +1244,72 @@ class VibeWorkspaceTest {
         assertEquals("rust", code.language)
         assertEquals("let x = \"[skip](ignore.rs)\";\n", code.text)
         assertEquals(message.links, job.links)
+    }
+
+    @Test fun chatFoldsOlderToolsAcrossPagesButKeepsExchangesAndSearchResults() {
+        val view = VibeMemory()
+        view.host = "lab"
+        val tools = (1L..1500L).map { VibeMessage(it, "tool", "read $it") }
+        val chat = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c", messages = tools)
+        view.accept(view.host, chat)
+        fun rows(messages: List<VibeMessage>) = vibeChatRows(messages, "", view.unfoldedTools, view.expandedTools)
+        val run = rows(tools.drop(500)).first() as VibeChatRow.Tools
+        assertEquals(1000, run.count)
+        assertEquals(listOf(1496L, 1497L, 1498L, 1499L, 1500L), rows(tools).drop(1).map { it.id })
+        assertEquals(5, rows(tools.take(5)).size)
+        view.toggleGroup(run)
+        val paged = rows(tools)
+        assertEquals(1501, paged.size)
+        assertEquals(run.id, paged.first().id)
+        view.toggleTool(510)
+        view.accept(view.host, chat.copy(conversation = "other"))
+        assertEquals(6, rows(tools).size)
+        view.accept(view.host, chat)
+        view.toggleGroup(paged.first() as VibeChatRow.Tools)
+        assertFalse(view.toolExpanded(510))
+        view.toggleTool(1495)
+        assertEquals(1495L, rows(tools)[1].id)
+        val user = VibeMessage(0, "user", "request")
+        val exchange = VibeMessage(8, "agent", "handoff", exchange = VibeExchange(peer = "B"))
+        val history = listOf(user) + tools.take(7) + exchange + tools.drop(8).take(7)
+        val grouped = rows(history)
+        assertEquals(listOf(0L, "tools:1", 3L, 4L, 5L, 6L, 7L, 8L, "tools:9", 11L, 12L, 13L, 14L, 15L),
+            grouped.map { it.id })
+        assertEquals(14, vibeChatRows(history, "READ").size)
+    }
+
+    @Test fun toolGroupButtonRevealsEarlierOutputAndOnlyKnownEffort() {
+        val view = VibeMemory()
+        view.host = "lab"
+        val profile = buildJsonObject { put("agent", "Codex"); put("model", "gpt"); put("effort", "high") }
+        val task = VibeTask(id = "t", profile = profile)
+        val sample = VibeMessage(role = "tool", agent = "Codex", model = "gpt", task = "t")
+        val author = "${sample.author} · high"
+        assertEquals(author, sample.toolAuthor(listOf(task)))
+        assertEquals(author, sample.toolAuthor(listOf(task.copy(origin = profile, profile = JsonNull))))
+        val different = JsonObject(profile + ("effort" to JsonPrimitive("low")))
+        assertEquals(sample.author, sample.toolAuthor(listOf(task.copy(origin = different))))
+        assertEquals(sample.author, sample.toolAuthor(listOf(task.copy(id = "another"))))
+        assertEquals(sample.author, sample.toolAuthor(listOf(task.copy(profile = JsonObject(profile - "effort")))))
+        val chat = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
+            messages = (1L..7L).map { sample.copy(seq = it, body = "read $it", state = if (it == 1L) "failed" else "done") },
+            tasks = listOf(task))
+        view.accept(view.host, chat)
+        view.go(VibeScreen.Chat)
+        val content: @Composable () -> Unit = { view.Conversation(false, false, {}) {} }
+        val title = tr("vibe.tools_used", 7)
+        inspectVibePanel(360, 740, content = content) { nodes ->
+            assertTrue(nodes.described("read 1").isEmpty())
+            assertEquals(5, nodes.described(author).size)
+            assertTrue(nodes.withText("${t("vibe.failed")} 1").isNotEmpty())
+            assertTrue(nodes.vibeControl(title).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        inspectVibePanel(360, 740, content = content) { nodes ->
+            assertEquals(7, nodes.described(author).size)
+            assertTrue(nodes.described("read 1").isNotEmpty())
+            assertTrue(nodes.vibeControl(title).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertTrue(view.unfoldedTools.isEmpty())
     }
 
     @Test fun historyUpdatesKeepTheReaderDraftAndExpandedToolsScoped() {

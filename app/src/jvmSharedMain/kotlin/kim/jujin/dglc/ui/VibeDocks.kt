@@ -23,7 +23,7 @@ internal class VibeDocks {
     private var preferInspector by mutableStateOf(false)
     var hideInspector by mutableStateOf(false)
     var bottom by mutableStateOf<VibeScreen?>(null)
-    var maximized by mutableStateOf<Dock?>(null)
+    var trayMaximized by mutableStateOf(false)
     var leftWidth by mutableFloatStateOf(240f)
     var rightWidth by mutableFloatStateOf(344f)
     var bottomHeight by mutableFloatStateOf(240f)
@@ -33,45 +33,41 @@ internal class VibeDocks {
         // Use the window before IME insets so a phone in landscape stays on its
         // current page and a keyboard cannot turn a tablet into a phone.
         if (!wideWorkspace(width, windowHeight)) return VibeLayout(false, true, null, null, null,
-            !keyboard && height >= 240 && screen != HomeLogs)
+            !keyboard && height >= 240)
         val project = screen !in listOf(Home, HomeLogs)
         val editing = screen == Code || screen == Diff
-        val full = maximized
-        val twoColumns = width < 1200
-        val showInspector = preferInspector && project && !split && !hideInspector && inspector != screen
+        if (trayMaximized && bottom != null && screen !in listOf(Terminal, Logs, HomeLogs)) {
+            return VibeLayout(true, false, null, null, bottom, false)
+        }
+        // A side tool never replaces the workspace. Reserve the rest for the
+        // selected page and only open a side explicitly beside split groups.
+        val oneSide = width < 1200 || split
+        val showInspector = preferInspector && project && !hideInspector && inspector != screen
         val left = when {
-            full != null && full != Dock.Left -> null
-            full == Dock.Left -> explorer ?: if (project) Files else Projects
             keyboard || hideExplorer || screen in listOf(Files, Changes) -> null
-            twoColumns && showInspector -> null
-            !project -> Projects.takeIf { width >= 1200 || explorer == Projects }
-            else -> explorer ?: if (width >= 1200) (if (screen == Diff) Changes else Files) else null
+            oneSide && showInspector -> null
+            !project -> Projects.takeIf { !oneSide || explorer == Projects }
+            else -> explorer ?: if (!oneSide) (if (screen == Diff) Changes else Files) else null
         }
         val right = when {
-            !project || full != null && full != Dock.Right -> null
-            full == Dock.Right -> inspector ?: Chat
-            hideInspector || split || left != null && twoColumns -> null
-            keyboard && !(editing && inspector != Tasks) -> null
+            !project || hideInspector || left != null && oneSide -> null
+            split && !showInspector -> null
+            keyboard && inspector != Chat && !(editing && inspector == null) -> null
             else -> inspector ?: Chat.takeIf { editing }
-        }?.takeUnless { it == screen && full != Dock.Right }
-        val tray = when {
-            full == Dock.Bottom -> bottom
-            full != null || keyboard && !(bottom == Terminal && terminalInput) -> null
-            else -> bottom
-        }
-        return VibeLayout(true, full == null || (left == null && right == null && tray == null),
-            left, right, tray, false)
+        }?.takeUnless { it == screen }
+        val tray = bottom.takeUnless { keyboard && !(it == Terminal && terminalInput) }
+        return VibeLayout(true, true, left, right, tray, false)
     }
 
     fun revealChat() {
-        maximized = null
+        trayMaximized = false
         hideInspector = false
         preferInspector = false
         inspector = null
     }
 
     fun close(dock: Dock) {
-        maximized = null
+        trayMaximized = false
         when (dock) {
             Dock.Left -> hideExplorer = true
             Dock.Right -> hideInspector = true
@@ -79,26 +75,22 @@ internal class VibeDocks {
         }
     }
 
-    fun maximize(dock: Dock) {
-        maximized = dock.takeUnless { it == maximized }
-    }
-
     fun explore(page: VibeScreen, visible: VibeScreen?) {
-        maximized = null
+        trayMaximized = false
         hideExplorer = visible == page
         preferInspector = false
         explorer = page
     }
 
-    fun inspect(page: VibeScreen, visible: VibeScreen?, split: Boolean) {
+    fun inspect(page: VibeScreen, visible: VibeScreen?) {
         hideInspector = visible == page
         preferInspector = !hideInspector
         inspector = page
-        maximized = Dock.Right.takeIf { split && !hideInspector }
+        trayMaximized = false
     }
 
     fun openBottom(page: VibeScreen) {
-        maximized = null
+        trayMaximized = false
         bottom = page
     }
 }
