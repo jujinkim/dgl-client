@@ -3157,6 +3157,41 @@ fn split_chat(cx: &mut TestAppContext) -> (gpui::Entity<Desktop>, &mut VisualTes
     (view, ui)
 }
 
+#[gpui::test]
+fn window_title_follows_the_focused_vibe_page_even_without_a_tab_strip(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    let check = |ui: &mut VisualTestContext, label: &str| {
+        view.read_with(ui, |s, _| {
+            assert_eq!(
+                s.window_title,
+                format!("{} - {label}", crate::app_info::base_title())
+            );
+        });
+    };
+    check(ui, super::t("vibe.title"));
+    click(ui, "v-new");
+    check(ui, &format!("{} · DGL · Mac Studio", super::t("vibe.new")));
+    click(ui, "v-tab-1");
+    check(ui, "Reconnect after sleep · DGL · Mac Studio");
+    view.update(ui, |s, cx| {
+        s.vibe.hosts.get_mut("Mac Studio").unwrap().conversations[0].name = "Updated\nname".into();
+        cx.notify();
+    });
+    redraw(ui);
+    check(ui, "Updated name · DGL · Mac Studio");
+    ui.simulate_resize(size(px(600.), px(500.)));
+    redraw(ui);
+    view.update(ui, |s, cx| s.navigate(super::Tasks, cx));
+    redraw(ui);
+    check(
+        ui,
+        &format!("{} · DGL · Mac Studio", super::t("vibe.tasks")),
+    );
+    view.update(ui, |s, cx| s.navigate(super::Home, cx));
+    redraw(ui);
+    check(ui, super::t("vibe.home"));
+}
+
 // Queue a selection without letting the in-memory provider resolve it yet.
 fn queue_chat(s: &mut Desktop, project: &str, chat: Option<&str>, cx: &mut gpui::Context<Desktop>) {
     s.vibe.sample = false;

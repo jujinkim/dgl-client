@@ -1348,11 +1348,6 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(not(target_os = "macos"))]
         self.drive_file_drag(window, cx);
-        let title = self.app_window_title();
-        if self.window_title != title {
-            window.set_window_title(&title);
-            self.window_title = title;
-        }
         let dark = match self.local.preferences.theme.as_str() {
             "light" => false,
             "dark" => true,
@@ -1406,6 +1401,12 @@ impl Render for Desktop {
         self.agents.next_age_update = None;
         self.launch_access.begin_frame();
         let mut root = self.render_workspace(window, cx);
+        // Vibe resolves the selected tab and applies incoming chat names during layout.
+        let title = self.app_window_title();
+        if self.window_title != title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
         if let Some(dialog) = self.dialog.clone() {
             let (kind, inputs) = match &dialog {
                 Dialog::Host {

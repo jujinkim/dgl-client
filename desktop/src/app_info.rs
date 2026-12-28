@@ -15,9 +15,13 @@ pub fn base_title() -> String {
 
 impl Desktop {
     pub(super) fn app_window_title(&self) -> String {
-        let title = match self.active_files() {
-            Some(files) => Some(self.files[&files].title()),
-            None => self.active_tab().map(Tab::title),
+        let title = if self.showing_vibe() {
+            Some(self.vibe_window_title())
+        } else {
+            match self.active_files() {
+                Some(files) => Some(self.files[&files].title()),
+                None => self.active_tab().map(Tab::title),
+            }
         };
         title.map_or_else(base_title, |title| format!("{} - {title}", base_title()))
     }

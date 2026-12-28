@@ -100,10 +100,23 @@ fn vibe_toggle_keeps_terminal_identity_and_device_preference(cx: &mut TestAppCon
     let (view, ui) = setup(cx);
     let terminal = add_terminal(&view, ui);
     redraw(ui);
+    let manual_title = view.read_with(ui, |s, _| s.window_title.clone());
     for expected in [true, false] {
         click_id(ui, "vibe-toggle");
         view.read_with(ui, |app, _| {
             assert_eq!(app.active_tab().unwrap().terminal, terminal);
+            if expected {
+                assert_eq!(
+                    app.window_title,
+                    format!(
+                        "{} - {}",
+                        super::app_info::base_title(),
+                        super::t("vibe.title")
+                    )
+                );
+            } else {
+                assert_eq!(app.window_title, manual_title);
+            }
             assert_eq!(app.local.preferences.vibe_mode, expected);
             let bytes = std::fs::read(&app.path).unwrap();
             let saved = dgl_core::model::LocalState::decode(&bytes).unwrap();

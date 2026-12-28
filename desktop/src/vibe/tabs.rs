@@ -571,8 +571,25 @@ impl Desktop {
         }
         self.focus_vibe_group(w, cx);
     }
-    fn vibe_page_label(&self, page: &Page) -> String {
-        let place = &page.place;
+    pub(crate) fn vibe_window_title(&self) -> String {
+        if self.local.preferences.vibe_yolo.is_none() {
+            return t("vibe.title").into();
+        }
+        let tabs = &self.vibe.tabs;
+        if tabs.wide() {
+            if let Some(id) = tabs.workspace.selected() {
+                let page = &tabs.pages[&id];
+                return self.vibe_page_label(&page.place, page.latest);
+            }
+            if tabs.multiple() {
+                return t("vibe.title").into();
+            }
+        }
+        // A compact window can navigate without changing the saved tab selection.
+        self.vibe_page_label(&self.vibe.here, self.vibe.selecting_latest())
+    }
+
+    fn vibe_page_label(&self, place: &Place, latest: bool) -> String {
         if place.screen == Home {
             return t("vibe.home").into();
         }
@@ -584,7 +601,7 @@ impl Desktop {
             .map(|p| p.name.as_str())
             .unwrap_or(&place.project);
         let name = match place.screen {
-            Chat if page.latest => t("vibe.chat"),
+            Chat if latest => t("vibe.chat"),
             Chat => place.chat_title(&self.vibe),
             Tasks => t("vibe.tasks"),
             Files => t("vibe.files"),
@@ -592,6 +609,7 @@ impl Desktop {
             Home => unreachable!(),
         };
         format!("{name} · {project} · {}", self.host_label(&place.host))
+            .replace(char::is_control, " ")
     }
 
     pub(super) fn vibe_strip(&mut self, group: GroupId, cx: &mut Context<Self>) -> Div {
@@ -617,7 +635,8 @@ impl Desktop {
                 s.move_vibe_page(page.0, group, None, w, cx)
             }));
         for &tab in &g.tabs {
-            let label = self.vibe_page_label(&tabs.pages[&tab]);
+            let page = &tabs.pages[&tab];
+            let label = self.vibe_page_label(&page.place, page.latest);
             let entity = cx.entity();
             let selected = g.selected == Some(tab);
             let button = self
@@ -633,7 +652,7 @@ impl Desktop {
                 .max_w(px((tabs.size(group).0 - 152.).clamp(84., 212.)))
                 .native_tooltip(label.clone())
                 .cursor_move()
-                .on_drag(DragPage(tab, label), move |page, _, _, cx| {
+                .on_drag(DragPage(tab, label.clone()), move |page, _, _, cx| {
                     entity.update(cx, |s, cx| {
                         s.vibe.tabs.pointer.dragging_tab = Some(page.0);
                         s.vibe.tabs.menu = None;
@@ -655,10 +674,7 @@ impl Desktop {
                         d.child(self.vicon(
                             format!("v-tab-menu-{tab}"),
                             UiIcon::More,
-                            tr!(
-                                "workspace.tab_menu",
-                                self.vibe_page_label(&tabs.pages[&tab])
-                            ),
+                            tr!("workspace.tab_menu", label),
                             cx,
                             move |s, _, _| {
                                 let menu = &mut s.vibe.tabs.menu;
