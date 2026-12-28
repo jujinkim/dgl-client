@@ -432,7 +432,7 @@ def mutation(db, q, mux):
 
 
 def summaries(db):
-    result = rows(db, """SELECT c.project, c.id AS conversation, c.name, r.status, r.settings,
+    result = rows(db, """SELECT c.project, c.id AS conversation, c.name, r.id AS run, r.status, r.settings,
         (SELECT count(*) FROM approval WHERE run=r.id AND answer IS NULL) approvals,
         (SELECT count(*) FROM workspace w JOIN task t ON t.id=w.task JOIN run u ON u.id=t.run
             WHERE u.conversation=c.id AND w.status='review') reviews,
@@ -446,6 +446,12 @@ def summaries(db):
     for item in result:
         item['status'] = item['status'] or ''
         item['agent'] = (json.loads(item.pop('settings') or '{}').get('main') or {}).get('agent', '')
+        run = item.pop('run')
+        # Which questions are open, never what they say. A client tells a new one from one it knows by its ID.
+        item['asks'] = [dict(id=a['id'], kind=a['kind'],
+                             agent=json.loads(a['profile'] or '{}').get('agent') or item['agent'])
+                        for a in rows(db, """SELECT a.id,a.kind,t.profile FROM approval a LEFT JOIN task t ON t.id=a.task
+                            WHERE a.run=? AND a.answer IS NULL ORDER BY a.rowid""", run)] if item['approvals'] else []
     return result
 
 
@@ -766,6 +772,11 @@ def handle(db, q, mux, cache=None, session_mux=None):
         return dict(installed=True, **home_page(db, before))
     if op == 'homeBody':
         return home_bodies(db, q.get('seqs'))
+    if op == 'questions':
+        # Nobody is looking at Vibe. This only reads, and leaves the quota and the managers alone.
+        with db:
+            db.execute('BEGIN')
+            return dict(installed=True, projects=rows(db, 'SELECT id,name FROM project'), summaries=summaries(db))
     extra = {}
     if op in ('file', 'diff', 'git'):
         extra = dict(detail=detail(db, q))

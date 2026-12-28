@@ -507,6 +507,7 @@ impl Desktop {
             let notice = dgl_core::agent::Notice {
                 endpoint: "native-probe".into(),
                 read: false,
+                chat: None,
                 event: dgl_core::agent::AgentEvent {
                     id: "native-probe".into(),
                     seq: 1,
@@ -525,7 +526,7 @@ impl Desktop {
             self.agents.inbox.recent.push_front(notice.clone());
             eprintln!(
                 "DGL_NOTIFICATION_PROBE_REQUESTED={}",
-                notifications::show(&notice, None)
+                notifications::show(&notice, notifications::title(&notice, None))
             );
             cx.notify();
         }

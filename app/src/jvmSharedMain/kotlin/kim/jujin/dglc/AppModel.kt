@@ -2,6 +2,7 @@ package kim.jujin.dglc
 
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.LocalRepository
+import kim.jujin.dglc.ui.openVibeChat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -203,10 +204,17 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
                     remote.panes.filter { it.window == window?.id && (!window.zoomed || it.active) }
                         .map { "${client.agentEndpoint}:${client.agents.value.server}:${it.id}" }
                 }.toSet()
+                val preferences = local.value.preferences
+                val chats = if (foreground && preferences.vibeMode) vibe.chatsOnScreen.map(::vibeChatKey) else emptyList()
+                val following = mutableListOf<String>()
                 val result = synchronized(agentInbox) {
                     if (!isActive) return@launch
-                    agentInbox.tick(connections.value.map { it.agentEndpoint to it.observedAgents }, keys, local.value.preferences.agentNotifications)
+                    for ((host, client) in vibe.sources(connections.value, hostProbes.value))
+                        if (agentInbox.followVibe(client, preferences.agentNotifications)) following += host
+                    agentInbox.tick(connections.value.map { it.agentEndpoint to it.observedAgents }, keys + chats, preferences.agentNotifications)
                 }
+                // Without a tab this connection would close while the request still runs.
+                following.forEach(::touchProbe)
                 agentNotifications.value = result.recent
                 result.deliver.forEach { runCatching { sendAgentNotification(it) } }
                 delay(250)
@@ -216,6 +224,14 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     fun openAgentNotice(id: String) {
         val notice = agentNotifications.value.firstOrNull { it.id == id }
         agentInbox.markRead(id)
+        notice?.chat?.let { chat ->
+            if (local.value.hosts.none { it.id == notice.endpoint }) agentNavigationError.value = t("agent.target_connection_closed")
+            else {
+                openVibeChat(notice.endpoint, chat)
+                agentNavigation.value += 1
+            }
+            return
+        }
         val client = notice?.let { n -> connections.value.firstOrNull { c ->
             c.agentEndpoint == n.endpoint && c.status.value.phase == Phase.Ready && c.agents.value.current(System.currentTimeMillis()) &&
                 c.agents.value.server == n.event.server && c.agents.value.observations.any { it.run == n.event.run && it.pane == n.event.pane }

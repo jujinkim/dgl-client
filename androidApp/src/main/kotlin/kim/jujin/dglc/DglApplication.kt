@@ -52,7 +52,7 @@ class AndroidConnectionRuntime(private val application: DglApplication) {
                 try { service?.refreshNotification() } catch (_: RuntimeException) { serviceFailed(); service?.stopMaintaining() }
             }
         }
-        app.sendAgentNotification = { notice -> notifications.show(notice, app.connections.value) }
+        app.sendAgentNotification = { notice -> notifications.show(notice, app.connections.value, app.local.value.hosts) }
         scope.launch { app.observeSessionTabs() }
         scope.launch {
             val phases = app.connections.flatMapLatest { clients ->

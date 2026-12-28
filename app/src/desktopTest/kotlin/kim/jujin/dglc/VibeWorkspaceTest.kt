@@ -75,6 +75,34 @@ class VibeWorkspaceTest {
         return view
     }
 
+    @Test fun onlyChatsWhoseQuestionsAreDrawnCountAsSeen() {
+        val split = splitChat()
+        // The active group is empty. The chat beside it counts once its group is drawn.
+        assertEquals(emptySet(), split.readableChats(true, null, open = false))
+        split.tabs.showing(split.tabs.workspace.groups.keys)
+        assertEquals(setOf("first"), split.readableChats(true, null, open = false))
+        assertEquals(emptySet(), split.readableChats(false, null, open = false))
+
+        val view = VibeMemory()
+        view.host = "lab"
+        view.accept(view.host, VibeHostOverview(connected = true, installed = true, project = "p", conversation = "first"))
+        view.go(VibeScreen.Chat)
+        fun shown(center: Boolean = true, right: VibeScreen? = null) = view.readableChats(center, right, open = true)
+        assertEquals(setOf("first"), shown())
+        assertEquals(emptySet(), shown(center = false))
+        assertEquals(setOf("first"), shown(center = false, right = VibeScreen.Tasks))
+        assertEquals(emptySet(), view.readableChats(true, null, open = false))
+        view.go(VibeScreen.Files)
+        assertEquals(emptySet(), shown(right = VibeScreen.Usage))
+        assertEquals(setOf("first"), shown(right = VibeScreen.Chat))
+        view.go(VibeScreen.Models)
+        assertEquals(emptySet(), shown(right = VibeScreen.Chat))
+        view.go(VibeScreen.Approval)
+        assertEquals(setOf("first"), shown())
+        view.ask("sure?") {}
+        assertEquals(emptySet(), shown())
+    }
+
     @Test fun composerReservesTouchTargetsInNarrowSplitAndInlineLayouts() {
         val profile = buildJsonObject { put("model", "long-model".repeat(30)) }
         val ready = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",

@@ -74,6 +74,7 @@ class RustClientConnection(
         native?.setTitleUpdatesEnabled(enabled)
     }
     @Volatile private var native: NativeConnection? = null
+    internal val vibeSource get() = native
     private var stateJob: Job? = null
     private var outputJob: Job? = null
     private var outputFailed = false

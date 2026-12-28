@@ -73,6 +73,7 @@
   "agent.notification_channel_description": "질문·승인 요청·응답 종료 신호·명시적 오류",
   "agent.notifications": "에이전트 알림",
   "agent.observed_event_types": "수신 확인 이벤트: {0}",
+  "agent.open_chat": "대화 열기",
   "agent.os_notification_registration_failed": "OS 알림 등록 실패: 패키지 실행과 시스템 알림 설정을 확인하세요.",
   "agent.os_notification_request_failed": "OS 알림을 요청하지 못했습니다. 앱 내 알림은 유지됩니다.",
   "agent.os_notifications": "OS 알림",

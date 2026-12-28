@@ -340,6 +340,26 @@ impl Panel {
     pub(super) fn dirty(&self, cx: &App) -> bool {
         self.docs.values().any(|d| d.dirty(cx))
     }
+    /// The chats whose questions can be read right now in a window this wide.
+    /// Home and the project list only count them.
+    pub(super) fn chats_on_screen(&self, width: f32) -> Vec<&str> {
+        if !matches!(self.setup, None | Some(Requests)) || self.prompt.is_some() {
+            return vec![];
+        }
+        let page = |screen| matches!(screen, Chat | Tasks);
+        let center = self.maximized.is_none() && page(self.here.screen);
+        let docked = self.right_visible(width)
+            && matches!(self.inspector(), Some(Inspector::Chat | Inspector::Tasks));
+        let mut chats = Vec::new();
+        if (center || docked || self.setup == Some(Requests)) && !self.switching_page() {
+            chats.push(self.state().conversation.as_str());
+        }
+        if self.maximized.is_none() {
+            let tiled = self.tabs.background().filter(|p| page(p.screen));
+            chats.extend(tiled.map(|p| p.conversation.as_str()));
+        }
+        chats
+    }
     fn go(&mut self, screen: Screen) {
         self.close_setup();
         if self.here.screen == screen
@@ -613,6 +633,53 @@ impl Desktop {
         self.local.preferences.vibe_mode
     }
     pub(super) fn set_vibe(&mut self, on: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.switch_vibe(on, cx);
+        if on {
+            w.focus(&self.focus)
+        } else {
+            self.group_focus(self.workspace.active, w, cx)
+        }
+    }
+    /// Shows the chat that a notification came from, from either mode.
+    pub(super) fn open_vibe_notice(
+        &mut self,
+        host: &str,
+        chat: &dgl_core::vibe::VibeChat,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.vibe_hosts().iter().any(|h| h.id == host) {
+            return false;
+        }
+        if !self.showing_vibe() {
+            self.switch_vibe(true, cx);
+        }
+        let v = &self.vibe;
+        let here = v.here.host == host
+            && v.here.screen != Home
+            && v.state().conversation == chat.conversation
+            && !v.switching_page();
+        if here {
+            self.vibe.prompt = None;
+            self.vibe.go(Chat);
+            self.vibe.reveal_chat();
+        } else {
+            self.open_vibe(
+                host.into(),
+                chat.project.clone(),
+                Some(chat.conversation.clone()),
+                cx,
+            );
+        }
+        // A row of the list is clicked while its window is already being updated.
+        let focus = self.focus.clone();
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                let _ = cx.update_window(handle, |_, w, _| w.focus(&focus));
+            }
+        });
+        true
+    }
+    fn switch_vibe(&mut self, on: bool, cx: &mut Context<Self>) {
         self.local.preferences.vibe_mode = on;
         self.vibe.intro_off = false;
         self.launcher.opened = None;
@@ -628,9 +695,6 @@ impl Desktop {
                 self.vibe.here.screen = Home;
             }
             self.vibe.home_tick = 0;
-            w.focus(&self.focus)
-        } else {
-            self.group_focus(self.workspace.active, w, cx)
         }
         self.save();
         cx.notify()

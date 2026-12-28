@@ -3,6 +3,8 @@ mod markdown;
 pub use markdown::{VibeAlignment, VibeBlock, VibeColumn, VibeSpan};
 mod model;
 pub use model::*;
+mod notice;
+pub use notice::{VibeChat, VibeQuestions, chat_key};
 mod preview;
 mod progress;
 mod request;
@@ -315,6 +317,9 @@ struct Board {
     version: u64,
     generation: Option<u64>,
     requested: Option<Instant>,
+    /// A lease of its own: notices need the next question while no workspace is open.
+    followed: Option<Instant>,
+    questions: Option<Arc<VibeQuestions>>,
     pending: Option<Value>,
     references: Option<VibeReferences>,
     folders: Option<VibeFolders>,
@@ -607,6 +612,10 @@ impl Board {
         // A quota refresh has a receipt but, like a poll, it changes nothing.
         let action = request["id"].is_string() && request["op"] != "usage";
         let fail = reply["error"].as_str().unwrap_or_default();
+        if !fail.is_empty() && request["op"] == "questions" {
+            // Nobody asked for this read, so nobody is told that it failed.
+            return Ok(());
+        }
         if !fail.is_empty() {
             self.error = fail.into();
             if reply.get("projects").is_none() {
@@ -621,6 +630,13 @@ impl Board {
         }
         let mut state: VibeHostOverview =
             serde_json::from_value(reply).map_err(|_| Error::Protocol)?;
+        if state.installed {
+            self.questions = Some(Arc::new(state.questions()));
+        }
+        // The workspace is closed. Its snapshot stays invalid until it asks for a new one.
+        if request["op"] == "questions" {
+            return Ok(());
+        }
         state.ack.clear();
         let prior = &self.snapshot;
         let moved = prior.project != state.project || prior.conversation != state.conversation;
@@ -827,8 +843,11 @@ impl Client {
                 let visible = b.requested.is_some_and(|t| {
                     t.elapsed() < Duration::from_secs(if b.summary { 7 } else { 4 })
                 });
-                if !visible && b.pending.is_none() {
+                let hidden = !visible && b.pending.is_none();
+                if hidden {
                     b.requested = None;
+                }
+                if hidden && !b.followed() {
                     None
                 } else if !current.browses_sessions()
                     || current.checking
@@ -838,8 +857,14 @@ impl Client {
                         b.invalidate();
                     }
                     None
-                } else if absent && b.generation.is_some() && b.pending.is_none() {
+                } else if absent && (hidden || b.generation.is_some()) && b.pending.is_none() {
                     None
+                } else if hidden {
+                    // Returning to the workspace starts from a new snapshot, as without this lease.
+                    if b.generation.is_some() {
+                        b.invalidate();
+                    }
+                    Some(json!({"op":"questions"}))
                 } else if b.summary && b.reading_home && last_summary.elapsed() >= interval {
                     Some(b.scope())
                 } else {
@@ -927,7 +952,7 @@ impl Client {
                         b.error = "transport".into();
                     }
                 }
-            } else if self.board.lock().unwrap().requested.is_none() {
+            } else if self.board.lock().unwrap().unused() {
                 if let Some(p) = pipe.take() {
                     self.disconnect();
                     p.close().await;
@@ -940,6 +965,8 @@ impl Client {
                 let board = self.board.lock().unwrap();
                 if board.pending.is_some() {
                     0
+                } else if board.requested.is_none() {
+                    5000
                 } else if board.generation.is_none() && board.error.is_empty() {
                     200
                 } else if board.summary
@@ -2224,6 +2251,61 @@ mod tests {
             [1, 2, 3, 4, 5]
         );
         assert!(!b.snapshot.older);
+    }
+    #[test]
+    fn questions_are_read_with_every_snapshot_and_never_revive_a_closed_workspace() {
+        let client = Client::default();
+        let ask = |id: &str| json!([{"id":id,"kind":"permission","agent":"Claude"}]);
+        let detail = |asks: Value| {
+            json!({"installed":true,"project":"p","conversation":"c","seq":1,
+                "projects":[{"id":"p","name":"app"}],
+                "summaries":[{"project":"p","conversation":"c","name":"Fix","status":"waiting","asks":asks}]})
+        };
+        assert!(client.questions(false).is_none());
+        {
+            let mut b = client.board.lock().unwrap();
+            assert!(b.unused());
+            b.receive(detail(json!([])), &json!({"op":"snapshot"}), 1)
+                .unwrap();
+        }
+        let read = client.questions(false).unwrap();
+        assert!(read.running && read.open.is_empty());
+        // The inbox has its own lease. It neither renews nor replaces the workspace's.
+        client.questions(true);
+        {
+            let mut b = client.board.lock().unwrap();
+            assert!(b.requested.is_none() && b.followed() && !b.unused());
+        }
+        client.disconnect();
+        let closed = client.overview(0, false).unwrap();
+        assert!(!closed.connected);
+        {
+            let mut b = client.board.lock().unwrap();
+            b.receive(detail(ask("a")), &json!({"op":"questions"}), 1)
+                .unwrap();
+            assert!(b.generation.is_none() && !b.detail_ready);
+        }
+        assert!(client.overview(closed.version, false).is_none());
+        let read = client.questions(false).unwrap();
+        let (chat, open) = &read.open[0];
+        assert_eq!(
+            (chat.project_name.as_str(), chat.name.as_str()),
+            ("app", "Fix")
+        );
+        assert_eq!((open.id.as_str(), open.agent.as_str()), ("a", "Claude"));
+        // A failed read takes nothing back and leaves no message for the workspace.
+        client
+            .board
+            .lock()
+            .unwrap()
+            .receive(
+                json!({"installed":true,"error":"invalid"}),
+                &json!({"op":"questions"}),
+                1,
+            )
+            .unwrap();
+        assert_eq!(client.questions(false).unwrap(), read);
+        assert!(client.board.lock().unwrap().error.is_empty());
     }
     #[test]
     fn summary_replaces_previews_without_leaking_into_chat_on_refresh_or_reconnect() {

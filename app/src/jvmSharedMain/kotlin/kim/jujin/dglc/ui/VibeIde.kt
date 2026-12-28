@@ -51,6 +51,9 @@ import kim.jujin.dglc.ui.VibeScreen.*
         val left = if (projectMode) layout.left else layout.left?.let { Projects }
         val right = layout.right.takeIf { projectMode }
         val grouped = wide && screen !in listOf(Terminal,HomeLogs,Logs)
+        val shown = readableChats(layout.center, right, projectMode)
+        SideEffect { chatsOnScreen = shown }
+        DisposableEffect(this@Ide) { onDispose { chatsOnScreen = emptySet() } }
         val s = overview
         val needFiles = (left == Files || screen == Files && projectMode) && scope !in trees && s.connected && !s.busy && popup == null && prompt == null
         var attempted by remember(scope,left,screen) { mutableStateOf(false) }

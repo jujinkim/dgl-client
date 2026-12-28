@@ -6,6 +6,7 @@ from evidence import ROOT, context, write_report
 
 TESTS = {
     'VibeWorkspaceTest': ['ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups',
+                          'onlyChatsWhoseQuestionsAreDrawnCountAsSeen',
                           'composerReservesTouchTargetsInNarrowSplitAndInlineLayouts',
                           'messagesDuringARequestNameTheirChatAndSideQuestionsStayApart',
                           'planCardStartsTheWorkAndSideAnswersRepeatTheirQuestion',
@@ -96,6 +97,7 @@ TESTS = {
                       'sessionsReserveBeforeConnectAndReuseAcrossGroups', 'freshHostListingsCloseOnlyTabsForMissingSessions', 'createdSessionsOpenLikeTheirRowsOnlyForTheirGeneration',
                       'staleConnectionGenerationsRejectDelayedTargetsAndModalGates',
                       'notificationsReuseSessionTabsAndObserveEveryVisibleConnection',
+                      'vibeQuestionsAreFollowedInBothModesAndOpenTheirChat',
                       'titleUpdatesFollowForegroundAndVisibleGroupsWithoutSurfaceSubscriptions',
                       'connectionResourcesAreSharedPerConnectionAndReleasedTogether',
                       'sizeClaimsFollowTheLastFocusedShownTabWithItLast',
@@ -138,7 +140,8 @@ TESTS = {
                       'unknownKeysAndFinishedTextPassThrough',
                       'translationsReorderArgumentsWithoutInterpretingUserData',
                       'switchingLanguageRefreshesLabelsAndKeepsInputLiteral'],
-    'AgentNavigationTest': ['detailsSelectTheConnectionAndRejectARecreatedPane', 'notificationTitleUsesTheEventHostAndSession'],
+    'AgentNavigationTest': ['detailsSelectTheConnectionAndRejectARecreatedPane', 'notificationTitleUsesTheEventHostAndSession',
+                            'vibeNoticeNamesItsProjectButNeverTheChat'],
     'HierarchyTest': ['panelStateSeparatesRunsOtherPanesAndOtherConnections', 'sharedHierarchyProjection',
                        'liveTitlesFollowActivePanesWithoutChangingIdentity',
                        'tabTitlesFollowActiveWindowAndPaneAndIgnoreOtherSessions',

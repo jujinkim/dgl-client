@@ -3448,6 +3448,124 @@ fn split_preview_shows_an_empty_or_loading_notice_for_other_pages(cx: &mut TestA
     }
 }
 
+fn asks(chat: &str, id: &str) -> std::sync::Arc<dgl_core::vibe::VibeQuestions> {
+    use dgl_core::vibe::{VibeAsk, VibeChat, VibeQuestions};
+    let chat = VibeChat {
+        project: "0".into(),
+        conversation: chat.into(),
+        project_name: "DGL".into(),
+        name: "Improve login errors".into(),
+    };
+    let ask = VibeAsk {
+        id: id.into(),
+        kind: "permission".into(),
+        agent: "Claude".into(),
+    };
+    std::sync::Arc::new(VibeQuestions {
+        running: true,
+        open: (!id.is_empty())
+            .then_some((chat, ask))
+            .into_iter()
+            .collect(),
+    })
+}
+
+#[gpui::test]
+fn only_a_chat_whose_question_can_be_read_counts_as_seen(cx: &mut TestAppContext) {
+    use super::{Changes, Chat, Files, Home, Inspector, Models, Requests, Tasks};
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    view.update(ui, |s, _| {
+        let v = &mut s.vibe;
+        for (screen, setup, right, seen) in [
+            (Chat, None, None, true),
+            (Tasks, None, None, true),
+            (Chat, Some(Requests), None, true),
+            (Chat, Some(Models), None, false),
+            (Home, None, None, false),
+            (Changes, None, Some(Inspector::Chat), true),
+            (Files, None, Some(Inspector::Logs), false),
+        ] {
+            v.here.screen = screen;
+            v.setup = setup;
+            v.docks.right = right;
+            v.hide_right = false;
+            let chats = v.chats_on_screen(1440.);
+            assert_eq!(chats.contains(&"0"), seen, "{screen:?} {setup:?} {right:?}");
+        }
+        v.here.screen = Changes;
+        v.docks.right = Some(Inspector::Chat);
+        assert!(v.chats_on_screen(500.).is_empty());
+        v.here.screen = Chat;
+        v.docks.right = None;
+        v.maximized = Some(0);
+        assert!(v.chats_on_screen(500.).is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_question_notice_opens_its_chat_from_manual_mode_and_ends_with_the_answer(
+    cx: &mut TestAppContext,
+) {
+    use crate::Dialog;
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("home", cx);
+        s.local.hosts.push(HostProfile {
+            id: "Mac Studio".into(),
+            alias: "My Mac".into(),
+            ..s.local_host()
+        });
+        s.local.preferences.vibe_mode = false;
+        let settings = Default::default();
+        let inbox = &mut s.agents.inbox;
+        inbox.ingest_vibe("Mac Studio", asks("1", ""), &settings, 1);
+        inbox.ingest_vibe("Mac Studio", asks("1", "first"), &settings, 2);
+        inbox.ingest_vibe("Gone", asks("9", ""), &settings, 3);
+        inbox.ingest_vibe("Gone", asks("9", "second"), &settings, 4);
+        s.dialog = Some(Dialog::Notifications);
+        cx.notify();
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("notice-Mac Studio:first").is_some());
+    click(ui, "notice-Gone:second");
+    view.read_with(ui, |s, _| {
+        assert!(!s.local.preferences.vibe_mode && s.dialog.is_none());
+        assert!(s.snackbar.current.is_some());
+        assert_eq!(s.vibe_host_name("Mac Studio"), "My Mac");
+    });
+    view.update(ui, |s, cx| {
+        s.dialog = Some(Dialog::Notifications);
+        cx.notify();
+    });
+    redraw(ui);
+    click(ui, "notice-Mac Studio:first");
+    let focus = view.read_with(ui, |s, _| s.focus.clone());
+    ui.update(|w, _| assert!(focus.is_focused(w)));
+    view.update(ui, |s, _| {
+        assert!(s.local.preferences.vibe_mode && s.dialog.is_none());
+        assert_eq!(s.vibe.here.screen, super::Chat);
+        assert_eq!(s.vibe.here.conversation, "1");
+        assert_eq!(s.vibe.chats_on_screen(1440.), ["1"]);
+        assert!(s.agents.inbox.recent.iter().all(|n| n.read));
+    });
+    // A second notice of the open chat stays there and adds no step to go back through.
+    view.update(ui, |s, cx| {
+        let steps = s.vibe.back.len();
+        let settings = Default::default();
+        s.agents
+            .inbox
+            .ingest_vibe("Mac Studio", asks("1", "third"), &settings, 5);
+        let id = s.agents.inbox.recent[0].id();
+        s.open_agent_notice(&id, cx);
+        assert_eq!(s.vibe.back.len(), steps);
+        assert_eq!(s.vibe.here.conversation, "1");
+    });
+}
+
 #[gpui::test]
 fn split_preview_fits_in_a_short_vertical_group(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);

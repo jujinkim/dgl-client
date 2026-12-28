@@ -73,6 +73,7 @@
   "agent.notification_channel_description": "質問・承認リクエスト・応答終了シグナル・明示的なエラー",
   "agent.notifications": "エージェント通知",
   "agent.observed_event_types": "受信を確認したイベント: {0}",
+  "agent.open_chat": "チャットを開く",
   "agent.os_notification_registration_failed": "OS 通知の登録に失敗しました。アプリのパッケージとシステムの通知設定を確認してください。",
   "agent.os_notification_request_failed": "OS 通知をリクエストできませんでした。アプリ内通知は引き続き利用できます。",
   "agent.os_notifications": "OS 通知",

@@ -162,9 +162,16 @@ fun formatDurationS(secs: Long): String {
 fun agentForCommand(command: String): String? = when (command.substringAfterLast('/').substringAfterLast('\\').lowercase().removeSuffix(".exe")) {
     "codex" -> "Codex"; "claude" -> "Claude"; "agy" -> "Agy"; "grok" -> "Grok"; else -> null
 }
-@Serializable data class AgentNotice(val endpoint: String, val event: AgentEvent, val read: Boolean = false) {
+/** Mirrors Rust `VibeChat`: where a question of a Vibe request is asked. */
+@Serializable data class VibeChat(val project: String = "", val conversation: String = "", val projectName: String = "", val name: String = "") {
+    val key get() = vibeChatKey(conversation)
+}
+/** Mirrors Rust `vibe::chat_key`. */
+fun vibeChatKey(conversation: String) = "vibe:$conversation"
+/** With a [chat], [endpoint] is the ID of the host and the event has no pane. */
+@Serializable data class AgentNotice(val endpoint: String, val event: AgentEvent, val read: Boolean = false, val chat: VibeChat? = null) {
     val id get() = "$endpoint:${event.id}"
-    val key get() = "$endpoint:${event.server}:${event.pane}"
+    val key get() = chat?.key ?: "$endpoint:${event.server}:${event.pane}"
 }
 @Serializable data class AgentInboxResult(val recent: List<AgentNotice> = emptyList(), val deliver: List<AgentNotice> = emptyList())
 fun agentPriority(kind: String) = when (kind) { "Question", "Approval" -> 0; "Error" -> 1; "Response" -> 2; "Activity" -> 3; else -> 4 }

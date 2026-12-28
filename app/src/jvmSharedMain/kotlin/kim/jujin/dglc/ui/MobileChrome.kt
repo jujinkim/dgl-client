@@ -299,7 +299,8 @@ internal class NotificationPopupPosition(private val available: IntRect, private
                                     UiGlyph(agentIcon(notice.event.kind))
                                     Text(agentMessage(notice.event.kind), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 }
-                                Text(displayTreeText(model.connections.value.firstOrNull { it.agentEndpoint == notice.endpoint }?.host?.alias ?: notice.endpoint),
+                                Text(notice.chatPlace(model.local.value.hosts)?.let { "$it · ${displayTreeText(notice.chat?.name.orEmpty())}" }
+                                    ?: displayTreeText(model.connections.value.firstOrNull { it.agentEndpoint == notice.endpoint }?.host?.alias ?: notice.endpoint),
                                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 NotificationTime(notice.event.at)
                             }

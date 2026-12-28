@@ -1215,6 +1215,7 @@ fn status_actions_stay_at_right_with_long_status_badges_themes_and_splits(cx: &m
     let notice = Notice {
         endpoint: "fixture".into(),
         read: false,
+        chat: None,
         event: AgentEvent {
             id: "test".into(),
             seq: 1,
@@ -1389,6 +1390,7 @@ fn notification_panel_anchors_resizes_scrolls_and_dismisses_without_background_a
             .map(|i| Notice {
                 endpoint: "fixture@127.0.0.1:1".into(),
                 read: false,
+                chat: None,
                 event: AgentEvent {
                     id: format!("panel-{i}"),
                     seq: i,
@@ -1777,6 +1779,7 @@ fn agent_notice_missing_target_is_read_without_reconnect_or_input(cx: &mut TestA
         s.agents.inbox.recent.push_back(Notice {
             endpoint: "fixture@127.0.0.1:1".into(),
             read: false,
+            chat: None,
             event: AgentEvent {
                 id: "test".into(),
                 seq: 1,

@@ -74,6 +74,7 @@ import kim.jujin.dglc.core.*
 
 @Composable internal fun AgentNotifications(model: AppModel, dismiss: () -> Unit) {
     val notices by model.agentNotifications.collectAsState()
+    val local by model.local.collectAsState()
     AlertDialog(onDismissRequest = dismiss, title = { Text(tr("agent.recent_notifications_unread", notices.count { !it.read })) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(t("agent.recent_limit_note"))
@@ -81,12 +82,14 @@ import kim.jujin.dglc.core.*
             notices.forEach { n ->
                 Row {
                     if (!n.read) Icon(UiIcons.unread, t("common.unread"), Modifier.size(20.dp))
-                    Text(tr("agent.notice_with_diagnostics", agentName(n.event.agent), n.endpoint, n.event.session, n.event.window, n.event.pane) + if (n.event.actor != "parent") t("agent.subagent_suffix") else "")
+                    val place = n.chatPlace(local.hosts)
+                    Text(if (place != null) "${agentName(n.event.agent)} · $place · ${displayTreeText(n.chat?.name.orEmpty())}"
+                        else tr("agent.notice_with_diagnostics", agentName(n.event.agent), n.endpoint, n.event.session, n.event.window, n.event.pane) + if (n.event.actor != "parent") t("agent.subagent_suffix") else "")
                 }
                 Row { UiGlyph(agentIcon(n.event.kind)); Text(agentMessage(n.event.kind)) }
-                Text(n.event.event, style = MaterialTheme.typography.labelSmall)
+                if (n.chat == null) Text(n.event.event, style = MaterialTheme.typography.labelSmall)
                 NotificationTime(n.event.at)
-                BorderedButton({ model.openAgentNotice(n.id); dismiss() }) { Text(t("agent.go_pane_mark_read")) }
+                BorderedButton({ model.openAgentNotice(n.id); dismiss() }) { Text(t(if (n.chat == null) "agent.go_pane_mark_read" else "agent.open_chat")) }
             }
         }
     }, confirmButton = { BorderedButton(dismiss) { Text(t("common.close")) } })

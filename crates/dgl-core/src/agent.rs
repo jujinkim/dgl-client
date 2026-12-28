@@ -1,8 +1,10 @@
 //! Observed facts, never inferred task success or persistent approval/input wait.
+use crate::vibe::{self, VibeChat, VibeQuestions, chat_key};
 use crate::{Error, Result, command, ssh::Ssh};
 use crate::{i18n::t, tr};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HELPER: &str = include_str!("../agent/observer.py");
@@ -1268,10 +1270,16 @@ pub struct Notice {
     pub endpoint: String,
     pub event: AgentEvent,
     pub read: bool,
+    /// A question of a Vibe request. `endpoint` is the host's ID and the event has no pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<VibeChat>,
 }
 impl Notice {
     pub fn key(&self) -> String {
-        pane_key(&self.endpoint, &self.event.server, &self.event.pane)
+        match &self.chat {
+            Some(chat) => chat_key(&chat.conversation),
+            None => pane_key(&self.endpoint, &self.event.server, &self.event.pane),
+        }
     }
     pub fn id(&self) -> String {
         format!("{}:{}", self.endpoint, self.event.id)
@@ -1280,6 +1288,9 @@ impl Notice {
 /// Identifies a visible pane for `Inbox::tick`; notices for it are read and never delivered.
 pub fn pane_key(endpoint: &str, server: &str, pane: &str) -> String {
     format!("{endpoint}:{server}:{pane}")
+}
+fn asks(questions: &VibeQuestions, id: &str) -> bool {
+    questions.open.iter().any(|(_, ask)| ask.id == id)
 }
 fn run_key(endpoint: &str, server: &str, run: &str) -> String {
     format!("{endpoint}:{server}:{run}")
@@ -1290,8 +1301,104 @@ pub struct Inbox {
     seen: HashSet<String>,
     order: VecDeque<String>,
     pending: HashMap<String, (u64, Notice)>,
+    vibe: HashMap<String, Arc<VibeQuestions>>,
 }
 impl Inbox {
+    /// Reads the open Vibe questions of one host before `tick`. While a request runs there and
+    /// questions are wanted, this also keeps them coming with the workspace closed. Returns
+    /// whether it does, so that the caller keeps the connection.
+    pub fn follow_vibe(
+        &mut self,
+        host: &str,
+        client: &vibe::Client,
+        settings: &NotificationSettings,
+        now: u64,
+    ) -> bool {
+        let follow = settings.questions && self.vibe.get(host).is_some_and(|q| q.running);
+        if let Some(questions) = client.questions(follow) {
+            self.ingest_vibe(host, questions, settings, now);
+        }
+        follow
+    }
+    pub fn ingest_vibe(
+        &mut self,
+        host: &str,
+        questions: Arc<VibeQuestions>,
+        settings: &NotificationSettings,
+        now: u64,
+    ) {
+        let known = self.vibe.get(host);
+        if known.is_some_and(|q| Arc::ptr_eq(q, &questions)) {
+            return;
+        }
+        // Whatever was open before this app first saw the host is not news.
+        let first = known.is_none();
+        for (chat, ask) in &questions.open {
+            // One account can be open under two hosts. Its question is still one question.
+            let new = self.see(chat_key(&ask.id));
+            let Some(agent) = Agent::named(&ask.agent) else {
+                continue;
+            };
+            if !new || first || !settings.questions {
+                continue;
+            }
+            self.push(
+                Notice {
+                    endpoint: host.into(),
+                    event: AgentEvent {
+                        id: ask.id.clone(),
+                        seq: 0,
+                        server: String::new(),
+                        run: String::new(),
+                        actor: "parent".into(),
+                        session: String::new(),
+                        window: String::new(),
+                        pane: String::new(),
+                        agent,
+                        kind: if ask.kind == "question" {
+                            Kind::Question
+                        } else {
+                            Kind::Approval
+                        },
+                        event: ask.kind.clone(),
+                        at: now,
+                    },
+                    read: false,
+                    chat: Some(chat.clone()),
+                },
+                now,
+            );
+        }
+        // Answered here or on another device, or its request ended.
+        for n in &mut self.recent {
+            if n.chat.is_some() && n.endpoint == host && !asks(&questions, &n.event.id) {
+                n.read = true;
+            }
+        }
+        self.vibe.insert(host.into(), questions);
+    }
+    /// Whether an event is new. Remembers a bounded number of them.
+    fn see(&mut self, id: String) -> bool {
+        if !self.seen.insert(id.clone()) {
+            return false;
+        }
+        self.order.push_back(id);
+        while self.order.len() > 8192 {
+            if let Some(id) = self.order.pop_front() {
+                self.seen.remove(&id);
+            }
+        }
+        true
+    }
+    fn push(&mut self, notice: Notice, now: u64) {
+        // Coalesce only the same pane or chat within a bounded window. Never use
+        // remote wall-clock time for local notification deadlines.
+        let key = notice.key();
+        let due = self.pending.get(&key).map(|p| p.0).unwrap_or(now + 2000);
+        self.pending.insert(key, (due, notice.clone()));
+        self.recent.push_front(notice);
+        self.recent.truncate(100);
+    }
     /// One notification pass shared by every platform. `sources` are the endpoints whose
     /// connection is observing agents (`State::observing_agents`) with that snapshot; a
     /// coalesced notice is delivered only while its run is still observed and current.
@@ -1332,27 +1439,11 @@ impl Inbox {
                 endpoint: endpoint.into(),
                 event: event.clone(),
                 read: false,
+                chat: None,
             };
-            let id = notice.id();
-            if !self.seen.insert(id.clone()) {
-                continue;
+            if self.see(notice.id()) && settings.allows(event.kind) {
+                self.push(notice, now);
             }
-            self.order.push_back(id);
-            while self.order.len() > 8192 {
-                if let Some(id) = self.order.pop_front() {
-                    self.seen.remove(&id);
-                }
-            }
-            if !settings.allows(event.kind) {
-                continue;
-            }
-            // Coalesce only the same server + pane within a bounded window. Never use
-            // remote wall-clock time for local notification deadlines.
-            let key = notice.key();
-            let due = self.pending.get(&key).map(|p| p.0).unwrap_or(now + 2000);
-            self.pending.insert(key, (due, notice.clone()));
-            self.recent.push_front(notice);
-            self.recent.truncate(100);
         }
     }
     pub fn read_visible(&mut self, visible: &HashSet<String>) {
@@ -1395,12 +1486,19 @@ impl Inbox {
         keys.into_iter()
             .filter_map(|key| {
                 let (_, n) = self.pending.remove(&key)?;
+                let current = match n.chat {
+                    Some(_) => {
+                        let questions = self.vibe.get(&n.endpoint);
+                        questions.is_some_and(|q| asks(q, &n.event.id))
+                    }
+                    None => live.contains(&run_key(&n.endpoint, &n.event.server, &n.event.run)),
+                };
                 (settings.os
                     && !n.read
                     && settings.allows(n.event.kind)
                     && !visible.contains(&key)
-                    && live.contains(&run_key(&n.endpoint, &n.event.server, &n.event.run)))
-                .then_some(n)
+                    && current)
+                    .then_some(n)
             })
             .collect()
     }
@@ -1712,6 +1810,166 @@ mod tests {
                 .tick([("host", &third)], &none, &settings, 8001)
                 .is_empty()
         );
+    }
+    fn asked(status: &str, asks: &[(&str, &str, &str)]) -> Arc<VibeQuestions> {
+        let chat = VibeChat {
+            project: "p".into(),
+            conversation: "c".into(),
+            project_name: "app".into(),
+            name: "Fix login".into(),
+        };
+        Arc::new(VibeQuestions {
+            running: status == "running",
+            open: asks
+                .iter()
+                .map(|(id, kind, agent)| {
+                    let ask = vibe::VibeAsk {
+                        id: (*id).into(),
+                        kind: (*kind).into(),
+                        agent: (*agent).into(),
+                    };
+                    (chat.clone(), ask)
+                })
+                .collect(),
+        })
+    }
+    #[test]
+    fn vibe_questions_notify_once_until_seen_answered_or_switched_off() {
+        let on = NotificationSettings {
+            os: true,
+            ..Default::default()
+        };
+        let none = HashSet::new();
+        let old = ("old", "plan", "Codex");
+        let mut inbox = Inbox::default();
+        // Open since before this app started: Home shows it, but it is no news.
+        inbox.ingest_vibe("host", asked("running", &[old]), &on, 0);
+        assert!(inbox.recent.is_empty());
+
+        let first = asked("running", &[old, ("a", "permission", "Claude")]);
+        inbox.ingest_vibe("host", first.clone(), &on, 1000);
+        inbox.ingest_vibe("host", first, &on, 1250);
+        inbox.ingest_vibe(
+            "host",
+            asked("running", &[old, ("a", "permission", "Claude")]),
+            &on,
+            1500,
+        );
+        assert_eq!(inbox.recent.len(), 1);
+        let notice = inbox.recent[0].clone();
+        assert_eq!(
+            (notice.event.agent, notice.event.kind),
+            (Agent::Claude, Kind::Approval)
+        );
+        assert_eq!(notice.key(), chat_key("c"));
+        assert_eq!(notice.id(), "host:a");
+        assert!(inbox.tick([], &none, &on, 2999).is_empty());
+        let sent = inbox.tick([], &none, &on, 3000);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].chat.as_ref().unwrap().project_name, "app");
+        assert!(inbox.tick([], &none, &on, 9000).is_empty());
+        assert!(!inbox.recent[0].read);
+
+        // The same account under another host repeats no question that is already known.
+        inbox.ingest_vibe("twin", asked("running", &[]), &on, 9000);
+        inbox.ingest_vibe(
+            "twin",
+            asked("running", &[("a", "permission", "Claude")]),
+            &on,
+            9001,
+        );
+        assert_eq!(inbox.recent.len(), 1);
+
+        // Answered, here or on another device.
+        inbox.ingest_vibe("host", asked("running", &[old]), &on, 10_000);
+        assert!(inbox.recent[0].read);
+
+        // Answered before the notice was due.
+        inbox.ingest_vibe(
+            "host",
+            asked("running", &[("b", "question", "Grok")]),
+            &on,
+            11_000,
+        );
+        assert_eq!(inbox.recent[0].event.kind, Kind::Question);
+        inbox.ingest_vibe("host", asked("running", &[]), &on, 12_000);
+        assert!(inbox.tick([], &none, &on, 14_000).is_empty());
+
+        // The chat is on screen, so its question needs no notice, not even after leaving it.
+        inbox.ingest_vibe(
+            "host",
+            asked("running", &[("d", "question", "Agy")]),
+            &on,
+            15_000,
+        );
+        let visible = HashSet::from([chat_key("c")]);
+        assert!(inbox.tick([], &visible, &on, 15_000).is_empty());
+        assert!(inbox.recent[0].read);
+        assert!(inbox.tick([], &none, &on, 18_000).is_empty());
+
+        // Two questions of one chat within two seconds are one system notification.
+        let pair = [("e", "question", "Codex"), ("f", "permission", "Codex")];
+        inbox.ingest_vibe("host", asked("running", &pair), &on, 20_000);
+        assert_eq!(inbox.recent.iter().filter(|n| !n.read).count(), 2);
+        let sent = inbox.tick([], &none, &on, 22_000);
+        assert_eq!(
+            sent.iter().map(|n| n.id()).collect::<Vec<_>>(),
+            ["host:f".to_owned()]
+        );
+
+        // Switched off, a question is neither listed nor announced later.
+        let off = NotificationSettings {
+            questions: false,
+            ..on.clone()
+        };
+        let count = inbox.recent.len();
+        let late = asked("running", &[("g", "question", "Codex")]);
+        inbox.ingest_vibe("host", late.clone(), &off, 30_000);
+        inbox.ingest_vibe("host", late, &on, 30_250);
+        assert!(inbox.tick([], &none, &on, 40_000).is_empty());
+        assert_eq!(inbox.recent.len(), count);
+    }
+    #[test]
+    fn vibe_is_followed_only_while_a_request_runs_and_questions_are_wanted() {
+        let client = vibe::Client::default();
+        let on = NotificationSettings::default();
+        let off = NotificationSettings {
+            questions: false,
+            ..on.clone()
+        };
+        let mut inbox = Inbox::default();
+        assert!(!inbox.follow_vibe("host", &client, &on, 0));
+        inbox.ingest_vibe("host", asked("running", &[]), &on, 0);
+        assert!(inbox.follow_vibe("host", &client, &on, 1));
+        assert!(!inbox.follow_vibe("host", &client, &off, 2));
+        assert!(!inbox.follow_vibe("other", &client, &on, 3));
+        inbox.ingest_vibe("host", asked("done", &[]), &on, 4);
+        assert!(!inbox.follow_vibe("host", &client, &on, 5));
+    }
+    #[test]
+    fn a_vibe_notice_survives_the_android_bridge_and_older_notices_stay_readable() {
+        let mut notice = Notice {
+            endpoint: "host".into(),
+            event: event("a", Kind::Question),
+            read: false,
+            chat: None,
+        };
+        let plain = serde_json::to_value(&notice).unwrap();
+        assert!(plain.get("chat").is_none());
+        let old: Notice = serde_json::from_value(plain).unwrap();
+        assert_eq!(old.key(), pane_key("host", "server", "%1"));
+        notice.chat = Some(
+            asked("running", &[("a", "question", "Codex")]).open[0]
+                .0
+                .clone(),
+        );
+        let wire = serde_json::to_value(&notice).unwrap();
+        assert_eq!(
+            wire["chat"],
+            serde_json::json!({"project":"p","conversation":"c","projectName":"app","name":"Fix login"})
+        );
+        let back: Notice = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.key(), chat_key("c"));
     }
     #[test]
     fn basic_fallback_skips_the_codex_app_server_daemon() {

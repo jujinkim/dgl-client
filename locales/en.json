@@ -73,6 +73,7 @@
   "agent.notification_channel_description": "Questions, approval requests, response-end signals, and explicit errors",
   "agent.notifications": "Agent notifications",
   "agent.observed_event_types": "Observed event types: {0}",
+  "agent.open_chat": "Open chat",
   "agent.os_notification_registration_failed": "OS notification registration failed. Check the app package and system notification settings.",
   "agent.os_notification_request_failed": "Could not request an OS notification. In-app notifications remain available.",
   "agent.os_notifications": "OS notifications",

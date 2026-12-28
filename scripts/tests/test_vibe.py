@@ -478,6 +478,32 @@ class HostTest(unittest.TestCase):
             db.execute("DELETE FROM conversation WHERE id='c'")
         self.assertEqual(read(op='homeBody', seqs=[1])['missing'], [1])
 
+    def test_summaries_name_open_questions_without_their_text(self):
+        db, scope = self.db, self.start_plan()
+        run = runner.snapshot(db, scope)['run']
+        with db:
+            db.execute('DELETE FROM approval')
+            db.execute("INSERT INTO task(id,run,kind,spec,profile,status) VALUES('side',?,'main','{}',?,'waiting')",
+                       (run, store.encode(CLAUDE)))
+            for key, task, kind, answer in [('b', 'side', 'permission', None), ('a', '', 'question', None),
+                                            ('done', 'side', 'question', 'true')]:
+                db.execute('INSERT INTO approval(id,run,task,kind,body,answer) VALUES(?,?,?,?,?,?)',
+                           (key, run, task, kind, 'private text', answer))
+        asks = [dict(id='b', kind='permission', agent='Claude'), dict(id='a', kind='question', agent='Codex')]
+        for state in (runner.snapshot(db, scope), runner.snapshot(db, dict(summary=True))):
+            summary, = state['summaries']
+            self.assertEqual((summary['asks'], summary['approvals']), (asks, 2))
+        with patch.object(runner, 'ensure', side_effect=AssertionError), \
+                patch.object(runner, 'snapshot', side_effect=AssertionError):
+            state = runner.handle(db, dict(op='questions'), self.mux)
+        self.assertEqual(set(state), {'installed', 'projects', 'summaries'})
+        self.assertEqual([p['id'] for p in state['projects']], [scope['project']])
+        self.assertEqual(state['summaries'][0]['asks'], asks)
+        self.assertNotIn('private text', store.encode(state))
+        with db:
+            db.execute("UPDATE approval SET answer='true'")
+        self.assertEqual(runner.handle(db, dict(op='questions'), self.mux)['summaries'][0]['asks'], [])
+
     def test_first_message_summary_paging_and_legacy_migration(self):
         db = self.db
         key = self.register()
@@ -3046,6 +3072,8 @@ class LiveRunner(unittest.TestCase):
         state = self.wait(lambda s: s['approvals'])
         ticket = state['approvals'][0]
         self.assertEqual(ticket['kind'], 'plan')
+        asked, = self.call('questions')['summaries'][0]['asks']
+        self.assertEqual((asked['id'], asked['kind']), (ticket['id'], 'plan'))
         # A durable plan has no running CLI. Its new manager must keep the
         # original ticket and launch only the newly approved job.
         subprocess.run([*self.mux, 'kill-session', '-t', runner.session_name(self.key)], check=True, env=self.env)

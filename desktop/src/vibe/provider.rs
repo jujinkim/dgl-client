@@ -1,7 +1,37 @@
 use super::activity::section;
 use super::*;
 impl Desktop {
-    fn vibe_hosts(&self) -> Vec<HostProfile> {
+    pub(crate) fn vibe_host_name(&self, id: &str) -> String {
+        let host = self.vibe_hosts().into_iter().find(|h| h.id == id);
+        host.map_or_else(|| id.to_owned(), |h| h.alias)
+    }
+    /// Collects new questions of running requests for the notification inbox, in both modes.
+    pub(crate) fn follow_vibe(&mut self, now: u64) {
+        #[cfg(debug_assertions)]
+        if self.vibe.sample {
+            return;
+        }
+        let settings = self.local.preferences.agent_notifications.clone();
+        let hosts: std::collections::BTreeSet<_> = self
+            .tabs
+            .iter()
+            .map(|t| &t.host.id)
+            .chain(self.probes.keys())
+            .cloned()
+            .collect();
+        for host in hosts {
+            if let Some(conn) = self.source_vibe(&host)
+                && self
+                    .agents
+                    .inbox
+                    .follow_vibe(&host, conn.vibe(), &settings, now)
+            {
+                // Without a tab this connection would close while the request still runs.
+                self.touch_probe(&host);
+            }
+        }
+    }
+    pub(super) fn vibe_hosts(&self) -> Vec<HostProfile> {
         std::iter::once(self.local_host())
             .chain(self.local.hosts.clone())
             .collect()

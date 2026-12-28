@@ -32,13 +32,27 @@ impl Desktop {
             return;
         }
         self.agents.tick = now;
-        let active = cx.windows().into_iter().any(|h| {
-            cx.update_window(h, |_, w, _| w.is_window_active())
-                .unwrap_or(false)
+        let width = cx.windows().into_iter().find_map(|h| {
+            cx.update_window(h, |_, w, _| {
+                w.is_window_active()
+                    .then(|| f32::from(w.viewport_size().width))
+            })
+            .ok()
+            .flatten()
         });
+        let active = width.is_some();
         let mut visible = HashSet::new();
         let old_count = self.agents.inbox.recent.len();
         let old_unread = self.agents.inbox.recent.iter().filter(|n| !n.read).count();
+        self.follow_vibe(now);
+        if let Some(width) = width
+            && self.showing_vibe()
+            && self.dialog.is_none()
+            && !self.snackbar.showing_action_feedback()
+        {
+            let chats = self.vibe.chats_on_screen(width);
+            visible.extend(chats.into_iter().map(dgl_core::vibe::chat_key));
+        }
         let sources: Vec<_> = self
             .tabs
             .iter()
@@ -75,7 +89,13 @@ impl Desktop {
                 })
                 .max_by_key(|(_, _, state)| state.session_list_revision)
                 .map(|(tab, _, state)| (tab.host.alias.as_str(), &state.remote));
-            if !notifications::show(&notice, source) {
+            let title = match &notice.chat {
+                Some(chat) => {
+                    notifications::chat_title(&notice, &self.vibe_host_name(&notice.endpoint), chat)
+                }
+                None => notifications::title(&notice, source),
+            };
+            if !notifications::show(&notice, title) {
                 self.agents.status = "agent.os_notification_request_failed".into();
             }
         }
@@ -112,6 +132,21 @@ impl Desktop {
             );
             return;
         };
+        if let Some(chat) = &n.chat {
+            if self.open_vibe_notice(&n.endpoint, chat, cx) {
+                self.dialog = None;
+            } else {
+                if matches!(self.dialog, Some(Dialog::Notifications)) {
+                    self.dismiss_dialog(cx);
+                }
+                self.snackbar.caution(
+                    t("agent.target_connection_closed"),
+                    SnackbarDuration::Normal,
+                );
+            }
+            cx.notify();
+            return;
+        }
         let tab = self
             .tabs
             .iter()
@@ -429,14 +464,29 @@ impl Desktop {
                 n.event.window,
                 n.event.pane
             );
-            let tip = format!(
-                "{}\n{} · {} · {}\n{}",
-                details,
-                n.event.server,
-                n.event.run,
-                n.event.event,
-                t("agent.read_does_not_answer")
-            );
+            let (source, action, tip) = match &n.chat {
+                Some(chat) => {
+                    let host = self.vibe_host_name(&n.endpoint);
+                    let place = notifications::chat_place(&host, chat);
+                    (
+                        format!("{place} · {}", hierarchy::display_text(&chat.name)),
+                        t("agent.open_chat"),
+                        t("agent.read_does_not_answer").to_owned(),
+                    )
+                }
+                None => (
+                    n.endpoint.clone(),
+                    t("agent.go_pane"),
+                    format!(
+                        "{}\n{} · {} · {}\n{}",
+                        details,
+                        n.event.server,
+                        n.event.run,
+                        n.event.event,
+                        t("agent.read_does_not_answer")
+                    ),
+                ),
+            };
             body = body.child(
                 div()
                     .id(SharedString::from(format!("notice-row-{id}")))
@@ -480,17 +530,15 @@ impl Desktop {
                             .text_xs()
                             .text_color(rgb(self.palette.muted))
                             .child(format!(
-                                "{} · {}",
-                                n.endpoint,
+                                "{source} · {}",
                                 notification_panel::notice_time(n.event.at, now)
                             )),
                     )
-                    .child(self.button(
-                        format!("notice-{id}"),
-                        t("agent.go_pane"),
-                        cx,
-                        move |s, _, cx| s.open_agent_notice(&id, cx),
-                    )),
+                    .child(
+                        self.button(format!("notice-{id}"), action, cx, move |s, _, cx| {
+                            s.open_agent_notice(&id, cx)
+                        }),
+                    ),
             );
         }
         body

@@ -40,6 +40,14 @@ internal fun VibeMemory.openProject(id: String, project: String, conversation: S
     tabs.show(this)
     refresh++
 }
+/** Shows the chat that a notification came from, from either mode. */
+internal fun AppModel.openVibeChat(host: String, chat: VibeChat) {
+    if (!local.value.preferences.vibeMode) modify { it.copy(preferences = it.preferences.copy(vibeMode = true)) }
+    vibe.prompt = null
+    val here = vibe.host == host && !vibe.onHome && !vibe.loadingPage &&
+        vibe.overview.project == chat.project && vibe.overview.conversation == chat.conversation
+    if (here) vibe.go(Chat) else vibe.openProject(host, chat.project, chat.conversation)
+}
 internal fun VibeMemory.loadChanges() {
     submit(command("git","workspace" to overview.workspaces.firstOrNull { it.status=="review" }?.id))
 }

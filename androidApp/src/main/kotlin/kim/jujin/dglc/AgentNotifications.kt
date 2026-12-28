@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import kim.jujin.dglc.core.AgentNotice
+import kim.jujin.dglc.core.HostProfile
 import kim.jujin.dglc.core.agentMessage
 
 /** Agent alerts use the process-owned connections; the SSH service owns maintenance. */
@@ -26,7 +27,7 @@ class AgentNotifications(private val context: Context) {
             description = t("agent.notification_channel_description")
         })
     }
-    fun show(notice: AgentNotice, connections: List<ClientConnection>) {
+    fun show(notice: AgentNotice, connections: List<ClientConnection>, hosts: List<HostProfile> = emptyList()) {
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         if (!manager.areNotificationsEnabled()) return
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -37,9 +38,10 @@ class AgentNotifications(private val context: Context) {
         val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(notice.notificationTitle(connections))
+            .setContentTitle(notice.notificationTitle(connections, hosts))
             .setContentText(agentMessage(notice.event.kind)).setContentIntent(pending).setAutoCancel(true)
-            .setOnlyAlertOnce(true).build()
+            // The next question of a chat can arrive while an answered one is still shown.
+            .setOnlyAlertOnce(notice.chat == null).build()
         manager.notify(notice.key, 1, notification)
     }
 }

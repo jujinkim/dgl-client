@@ -3,6 +3,7 @@ package kim.jujin.dglc
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.LocalRepository
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import kotlin.test.*
 
@@ -54,6 +55,22 @@ class AgentNavigationTest {
         assertEquals("Codex · 개발 서버 · $2 · %3", notice.notificationTitle(connections))
         val child = notice.copy(event = event.copy(actor = "child"))
         assertEquals("Codex · ${source.agentEndpoint} · $2 · %3${t("agent.subagent_suffix")}", child.notificationTitle(listOf(otherServer)))
+    }
+
+    @Test fun vibeNoticeNamesItsProjectButNeverTheChat() {
+        val event = AgentEvent("ask", 0, "", "", "parent", "", "", "", "Claude", "Approval", "permission", 1)
+        val notice = AgentNotice("lab", event, chat = VibeChat("p", "c", "앱", "비공개 첫 메시지"))
+        assertEquals("Claude · 개발 서버 · 앱", notice.notificationTitle(emptyList(),
+            listOf(HostProfile("lab", "개발 서버", "example.test", username = "test"))))
+        assertEquals("Claude · lab · 앱", notice.notificationTitle(emptyList()))
+        assertEquals("lab:ask", notice.id)
+        assertEquals(vibeChatKey("c"), notice.key)
+        assertNull(notice.copy(chat = null).chatPlace(emptyList()))
+        val wire = Json { ignoreUnknownKeys = true }.decodeFromString(AgentNotice.serializer(),
+            """{"endpoint":"lab","read":false,"event":{"id":"ask","seq":0,"server":"","run":"","actor":"parent","session":"","window":"",
+                "pane":"","agent":"Claude","kind":"Approval","event":"permission","at":1},
+                "chat":{"project":"p","conversation":"c","projectName":"앱","name":"비공개 첫 메시지"}}""")
+        assertEquals(notice, wire)
     }
 
     @Test fun detailsSelectTheConnectionAndRejectARecreatedPane() {

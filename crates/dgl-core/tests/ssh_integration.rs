@@ -684,6 +684,55 @@ async fn vibe_host_consent_and_handoff() {
     let own = submit(&c, read).await;
     assert_eq!(peer.text, "saved without reply");
     assert_eq!(own.detail.unwrap().document.unwrap(), peer);
+    // With the workspace closed its lease ends and only the questions keep coming.
+    let count = |asks: usize, status: &str| {
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                r#"import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=10) as db:
+    db.execute("DELETE FROM run WHERE id='asks'")
+    if sys.argv[3] != '-':
+        db.execute("INSERT INTO run(id,conversation,status,settings,goal) VALUES('asks',?,?,'{\"main\":{\"agent\":\"Claude\"}}','fixture')",
+            (sys.argv[2], sys.argv[3]))
+    for i in range(int(sys.argv[4])):
+        db.execute("INSERT INTO approval(id,run,task,kind,body) VALUES(?,'asks','','permission','{}')", ('ask' + str(i),))"#,
+            )
+            .args([
+                db.to_str().unwrap(),
+                handoff.conversation.as_str(),
+                status,
+                &asks.to_string(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    c.vibe().questions(true);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    count(1, "waiting");
+    let followed = tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let read = c.vibe().questions(true).unwrap();
+            if !read.open.is_empty() {
+                break read;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(followed.running);
+    let (chat, ask) = &followed.open[0];
+    assert_eq!(
+        (chat.project_name.as_str(), chat.name.as_str()),
+        ("reconnect", "private conversation")
+    );
+    assert_eq!((ask.id.as_str(), ask.agent.as_str()), ("ask0", "Claude"));
+    let back = c.vibe().overview(0, false).unwrap();
+    assert!(!back.connected);
+    count(0, "-");
+    assert_eq!(ready(&c).await.conversation, handoff.conversation);
     c.close();
     assert_eq!(c.vibe_request(own.version, edit), Err(Error::Closed));
     c.join().await;

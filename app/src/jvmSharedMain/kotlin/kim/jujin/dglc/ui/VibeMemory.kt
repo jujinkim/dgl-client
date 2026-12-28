@@ -91,6 +91,16 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     var dockedTerminal by mutableStateOf(false)
     var workingFocus by mutableStateOf(false)
     val terminalInputAllowed get() = terminalVisible && !search && (screen == VibeScreen.Terminal || !workingFocus)
+    /** The chats whose questions can be read right now. The workspace reports what it draws; Home only counts them. */
+    @Volatile var chatsOnScreen = emptySet<String>()
+    fun readableChats(center: Boolean, right: VibeScreen?, open: Boolean): Set<String> {
+        val pages = listOf(VibeScreen.Chat, VibeScreen.Tasks)
+        if (prompt != null || popup != null && popup != VibeScreen.Approval) return emptySet()
+        return buildSet {
+            if (open && (popup == VibeScreen.Approval || center && screen in pages || right in pages)) add(overview.conversation)
+            if (center) tabs.background.filter { it.screen in pages }.mapNotNullTo(this) { it.conversation }
+        }
+    }
     val terminalVisible get() = (screen == VibeScreen.Terminal || dockedTerminal) &&
         popup == null && prompt == null && !loadingPage
 

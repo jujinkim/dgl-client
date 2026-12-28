@@ -288,6 +288,22 @@ impl NativeAgentInbox {
         );
         Ok(serde_json::json!({"recent": inbox.recent, "deliver": deliver}).to_string())
     }
+    /// Reads the open Vibe questions of one host before `tick`. True while its running
+    /// request keeps them coming, so the connection is still needed.
+    pub fn follow_vibe(
+        &self,
+        host: String,
+        connection: Arc<NativeConnection>,
+        settings_json: String,
+    ) -> Result<bool, CoreError> {
+        let settings = serde_json::from_str(&settings_json).map_err(|_| invalid())?;
+        Ok(self.inner.lock().unwrap().follow_vibe(
+            &host,
+            connection.inner.vibe(),
+            &settings,
+            dgl_core::agent::now_ms(),
+        ))
+    }
     pub fn mark_read(&self, id: String) {
         self.inner.lock().unwrap().mark_read(&id);
     }

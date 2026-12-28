@@ -76,8 +76,19 @@ record!(VibeProject {
     revision: u64,
     settings: Value
 });
+// One question or approval request that waits for the user. `agent` is the one that asked.
+record!(VibeAsk {
+    id: String,
+    kind: String,
+    agent: String
+});
 record!(VibeSummary { project:String, conversation:String, name:String, agent:String,
-    status:String, approvals:u32, reviews:u32, total:u32, done:u32, time:Option<f64>, started:Option<f64> });
+    status:String, approvals:u32, reviews:u32, total:u32, done:u32, time:Option<f64>, started:Option<f64>, asks:Vec<VibeAsk> });
+impl VibeSummary {
+    pub fn running(&self) -> bool {
+        running(&self.status)
+    }
+}
 record!(VibeConversation { id:String, name:String, archived:u8, revision:u64, orchestrate:u8,
     status:Option<String>, profile:Value });
 record!(VibeAgent { agent:String, active:bool, version:String, path:String, installed:bool,
@@ -211,6 +222,10 @@ pub fn native_agents(profile: &Value) -> bool {
     matches!(profile["agent"].as_str(), Some("Claude" | "Codex"))
 }
 
+fn running(status: &str) -> bool {
+    matches!(status, "running" | "waiting" | "stopping")
+}
+
 pub fn collaboration_level(settings: &Value) -> u8 {
     match (settings["orchestrate"] == true, settings["discuss"] == true) {
         (false, _) if settings["native"] == true => 3,
@@ -243,7 +258,7 @@ impl VibeHostOverview {
             .map_or(0, |roles| roles.len().min(2) as u8)
     }
     pub fn running(&self) -> bool {
-        matches!(self.status.as_str(), "running" | "waiting" | "stopping")
+        running(&self.status)
     }
     pub fn profile(&self) -> &Value {
         self.chat()

@@ -352,6 +352,56 @@ class WorkspaceTest {
             assertTrue(first.targets.isEmpty())
         }
     }
+    @Test fun vibeQuestionsAreFollowedInBothModesAndOpenTheirChat() = runBlocking {
+        val followed = MutableStateFlow<Set<String>>(emptySet())
+        val shown = MutableStateFlow<Set<String>>(emptySet())
+        val read = mutableListOf<String>()
+        val event = AgentEvent("ask", 0, "", "", "parent", "", "", "", "Claude", "Question", "question", 1)
+        val notices = listOf(AgentNotice("lab", event, chat = VibeChat("p", "c", "app", "Fix login")),
+            AgentNotice("gone", event, chat = VibeChat("p", "d", "app", "Old")))
+        val inbox = object : AgentInbox {
+            override fun followVibe(client: ClientConnection, settings: AgentNotificationSettings): Boolean {
+                followed.value += client.host.id
+                return client.host.id == "lab"
+            }
+            override fun tick(sources: List<Pair<String, AgentSnapshot>>, visible: Set<String>, settings: AgentNotificationSettings): AgentInboxResult {
+                shown.value = visible
+                return AgentInboxResult(notices)
+            }
+            override fun markRead(id: String) { read += id }
+        }
+        withModel(inbox) { model, _ ->
+            val lab = HostProfile("lab", "Lab", "example.test", username = "test")
+            val other = HostProfile("other", "Other", "other.test", username = "test")
+            model.modify { it.copy(hosts = listOf(lab, other)) }
+            model.appVisible.value = true
+            model.expandHost(lab)
+            model.open(other)
+            val before = model.hostProbes.value.getValue("lab").used
+            withTimeout(2000) { while (followed.value != setOf("lab", "other") || model.agentNotifications.value.isEmpty()) delay(10) }
+            // The connection of a running request without a tab is still in use.
+            withTimeout(2000) { while (model.hostProbes.value.getValue("lab").used == before) delay(10) }
+
+            model.openAgentNotice(notices[1].id)
+            assertFalse(model.local.value.preferences.vibeMode)
+            assertEquals(t("agent.target_connection_closed"), model.agentNavigationError.value)
+
+            model.openAgentNotice(notices[0].id)
+            assertEquals(notices.map { it.id }.reversed(), read)
+            assertTrue(model.local.value.preferences.vibeMode)
+            assertEquals("lab", model.vibe.host)
+            assertEquals(VibeScreen.Chat, model.vibe.screen)
+            assertEquals("c", model.vibe.requestedPage?.conversation)
+
+            // Only what the workspace draws in a focused window counts as seen.
+            model.vibe.chatsOnScreen = setOf("c")
+            assertTrue(shown.value.isEmpty())
+            model.foreground = true
+            withTimeout(2000) { while (shown.value != setOf(vibeChatKey("c"))) delay(10) }
+            model.modify { it.copy(preferences = it.preferences.copy(vibeMode = false)) }
+            withTimeout(2000) { while (shown.value.isNotEmpty()) delay(10) }
+        }
+    }
     private suspend fun withModel(inbox: AgentInbox = NoAgentInbox, test: suspend (AppModel, MutableList<Connection>) -> Unit) {
         val directory = Files.createTempDirectory("dgl-workspace-sessions").toFile()
         val created = mutableListOf<Connection>()

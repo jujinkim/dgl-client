@@ -66,6 +66,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 홈은 `summary = true`로 호스트별 프로젝트·요약·최근 이벤트를 약 5초마다 조회합니다. 선택한 호스트의 상세 구독은 약 900ms 간격입니다.
 조회가 멈추면 전용 SSH exec 또는 Local 프로세스의 표준 입출력 채널을 정리합니다. 관리자와 진행 중인 작업은 호스트에 남습니다.
 
+질문 알림은 화면 구독과 별개입니다. `Inbox::follow_vibe(host, client, settings, now)`와 `NativeAgentInbox.followVibe(host, connection, settings)`를 `tick` 직전에 호스트마다 호출합니다. 실행 중인 요청이 있고 `questions` 설정이 켜져 있으면 `true`를 반환하며, 호출하는 쪽은 그 연결을 유지합니다. 이때 화면 구독이 끝나도 채널을 닫지 않고 `questions` 요청으로 약 5초마다 `summaries`만 읽습니다. 화면용 스냅샷은 기존처럼 무효가 되므로 다시 열 때 새로 받습니다. 10초 동안 호출하지 않으면 구독이 끝납니다.
+`summaries[].asks[]`는 답을 기다리는 항목의 `id`, `kind`, 요청한 `agent`이며 본문은 없습니다. `Notice.chat`이 있으면 `endpoint`는 호스트 ID이고 이벤트의 세션·pane은 비어 있습니다. 화면에 보이는 대화는 `chat_key(conversation)`으로 `tick`에 알립니다.
+
 분할 화면에서 같은 호스트의 다른 대화가 보이면 `overview`와 함께 `Connection::vibe().preview(project, conversation, after)` 또는 `NativeConnection.vibePreview(project, conversation, after)`를 호출합니다. 기존 채널에서 한 주기에 최대 한 대화를 번갈아 읽고, 처리 중인 명령이 있으면 건너뜁니다. 4초 동안 갱신하지 않거나 연결 세대가 바뀌면 캐시를 비웁니다.
 미리보기의 `version`은 그 대화의 다음 조회에서 `after`로만 사용합니다. 미리보기는 `connected = false`이고 `ack`가 비어 있습니다. 전송·승인·저장에는 활성 그룹의 `overview`만 사용합니다.
 
