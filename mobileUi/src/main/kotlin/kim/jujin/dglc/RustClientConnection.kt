@@ -27,7 +27,11 @@ class RustClientConnection(
     override fun vibeOverview(after: Long, summary: Boolean): String? = native?.vibeOverview(after.toULong(), summary)
     override fun vibePreview(project: String, conversation: String, after: Long): String? =
         native?.vibePreview(project, conversation, after.toULong())
-    override fun vibeRequest(version: Long, command: String): String? = native?.vibeRequest(version.toULong(), command)
+    override fun vibeRequest(version: Long, command: String): String = try {
+        native?.vibeRequest(version.toULong(), command) ?: throw VibeRequestRejected("Closed")
+    } catch (failure: CoreException.Failure) {
+        throw VibeRequestRejected(failure.code, failure)
+    }
     override val agents = MutableStateFlow(AgentSnapshot())
     override val agentSetup = MutableStateFlow<String?>(null)
     override fun configureAgents(operation: String, token: String?, statusAgents: Set<String>, changeAgents: Set<String>) {

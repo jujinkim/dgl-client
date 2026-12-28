@@ -74,6 +74,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 
 - `projects`, `conversations`, `agents`는 설정과 모델 선택에 사용합니다. `messages`는 `events`와 진행 중인 메인 작업 결과를 조합합니다. 시각을 모르면 `time`은 null입니다. `events[]`와 `messages[]`의 `agent`·`model`은 그 항목을 실제로 만든 에이전트와 모델입니다. 이전 실행기가 모델을 남기지 않은 항목은 `model`이 빈 문자열입니다. 도구 항목의 `state`는 `running`, `done`, `failed`, `declined`, `stopped` 중 하나이고, CLI가 결과를 알리지 않았으면 빈 문자열입니다. `messages[]`에서는 작업이 끝난 `running`을 비우고, 승인이나 답변을 기다리면 `waiting`으로 바꿉니다. `older`가 참이면 더 앞선 이벤트를 요청할 수 있습니다.
 - `agents[].config`는 호스트의 `AgentSetup` 검사 결과인 `configs[]`와 같은 형식입니다. 훅이 설치되어도 `active`가 참이고 `models`에 항목이 있어야 모델을 선택할 수 있습니다. 같은 계정에서 DGL 훅 설정이 바뀌면 해당 CLI의 이전 검사 결과는 무효가 됩니다.
+- `imports`는 선택한 프로젝트가 다른 프로젝트의 구성을 가져올 때의 미리보기입니다. [구성 가져오기](#구성-가져오기)를 참고하세요.
 - `checkingAgents`는 선택한 프로젝트에서 자동 확인 중인 CLI 목록입니다. 코어는 프로젝트 등록·세션 가져오기·직접 열기에만 `discover`를 추가합니다. 주기 조회, 홈 요약, 다른 탭 미리보기는 검사를 시작하지 않습니다. `busyAgent`는 사용자가 연결 확인, 훅 변경 또는 업데이트를 요청한 CLI를 가리킵니다.
 - `usage`는 호스트 계정의 에이전트를 모두 담으며 홈 요약과 상세 조회에 같은 형식으로 들어갑니다. `limits[]`의 `window`는 `five_hour`, `seven_day`, `credits` 또는 `30d` 같은 기간, `used`는 사용한 비율(%), `resetsAt`은 Unix 시각(초) 또는 null, `scope`는 한도가 적용되는 모델군입니다. `sampled`는 마지막 확인 시각, `blocked`는 한도 도달 상태가 끝나는 시각이며 0이면 해당하지 않습니다. `blockedModels`가 비어 있으면 계정 전체에 적용됩니다. `chat`·`hours`·`week`는 이 호스트의 바이브 작업에서 쓴 토큰이고, 기록이 없으면 null입니다. `input`에는 `cached`가 포함됩니다. `checkingUsage`는 한도를 확인 중인 에이전트입니다.
 - 에이전트가 바뀌면 종류가 `fallback`인 이벤트를 기록하고 `messages[].role=fallback`으로 전달합니다. 저장된 본문은 `from`, `to`, `reason`, `until`을 담은 JSON이며 코어가 조회할 때 번역합니다. 사용할 수 없는 역할을 요청에서 제외할 때도 같은 종류로 기록하며, 이때 본문은 `from`, `role`, `reason`입니다. `tasks[].profile`은 현재 담당, `tasks[].origin`은 처음 담당이고 바뀐 적이 없으면 null입니다.
@@ -116,6 +117,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용. `send`처럼 `yolo`를 받음 |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델과 협업 단계 `level`(0~3) 변경 |
 | `collaborate` | 프로젝트 기본 협업 단계 `level`(0~3). 프로젝트 설정의 `orchestrate`(1·2), `discuss`(2), `native`(3)로 저장. 메인 에이전트가 지원하지 않는 3도 저장할 수 있으며 0처럼 작동 |
+| `importSettings` | [구성 가져오기](#구성-가져오기). 원본 프로젝트 ID `source`, 확인한 미리보기의 `token`, `confirmed=true` |
 | `usage` | 추가 입력 없이 남은 한도를 다시 확인. 홈 요약에서도 사용할 수 있고 `busy`와 `ack`를 바꾸지 않음. 처리 중인 요청이 있으면 접수하지 않음 |
 | `model` · `picker=fallback` | 프로젝트의 대체 에이전트 목록 끝에 `profile` 추가. 이미 있으면 끝으로 이동. 최대 8개 |
 | `raiseFallback` · `removeFallback` | 대체 에이전트 목록의 0부터 시작하는 위치 `index`를 한 칸 올리거나 제거 |
@@ -150,6 +152,33 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 동일한 ID와 본문으로 다시 조회하면 기록된 결과를 사용합니다. 결과 기록이 없으면 `uncertain`, 같은 ID로 본문을 바꾸면 `stale`입니다.
 오류·연결 종료로 결과를 확인할 수 없으면 자동 재전송하지 않습니다. 미전송 내용과 미저장 코드는 화면의 메모리에 유지합니다.
 대화와 입력 내용은 일반 상태 JSON, 완료 큐, 설정 내보내기에 포함되지 않습니다. 프로젝트 터미널은 기존 세션 생성·선택 경로를 사용합니다.
+
+### 구성 가져오기
+
+같은 호스트 계정의 다른 프로젝트에서 메인 에이전트, 역할, 대체 에이전트와 순서, 기본 협업 단계를 한 번 복사합니다. 코어가 상세 스냅샷의 `projects[].settings`를 비교해 미리보기를 만들고, 적용할 때 기존 `settings` 저장 요청으로 바꿉니다. 호스트에 추가로 조회하지 않으며 실행기와 파일 동기화 형식은 그대로입니다.
+
+`imports[]`는 상세 조회에서만 채웁니다. 홈 요약, 연결 단절과 탭 미리보기에서는 비어 있습니다. 선택한 프로젝트 자신과 메인 에이전트가 없는 프로젝트는 제외합니다. 스냅샷은 호스트 계정별이므로 다른 호스트의 프로젝트는 들어가지 않습니다.
+
+| 필드 | 뜻 |
+|---|---|
+| `project` · `name` · `path` | 원본 프로젝트. 이름이 같을 수 있으므로 경로도 표시 |
+| `token` | 비교한 양쪽 구성의 지문. 복사하지 않는 설정이나 새 대화 때문에 리비전만 바뀌면 유지 |
+| `ready` | 바뀌는 항목이 있고 새 모델을 모두 사용할 수 있으면 참 |
+| `notice` | `ready=false`인 이유를 번역한 문장. 적용할 수 있으면 빈 문자열 |
+| `items[].kind` · `name` | `main`, `role`(이름은 역할), `fallback`(이름은 1부터 시작하는 순서), `level` |
+| `items[].state` | `added`, `changed`, `removed`, `kept`. 표시 문구의 키는 `vibe.import_` 뒤에 이 값을 붙인 이름 |
+| `items[].current` · `next` | `agent`·`model`·`effort`를 담은 프로필 또는 null. `level`에서는 0~3의 숫자 |
+| `items[].error` | 이 모델을 사용할 수 없는 이유를 번역한 문장. 문제가 없으면 빈 문자열 |
+
+`{"op":"importSettings","source":<project>,"token":<token>,"confirmed":true}`를 최신 `version`으로 보냅니다. 코어는 미리보기를 다시 계산하고 다음 오류면 요청을 보내지 않습니다.
+
+| 오류 | 원인 |
+|---|---|
+| `StaleGeneration` | 확인한 뒤 원본이나 대상의 구성, 대상 프로젝트, 스냅샷 버전 또는 연결이 바뀜 |
+| `NotReady` | 사용할 수 없는 모델이 있거나 바뀌는 항목이 없음. 다른 요청을 처리 중이거나 연결되지 않은 경우도 같음 |
+| `InvalidArgument` | 원본이 자기 자신, 다른 호스트의 프로젝트 또는 메인 에이전트가 없는 프로젝트이거나 `confirmed`가 없음 |
+
+호스트는 대상 프로젝트의 리비전과 새 모델을 다시 검사하고 한 트랜잭션으로 저장합니다. 거절하면 `error`에 이유가 표시되고 설정은 하나도 바뀌지 않습니다. 다른 저장과 같이 접수한 ID가 `ack`와 일치해야 완료입니다. 대상에 이미 있던 선택은 다시 검사하지 않습니다. 마지막 스냅샷 이후 원본이 바뀐 경우에는 사용자가 확인한 내용을 저장합니다.
 
 ## 제목 갱신 표시 상태
 

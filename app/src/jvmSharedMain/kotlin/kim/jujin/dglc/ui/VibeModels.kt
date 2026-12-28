@@ -46,6 +46,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val detail: VibeDetail? = null,
     val references: VibeReferences? = null,
     val folders: VibeFolders? = null,
+    val imports: List<VibeImport> = emptyList(),
     val older: Boolean = false,
 ) {
     val running: Boolean get() = status in listOf("running", "waiting", "stopping")
@@ -89,6 +90,27 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val path: String = "",
     val revision: Long = 0,
     val settings: JsonElement = JsonNull,
+)
+
+/** What the open project would take over from another one of this host. [token] names the compared state of both. */
+@Serializable internal data class VibeImport(
+    val project: String = "",
+    val name: String = "",
+    val path: String = "",
+    val token: String = "",
+    val ready: Boolean = false,
+    val notice: String = "",
+    val items: List<VibeImportItem> = emptyList(),
+)
+
+/** Both values are a profile or null, or the collaboration level as a number. */
+@Serializable internal data class VibeImportItem(
+    val kind: String = "",
+    val name: String = "",
+    val state: String = "",
+    val current: JsonElement = JsonNull,
+    val next: JsonElement = JsonNull,
+    val error: String = "",
 )
 
 @Serializable internal data class VibeSummary(

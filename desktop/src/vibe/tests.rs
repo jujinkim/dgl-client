@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn click(ui: &mut VisualTestContext, id: &'static str) {
+pub(super) fn click(ui: &mut VisualTestContext, id: &'static str) {
     let center = ui
         .debug_bounds(id)
         .unwrap_or_else(|| panic!("missing {id}"))

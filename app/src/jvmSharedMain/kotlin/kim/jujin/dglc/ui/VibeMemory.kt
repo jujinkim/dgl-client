@@ -80,6 +80,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         private set
     var category by mutableStateOf<VibeCategory?>(null)
     private var modelParent: VibeScreen? = null
+    /** Lies over the Models & roles settings and ends with them. */
+    var setupImport by mutableStateOf<SetupImport?>(null)
     val modelsOverSettings get() = popup == VibeScreen.Models && modelParent == VibeScreen.Settings
     var browseHost by mutableStateOf<String?>(null)
     var usageHost by mutableStateOf<String?>(null)
@@ -107,13 +109,22 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     fun closePopup() {
         popup = null
         modelParent = null
+        setupImport = null
         category = null
         browseHost = null
         registration = null
     }
 
     fun dismissPopup() {
-        if (popup == VibeScreen.Models && modelParent != null) {
+        val copying = setupImport
+        if (copying != null) {
+            when {
+                // What was sent goes on, like any other save.
+                copying.saving -> closePopup()
+                copying.review != null -> copying.review = null
+                else -> setupImport = null
+            }
+        } else if (popup == VibeScreen.Models && modelParent != null) {
             popup = modelParent
             modelParent = null
         } else closePopup()
@@ -183,7 +194,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val old = hosts[id] ?: return
         val error = t(if (old.busy) "vibe.uncertain" else "vibe.offline")
         accept(id, old.copy(version = 0, connected = false, busy = false, progress = null, ack = "", error = error,
-            references = null, folders = null, homeLoading = false, detail = null, checkingAgents = emptyList(),
+            references = null, folders = null, imports = emptyList(), homeLoading = false, detail = null, checkingAgents = emptyList(),
             checkingUsage = emptyList()))
     }
 
@@ -415,6 +426,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             VibeScreen.Team)) {
             if (to == VibeScreen.Models) modelParent = popup
             if (to == VibeScreen.Projects && popup != to) browseHost = null
+            setupImport = null
             popup = to
             return
         }
@@ -519,12 +531,14 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         response = TextFieldValue()
         prompt = VibePrompt(label, hint, context, confirm)
     }
-    fun submit(q: JsonObject, expected: Long = overview.version): String? {
-        if (!overview.connected || overview.busy || pending != null || expected != overview.version ||
-            (q.str("op") != "snapshot" && loadingPage)) {
-            warning=t("vibe.stale");return null
-        }
+    fun submit(q: JsonObject, expected: Long = overview.version,
+               rejected: (String?) -> Unit = { warning = t("vibe.stale") }): String? {
         val client = source(host)
+        if (client == null || !overview.connected || overview.busy || pending != null || expected != overview.version ||
+            (q.str("op") != "snapshot" && loadingPage)) {
+            rejected("StaleGeneration")
+            return null
+        }
         val sending = q.str("op") == "send"
         val initial = if (sending) initialOptions else null
         val request = JsonObject(buildMap {
@@ -533,19 +547,22 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             // Only a new run takes the device's choice. The host keeps it for the whole run.
             if (sending || q.str("op") == "restart") put("yolo", JsonPrimitive(yolo()))
         })
-        val id = runCatching { client?.vibeRequest(expected, request.toString()) }.getOrNull()
-        warning = if (id == null) t("vibe.stale") else ""
-        if (id != null) {
-            if (q.str("op") == "delete") pendingDeletes[host] = id to key
-            if (sending) {
-                // A submodule prompt sends its own message and never consumes composer text.
-                val text = q.str("text").takeUnless { "target" in q }
-                pendingDrafts[host] = PendingDraft(id, key, text, initial, plan = "plan" in q)
-            }
-            // Lock controls before the next frame can deliver another click.
-            hosts[host] = overview.accepting(q)
-            refresh++
+        val result = runCatching { client.vibeRequest(expected, request.toString()) }
+        val id = result.getOrNull()
+        if (id.isNullOrBlank()) {
+            rejected((result.exceptionOrNull() as? VibeRequestRejected)?.code)
+            return null
         }
+        warning = ""
+        if (q.str("op") == "delete") pendingDeletes[host] = id to key
+        if (sending) {
+            // A submodule prompt sends its own message and never consumes composer text.
+            val text = q.str("text").takeUnless { "target" in q }
+            pendingDrafts[host] = PendingDraft(id, key, text, initial, plan = "plan" in q)
+        }
+        // Lock controls before the next frame can deliver another click.
+        hosts[host] = overview.accepting(q)
+        refresh++
         return id
     }
     fun confirm(label: String, q: JsonObject, context: String = "", hint: String = "", hooks: HookReview? = null) {
@@ -657,6 +674,11 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     }
 
     fun accept(id: String, state: VibeHostOverview) {
+        // An old reply cannot unlock a comparison or complete its receipt.
+        if (state.connected && setupImport?.review?.target?.host == id) {
+            val version = hosts[id]?.version ?: 0L
+            if (state.version < version || state.version == version && importRecheck(id) == null) return
+        }
         val previous = hosts.put(id, state)
         if (previous != null && (previous.project != state.project || previous.conversation != state.conversation))
             tabs.remember(id, previous)
@@ -683,6 +705,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                 warning = state.error.ifEmpty { t("vibe.stale") }
             }
         }
+        refreshImport(id)
         val projectKey = "$id:${state.project}"
         val chatKey = "$projectKey:${state.conversation}"
         if (!state.busy) logs[chatKey]?.let { log ->

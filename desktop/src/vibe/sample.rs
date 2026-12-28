@@ -125,6 +125,20 @@ impl Desktop {
         if let Some(d) = &mut state.detail {
             d.lines = diff_lines(&d.text);
         }
+        // The settings demo includes a different setup to compare. Other demos
+        // rely on the shared projects starting with identical defaults.
+        if matches!(screen, "settings" | "roles")
+            && let Some(source) = state.projects.get_mut(1)
+        {
+            let settings = &mut source.settings;
+            settings["main"]["effort"] = "low".into();
+            settings["roles"] =
+                json!({"Review":{"agent":"Claude","model":"Sonnet","effort":"low"}});
+            if let Some(fallback) = settings["fallback"].as_array_mut() {
+                fallback.reverse();
+            }
+            settings["discuss"] = true.into();
+        }
         // The shared sample has fixed times. Show resets as far away as real ones.
         let now = dgl_core::agent::now_ms() as f64 / 1000.;
         for usage in &mut state.usage {
@@ -327,12 +341,39 @@ impl Desktop {
                 // Keep the displayed version busy until the deferred reply arrives.
                 self.vibe.hosts.get_mut(&host)?.busy = true;
             }
-            "collaborate" => {
+            "collaborate" | "importSettings" => {
+                let source = if q["op"] == "importSettings" {
+                    let preview = state.imports.iter().find(|p| {
+                        p.project == q["source"]
+                            && p.token == q["token"]
+                            && p.ready
+                            && q["confirmed"] == true
+                    })?;
+                    Some(
+                        state
+                            .projects
+                            .iter()
+                            .find(|p| p.id == preview.project)?
+                            .settings
+                            .clone(),
+                    )
+                } else {
+                    None
+                };
                 let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
-                let level = q["level"].as_u64()?;
+                let level = if let Some(settings) = source {
+                    for key in ["main", "roles", "fallback"] {
+                        project.settings[key] = settings[key].clone();
+                    }
+                    collaboration_level(&settings) as u64
+                } else {
+                    q["level"].as_u64()?
+                };
                 project.settings["orchestrate"] = matches!(level, 1 | 2).into();
                 project.settings["discuss"] = (level == 2).into();
                 project.settings["native"] = (level == 3).into();
+                project.revision += 1;
+                state.error.clear();
                 self.vibe.hosts.get_mut(&host)?.busy = true;
             }
             "orchestrate" => {

@@ -166,7 +166,7 @@ impl Desktop {
                     ));
                 }
             }
-            let after = if same {
+            let after = if same && !self.vibe.rechecking_import(id) {
                 self.vibe.hosts.get(id).map_or(0, |s| s.version)
             } else {
                 0
@@ -379,6 +379,10 @@ impl Desktop {
                 cx.notify();
                 Some(id)
             }
+            Err(dgl_core::Error::NotReady) if op == "importSettings" => {
+                self.vibe.import_not_ready();
+                None
+            }
             Err(_) => {
                 self.snackbar.show_snackbar(t("vibe.stale"));
                 None
@@ -530,6 +534,9 @@ impl Desktop {
     }
     pub(super) fn vibe_settings(&self, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
+        if v.setup == Some(ImportSettings) {
+            return self.import_settings(cx);
+        }
         let s = v.state();
         let Some(project) = s.selected() else {
             return self.projects(cx);
@@ -559,7 +566,20 @@ impl Desktop {
                 )
                 .child(self.agent_connections(agents::Source::Project(s), cx));
         } else if v.category == Some(1) {
-            out = out.child(section(p, t("vibe.models_roles")).px_0());
+            out = out.child(
+                section(p, t("vibe.models_roles")).px_0().child(
+                    self.vbtn(
+                        "v-import-project",
+                        t("vibe.import_project"),
+                        cx,
+                        |s, _, _| {
+                            s.vibe.open_setup(ImportSettings);
+                        },
+                    )
+                    .text_color(rgb(p.accent))
+                    .child(UiIcon::ChevronRight.render(p.muted)),
+                ),
+            );
             let settings = &project.settings;
             for (picker, label) in std::iter::once((
                 "main".to_owned(),

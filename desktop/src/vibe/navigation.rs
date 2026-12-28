@@ -31,6 +31,29 @@ impl Navigation {
         self.scrolls.borrow_mut().remove(id);
     }
 
+    // Read-only comparisons have no controls to reveal between the first and last rows.
+    pub(super) fn scroll_key(&self, id: &'static str, key: &str) -> bool {
+        let scrolls = self.scrolls.borrow();
+        let Some(scroll) = scrolls.get(id) else {
+            return false;
+        };
+        let mut offset = scroll.offset();
+        let page = (scroll.bounds().size.height - px(24.)).max(px(1.));
+        let end = -scroll.max_offset().height;
+        offset.y = match key {
+            "up" => offset.y + px(36.),
+            "down" => offset.y - px(36.),
+            "pageup" => offset.y + page,
+            "pagedown" => offset.y - page,
+            "home" => px(0.),
+            "end" => end,
+            _ => return false,
+        }
+        .clamp(end, px(0.));
+        scroll.set_offset(offset);
+        true
+    }
+
     pub(super) fn reveal(&self, focus: Option<FocusHandle>) {
         *self.reveal.borrow_mut() = focus;
     }
@@ -56,6 +79,12 @@ impl Navigation {
             .or_insert_with(|| (cx.focus_handle().tab_stop(true), false));
         *used = true;
         focus.clone()
+    }
+
+    pub(super) fn rendered_button(&self, id: &SharedString) -> Option<FocusHandle> {
+        let buttons = self.buttons.borrow();
+        let (focus, used) = buttons.get(id)?;
+        used.then(|| focus.clone())
     }
 
     fn viewport(&self, view: Div, id: &'static str, horizontal: bool) -> Stateful<Div> {

@@ -26,6 +26,11 @@ impl Panel {
             self.model_query = None;
             self.model_agent.clear();
         }
+        if panel == ImportSettings {
+            self.navigation.reset_scroll("v-import-list");
+        }
+        self.import = None;
+        self.restore_control = None;
         self.setup = Some(panel);
         self.reference = None;
         self.tick = 0;
@@ -34,17 +39,22 @@ impl Panel {
     pub(super) fn close_setup(&mut self) {
         self.setup = None;
         self.category = None;
-        self.restore_picker = false;
+        self.restore_control = None;
+        self.import = None;
         self.expanded_agent = None;
         self.project_host = None;
         self.registration = None;
     }
 
     pub(super) fn back_setup(&mut self) {
-        if self.setup == Some(Models) && self.picker != "chat" && !self.picker.starts_with("task:")
+        if self.setup == Some(ImportSettings) {
+            self.back_import();
+        } else if self.setup == Some(Models)
+            && self.picker != "chat"
+            && !self.picker.starts_with("task:")
         {
             self.open_setup(Settings);
-            self.restore_picker = true;
+            self.restore_control = Some(format!("v-picker-{}", self.picker).into());
         } else {
             self.close_setup();
         }
@@ -192,9 +202,8 @@ impl Desktop {
         let (vw, vh) = (f32::from(size.width), f32::from(size.height));
         let narrow = vw < 680.;
         let v = &self.vibe;
-        // The model picker is a detail page in settings. Keep the frame and
-        // category rail stationary even while checks complete or rows expand.
-        let inside_settings = panel == Settings
+        // Keep the settings frame and category rail stationary on detail pages.
+        let inside_settings = matches!(panel, Settings | ImportSettings)
             || (panel == Models && v.picker != "chat" && !v.picker.starts_with("task:"));
         let (name, width, height, anchor): (&str, f32, f32, Option<&str>) = match panel {
             Projects => ("vibe.projects", 520., 480., None),
@@ -214,11 +223,11 @@ impl Desktop {
                 560.,
                 (v.picker == "chat").then_some("v-model"),
             ),
-            Settings | Models => (
-                if panel == Models {
-                    "vibe.choose"
-                } else {
-                    "vibe.setup"
+            Settings | Models | ImportSettings => (
+                match panel {
+                    Models => "vibe.choose",
+                    ImportSettings => "vibe.import_project",
+                    _ => "vibe.setup",
                 },
                 920.,
                 680.,
@@ -265,15 +274,18 @@ impl Desktop {
                         ))
                     },
                 )
-                .when(panel == Models && anchor.is_none(), |bar| {
-                    bar.child(self.vicon(
-                        "v-setup-back",
-                        UiIcon::ArrowLeft,
-                        t("common.back"),
-                        cx,
-                        |s, _, _| s.vibe.back_setup(),
-                    ))
-                })
+                .when(
+                    matches!(panel, Models | ImportSettings) && !self.vibe.import_saving(),
+                    |bar| {
+                        bar.child(self.vicon(
+                            "v-setup-back",
+                            UiIcon::ArrowLeft,
+                            t("common.back"),
+                            cx,
+                            |s, _, _| s.vibe.back_setup(),
+                        ))
+                    },
+                )
                 .child(title(heading))
                 .when(state.busy, |bar| bar.child("…"))
                 .child(self.vicon(
@@ -295,7 +307,7 @@ impl Desktop {
                     .child(row().child(title(t("vibe.orchestrate"))))
                     .child(self.team_choices(false, cx)),
             ),
-            Settings | Models => self.settings_categories(narrow, cx),
+            Settings | Models | ImportSettings => self.settings_categories(narrow, cx),
             Switcher => column()
                 .flex_1()
                 .child(
@@ -354,9 +366,9 @@ impl Desktop {
             });
         if active {
             self.vibe.setup_modal.finish(w);
-            if panel == Settings && std::mem::take(&mut self.vibe.restore_picker) {
-                let id = format!("v-picker-{}", self.vibe.picker);
-                let focus = self.vibe.navigation.button(&id.into(), cx);
+            if let Some(id) = self.vibe.restore_control.take()
+                && let Some(focus) = self.vibe.navigation.rendered_button(&id)
+            {
                 w.focus(&focus);
                 self.vibe.navigation.reveal(Some(focus));
             }

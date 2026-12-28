@@ -346,8 +346,11 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
         }
         if (chosen != null) key(chosen) {
             val scroll = rememberScrollState()
+            val copying = setupImport
             if (modelsOverSettings) {
                 Box(Modifier.weight(1f)) { ModelPicker() }
+            } else if (copying != null) {
+                Box(Modifier.weight(1f)) { SetupImportPage(copying, narrow) }
             } else Column(Modifier.weight(1f).verticalScroll(scroll).padding(VibeInset),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(t(chosen.title),fontWeight=FontWeight.SemiBold,fontSize=15.sp)
@@ -359,6 +362,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                         VAction(t("vibe.rename")) { confirm("vibe.rename", command("renameProject"), hint = t("vibe.name")) }
                     }
                     VibeCategory.ModelsRoles -> {
+                        VAction(t("vibe.import_project"), maxLines = 2) { setupImport = SetupImport() }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             AgentLogo(config.getField("main").str("agent"))
                             VAction("${t("vibe.main")}  ${config.getField("main").profile()}",

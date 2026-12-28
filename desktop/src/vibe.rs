@@ -14,6 +14,7 @@ mod code;
 mod docks;
 use docks::{Docks, Explorer, Inspector};
 mod folders;
+mod import;
 mod logs;
 mod markdown;
 mod models;
@@ -51,6 +52,7 @@ enum Setup {
     ChatMenu,
     Requests,
     Models,
+    ImportSettings,
     Team,
 }
 use Setup::*;
@@ -114,7 +116,8 @@ pub(super) struct Panel {
     /// The unsaved choice of the first setup, where YOLO starts on.
     intro_off: bool,
     category: Option<usize>,
-    restore_picker: bool,
+    restore_control: Option<SharedString>,
+    import: Option<import::Review>,
     docks: Docks,
     expanded_agent: Option<dgl_core::agent::Agent>,
     setup_modal: modal::Modal,
@@ -394,6 +397,7 @@ impl Panel {
                     busy: false,
                     progress: None,
                     checking_agents: vec![],
+                    imports: vec![],
                     ack: String::new(),
                     references: None,
                     folders: None,
@@ -408,11 +412,19 @@ impl Panel {
         }
     }
     fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
+        if self.outdated_import_reply(host, &s) {
+            return;
+        }
         // Debug fixtures bypass Client::overview and supply raw task state.
         #[cfg(debug_assertions)]
         let s = if self.sample {
             let mut state = s;
             state.update_progress("");
+            if state.connected && state.installed {
+                state.build_imports();
+            } else {
+                state.imports.clear();
+            }
             state
         } else {
             s
@@ -600,6 +612,7 @@ impl Panel {
             self.tabs.remember(host, old);
         }
         self.hosts.insert(host.to_string(), s);
+        self.refresh_import(host);
     }
 }
 impl Desktop {
@@ -1615,6 +1628,9 @@ impl Desktop {
                 }
                 if s.vibe.setup.is_some() {
                     match key.key.as_str() {
+                        _ if s.vibe.setup == Some(ImportSettings)
+                            && key.modifiers == Modifiers::default()
+                            && s.vibe.navigation.scroll_key("v-import-list", &key.key) => {}
                         "tab" => {
                             s.vibe.setup_modal.cycle(key.modifiers.shift, w);
                             s.vibe.navigation.reveal(w.focused(cx));

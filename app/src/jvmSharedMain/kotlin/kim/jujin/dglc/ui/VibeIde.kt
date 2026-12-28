@@ -209,7 +209,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                                           width: Dp,height: Dp,wide: Boolean) {
     val panel = if (modelsOverSettings) Settings else popup ?: return
     val narrow = width < 680.dp
-    val categoryList = panel == Settings && narrow && category != null && !modelsOverSettings
+    val categoryList = panel == Settings && narrow && category != null && !modelsOverSettings && setupImport == null
     val dismiss = { if (categoryList) category = null else dismissPopup() }
     val size = Modifier.fillMaxWidth().heightIn(max=height*0.8f)
     @Composable fun team() {
@@ -251,9 +251,10 @@ import kim.jujin.dglc.ui.VibeScreen.*
             Column {
                 Row(Modifier.fillMaxWidth().height(VibeTarget).padding(start=VibeInset),
                     verticalAlignment=Alignment.CenterVertically) {
-                    if (categoryList || modelsOverSettings) VIcon(UiIcons.arrowLeft,t("common.back"),click=dismiss)
+                    if (categoryList || modelsOverSettings || setupImport?.saving == false) VIcon(UiIcons.arrowLeft,t("common.back"),click=dismiss)
                     Text(t(when {
                         modelsOverSettings || panel == Models -> "vibe.choose"
+                        setupImport != null -> "vibe.import_project"
                         panel == Settings -> "vibe.setup"
                         panel == Usage -> "vibe.usage"
                         panel == Team -> "vibe.orchestrate"

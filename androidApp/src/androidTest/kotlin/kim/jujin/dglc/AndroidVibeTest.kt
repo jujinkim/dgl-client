@@ -36,6 +36,7 @@ class AndroidVibeTest {
         @Volatile var assignment: JSONObject? = null
         @Volatile var decision: JSONObject? = null
         @Volatile var restart: JSONObject? = null
+        @Volatile var imported: JSONObject? = null
         @Volatile var detailReads = 0
         @Volatile var bodyReads = 0
         @Volatile var pages = 0
@@ -125,6 +126,13 @@ class AndroidVibeTest {
                     }
                 }
                 "orchestrate" -> edits++
+                "importSettings" -> {
+                    imported = q
+                    val projects = fixture.getJSONArray("projects")
+                    projects.getJSONObject(0).getJSONObject("settings")
+                        .put("main", JSONObject().put("agent", "Claude").put("model", "Sonnet").put("effort", "low"))
+                    fixture.put("imports", org.json.JSONArray())
+                }
                 "snapshot" -> {
                     selection = q
                     val project = q.getString("project")
@@ -185,7 +193,58 @@ class AndroidVibeTest {
         assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
         instrumentation.waitForIdleSync()
     }
-    private fun checkIdeTools() {
+    /** Starts and ends on the Models & roles settings. */
+    private fun checkSetupImport(scenario: ActivityScenario<MainActivity>, sample: Sample, back: () -> Boolean) {
+        val main = JSONObject().put("agent", "Codex").put("model", "gpt-5").put("effort", "high")
+        val next = JSONObject().put("agent", "Claude").put("model", "Sonnet").put("effort", "low")
+        fun item(kind: String, name: String, state: String, current: Any, next: Any) = JSONObject().put("kind", kind)
+            .put("name", name).put("state", state).put("current", current).put("next", next).put("error", "")
+        sample.publish {
+            put("imports", org.json.JSONArray().put(JSONObject().put("project", "1").put("name", "Dashboard")
+                .put("path", "/work/Dashboard").put("token", "compared").put("ready", true).put("notice", "")
+                .put("items", org.json.JSONArray().put(item("main", "", "changed", main, next))
+                    .put(item("role", "UX", "removed", next, JSONObject.NULL))
+                    .put(item("fallback", "1", "added", JSONObject.NULL, next))
+                    .put(item("level", "", "changed", 1, 2)))))
+        }
+        awaitNode(t("vibe.import_project"), true)
+        awaitNode("/work/Dashboard", true)
+        awaitNode(t("vibe.import_removed"))
+        capture("import")
+        if (InstrumentationRegistry.getArguments().getString("dgl.vibe.rotate") == "true") {
+            var original = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            scenario.onActivity {
+                original = it.requestedOrientation
+                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+            try {
+                awaitOrientation(Configuration.ORIENTATION_LANDSCAPE)
+                awaitNode("/work/Dashboard")
+                awaitNode(t("vibe.import_apply"))
+                capture("import-landscape")
+            } finally { scenario.onActivity { it.requestedOrientation = original } }
+            awaitOrientation(Configuration.ORIENTATION_PORTRAIT)
+        }
+        awaitNode(t("vibe.import_apply"))
+        // Back returns to the projects and then to the settings, and changes nothing.
+        back()
+        awaitNode("/work/Dashboard")
+        instrumentation.uiAutomation.clearCache()
+        assertNull(find(instrumentation.uiAutomation.rootInActiveWindow, t("vibe.import_apply")))
+        back()
+        awaitNode(t("vibe.add_role"))
+        assertNull(sample.imported)
+        awaitNode(t("vibe.import_project"), true)
+        awaitNode("/work/Dashboard", true)
+        awaitNode(t("vibe.import_apply"), true)
+        awaitNode("${t("vibe.main")}  Claude · Sonnet · low")
+        val sent = checkNotNull(sample.imported)
+        assertEquals(setOf("op", "source", "token", "confirmed"), sent.keys().asSequence().toSet())
+        assertEquals("1", sent.getString("source"))
+        assertEquals("compared", sent.getString("token"))
+        assertTrue(sent.getBoolean("confirmed"))
+    }
+    private fun checkIdeTools(scenario: ActivityScenario<MainActivity>, sample: Sample) {
         val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 840
         val back = { instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) }
         if (!wide) awaitNode(t("common.more"),true)
@@ -194,6 +253,9 @@ class AndroidVibeTest {
         if (!wide) awaitNode(t("vibe.agent_connections"),true)
         awaitNode("Codex")
         capture("settings")
+        if (!wide) back()
+        awaitNode(t("vibe.models_roles"), true)
+        checkSetupImport(scenario, sample, back)
         back()
         if (!wide) {
             awaitNode(t("vibe.models_roles"))
@@ -284,6 +346,14 @@ class AndroidVibeTest {
         }
         error("The composer and stop action must both remain above the keyboard")
     }
+    private fun awaitOrientation(orientation: Int) {
+        runBlocking {
+            withTimeout(5000) {
+                while (instrumentation.targetContext.resources.configuration.orientation != orientation) delay(50)
+            }
+        }
+        instrumentation.waitForIdleSync()
+    }
     private fun rotateDraft(scenario: ActivityScenario<MainActivity>, draft: String) {
         var original = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         scenario.onActivity {
@@ -291,12 +361,7 @@ class AndroidVibeTest {
             it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         }
         fun waitFor(orientation: Int) {
-            runBlocking {
-                withTimeout(5000) {
-                    while (instrumentation.targetContext.resources.configuration.orientation != orientation) delay(50)
-                }
-            }
-            instrumentation.waitForIdleSync()
+            awaitOrientation(orientation)
             awaitNode(draft)
         }
         try {
@@ -894,7 +959,7 @@ class AndroidVibeTest {
                     instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     Thread.sleep(500)
                 }
-                if (ide) checkIdeTools()
+                if (ide) checkIdeTools(scenario, sample)
                 awaitNode(t("vibe.approval")+" 1",true)
                 awaitNode(t("vibe.approve"))
                 capture("approval")

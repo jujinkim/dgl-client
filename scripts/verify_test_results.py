@@ -5,6 +5,16 @@ import xml.etree.ElementTree as ET
 from evidence import ROOT, context, write_report
 
 TESTS = {
+    'VibeImportTest': ['onlyOfferedProjectsAreListedAndComparingOrCancellingSendsNothing',
+                       'applyingSendsThePinnedComparisonOnceAndEndsWithItsReceipt',
+                       'aCheckUpdatesTheReasonButAChangedOrMissingSourceNeedsANewComparison',
+                       'anotherConnectionProjectOrHostNeverReceivesTheComparison',
+                       'notReadyKeepsTheComparisonUntilRevalidatedAndExplicitlyAppliedAgain',
+                       'recheckingAllowsAnUnchangedVersionButNeverRevivesAnotherTargetOrToken',
+                       'missingReceiptsAndUnexpectedFailuresCannotReopenOrRepeatTheRequest',
+                       'refusedLostOrRejectedCopiesStayVisibleAndAreNeverRepeated',
+                       'smallRotatedAndLargeTextScreensKeepTheActionsAndEveryValueReachable',
+                       'backLeavesOneLevelAtATimeInsideTheSettingsDialog'],
     'VibeWorkspaceTest': ['ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups',
                           'onlyChatsWhoseQuestionsAreDrawnCountAsSeen',
                           'composerReservesTouchTargetsInNarrowSplitAndInlineLayouts',

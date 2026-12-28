@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** One completed host-wide inventory. Revisions order query starts across native connections. */
 data class SessionListing(val revision: Long, val ids: Set<String>)
 
+/** The core rejected the request before issuing a receipt. The code is independent of exception text. */
+class VibeRequestRejected(val code: String, cause: Throwable? = null) : Exception(code, cause)
+
 interface ClientConnection {
     fun vibeOverview(after: Long, summary: Boolean): String? = null
     fun vibePreview(project: String, conversation: String, after: Long): String? = null

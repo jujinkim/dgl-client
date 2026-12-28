@@ -4,7 +4,7 @@ use super::*;
 use dgl_core::agent::Agent;
 
 /// Levels in the order of their number, each with its name and explanation.
-const LEVELS: [(&str, &str); 4] = [
+pub(super) const LEVELS: [(&str, &str); 4] = [
     ("vibe.level_0", "vibe.level_0_hint"),
     ("vibe.level_1", "vibe.level_1_hint"),
     ("vibe.level_2", "vibe.level_2_hint"),

@@ -13,6 +13,11 @@ fn require(ok: bool) -> Result<()> {
 fn level(v: &Value) -> Result<u64> {
     v.as_u64().filter(|n| *n <= 3).ok_or(Error::InvalidArgument)
 }
+pub(super) fn set_level(settings: &mut Value, level: u64) {
+    settings["orchestrate"] = matches!(level, 1 | 2).into();
+    settings["discuss"] = (level == 2).into();
+    settings["native"] = (level == 3).into();
+}
 fn string(v: &Value) -> Result<&str> {
     v.as_str().ok_or(Error::InvalidArgument)
 }
@@ -30,7 +35,7 @@ impl VibeHostOverview {
             .ok_or(Error::StaleGeneration)
     }
 
-    fn validate_profile(&self, profile: &Value) -> Result<()> {
+    pub(super) fn validate_profile(&self, profile: &Value) -> Result<()> {
         let agent = string(&profile["agent"])?;
         let model = string(&profile["model"])?;
         let effort = string(&profile["effort"])?;
@@ -102,6 +107,7 @@ impl VibeHostOverview {
                 | "apply"
                 | "module"
                 | "removeRole"
+                | "importSettings"
         ) {
             require(confirmed)?;
             q["confirmed"] = true.into();
@@ -259,6 +265,12 @@ impl VibeHostOverview {
                     q["answer"] = input["answer"].clone();
                 }
             }
+            // One save with the checked revision of this project. The host accepts all of it or nothing.
+            "importSettings" => {
+                q["settings"] =
+                    self.imported(string(&input["source"])?, string(&input["token"])?)?;
+                q["op"] = "settings".into();
+            }
             "toggle" | "collaborate" | "removeRole" | "model" | "removeFallback"
             | "raiseFallback" => {
                 let mut config = project.ok_or(Error::NotReady)?.settings.clone();
@@ -271,10 +283,7 @@ impl VibeHostOverview {
                         config[field] = (!config[field].as_bool().ok_or(Error::Protocol)?).into();
                     }
                     "collaborate" => {
-                        let level = level(&input["level"])?;
-                        config["orchestrate"] = matches!(level, 1 | 2).into();
-                        config["discuss"] = (level == 2).into();
-                        config["native"] = (level == 3).into();
+                        set_level(&mut config, level(&input["level"])?);
                     }
                     "removeRole" => {
                         config["roles"]

@@ -215,6 +215,67 @@ class HostTest(unittest.TestCase):
         direct = runner.mutation(db, dict(send, projectRevision=4), self.mux)
         self.assertEqual(runner.snapshot(db, direct)['tasks'][0]['profile'], changed['main'])
 
+    def test_a_copied_setup_is_saved_whole_or_not_at_all_and_leaves_chats_and_the_source_alone(self):
+        """The client copies another project's agents with one ordinary save of the target's settings."""
+        db, target = self.db, self.register()
+        other = self.home / 'other'
+        other.mkdir()
+        source = runner.mutation(db, dict(op='register', text=str(other), id=store.uid()), self.mux)['project']
+
+        def checked(project, *agents):
+            with db:
+                db.execute('DELETE FROM agent_profile WHERE project=?', (project,))
+                for agent, model in agents:
+                    db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (project, agent, store.encode(
+                        dict(active=True, login=True, models={model: ['high', 'low']}))))
+
+        def save(project, revision, settings):
+            return runner.mutation(db, dict(op='settings', id=store.uid(), project=project, confirmed=True,
+                                            projectRevision=revision, settings=settings), self.mux)
+
+        def project(key):
+            return next(p for p in runner.snapshot(db, dict(project=target))['projects'] if p['id'] == key)
+
+        both = (('Codex', 'gpt-test'), ('Claude', 'sonnet'))
+        checked(source, *both)
+        save(source, 0, dict(runner.DEFAULTS, main=CODEX, roles={'review': CLAUDE, 'test': CODEX},
+                             fallback=[CLAUDE, CODEX], discuss=True, autoApply=True))
+        checked(target, both[1])
+        save(target, 0, dict(runner.DEFAULTS, main=CLAUDE, roles={'docs': CLAUDE}, orchestrate=False,
+                             isolate=True, autoPlan=True))
+        sent = runner.mutation(db, dict(op='send', project=target, projectRevision=1, id=store.uid(), text='goal',
+                                        initial=dict(profile=dict(CLAUDE, effort='low'), orchestrate=0)), self.mux)
+
+        def untouched():
+            return [[tuple(row) for row in db.execute('SELECT * FROM ' + table)]
+                    for table in ('conversation', 'run', 'task', 'event')]
+
+        chats, before, original = untouched(), project(target), project(source)
+        copied = dict(before['settings'], **{key: original['settings'][key] for key in
+                                             ('main', 'roles', 'fallback', 'orchestrate', 'discuss', 'native')})
+        # The source's agents work in their own project. Only the target's checks count here.
+        with self.assertRaisesRegex(Problem, 'unchecked'):
+            save(target, 2, copied)
+        checked(target, both[1], ('Codex', 'another-model'))
+        with self.assertRaisesRegex(Problem, 'model'):
+            save(target, 2, copied)
+        checked(target, *both)
+        with self.assertRaisesRegex(Problem, 'stale'):
+            save(target, 1, copied)
+        self.assertEqual((project(target), untouched()), (before, chats))
+        self.assertEqual(save(target, 2, copied), dict(project=target, conversation=''))
+        after = project(target)
+        self.assertEqual((after['settings'], after['revision']), (copied, 3))
+        self.assertEqual([after['settings'][key] for key in ('isolate', 'autoPlan', 'autoApply')], [True, True, False])
+        self.assertEqual((project(source), untouched()), (original, chats))
+        # The chat keeps its own model and level, and its running request the settings it started with.
+        state = runner.snapshot(db, sent)
+        self.assertEqual((state['conversations'][0]['profile'], state['conversations'][0]['orchestrate']),
+                         (dict(CLAUDE, effort='low'), 0))
+        # A copy is no link. Later changes of the source stay there.
+        save(source, 1, dict(original['settings'], roles={}))
+        self.assertEqual(project(target), after)
+
     def test_project_editor_preserves_encoding_and_refuses_stale_and_busy_writes(self):
         key = self.register()
         file = self.path / 'notes.txt'

@@ -22,7 +22,7 @@ record!(VibeHostOverview {
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, progress:Option<VibeProgress>, target:String, seq:u64,
     git:Value, detail:Option<VibeDetail>, older:bool, references:Option<VibeReferences>,
-    folders:Option<VibeFolders>
+    folders:Option<VibeFolders>, imports:Vec<VibeImport>
 });
 record!(VibeProgress {
     phase:String, agents:String, detail:String, started:Option<f64>, animated:bool
@@ -75,6 +75,20 @@ record!(VibeProject {
     path: String,
     revision: u64,
     settings: Value
+});
+// What the open project would take over from another project of this host account.
+// `token` names the compared state of both, `ready` allows to apply it and `notice` says why not.
+record!(VibeImport { project:String, name:String, path:String, token:String, ready:bool, notice:String,
+    items:Vec<VibeImportItem> });
+// `kind` is main, role, fallback or level, `name` the role or the place in the list and `state`
+// added, changed, removed or kept. Both values are a profile or null, or the level as a number.
+record!(VibeImportItem {
+    kind: String,
+    name: String,
+    state: String,
+    current: Value,
+    next: Value,
+    error: String
 });
 // One question or approval request that waits for the user. `agent` is the one that asked.
 record!(VibeAsk {

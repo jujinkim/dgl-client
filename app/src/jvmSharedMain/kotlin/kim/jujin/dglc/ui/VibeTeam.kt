@@ -19,6 +19,8 @@ import kotlinx.serialization.json.*
 private val levels = listOf("vibe.level_0" to "vibe.level_0_hint", "vibe.level_1" to "vibe.level_1_hint",
     "vibe.level_2" to "vibe.level_2_hint", "vibe.level_3" to "vibe.level_3_hint")
 
+internal fun levelName(level: Int) = levels[level.coerceIn(levels.indices)].first
+
 internal fun collaborationLevel(settings: JsonElement?) = when {
     settings.str("orchestrate") != "true" -> if (settings.str("native") == "true") 3 else 0
     settings.str("discuss") != "true" -> 1
@@ -44,7 +46,7 @@ private fun roles(settings: JsonElement?) = (settings.getField("roles") as? Json
 }
 
 @Composable internal fun VibeMemory.TeamChip(narrow: Boolean) {
-    val name = t(levels[level.coerceIn(0, 3)].first)
+    val name = t(levelName(level))
     val available = minOf(roles(project?.settings).size, 2)
     val native = level == 3
     val active = if (native) nativeAgents(composerChoice) else minOf(level, available) > 0

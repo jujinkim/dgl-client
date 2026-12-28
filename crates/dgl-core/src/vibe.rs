@@ -1,4 +1,5 @@
 //! Per-connection, opt-in Vibe channel. Chat never enters State, completions or sync.
+mod import;
 mod markdown;
 pub use markdown::{VibeAlignment, VibeBlock, VibeColumn, VibeSpan};
 mod model;
@@ -734,6 +735,7 @@ impl Board {
         state.version = 0;
         state.references = None;
         state.folders = None;
+        state.imports.clear();
         state.connected = false;
         state.busy = false;
         state.progress = None;
@@ -814,6 +816,9 @@ impl Client {
         }
         for agent in &mut state.agents {
             localize_agent(agent);
+        }
+        if !summary && b.detail_ready {
+            state.build_imports();
         }
         for task in &mut state.tasks {
             task.error = error(&task.error).into();

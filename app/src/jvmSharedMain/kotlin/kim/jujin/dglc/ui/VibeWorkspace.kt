@@ -133,12 +133,15 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
                 val selected = id==host && !this@Subscribe.onHome
                 if ((selected || watching || browsing && id==target) && model.appVisible.value) model.touchProbe(id)
                 val before = hosts[id]
+                // A transient connection check can finish without advancing the overview version.
+                val recheck = importRecheck(id)
+                val after = if (recheck != null && !client.status.value.checking) 0L else before?.version ?: 0L
                 val snapshot = withContext(Dispatchers.Default) {
-                    runCatching { client.vibeOverview(before?.version ?: 0,onHome && before?.busy!=true)
+                    runCatching { client.vibeOverview(after,onHome && before?.busy!=true)
                         ?.let { vibeJson.decodeFromString<VibeHostOverview>(it) } }
                 }
                 snapshot.onFailure { warning=t("vibe.error") }.getOrNull()?.let { state ->
-                    if (!receive(client, before, state)) return@let
+                    if (recheck !== importRecheck(id) || !receive(client, before, state)) return@let
                     if (selected && state.connected && !state.busy && !loadingPage && id in saved) {
                         project?.let { p ->
                             val recent = RecentProject(p.id,p.name)

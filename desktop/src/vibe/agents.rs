@@ -20,7 +20,7 @@ fn note(label: impl Into<SharedString>, color: u32) -> Div {
         .child(label.into())
 }
 
-fn primary(button: Stateful<Div>, p: theme::Palette) -> Stateful<Div> {
+pub(super) fn primary(button: Stateful<Div>, p: theme::Palette) -> Stateful<Div> {
     button
         .bg(rgb(p.accent_fill))
         .text_color(rgb(p.on_accent))
@@ -29,7 +29,7 @@ fn primary(button: Stateful<Div>, p: theme::Palette) -> Stateful<Div> {
 
 // Keep the other cards in place during a check. Inactive actions don't
 // register with keyboard navigation or the accessibility action list.
-fn inactive(label: &'static str, p: theme::Palette) -> Div {
+pub(super) fn inactive(label: &'static str, p: theme::Palette) -> Div {
     row()
         .h(px(CONTROL_HEIGHT))
         .px(px(9.))
