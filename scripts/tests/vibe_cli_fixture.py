@@ -11,6 +11,8 @@ exe = Path(sys.argv[0]).name
 home = Path.home()
 args = sys.argv[1:]
 scenario = (home / 'scenario').read_text() if (home / 'scenario').exists() else ''
+if ':' in scenario:  # 'claude:expired grok:exit' concerns only the CLIs it names.
+    scenario = dict(item.split(':') for item in scenario.split()).get(exe, '')
 session = exe + '-fixture'
 scope = dict(threadId=session, turnId='turn')
 acp = exe in ('agy', 'grok')

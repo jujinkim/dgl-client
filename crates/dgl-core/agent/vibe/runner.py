@@ -303,13 +303,13 @@ def change(db, q, mux):
             settings.setdefault('fallback', previous.get('fallback', []))
             settings.setdefault('discuss', previous.get('discuss', False))
             require(set(settings) == set(DEFAULTS))
-            jobs.validate_settings(db, key, settings, previous=previous)
+            jobs.validate_settings(db, key, settings, previous)
             db.execute('UPDATE project SET settings=? WHERE id=?', (encode(settings), key))
         if op == 'renameProject':
             db.execute('UPDATE project SET name=? WHERE id=?', (label(q['text']), key))
         if op == 'new' or first_send:
             # The first message, its settings and the run share mutation()'s transaction.
-            # jobs.submit rechecks the selected CLI, model, effort and enabled roles.
+            # jobs.submit rechecks the selected CLI, model and effort, and leaves out broken roles.
             initial = q.get('initial', {})
             title = ' '.join(label(q['text'], 32768).split())[:80] if first_send else label(q['text'])
             orchestrate = int(initial.get('orchestrate', jobs.level(json.loads(project['settings']))))

@@ -84,7 +84,7 @@ def open_store():
     with db:
         db.execute('BEGIN IMMEDIATE')
         for table, column, definition in (('conversation','profile','TEXT'), ('event','time','REAL'),
-                                          # Set once a usage limit moved a task to another agent.
+                                          # Set once a task moved to a fallback agent.
                                           ('event','agent','TEXT'), ('task','origin','TEXT'),
                                           # Who takes part in an instruction, report or discussion.
                                           ('event','exchange','TEXT'),

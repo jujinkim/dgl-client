@@ -41,8 +41,8 @@ CODEX_MODES = {
 GROK_MODES = {'auto': dict(yoloMode=False, autoMode=True), 'yolo': dict(yoloMode=True, autoMode=False)}
 # Seconds between quota reads on a connection that is already open for a task.
 USAGE_INTERVAL = 120
-# Only the provider's own refusal moves a task to another agent. A budget the user
-# set for one session, an overloaded server and a lost connection are not a limit.
+# Only the provider's own refusal counts as a limit. A budget the user set for one
+# session, an overloaded server and a lost connection do not.
 CODEX_LIMITS = ('usageLimitExceeded', 'rateLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded',
                 'organizationSpendLimitExceeded', 'gatewaySpendLimitExceeded')
 # How Codex and ACP agents report the end of a tool.

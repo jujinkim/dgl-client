@@ -215,7 +215,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                     }
                 } else if (msg.role == "fallback") {
                     VGroup(Modifier.padding(VibeInset, 4.dp), edge = colors.primary) {
-                        VLabel("${t("vibe.usage")}  ${timeOf(msg.time)}")
+                        VLabel("${t("vibe.agent")}  ${timeOf(msg.time)}")
                         Text(msg.body, fontSize = 14.sp, lineHeight = 20.sp)
                     }
                 } else if (msg.exchange != null) {

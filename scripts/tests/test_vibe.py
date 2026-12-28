@@ -177,7 +177,7 @@ class HostTest(unittest.TestCase):
         self.assertEqual(state['tasks'][0]['profile'], CODEX)
         self.assertEqual(state['projects'][0]['settings'], direct)
 
-    def test_model_setup_is_incremental_but_all_participants_must_pass_at_send(self):
+    def test_model_setup_is_incremental_but_the_main_agent_must_be_checked_at_send(self):
         db, key = self.db, self.register()
 
         def save(revision, settings):
@@ -205,9 +205,12 @@ class HostTest(unittest.TestCase):
         with self.assertRaisesRegex(Problem, 'model'):
             save(3, dict(changed, main=dict(CODEX, model='missing')))
         send = dict(op='send', project=key, projectRevision=3, id=store.uid(), text='goal')
+        with db:
+            db.execute("DELETE FROM agent_profile WHERE agent='Codex'")
         with self.assertRaisesRegex(Problem, 'unchecked'):
             runner.mutation(db, send, self.mux)
         self.assertFalse(runner.snapshot(db, dict(project=key))['conversations'])
+        checked('Codex', 'gpt-test')
         save(3, dict(changed, orchestrate=False))
         direct = runner.mutation(db, dict(send, projectRevision=4), self.mux)
         self.assertEqual(runner.snapshot(db, direct)['tasks'][0]['profile'], changed['main'])
@@ -529,7 +532,7 @@ class HostTest(unittest.TestCase):
                 jobs.validate_plan(dict(tasks=[dict(spec, depends=deps), dict(spec, id='b', depends=['a']),
                                                dict(spec, id='c')]), SETTINGS, self.path)
         with self.assertRaises(Problem):
-            jobs.validate_settings(self.db, self.register(), SETTINGS)
+            jobs.participants(self.db, self.register(), SETTINGS)
 
     def start_plan(self):
         db, key = self.db, self.register()
@@ -1903,6 +1906,108 @@ class HostTest(unittest.TestCase):
             runner.mutation(db, dict(op='update', id=store.uid(), project=key, conversation=sent['conversation'],
                                      agent='Claude', confirmed=True), self.mux)
 
+    def test_a_request_starts_with_whoever_can_work(self):
+        db, key = self.db, self.register()
+        agy = PROFILES[2]
+        settings = dict(runner.DEFAULTS, main=CODEX, roles=dict(ux=CLAUDE, core=agy), discuss=True, fallback=[agy])
+
+        def send(*unchecked, **errors):
+            with db:
+                db.execute('DELETE FROM agent_profile')
+                for p in (CODEX, CLAUDE, agy):
+                    code = errors.get(p['agent'], '')
+                    if p['agent'] not in unchecked:
+                        db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, p['agent'], store.encode(dict(
+                            active=not code, login=not code, error=code, models={} if code else {p['model']: ['high']}))))
+            revision = store.one(db, 'SELECT revision FROM project WHERE id=?', key)['revision']
+            scope = runner.mutation(db, dict(id=store.uid(), op='send', project=key, projectRevision=revision, text='go'), self.mux)
+            state = runner.snapshot(db, scope)
+            frozen = json.loads(store.one(db, 'SELECT settings FROM run WHERE id=?', state['run'])['settings'])
+            # The project keeps every role for the day it works again.
+            self.assertEqual(state['projects'][0]['settings']['roles'], settings['roles'])
+            self.assertEqual([t['profile'] for t in state['tasks']], [CODEX])
+            self.assertEqual(state['events'][0]['kind'], 'user')
+            return (state['tasks'][0]['kind'], list(frozen['roles']), jobs.level(frozen),
+                    [(e['agent'], json.loads(e['body'])) for e in state['events'][1:]])
+
+        with db:
+            db.execute('UPDATE project SET settings=? WHERE id=?', (store.encode(settings), key))
+        ux = 'Claude', {'from': 'Claude', 'role': 'ux', 'reason': 'login'}
+        core = 'Agy', {'from': 'Agy', 'role': 'core', 'reason': 'hook'}
+        self.assertEqual(send(), ('plan', ['ux', 'core'], 2, []))
+        self.assertEqual(send(Claude='login'), ('plan', ['core'], 1, [ux]))
+        self.assertEqual(send(Claude='login', Agy='hook'), ('main', [], 0, [ux, core]))
+        # Nothing is known about an agent whose setup changed. The connection before the plan tells.
+        self.assertEqual(send('Claude'), ('plan', ['ux', 'core'], 2, []))
+        # A fallback that works may stand in for the main agent, but one that does not may not.
+        self.assertEqual(send(Codex='login'), ('plan', ['ux', 'core'], 2, []))
+        self.assertEqual(send('Codex')[0], 'plan')
+        for unchecked, errors, code in (((), dict(Codex='login', Agy='hook'), 'login'), (('Codex', 'Agy'), {}, 'unchecked')):
+            with self.assertRaisesRegex(Problem, code):
+                send(*unchecked, **errors)
+        # An update is over soon. Neither the main agent nor a role is replaced because of it.
+        for agent in ('Codex', 'Claude'):
+            with db:
+                db.execute('INSERT INTO maintenance VALUES(?,?,?)', (agent, 't', time.time()))
+            with self.assertRaisesRegex(Problem, 'busy'):
+                send()
+            with db:
+                db.execute('DELETE FROM maintenance')
+        with db:
+            db.execute('UPDATE project SET settings=? WHERE id=?', (store.encode(dict(settings, main=None)), key))
+        with self.assertRaisesRegex(Problem, 'unchecked'):
+            send()
+
+    def test_only_an_agent_that_cannot_work_is_replaced(self):
+        db, key = self.db, self.register()
+        agy = PROFILES[2]
+        with db:
+            for p in (CODEX, agy):
+                db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, p['agent'], store.encode(
+                    dict(active=True, login=True, models={p['model']: ['high']}))))
+            db.execute("INSERT INTO conversation(id,project,name,orchestrate) VALUES('chat',?,'chat',0)", (key,))
+            db.execute("INSERT INTO run(id,conversation,goal,settings,status) VALUES('run','chat','goal',?,'running')",
+                       (store.encode(dict(SETTINGS, fallback=[agy])),))
+
+        def attempts(*outcomes):
+            with db:
+                task = jobs.add(db, 'run', 0, 'main', {}, CODEX, 'running')
+                db.execute("UPDATE task SET cwd=?,token='t' WHERE id=?", (str(self.path), task))
+            job = store.one(db, "SELECT t.*,r.conversation,r.settings,c.project FROM task t JOIN run r ON r.id=t.run "
+                                'JOIN conversation c ON c.id=r.conversation WHERE t.id=?', task)
+            owner, tried, left = jobs.Worker(db, job), [], list(outcomes)
+            owner.profile = CODEX
+
+            def attempt(settings, sessions):
+                owner.agent = owner.profile['agent']
+                tried.append(owner.agent)
+                owner.connecting, code = left.pop(0)
+                if code:
+                    raise Problem(code)
+                return 'done'
+
+            owner.attempt = attempt
+            try:
+                result = owner.answer(json.loads(job['settings']), {})
+            except Problem as exc:
+                result = str(exc)
+            with db:
+                db.execute("UPDATE task SET status='done' WHERE id=?", (task,))
+            return result, tried, owner.agent
+
+        # It did not start, or its provider turned it away.
+        for failure in ((True, 'timeout'), (True, 'interrupted'), (False, 'login'), (False, 'usage_limit')):
+            with db:
+                db.execute("UPDATE agent_profile SET details=json_set(details,'$.active',json('true'),'$.login',json('true'))")
+            self.assertEqual(attempts(failure, (False, '')), ('done', ['Codex', 'Agy'], 'Agy'), failure)
+        # Nobody knows how far a running turn got, and a folder in conflict stops every agent.
+        for code in ('interrupted', 'provider', 'protocol', 'conflict'):
+            self.assertEqual(attempts((False, code)), (code, ['Codex'], 'Codex'))
+        self.assertEqual(attempts((True, 'stale')), ('stale', ['Codex'], 'Codex'))
+        # Without another agent the failure is about the chosen one, and so is the check it invalidates.
+        self.assertEqual(attempts((True, 'login'), (True, 'timeout')), ('login', ['Codex', 'Agy'], 'Codex'))
+        self.assertTrue(jobs.project_checks(db, key)['Agy']['active'])
+
     def test_a_reader_waits_for_the_writer_before_moving_to_a_cli_without_a_read_only_mode(self):
         db, key = self.db, self.register()
         agy = PROFILES[2]
@@ -2645,6 +2750,78 @@ class LiveRunner(unittest.TestCase):
                 query = (self.home / (exe + '-prompt')).read_text()
                 turns = json.loads(query[len(jobs.HANDOFF):].split('\n\n', 1)[0])['turns']
                 self.assertEqual([t['text'] for t in turns if t['role'] == 'user'], ['second question', 'third question'])
+
+    def test_an_agent_without_a_login_hands_its_work_to_the_next_one(self):
+        self.call('register', text=str(self.path))
+        for profile in PROFILES:
+            self.install(profile['agent'])
+        # The login is missing before the start, or the provider refuses it during the turn.
+        for index, scenario in enumerate(('expired', 'expired-turn', 'expired', 'expired-turn')):
+            main, other = PROFILES[index], PROFILES[index ^ 1]
+            exe = main['agent'].lower()
+            with self.subTest(agent=exe, scenario=scenario):
+                self.cid = ''
+                revision = self.call()['projects'][0]['revision']
+                self.assertNotIn('error', self.call('settings', projectRevision=revision, settings=dict(
+                    runner.DEFAULTS, main=main, fallback=[other])))
+                self.turn('first question')
+                self.scenario(exe + ':' + scenario)
+                before = self.records('prompts').count(exe)
+                state = self.turn('second question')
+                self.assertEqual(self.records('prompts').count(exe) - before, scenario == 'expired-turn')
+                task, = state['tasks']
+                self.assertEqual((task['profile'], task['origin']), (other, main))
+                moved, = [json.loads(e['body']) for e in state['events'] if e['kind'] == 'fallback']
+                self.assertEqual(moved, {'from': main['agent'], 'to': other, 'reason': 'login', 'until': 0})
+                self.assertNotIn('failed', [e['kind'] for e in state['events']])
+                self.assertFalse(next(a for a in state['agents'] if a['agent'] == main['agent'])['login'])
+                query = (self.home / (other['agent'].lower() + '-prompt')).read_text()
+                context = json.loads(query[len(jobs.HANDOFF):].split('\n\n', 1)[0])
+                self.assertEqual(context['turns'][0], dict(role='user', text='first question'))
+                self.assertTrue(query.endswith('second question'))
+                # Until the connection is checked again, the agent is not even started.
+                sessions = self.records('sessions').count(exe + ' resume')
+                state = self.turn('third question')
+                self.assertEqual((state['tasks'][0]['profile'], self.records('sessions').count(exe + ' resume')),
+                                 (other, sessions))
+                self.scenario('')
+                self.call('probe', agent=main['agent'])
+                state = self.turn('fourth question')
+                self.assertEqual((state['tasks'][0]['profile'], state['tasks'][0]['origin']), (main, None))
+                query = (self.home / (exe + '-prompt')).read_text()
+                turns = json.loads(query[len(jobs.HANDOFF):].split('\n\n', 1)[0])['turns']
+                self.assertEqual([t['text'] for t in turns if t['role'] == 'user'], ['second question', 'third question'])
+
+    def test_broken_roles_sit_out_a_request_and_the_main_agent_goes_on(self):
+        initialize(self.path)
+        self.call('register', text=str(self.path))
+        for agent in ('Codex', 'Claude', 'Grok'):
+            self.install(agent)
+        roles = {'implementation': CLAUDE, 'ux': PROFILES[3]}
+        self.call('settings', projectRevision=0, settings=dict(runner.DEFAULTS, main=CODEX, roles=roles))
+
+        def request(scenario):
+            self.scenario(scenario)
+            before = self.records('prompts').count('codex')
+            state = self.turn(scenario or 'all')
+            start = max(i for i, e in enumerate(state['events']) if e['kind'] == 'user')
+            left = [json.loads(e['body']) for e in state['events'][start:] if e['kind'] == 'fallback']
+            self.assertEqual(state['projects'][0]['settings']['roles'], roles)
+            return ([t['kind'] for t in state['tasks']], [(e['from'], e['role'], e['reason']) for e in left],
+                    self.records('prompts').count('codex') - before)
+
+        grok, claude = ('Grok', 'ux', 'login'), ('Claude', 'implementation', 'login')
+        # Found out while planning. The others still get their work, and the main agent only hears about them.
+        self.assertEqual(request('grok:expired'), (['plan', 'work', 'review'], [grok], 2))
+        query = (self.home / 'codex-prompt').read_text()
+        self.assertEqual(list(json.loads(query.split('\n')[-1])['roles']), ['implementation'])
+        # Nobody is left to plan for, so no prompt is spent on a plan.
+        self.assertEqual(request('grok:expired claude:expired'), (['plan', 'main'], [grok, claude], 1))
+        self.assertEqual(request('grok:expired claude:expired'), (['main'], [claude, grok], 1))
+        for agent in ('Claude', 'Grok'):
+            self.scenario('')
+            self.call('probe', agent=agent)
+        self.assertEqual(request(''), (['plan', 'work', 'review'], [], 2))
 
     def test_without_a_fallback_the_limit_is_named_and_another_agent_can_be_chosen(self):
         self.call('register', text=str(self.path))

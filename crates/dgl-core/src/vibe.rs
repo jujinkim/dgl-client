@@ -164,7 +164,12 @@ pub fn profile_label(v: &Value) -> String {
 fn moved(body: &str) -> Option<String> {
     let e: Value = serde_json::from_str(body).ok()?;
     let (from, to) = (e["from"].as_str()?, profile_label(&e["to"]));
-    Some(match e["reason"].as_str()? {
+    let reason = e["reason"].as_str()?;
+    // Nobody takes over. The request goes on without this role.
+    if let Some(role) = e["role"].as_str() {
+        return Some(crate::tr!("vibe.role_left_out", role, from, error(reason)));
+    }
+    Some(match reason {
         "usage_limit" => crate::tr!("vibe.fallback_limit", from, to),
         code => crate::tr!("vibe.fallback_skip", from, to, error(code)),
     })
@@ -1491,11 +1496,13 @@ mod tests {
         let to = json!({"agent":"Claude","model":"sonnet","effort":"high"});
         let limit = json!({"from":"Codex","to":to,"reason":"usage_limit","until":1.}).to_string();
         let skip = json!({"from":"Grok","to":to,"reason":"login","until":0}).to_string();
+        let left_out = json!({"from":"Grok","role":"ux","reason":"login"}).to_string();
         let reply = json!({"installed":true,"project":"p","conversation":"c","events":[
             {"seq":1,"kind":"fallback","agent":"Claude","body":limit},
             {"seq":2,"kind":"fallback","agent":"Claude","body":skip},
             {"seq":3,"kind":"fallback","agent":"Claude","body":"{}"},
-            {"seq":4,"kind":"failed","agent":"Claude","body":"usage_limit"}
+            {"seq":4,"kind":"failed","agent":"Claude","body":"usage_limit"},
+            {"seq":5,"kind":"fallback","agent":"Grok","body":left_out}
         ]});
         let mut board = client.board.lock().unwrap();
         board.accept(reply, &json!({"op":"snapshot"}), 5).unwrap();
@@ -1508,6 +1515,7 @@ mod tests {
             crate::tr!("vibe.fallback_skip", "Grok", name, t("vibe.login")),
             "{}".into(),
             t("vibe.usage_limit").into(),
+            crate::tr!("vibe.role_left_out", "ux", "Grok", t("vibe.login")),
         ]
         .into_iter()
         .enumerate()
