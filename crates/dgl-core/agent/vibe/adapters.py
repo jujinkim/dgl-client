@@ -29,6 +29,15 @@ MODEL = re.compile(r'[\w][\w./:+@-]{0,159}')
 CODEX_REQUESTS = ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
                   'item/permissions/requestApproval', 'item/tool/requestUserInput')
 ACP_REQUESTS = ('session/request_permission', 'elicitation/create')
+# The run's frozen permission mode in each CLI's own terms. Without a mode a
+# client keeps asking: discovery, plan probes and read-only tasks never need more.
+CLAUDE_MODES = {None: 'manual', 'auto': 'auto', 'yolo': 'bypassPermissions'}
+CODEX_MODES = {
+    'yolo': dict(sandbox='danger-full-access', approvalPolicy='never', approvalsReviewer='user'),
+    'auto': dict(sandbox='workspace-write', approvalPolicy='on-request', approvalsReviewer='auto_review'),
+    None: dict(sandbox='workspace-write', approvalPolicy='on-request', approvalsReviewer='user'),
+}
+GROK_MODES = {'auto': dict(autoMode=True), 'yolo': dict(yoloMode=True)}
 
 
 def nonempty(value):
@@ -248,12 +257,16 @@ def discovery(agent, cwd, mux, *, inspection=None, automatic=False):
 
 class Protocol:
     """One authenticated session and one single-use hook challenge per job."""
-    def __init__(self, agent, cwd, profile=None, session='', readonly=False, tick=lambda: None):
+    def __init__(self, agent, cwd, profile=None, session='', readonly=False, tick=lambda: None, mode=None):
         self.agent = agent
         self.cwd = str(cwd)
         self.profile = profile or {}
         self.session = session
         self.readonly = readonly
+        # A reviewer or a bypass could widen a read-only task, so it gets neither.
+        self.mode = None if readonly else mode
+        # What the CLI accepted: the requested mode, 'auto', 'edits' or 'limited'.
+        self.effective = self.mode
         self.tick = tick
         self.messages = queue.Queue(128)
         self.deadline = time.monotonic() + 25
@@ -279,8 +292,8 @@ class Protocol:
             args = ['app-server', '--disable', 'multi_agent', '-c', 'features.multi_agent_v2=false']
         elif self.agent == 'Claude':
             args = ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
-                    '--include-partial-messages', '--permission-mode', 'manual', '--permission-prompts', 'host',
-                    '--disallowedTools', 'Agent,Task,TeamCreate,EnterWorktree']
+                    '--include-partial-messages', '--permission-mode', self.claude_mode(),
+                    '--permission-prompts', 'host', '--disallowedTools', 'Agent,Task,TeamCreate,EnterWorktree']
             if self.readonly:
                 args += ['--strict-mcp-config', '--tools', 'Read,Grep,Glob']
             if self.session:
@@ -290,9 +303,9 @@ class Protocol:
                 if self.profile.get('effort'):
                     args += ['--effort', self.profile['effort']]
         elif self.agent == 'Agy':
-            args = ['acp', '--sandbox']
+            args = ['acp', '--dangerously-skip-permissions' if self.mode == 'yolo' else '--sandbox']
         else:
-            args = ['--no-auto-update', 'agent', 'stdio']
+            args = ['--no-auto-update', 'agent', *(['--always-approve'] if self.mode == 'yolo' else []), 'stdio']
         self.proof.parent.mkdir(mode=0o700, exist_ok=True)
         require(not self.proof.parent.is_symlink(), 'storage')
         with self.proof.open('x') as f:
@@ -474,19 +487,51 @@ class Protocol:
             cursor = page.get('nextCursor')
             if not cursor:
                 break
-        options = dict(cwd=self.cwd, sandbox='read-only' if self.readonly else 'workspace-write',
-                       approvalPolicy='on-request')
+        options = dict(cwd=self.cwd)
         if self.profile:
             matching(self.profile, models)
             options.update(model=self.profile['model'])
-        if self.session:
-            thread = self.rpc('thread/resume', threadId=self.session, **options)
-        else:
-            thread = self.rpc('thread/start', ephemeral=not self.profile, **options)
+        thread = self.codex_thread(options)
         session = identifier(thread['thread']['id'])
         require(not self.session or self.session == session, 'resume')
         self.session = session
         return models
+
+    def codex_thread(self, options):
+        modes = list(CODEX_MODES)
+        for mode in modes[modes.index(self.mode):]:
+            # Always name the reviewer. A resumed thread may have run in another mode.
+            options.update(CODEX_MODES[mode], **(dict(sandbox='read-only') if self.readonly else {}))
+            try:
+                if self.session:
+                    thread = self.rpc('thread/resume', threadId=self.session, **options)
+                else:
+                    thread = self.rpc('thread/start', ephemeral=not self.profile, **options)
+                break
+            except Problem as exc:
+                # An organization can refuse a mode. No input has been sent yet.
+                if mode is None or str(exc) not in ('provider', 'resume'):
+                    raise
+        if self.mode:
+            policy, reviewer = thread.get('approvalPolicy'), thread.get('approvalsReviewer')
+            if policy == 'never' and (thread.get('sandbox') or {}).get('type') == 'dangerFullAccess':
+                self.effective = 'yolo'
+            else:
+                self.effective = 'auto' if (policy, reviewer) == ('on-request', 'auto_review') else 'limited'
+        return thread
+
+    def claude_mode(self):
+        # Claude exits instead of bypassing permissions as root.
+        root = getattr(os, 'geteuid', lambda: 1)() == 0
+        return CLAUDE_MODES['auto' if self.mode == 'yolo' and root else self.mode]
+
+    def control(self, key, **request):
+        self.send(type='control_request', request_id=key, request=request)
+        while True:
+            m = self.receive()
+            if m.get('type') == 'control_response' and m['response'].get('request_id') == key:
+                return m['response']
+            self.handle(m)
 
     def claude_start(self):
         try:
@@ -495,28 +540,40 @@ class Protocol:
         except subprocess.TimeoutExpired:
             raise Problem('timeout') from None
         require(auth.returncode == 0 and json.loads(auth.stdout).get('loggedIn') is True, 'login')
-        self.send(type='control_request', request_id='init', request=dict(subtype='initialize', hooks={}))
-        while True:
-            m = self.receive()
-            if m.get('type') == 'control_response' and m['response'].get('request_id') == 'init':
-                require(m['response'].get('subtype') == 'success', 'protocol')
-                data = m['response']['response']
-                require(data.get('current_permission_mode', 'manual') in ('manual', 'default'), 'permission_mode')
-                return {x['value']: x.get('supportedEffortLevels', []) for x in data['models']}
-            self.handle(m)
+        reply = self.control('init', subtype='initialize', hooks={})
+        require(reply.get('subtype') == 'success', 'protocol')
+        data = reply['response']
+        current = data.get('current_permission_mode', 'manual')
+        if self.mode is None:
+            require(current in ('manual', 'default'), 'permission_mode')
+        elif self.mode == 'auto' or current != CLAUDE_MODES['yolo']:
+            # A refused bypass lands in the user's default mode, even plan, and a
+            # disabled auto mode is still reported as auto. Only this reply is proof.
+            for mode, effective in (('auto', 'auto'), ('default', 'limited')):
+                if self.control('mode-' + mode, subtype='set_permission_mode', mode=mode).get('subtype') == 'success':
+                    self.effective = effective
+                    break
+            else:
+                raise Problem('permission_mode')
+        return {x['value']: x.get('supportedEffortLevels', []) for x in data['models']}
 
     def acp_start(self):
-        hello = self.rpc('initialize', protocolVersion=1, clientCapabilities=dict(elicitation=dict(form={})))
+        hello = self.rpc('initialize', protocolVersion=1, clientInfo=dict(name='dgl', title='DGL', version='1'),
+                         clientCapabilities=dict(elicitation=dict(form={})))
         require(type(hello.get('protocolVersion')) is int and hello['protocolVersion'] == 1, 'protocol')
         caps = hello['agentCapabilities']
         require(caps.get('loadSession') is True, 'protocol')
         opts = dict(cwd=self.cwd, mcpServers=[])
+        if self.agent == 'Grok' and self.mode:
+            opts['_meta'] = GROK_MODES[self.mode]
         if self.session:
             data = self.rpc('session/load', sessionId=self.session, **opts)
             require(data.get('sessionId', self.session) == self.session, 'resume')
         else:
             data = self.rpc('session/new', **opts)
             self.session = identifier(data['sessionId'])
+        if self.agent == 'Agy' and self.mode == 'auto':
+            self.agy_mode(data)
         config = next((x for x in data.get('configOptions', []) if x.get('category') == 'model'), None)
         if config:
             models = {v['value']: [] for x in config['options'] for v in x.get('options', [x])}
@@ -530,6 +587,21 @@ class Protocol:
             else:
                 self.rpc('session/set_model', sessionId=self.session, modelId=self.profile['model'])
         return models
+
+    def agy_mode(self, data):
+        # Loading a session resets its mode, and some accounts have no auto mode.
+        offered = {x.get('id') for x in (data.get('modes') or {}).get('availableModes', [])}
+        self.effective = 'limited'
+        for mode, effective in (('auto', 'auto'), ('accept-edits', 'edits')):
+            if mode in offered:
+                try:
+                    self.rpc('session/set_mode', sessionId=self.session, modeId=mode)
+                except Problem as exc:
+                    if str(exc) != 'provider':
+                        raise
+                    continue
+                self.effective = effective
+                break
 
     def prompt(self, prompt, events, answer, save_session):
         require(self.events is None, 'stale')

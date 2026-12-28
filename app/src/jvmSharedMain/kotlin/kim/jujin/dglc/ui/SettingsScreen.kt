@@ -195,7 +195,11 @@ internal fun settingsClusters(): List<List<SettingsCategory>> =
             SettingsCategory.Shortcuts -> Unit
             SettingsCategory.Presets -> PresetSettings(model, local)
             SettingsCategory.Connection -> PlatformConnectionSettings(model)
-            SettingsCategory.Agents -> { AgentNotificationSettingsUi(model); AgentStatusSettingsUi(model) }
+            SettingsCategory.Agents -> {
+                AgentNotificationSettingsUi(model)
+                AgentStatusSettingsUi(model)
+                VibePermissionSettings(model, local.preferences)
+            }
             SettingsCategory.Launch -> LaunchSettings(local.preferences) { agent, edit ->
                 model.modify { it.copy(preferences = it.preferences.updateLaunch(agent, edit)) }
             }

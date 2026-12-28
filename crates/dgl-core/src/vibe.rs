@@ -155,6 +155,12 @@ fn localize_agent(agent: &mut VibeAgent) {
 fn localize_event(kind: &str, body: &mut String) {
     let text = match kind {
         "failed" => error(body),
+        // The CLI or the host refused the requested permission mode.
+        "mode" => t(match body.as_str() {
+            "auto" => "vibe.mode_auto",
+            "edits" => "vibe.mode_edits",
+            _ => "vibe.mode_limited",
+        }),
         "approved" if body.is_empty() => t("vibe.approved"),
         "declined" if body.is_empty() => t("vibe.declined"),
         _ => return,
@@ -969,7 +975,9 @@ mod tests {
             {"seq":1,"kind":"answer","agent":"Codex","body":"approved"},
             {"seq":2,"kind":"approved","agent":"Codex","body":""},
             {"seq":3,"kind":"declined","agent":"Codex","body":""},
-            {"seq":4,"kind":"assistant","agent":"Codex","body":"declined"}
+            {"seq":4,"kind":"assistant","agent":"Codex","body":"declined"},
+            {"seq":5,"kind":"mode","agent":"Codex","body":"auto"},
+            {"seq":6,"kind":"mode","agent":"Codex","body":"limited"}
         ]});
         board.accept(reply, &json!({"op":"snapshot"}), 5).unwrap();
         board.snapshot.home_events = board.snapshot.events.clone();
@@ -991,6 +999,9 @@ mod tests {
             assert_eq!(view.home_events[i].body, expected);
             assert_eq!(view.events[i].agent, "Codex");
         }
+        // A refused permission mode is only a log entry, in the user's language.
+        assert_eq!(view.events[4].body, t("vibe.mode_auto"));
+        assert_eq!(view.home_events[5].body, t("vibe.mode_limited"));
         let board = client.board.lock().unwrap();
         assert_eq!(board.snapshot.messages[1].role, "approved");
         assert!(board.snapshot.messages[1].body.is_empty());
@@ -1391,6 +1402,32 @@ mod tests {
                 .prepare(&json!({"op":"send","text":"follow up"}))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn yolo_is_only_forwarded_as_a_boolean_with_a_new_run() {
+        let state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true, "project":"p", "conversation":"c", "status":"failed", "run":"r",
+            "projects":[{"id":"p","settings":{"orchestrate":false}}], "conversations":[{"id":"c"}]
+        }))
+        .unwrap();
+        let send = json!({"op":"send","text":"hello"});
+        let restart = json!({"op":"restart","run":"r","confirmed":true});
+        for request in [&send, &restart] {
+            assert!(state.prepare(request).unwrap().get("yolo").is_none());
+            for yolo in [true, false] {
+                let mut q = request.clone();
+                q["yolo"] = yolo.into();
+                assert_eq!(state.prepare(&q).unwrap()["yolo"], yolo);
+            }
+            let mut q = request.clone();
+            q["yolo"] = "true".into();
+            assert_eq!(state.prepare(&q), Err(Error::InvalidArgument));
+        }
+        let toggle = json!({"op":"toggle","field":"orchestrate","yolo":true});
+        assert_eq!(state.prepare(&toggle), Err(Error::InvalidArgument));
+        let field = json!({"op":"toggle","field":"yolo"});
+        assert_eq!(state.prepare(&field), Err(Error::InvalidArgument));
     }
 
     #[test]

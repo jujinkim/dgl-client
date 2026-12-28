@@ -83,6 +83,10 @@ private object ComposerHistoryLimitSerializer : KSerializer<Int> {
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val vibeEnterSends: Boolean = false,
+    /** Agents bypass permission checks for requests from this device; null until the first Vibe setup. Not synced. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val vibeYolo: Boolean? = null,
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val vibeRecent: Map<String, List<RecentProject>> = emptyMap(),

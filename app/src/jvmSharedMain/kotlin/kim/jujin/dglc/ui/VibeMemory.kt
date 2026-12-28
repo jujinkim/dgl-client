@@ -52,6 +52,7 @@ internal data class HomeLogRow(val host: String, val source: String, val event: 
 
 // One owner per AppModel. Neither the Android saved-state registry nor LocalState owns these buffers.
 internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? = null,
+                          private val yolo: () -> Boolean = { false },
                           private val live: (ClientConnection) -> Boolean = { true }) {
     val tabs = VibeTabs(geometry)
     // A null receipt keeps a rejected target covered until the user retries or navigates away.
@@ -489,7 +490,12 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val client = source(host)
         val sending = q.str("op") == "send"
         val initial = if (sending) initialOptions else null
-        val request = if (initial != null) JsonObject(q + ("initial" to initial)) else q
+        val request = JsonObject(buildMap {
+            putAll(q)
+            if (initial != null) put("initial", initial)
+            // Only a new run takes the device's choice. The host keeps it for the whole run.
+            if (sending || q.str("op") == "restart") put("yolo", JsonPrimitive(yolo()))
+        })
         val id = runCatching { client?.vibeRequest(expected, request.toString()) }.getOrNull()
         warning = if (id == null) t("vibe.stale") else ""
         if (id != null) {

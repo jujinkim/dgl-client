@@ -28,7 +28,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
     val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val conversation = remember(this, model) {
         movableContentOf {
-            Conversation(local.preferences.vibeEnterSends) { enabled ->
+            Conversation(local.preferences.vibeEnterSends, local.preferences.vibeYolo == true, model::setVibeYolo) { enabled ->
                 runCatching {
                     model.modify { it.copy(preferences = it.preferences.copy(vibeEnterSends = enabled)) }
                 }.onFailure { warning = tr("app.settings_save_failed", it.message.orEmpty()) }
@@ -239,7 +239,10 @@ import kim.jujin.dglc.ui.VibeScreen.*
                 }
                 HorizontalDivider()
                 when (panel) {
-                    Settings -> AgentSettings(settings,narrow)
+                    Settings -> {
+                        val local by model.local.collectAsState()
+                        AgentSettings(settings, narrow, local.preferences.vibeYolo == true, model::setVibeYolo)
+                    }
                     Models -> ModelPicker()
                     else -> ProjectList(model,edit)
                 }

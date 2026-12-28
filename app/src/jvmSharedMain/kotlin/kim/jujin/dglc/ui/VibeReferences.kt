@@ -211,7 +211,7 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
 @Composable internal fun VibeMemory.DraftField(
     focus: FocusRequester, inline: Boolean, short: Boolean, narrow: Boolean,
     enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit,
-    primary: @Composable () -> Unit, tools: @Composable RowScope.() -> Unit,
+    primary: @Composable () -> Unit, permission: @Composable () -> Unit, tools: @Composable RowScope.() -> Unit,
 ) {
     val chatKey = key
     val draft = drafts[chatKey] ?: TextFieldValue()
@@ -312,8 +312,10 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
             if (!narrow) tools()
+            if (!narrow) permission()
             EnterSendCheckbox(enterSends, onEnterSendsChange, compact = false)
-            if (narrow) Spacer(Modifier.weight(1f))
+            // Send keeps its full width. The switch takes what the second row has left.
+            if (narrow) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { permission() }
             primary()
         }
     }

@@ -92,21 +92,23 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     }
 }
 
-@Composable internal fun VibeMemory.Conversation(enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit) {
+@Composable internal fun VibeMemory.Conversation(
+    enterSends: Boolean, yolo: Boolean = false, onYoloChange: (Boolean) -> Unit = {}, onEnterSendsChange: (Boolean) -> Unit,
+) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Insets, the log dock and split windows can leave less than two rows above the IME.
         val height = maxHeight
         val width = minOf(maxWidth, 840.dp)
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
             Column(Modifier.widthIn(max=840.dp).fillMaxSize()) {
-                ConversationContent(width, height, enterSends, onEnterSendsChange)
+                ConversationContent(width, height, enterSends, onEnterSendsChange) { YoloChip(yolo, onYoloChange) }
             }
         }
     }
 }
 
 @Composable private fun VibeMemory.ConversationContent(
-    width: Dp, height: Dp, enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit,
+    width: Dp, height: Dp, enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit, permission: @Composable () -> Unit,
 ) {
     val s = overview
     val list = lists.getOrPut(key) { LazyListState() }
@@ -232,7 +234,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             .border(1.dp,colors.outlineVariant).padding(horizontal = VibeGap)) {
             // Keep the field in the same composition slot across rotations and inset animations.
             key(key) {
-                DraftField(focus, inline, available < 280.dp * scale, narrow, enterSends, onEnterSendsChange, primary) {
+                DraftField(focus, inline, available < 280.dp * scale, narrow, enterSends, onEnterSendsChange, primary, permission) {
                     VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                         if (startReference()) focus.requestFocus()
                     }
@@ -250,7 +252,9 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     }
 }
 
-@Composable internal fun VibeMemory.AgentSettings(settings: () -> Unit, narrow: Boolean) {
+@Composable internal fun VibeMemory.AgentSettings(
+    settings: () -> Unit, narrow: Boolean, yolo: Boolean = false, onYoloChange: (Boolean) -> Unit = {},
+) {
     val chosen = category ?: VibeCategory.Agents.takeUnless { narrow }
     val switches = chosen == VibeCategory.Collaboration || chosen == VibeCategory.Git
     val config = project?.settings.takeUnless { onHome || (loadingPage && !switches) }
@@ -272,6 +276,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                 if (config == null) VAction(t("vibe.projects")) { go(Projects) }
                 else when (chosen) {
                     VibeCategory.Agents -> {
+                        SettingsGroup(null) { YoloToggle(yolo, onYoloChange) }
                         ProjectAgentConnections()
                         VAction(t("vibe.rename")) { confirm("vibe.rename", command("renameProject"), hint = t("vibe.name")) }
                     }

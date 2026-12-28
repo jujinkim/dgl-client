@@ -156,6 +156,11 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun VibeWorkspace(model: AppModel, manual: () -> Unit, settings: () -> Unit, edit: (HostProfile?) -> Unit) {
     val m = model.vibe
+    val local by model.local.collectAsState()
+    if (local.preferences.vibeYolo == null) {
+        VibeIntro(model, manual)
+        return
+    }
     m.Subscribe(model,edit)
     m.LogFilters()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current

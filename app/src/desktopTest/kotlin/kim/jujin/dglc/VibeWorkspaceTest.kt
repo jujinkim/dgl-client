@@ -92,7 +92,8 @@ class VibeWorkspaceTest {
                 view.editDraft(view.key, TextFieldValue(draft, TextRange(draft.length)))
                 view.reference = view.reference?.copy(id = "files")
                 var checked = false
-                inspectVibePanel(width, height, scale, { view.Conversation(false) { checked = it } }) { nodes ->
+                var yolo = true
+                inspectVibePanel(width, height, scale, { view.Conversation(false, yolo, { yolo = it }) { checked = it } }) { nodes ->
                     val primary = nodes.vibeControl(label).boundsInRoot
                     val checkbox = nodes.vibeControl(t("vibe.enter_send"))
                     for (bounds in listOf(primary, checkbox.boundsInRoot)) {
@@ -103,6 +104,18 @@ class VibeWorkspaceTest {
                     assertEquals(Role.Checkbox, checkbox.config[SemanticsProperties.Role])
                     assertTrue(checkbox.config[SemanticsActions.OnClick].action!!.invoke())
                     assertTrue(checked)
+                    // Heights that leave one row keep only the draft and its essential controls.
+                    val chip = "${t("vibe.yolo_short")} ${t("vibe.on")}"
+                    if (nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "@" } == true }) {
+                        val toggle = nodes.vibeControl(chip)
+                        val bounds = toggle.boundsInRoot
+                        assertTrue(bounds.width >= 48 && bounds.height >= 48 && bounds.right <= width && bounds.bottom <= height,
+                            "$width x $height ($scale) $chip $bounds")
+                        assertFalse(bounds.overlaps(primary) || bounds.overlaps(checkbox.boundsInRoot))
+                        assertEquals(t("vibe.on"), toggle.config[SemanticsProperties.StateDescription])
+                        assertTrue(toggle.config[SemanticsActions.OnClick].action!!.invoke())
+                        assertFalse(yolo)
+                    } else assertTrue(height < 460, "$width x $height ($scale)")
                 }
             }
         }
@@ -964,7 +977,7 @@ class VibeWorkspaceTest {
             val scene = CanvasLayersComposeScene(size = IntSize(640, 240), coroutineContext = coroutineContext)
             try {
                 view.editDraft(view.key, draft)
-                scene.setContent { view.DraftField(focus, false, false, false, enabled, {}, {}, {}) }
+                scene.setContent { view.DraftField(focus, false, false, false, enabled, {}, {}, {}, {}) }
                 val canvas = Canvas(ImageBitmap(640, 240))
                 scene.render(canvas, 0L)
                 focus.requestFocus()
@@ -985,7 +998,7 @@ class VibeWorkspaceTest {
                     view.editDraft(view.key, draft)
                     assertTrue(scene.sendKeyEvent(press))
                     assertEquals(count + 1, client.requests.size)
-                    assertEquals(command("send", "text" to draft.text).toString(), client.requests.last())
+                    assertEquals(command("send", "text" to draft.text, "yolo" to false).toString(), client.requests.last())
                     assertEquals(draft, view.drafts[view.key])
                     view.accept(view.host, ready.copy(ack = "request-${count + 1}"))
                     assertNull(view.drafts[view.key])
@@ -1387,6 +1400,11 @@ class VibeWorkspaceTest {
         assertFalse(json.encodeToString(old).contains("vibeEnterSends"))
         assertTrue(json.decodeFromString<Preferences>(json.encodeToString(old.copy(vibeMode = true))).vibeMode)
         assertTrue(json.decodeFromString<Preferences>(json.encodeToString(old.copy(vibeEnterSends = true))).vibeEnterSends)
+        // An unanswered first setup is not the same as a declined one.
+        assertNull(old.vibeYolo)
+        assertFalse(json.encodeToString(old).contains("vibeYolo"))
+        for (answer in listOf(true, false))
+            assertEquals(answer, json.decodeFromString<Preferences>(json.encodeToString(old.copy(vibeYolo = answer))).vibeYolo)
     }
     @Test fun semanticSnapshotsPreserveApprovalRevisions() {
         val state = vibeJson.decodeFromString<VibeHostOverview>("""{

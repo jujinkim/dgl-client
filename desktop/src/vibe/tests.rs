@@ -214,6 +214,15 @@ fn agent_connection_review_keeps_changes_local_and_controls_visible(cx: &mut Tes
         assert!(rect.bottom() <= px(300.) && rect.right() <= px(380.));
     }
     click(ui, "v-no");
+    // The device permission comes first, so a short window scrolls to the agents.
+    ui.update(|w, cx| {
+        let nav = &view.read(cx).vibe.navigation;
+        w.focus(&nav.button(&"agent-more-Codex".into(), cx));
+        nav.reveal(w.focused(cx));
+    });
+    redraw(ui);
+    let more = ui.debug_bounds("agent-more-Codex").unwrap();
+    assert!(more.bottom() <= px(300.), "{more:?}");
     click(ui, "agent-more-Codex");
     view.read_with(ui, |s, _| assert!(s.vibe.expanded_agent.is_none()));
     click(ui, "agent-more-Codex");
@@ -511,6 +520,7 @@ fn browsing_another_host_keeps_the_selected_terminal(cx: &mut TestAppContext) {
         s.create_tab(lab, Credential::default(), None, cx);
         let selected = s.create_tab(work, Credential::default(), None, cx);
         s.local.preferences.vibe_mode = true;
+        s.local.preferences.vibe_yolo = Some(true);
         s.vibe.here.host = "work".into();
         s.vibe.here.screen = super::Chat;
         s.vibe.open_setup(Projects);
@@ -689,10 +699,22 @@ fn composer_send_stays_visible_in_a_short_window_and_narrow_right_panel(cx: &mut
         assert!(send.left() >= chat.left() && send.right() <= chat.right());
         assert!(send.bottom() <= bounds(ui, "v-tray-1").top());
         assert!(bounds(ui, "v-model").right() < send.left());
-        // Tabbing reveals the checkbox inside the strip without moving Send.
+        // Tabbing reveals the YOLO switch and the checkbox inside the strip without moving Send.
         ui.update(|w, cx| {
             w.focus(&view.read(cx).vibe.navigation.button(&"v-orch".into(), cx));
         });
+        ui.simulate_keystrokes("tab");
+        redraw(ui);
+        let yolo = bounds(ui, "v-yolo");
+        assert!(yolo.left() >= chat.left() && yolo.right() < send.left());
+        assert_eq!(yolo.center().y, send.center().y);
+        ui.simulate_keystrokes("enter");
+        redraw(ui);
+        assert_eq!(
+            view.read_with(ui, |s, _| s.local.preferences.vibe_yolo),
+            Some(false)
+        );
+        assert_eq!(bounds(ui, "v-send"), send);
         ui.simulate_keystrokes("tab");
         redraw(ui);
         let check = bounds(ui, "v-enter-send");
@@ -1529,6 +1551,7 @@ fn auto_probe_yields_to_a_tab_and_does_not_replay_a_draft(cx: &mut TestAppContex
         let host = crate::ui_tests::ordered_host("lab", None);
         s.local.hosts.push(host.clone());
         s.local.preferences.vibe_mode = true;
+        s.local.preferences.vibe_yolo = Some(true);
         s.local.preferences.vibe_auto.push(host.id.clone());
         let probe = s.connect(&host, Credential::default(), None);
         s.expanded.insert(expand_key(&host.id));
@@ -1605,6 +1628,7 @@ fn manual_mode_expires_an_idle_probe_and_keeps_an_unconfirmed_edit(cx: &mut Test
         let host = crate::ui_tests::ordered_host("lab", None);
         s.local.hosts.push(host.clone());
         s.local.preferences.vibe_mode = true;
+        s.local.preferences.vibe_yolo = Some(true);
         let probe = s.connect(&host, Credential::default(), None);
         s.expanded.insert(expand_key(&host.id));
         s.probes
@@ -1666,6 +1690,7 @@ fn home_logs_do_not_connect_to_unselected_hosts(cx: &mut TestAppContext) {
     ui.simulate_resize(size(px(1240.), px(800.)));
     view.update(ui, |s, cx| {
         s.local.preferences.vibe_mode = true;
+        s.local.preferences.vibe_yolo = Some(true);
         s.local.hosts.push(HostProfile {
             id: "saved".into(),
             alias: "Saved".into(),
@@ -1744,6 +1769,85 @@ fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContex
     view.read_with(ui, |s, _| {
         assert!(s.vibe.orchestrating());
         assert_eq!(s.vibe.composer_profile()["effort"], "high");
+    });
+}
+
+#[gpui::test]
+fn first_setup_starts_with_yolo_and_saves_only_the_confirmed_choice(cx: &mut TestAppContext) {
+    let saved = |s: &super::Desktop| {
+        let bytes = fs::read(&s.path).unwrap();
+        let saved = dgl_core::model::LocalState::decode(&bytes).unwrap();
+        (saved.preferences.vibe_mode, saved.preferences.vibe_yolo)
+    };
+    for (width, height) in [(1440., 900.), (520., 320.)] {
+        for expected in [true, false] {
+            let (view, ui) = setup(cx);
+            ui.simulate_resize(size(px(width), px(height)));
+            view.update(ui, |s, _| s.local.preferences.vibe_yolo = None);
+            ui.update(|w, cx| view.update(cx, |s, cx| s.set_vibe(true, w, cx)));
+            redraw(ui);
+            // Leaving without Start keeps the question open and connects to nothing.
+            click(ui, "v-intro-yolo");
+            ui.simulate_keystrokes("escape");
+            redraw(ui);
+            view.read_with(ui, |s, _| {
+                assert_eq!(saved(s), (false, None));
+                assert!(s.vibe.connections.is_empty());
+            });
+            ui.update(|w, cx| view.update(cx, |s, cx| s.set_vibe(true, w, cx)));
+            redraw(ui);
+            // Bounds outlive their frame, so the workspace must not have been drawn before Start.
+            assert!(ui.debug_bounds("v-tray-1").is_none());
+            // Manual mode, the option, then Start.
+            ui.simulate_keystrokes(if expected {
+                "tab tab tab enter"
+            } else {
+                "tab tab enter tab enter"
+            });
+            redraw(ui);
+            view.read_with(ui, |s, _| assert_eq!(saved(s), (true, Some(expected))));
+            assert!(ui.debug_bounds("v-tray-1").is_some());
+        }
+    }
+}
+
+#[gpui::test]
+fn yolo_toggles_share_one_choice_that_is_sent_with_every_new_run(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    click(ui, "v-stop");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.sample_request["op"], "stop");
+        assert!(s.vibe.sample_request.get("yolo").is_none());
+    });
+    let draft = view.read_with(ui, |s, _| s.vibe.drafts[&s.vibe.key()].clone());
+    for expected in [false, true] {
+        click(ui, "v-yolo");
+        view.read_with(ui, |s, _| {
+            let saved = dgl_core::model::LocalState::decode(&fs::read(&s.path).unwrap()).unwrap();
+            assert_eq!(saved.preferences.vibe_yolo, Some(expected));
+        });
+        draft.update(ui, |i, cx| i.set_content("work", cx));
+        click(ui, "v-send");
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.sample_request["op"], "send");
+            assert_eq!(s.vibe.sample_request["yolo"], expected);
+        });
+        click(ui, "v-stop");
+    }
+    view.update(ui, |s, _| s.vibe.open_setup(super::Settings));
+    redraw(ui);
+    click(ui, "v-toggle-yolo");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.local.preferences.vibe_yolo, Some(false));
+        // The toggle is a device choice. The host's project settings stay as they were.
+        assert_ne!(s.vibe.sample_request["op"], "toggle");
+        for (q, carried) in [("restart", true), ("revise", false), ("decide", false)] {
+            let q = s.with_permissions(serde_json::json!({ "op": q }));
+            assert_eq!(q.get("yolo").is_some(), carried);
+        }
     });
 }
 

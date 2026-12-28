@@ -33,11 +33,18 @@ if 'auth' in args:
     assert exe == 'claude' and args == ['auth', 'status', '--json']
     send(loggedIn=scenario != 'expired')
     sys.exit()
-assert not {'--always-approve', '--dangerously-skip-permissions', '--yolo', '--worktree'} & set(args)
+assert '--worktree' not in args and '--yolo' not in args
+# What the organization or account behind this CLI refuses.
+no_bypass, no_auto = scenario in ('no-bypass', 'limited'), scenario in ('no-auto', 'limited')
+mode = 'ask'
 assert not {'TMUX', 'TMUX_PANE', 'CLAUDECODE'} & os.environ.keys()
 assert os.environ['DISABLE_AUTOUPDATER'] == '1'
 if exe == 'claude':
-    assert args[args.index('--permission-mode') + 1] == 'manual'
+    requested = args[args.index('--permission-mode') + 1]
+    mode = {'manual': 'ask', 'auto': 'auto', 'bypassPermissions': 'yolo'}[requested]
+    if '--tools' in args:
+        assert mode == 'ask'
+        mode = 'read'
     assert args[args.index('--permission-prompts') + 1] == 'host'
     if '--resume' in args:
         assert args[args.index('--resume') + 1] == session
@@ -46,9 +53,11 @@ if exe == 'claude':
 elif exe == 'codex':
     assert args[0] == 'app-server' and 'multi_agent' in args
 elif exe == 'agy':
-    assert args == ['acp', '--sandbox']
+    assert args in (['acp', '--sandbox'], ['acp', '--dangerously-skip-permissions'])
+    if '--sandbox' not in args:
+        mode = 'yolo'
 else:
-    assert args == ['--no-auto-update', 'agent', 'stdio']
+    assert args in (['--no-auto-update', 'agent', 'stdio'], ['--no-auto-update', 'agent', '--always-approve', 'stdio'])
 
 settings = {'codex': '.codex/hooks.json', 'claude': '.claude/settings.json',
             'grok': '.grok/hooks/dgl-observer-v1.json', 'agy': '.gemini/config/hooks.json'}
@@ -146,13 +155,21 @@ def answer(key, result):
             allowed = result['outcome'] == dict(outcome='selected', optionId='once')
             assert allowed or result['outcome'] == dict(outcome='cancelled')
         if allowed:
-            log('writes', exe)
-            Path('new.txt').write_text('from worker\n')
+            write()
         finish()
+
+
+def write():
+    log('writes', exe)
+    Path('new.txt').write_text('from worker\n')
+    if scenario == 'commit':
+        for command in (['add', 'new.txt'], ['commit', '-qm', 'from agent']):
+            subprocess.run(['git', '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', *command], check=True)
 
 
 def prompt(query):
     log('prompts', exe)
+    log('modes', exe + ' ' + mode)
     if scenario == 'damaged':
         print('{"id":"once","id":"twice"}', flush=True)
         return
@@ -184,6 +201,9 @@ def prompt(query):
         chunk('ACP answer')
     if scenario == 'contract':
         question()
+    elif mode == 'yolo':
+        write()
+        finish()
     elif exe == 'claude' or scenario in ('ambiguous', 'exit-waiting', 'permission'):
         permission()
     else:
@@ -203,10 +223,22 @@ for line in sys.stdin:
     params = m.get('params', {})
     if exe == 'claude':
         if m['type'] == 'control_request':
+            if m['request']['subtype'] == 'set_permission_mode':
+                target = m['request']['mode']
+                if target == 'auto' and no_auto:
+                    reply = dict(subtype='error', error='redacted')
+                else:
+                    mode = {'auto': 'auto', 'default': 'ask'}[target]
+                    reply = dict(subtype='success', response=dict(mode=target))
+                send(type='control_response', response=dict(reply, request_id=m['request_id']))
+                continue
             assert m['request'] == dict(subtype='initialize', hooks={})
             start('--resume' in args)
+            if mode == 'yolo' and no_bypass:
+                requested = mode = 'plan'
+            # A disabled auto mode is still reported here, as Claude 2.1.358 does.
             send(type='control_response', response=dict(subtype='success', request_id='init',
-                 response=dict(current_permission_mode='manual', models=[dict(value='sonnet', supportedEffortLevels=['high'])])))
+                 response=dict(current_permission_mode=requested, models=[dict(value='sonnet', supportedEffortLevels=['high'])])))
         elif m['type'] == 'user':
             assert '--model' in args
             prompt(m['message']['content'])
@@ -222,7 +254,8 @@ for line in sys.stdin:
         continue
     if method == 'initialize':
         if acp:
-            assert params == dict(protocolVersion=1, clientCapabilities=dict(elicitation=dict(form={})))
+            assert params == dict(protocolVersion=1, clientInfo=dict(name='dgl', title='DGL', version='1'),
+                                  clientCapabilities=dict(elicitation=dict(form={})))
             result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True))
         else:
             assert params['capabilities']['experimentalApi']
@@ -253,14 +286,22 @@ for line in sys.stdin:
             assert params['cursor'] == 'next'
             result = dict(data=[dict(model='gpt-test', supportedReasoningEfforts=[dict(reasoningEffort='high')])])
     elif method in ('thread/start', 'thread/resume'):
-        assert params['approvalPolicy'] == 'on-request'
-        assert params['sandbox'] in ('read-only', 'workspace-write')
+        access = params['sandbox'], params['approvalPolicy'], params['approvalsReviewer']
+        mode = {('read-only', 'on-request', 'user'): 'read', ('workspace-write', 'on-request', 'user'): 'ask',
+                ('workspace-write', 'on-request', 'auto_review'): 'auto', ('danger-full-access', 'never', 'user'): 'yolo'}[access]
+        if (mode == 'yolo' and no_bypass) or (mode == 'auto' and no_auto):
+            send(id=ident, error=dict(code=-32600, message='redacted'))
+            continue
         if method == 'thread/resume':
             assert params['threadId'] == session
         if not params.get('ephemeral'):
             assert params['model'] == 'gpt-test'
         start(method == 'thread/resume')
-        result = dict(thread=dict(id=session))
+        if scenario == 'constrained':
+            mode, access = 'ask', ('workspace-write', 'on-request', 'user')
+        kinds = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess'}
+        result = dict(thread=dict(id=session), sandbox=dict(type=kinds[access[0]]),
+                      approvalPolicy=access[1], approvalsReviewer=access[2])
     elif method == 'turn/start':
         assert params['threadId'] == session and params['effort'] == 'high'
         send(id=ident, result=dict(turn=dict(id='turn')))
@@ -286,10 +327,24 @@ for line in sys.stdin:
         start(resumed)
         if method == 'session/new':
             result['sessionId'] = session
+        if exe == 'grok':
+            meta = params.get('_meta')
+            mode = {None: 'ask', 'autoMode': 'auto', 'yoloMode': 'yolo'}[next(iter(meta)) if meta else None]
+            assert not meta or list(meta.values()) == [True]
+            assert ('--always-approve' in args) == (mode == 'yolo')
+        if exe == 'agy' and scenario != 'limited':
+            offered = ['default', 'accept-edits', *([] if no_auto else ['auto']), 'plan']
+            result['modes'] = dict(currentModeId='default', availableModes=[dict(id=x, name=x) for x in offered])
         if exe == 'agy':
             result['configOptions'] = [dict(id='model', category='model', options=[dict(options=[dict(value='acp-test')])])]
         else:
             result['models'] = dict(availableModels=[dict(modelId='acp-test')])
+    elif method == 'session/set_mode':
+        assert exe == 'agy' and '--sandbox' in args and params['sessionId'] == session
+        if scenario == 'auto-refused' and params['modeId'] == 'auto':
+            send(id=ident, error=dict(code=-32602, message='redacted'))
+            continue
+        mode = {'auto': 'auto', 'accept-edits': 'edits'}[params['modeId']]
     elif method in ('session/set_model', 'session/set_config_option'):
         assert params['sessionId'] == session
         if exe == 'agy':

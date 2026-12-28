@@ -88,6 +88,24 @@ def changed_files(path):
     return result
 
 
+def committed(path, base):
+    """Files in the commits added on top of base. Switched or rewritten history is not attributed."""
+    current = head(path)
+    # A plain folder, or one inside a larger repository, is compared file by file.
+    if current == base or not repo(path):
+        return []
+    try:
+        if not base:
+            raw = git(path, 'ls-tree', '-r', '-z', '--name-only', current)
+        elif text(path, 'merge-base', base, current) == base:
+            raw = git(path, 'diff', '--name-only', '--no-renames', '-z', base, current, '--')
+        else:
+            return []
+    except Problem:
+        return []
+    return [name.decode('utf8', 'replace') for name in raw.split(b'\0') if name]
+
+
 def in_scope(files, paths):
     return all(any(Path(name) == Path(p) or Path(p) in Path(name).parents for p in paths)
                for name in files)

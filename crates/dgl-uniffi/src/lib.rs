@@ -314,6 +314,7 @@ mod tests {
         let mut local = dgl_core::model::LocalState::default();
         local.preferences.vibe_mode = true;
         local.preferences.vibe_enter_sends = true;
+        local.preferences.vibe_yolo = Some(true);
         local.preferences.vibe_recent.insert(
             "demo".into(),
             vec![dgl_core::model::RecentProject {
@@ -328,10 +329,12 @@ mod tests {
         let result = exchange_sync(None, saved.clone(), remote, "[]".into()).unwrap();
         let sync: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(sync["local"]["preferences"]["vibeEnterSends"], true);
+        assert_eq!(sync["local"]["preferences"]["vibeYolo"], true);
         let document = sync["document"].as_str().unwrap();
         for token in [
             "vibeMode",
             "vibeEnterSends",
+            "vibeYolo",
             "Private project",
             "vibeAuto",
             "vibeRecent",

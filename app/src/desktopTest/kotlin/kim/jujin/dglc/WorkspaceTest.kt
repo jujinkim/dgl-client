@@ -10,6 +10,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.*
 import java.nio.file.Files
 import kotlin.test.*
 
@@ -418,7 +419,7 @@ class WorkspaceTest {
         withModel { model, created ->
             val work = HostProfile("work", "Work", "work.test", username = "test")
             val lab = HostProfile("lab", "Lab", "lab.test", username = "test", lastSession = "editor")
-            model.modify { it.copy(hosts = listOf(work, lab), preferences = it.preferences.copy(vibeMode = true)) }
+            model.modify { it.copy(hosts = listOf(work, lab), preferences = it.preferences.copy(vibeMode = true, vibeYolo = true)) }
             model.appVisible.value = true
             model.open(work)
             val terminal = created.single()
@@ -672,7 +673,7 @@ class WorkspaceTest {
             }
             view.unbind("old")
             for (page in pages.values) assertNotNull(tabs.snapshot(page))
-            model.modify { it.copy(hosts = profiles.takeLast(1)) }
+            model.modify { it.copy(hosts = profiles.takeLast(1), preferences = it.preferences.copy(vibeYolo = true)) }
             inspectVibePanel(960, 540, content = { VibeWorkspace(model, {}, {}, {}) }) {
                 assertTrue(view.clients.isEmpty())
                 assertEquals(setOf("lab-other"), view.hosts.keys.toSet())
@@ -739,6 +740,59 @@ class WorkspaceTest {
         assertEquals(command("removeRole", "role" to "review", "confirmed" to true).toString(), client.requests.last())
     }
 
+    @Test fun vibeSetupSavesOnlyAConfirmedChoiceBeforeConnecting() = runBlocking {
+        withModel { model, created ->
+            val host = HostProfile("lab", "Lab", "example.test", username = "test")
+            model.appVisible.value = true
+            for ((width, height) in listOf(320 to 480, 840 to 360)) for (turnedOff in listOf(false, true)) {
+                model.modify { it.copy(hosts = listOf(host), preferences = it.preferences.copy(
+                    vibeMode = true, vibeYolo = null, vibeAuto = listOf(host.id))) }
+                var left = 0
+                inspectVibePanel(width, height, content = { VibeWorkspace(model, { left++ }, {}, {}) }) { nodes ->
+                    val toggle = nodes.vibeControl(t("vibe.yolo"))
+                    assertEquals(Role.Switch, toggle.config[SemanticsProperties.Role])
+                    assertEquals(androidx.compose.ui.state.ToggleableState.On, toggle.config[SemanticsProperties.ToggleableState])
+                    val back = nodes.single { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t("vibe.manual")) == true }
+                    assertTrue(back.config[SemanticsActions.OnClick].action!!.invoke())
+                    assertEquals(1, left)
+                    assertNull(model.local.value.preferences.vibeYolo)
+                    assertTrue(created.isEmpty())
+                    if (turnedOff) assertTrue(toggle.config[SemanticsActions.OnClick].action!!.invoke())
+                    assertNull(model.local.value.preferences.vibeYolo)
+                    assertTrue(nodes.vibeControl(t("vibe.intro_start")).config[SemanticsActions.OnClick].action!!.invoke())
+                }
+                assertEquals(!turnedOff, model.local.value.preferences.vibeYolo)
+            }
+        }
+    }
+
+    @Test fun vibeNewRunsCarryTheDevicePermissionAndOtherRequestsDoNot() {
+        val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
+        var yolo = true
+        val view = VibeMemory(yolo = { yolo })
+        view.host = client.host.id
+        view.bind(client)
+        val ready = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
+            projects = listOf(VibeProject("p", settings = vibeJson.parseToJsonElement("{}"))))
+        view.go(VibeScreen.Chat)
+        for (choice in listOf(true, false)) for (op in listOf("send", "restart", "revise", "decide", "orchestrate")) {
+            yolo = choice
+            view.accept(view.host, ready)
+            assertNotNull(view.submit(command(op, "text" to "work")))
+            val sent = vibeJson.parseToJsonElement(client.requests.last()) as JsonObject
+            assertEquals(if (op in listOf("send", "restart")) JsonPrimitive(choice) else null, sent["yolo"], op)
+        }
+        // The settings page and the composer edit the same device preference without a host request.
+        view.accept(view.host, ready)
+        view.showCategory(VibeCategory.Agents)
+        val count = client.requests.size
+        inspectVibePanel(320, 480, content = { view.AgentSettings({}, narrow = true, yolo) { yolo = it } }) { nodes ->
+            assertTrue(nodes.vibeControl(t("vibe.yolo")).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertTrue(yolo)
+        assertEquals(count, client.requests.size)
+    }
+
     @Test fun vibeEnterSendsTheCommittedDraftOnceAndWaitsForItsReceipt() {
         val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
         val view = VibeMemory()
@@ -751,7 +805,7 @@ class WorkspaceTest {
         val key = view.key
         view.editDraft(key, TextFieldValue("한그", TextRange(2), TextRange(1, 2)))
         view.inputDraft(key, TextFieldValue("한글\n", TextRange(3)), enterSends = true)
-        assertEquals(command("send", "text" to "한글").toString(), client.requests.single())
+        assertEquals(command("send", "text" to "한글", "yolo" to false).toString(), client.requests.single())
         val accepted = TextFieldValue("한글", TextRange(2))
         assertEquals(accepted, view.drafts[key])
         assertTrue(view.draftEnter(key, Key.NumPadEnter, enterSends = true))
@@ -773,7 +827,7 @@ class WorkspaceTest {
         withModel { model, created ->
             val host = HostProfile("lab", "Lab", "example.test", username = "test")
             model.modify { it.copy(hosts = listOf(host), preferences = it.preferences.copy(
-                vibeMode = true, vibeAuto = listOf(host.id))) }
+                vibeMode = true, vibeYolo = true, vibeAuto = listOf(host.id))) }
             model.appVisible.value = true
             val view = model.vibe
             fun selected() = view.sources(model.connections.value, model.hostProbes.value)[host.id]
@@ -842,7 +896,7 @@ class WorkspaceTest {
     @Test fun vibeLostSaveKeepsTheEditAndExpiresOnlyTheIdleProbe() = runBlocking {
         withModel { model, created ->
             val host = HostProfile("lab", "Lab", "example.test", username = "test")
-            model.modify { it.copy(hosts = listOf(host), preferences = it.preferences.copy(vibeMode=true)) }
+            model.modify { it.copy(hosts = listOf(host), preferences = it.preferences.copy(vibeMode=true, vibeYolo=true)) }
             var now = 0L
             model.clock = { now }
             model.appVisible.value = true

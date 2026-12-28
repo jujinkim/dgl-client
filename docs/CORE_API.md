@@ -101,8 +101,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `register` | 직접 입력하거나 선택한 호스트 폴더 경로를 `text`로 전달. 실행기가 폴더의 실제 경로를 확인한 뒤 등록 |
 | `probe` · `hook` · `update` | `agent`로 선택한 CLI를 검사. 훅 변경에는 해당 CLI의 검사에서 받은 `token`과 설치 여부 `install`이 필요하며, 훅 변경과 CLI 업데이트에는 `confirmed=true`가 필요. 설치 시 `config.status_collection.supported=true`이면 `detailed`(불리언)로 상세 수집 여부를 지정할 수 있다. 생략하면 기존 설정을 유지한다 |
 | `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
-| `send` · `stop` | 메시지와 첫 전송용 선택값 `initial` 또는 중지할 실행 ID |
-| `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용 |
+| `send` · `stop` | 메시지와 첫 전송용 선택값 `initial`, 권한 모드 `yolo` 또는 중지할 실행 ID |
+| `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용. `send`처럼 `yolo`를 받음 |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델 변경과 협업 전환 |
 | `model` · `picker=task:<id>` | 제안된 작업의 ID, `profile`, 모델 선택을 열 때 본 계획·한도 승인 `approval`과 `revision`을 확인하고 `assign`으로 변환 |
 | `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
@@ -111,6 +111,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 
 대화 ID가 비어 있는 `send`에만 `initial`을 보낼 수 있습니다. 사용자가 직접 선택한 `profile`(문자열 `agent`, `model`, `effort`)과 `orchestrate`(불리언) 중 하나 이상을 담습니다. 두 항목 모두 기본값을 따르면 `initial`을 생략합니다.
 코어가 활성 모델과 추론 수준을 확인합니다. 호스트는 프로젝트 리비전을 검사하고 대화 생성·설정·첫 실행 등록을 한 트랜잭션으로 처리합니다. 검사에 실패하면 빈 대화가 남지 않습니다.
+
+`yolo`(불리언)는 `send`와 `restart`에만 보낼 수 있습니다. `true`는 CLI의 승인 우회 모드, `false`나 생략은 자동 허용 모드입니다. 호스트는 값을 실행별로 저장하며 `revise`로 만든 실행도 이어받습니다. 클라이언트는 기기 설정 `vibeYolo`를 전송 직전에 붙입니다. 이 설정이 없으면 첫 설정을 마치지 않은 상태입니다. 선택한 모드로 실행하지 못하면 종류가 `mode`인 이벤트에 실제 모드를 기록합니다.
 
 재배정할 때마다 해당 승인의 리비전이 올라갑니다. 이전 리비전으로 배정·승인·수정할 수 없습니다. `revise`는 이전 승인을 종료하고 같은 요청의 설정과 완료 작업 수를 이어받은 새 실행을 생성합니다. 새 계획에 승인이 필요하면 별도 ID가 발급됩니다. 두 클라이언트는 새 실행에서 사라진 작업의 선택과 연동된 로그 필터를 해제합니다.
 

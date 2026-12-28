@@ -262,6 +262,9 @@ def change(db, q, mux):
                     and all(isinstance(v, str) for v in profile.values()), 'model')
         if 'orchestrate' in initial:
             require(type(initial['orchestrate']) is bool)
+    # Older clients do not send it. Their requests keep a reviewer or the user in the loop.
+    yolo = q.get('yolo', False)
+    require(type(yolo) is bool and ('yolo' not in q or op in ('send', 'restart')))
     if op in ('register', 'importSession'):
         importing = op == 'importSession'
         folder = project_folder(q['path'] if importing else q['text'])
@@ -304,7 +307,7 @@ def change(db, q, mux):
                        (cid, key, title, orchestrate, profile, int(first_send)))
             if first_send:
                 conversation = one(db, 'SELECT * FROM conversation WHERE id=?', cid)
-                jobs.submit(db, project, conversation, q['text'], q.get('target', '.'))
+                jobs.submit(db, project, conversation, q['text'], q.get('target', '.'), yolo=yolo)
         if op == 'module':
             require(q.get('confirmed') is True and not busy(db, path), 'busy')
             git.submodule(path, q['target'], q['commit'], q['current'])
@@ -355,7 +358,7 @@ def change(db, q, mux):
                 previous = one(db, 'SELECT id,goal,settings,status FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1', cid)
                 require(previous['status'] in ('failed', 'stopped') and q.get('run') == previous['id'], 'stale')
                 goal, target = previous['goal'], json.loads(previous['settings']).get('target', '.')
-            jobs.submit(db, project, conv, goal, target)
+            jobs.submit(db, project, conv, goal, target, yolo=yolo)
         elif op == 'stop':
             require(active and active[0] == q['run'], 'stale')
             jobs.stop(db, active[0])

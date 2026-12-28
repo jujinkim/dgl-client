@@ -275,6 +275,7 @@ impl Desktop {
             self.snackbar.show_snackbar(t("vibe.stale"));
             return None;
         }
+        let q = self.with_permissions(q);
         #[cfg(debug_assertions)]
         if self.vibe.sample {
             return self.simulate(q, cx);
@@ -605,6 +606,11 @@ impl Desktop {
                             json!({"op":"renameProject"}),
                             cx,
                         )),
+                )
+                .child(
+                    self.yolo_option("v-toggle-yolo", self.yolo(), cx, |s, _, _| {
+                        s.set_yolo(!s.yolo())
+                    }),
                 )
                 .child(self.agent_connections(agents::Source::Project(s), cx));
         } else if v.category == Some(1) {

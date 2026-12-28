@@ -4,6 +4,7 @@ impl Desktop {
     pub(crate) fn preview_vibe(&mut self, screen: &str, cx: &mut Context<Self>) {
         self.vibe.sample = true;
         self.local.preferences.vibe_mode = true;
+        self.local.preferences.vibe_yolo = (screen != "intro").then_some(true);
         self.vibe.here.host = "Mac Studio".into();
         let mut state: VibeHostOverview = serde_json::from_str(include_str!(
             "../../../androidApp/src/androidTest/assets/vibe.json"
@@ -45,6 +46,7 @@ impl Desktop {
         }
     }
     pub(super) fn simulate(&mut self, q: Value, cx: &mut Context<Self>) -> Option<String> {
+        self.vibe.sample_request = q.clone();
         let mut state = self.vibe.target_state().clone();
         state.version += 1;
         let id = state.version.to_string();

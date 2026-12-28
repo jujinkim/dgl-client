@@ -111,6 +111,10 @@ pub struct Preferences {
     pub vibe_mode: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub vibe_enter_sends: bool,
+    /// Whether agents bypass permission checks for requests from this device.
+    /// None until the first Vibe setup is answered. Not synced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vibe_yolo: Option<bool>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub vibe_recent: BTreeMap<String, Vec<RecentProject>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -164,6 +168,7 @@ impl Default for Preferences {
         Self {
             vibe_mode: false,
             vibe_enter_sends: false,
+            vibe_yolo: None,
             vibe_recent: Default::default(),
             vibe_auto: vec![],
             language: "system".into(),
@@ -216,6 +221,23 @@ mod preference_tests {
             LocalState::decode(encoded.to_string().as_bytes()).unwrap(),
             local
         );
+    }
+
+    #[test]
+    fn vibe_yolo_is_unanswered_until_set_and_keeps_both_answers() {
+        let mut local = LocalState::decode(br#"{"preferences":{"vibeMode":true}}"#).unwrap();
+        assert_eq!(local.preferences.vibe_yolo, None);
+        let encoded = serde_json::to_value(&local).unwrap();
+        assert!(encoded["preferences"].get("vibeYolo").is_none());
+        for answer in [true, false] {
+            local.preferences.vibe_yolo = Some(answer);
+            let encoded = serde_json::to_value(&local).unwrap();
+            assert_eq!(encoded["preferences"]["vibeYolo"], answer);
+            assert_eq!(
+                LocalState::decode(encoded.to_string().as_bytes()).unwrap(),
+                local
+            );
+        }
     }
 
     #[test]

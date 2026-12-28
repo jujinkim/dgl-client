@@ -1048,6 +1048,7 @@ impl Desktop {
                     d.bg(rgb(p.selection)).text_color(rgb(p.accent))
                 }),
             )
+            .child(self.yolo_chip(cx))
             .child(
                 self.vcheckbox(
                     "v-enter-send",

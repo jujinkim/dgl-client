@@ -719,6 +719,80 @@ class HostTest(unittest.TestCase):
                 runner.mutation(self.db, dict(scope, id=store.uid(), op='revise', text='smaller batches',
                                               approval=ticket['id'], revision=0), self.mux)
 
+    def test_yolo_is_frozen_per_run_and_starts_plans_but_never_a_limit(self):
+        db, scope = self.db, self.start_plan()
+        key = scope['project']
+        def change(op, **fields):
+            conversation = store.one(db, 'SELECT revision FROM conversation WHERE id=?', scope['conversation'])
+            return runner.mutation(db, dict(scope, op=op, id=store.uid(),
+                                            conversationRevision=conversation['revision'], **fields), self.mux)
+        def frozen():
+            return json.loads(store.rows(db, 'SELECT settings FROM run ORDER BY rowid')[-1]['settings'])
+        settings = dict(SETTINGS, autoPlan=False)
+        runner.mutation(db, dict(id=store.uid(), op='settings', project=key, projectRevision=2, settings=settings), self.mux)
+        # Only an actual boolean on a new run is a choice. Older clients send nothing.
+        self.assertIs(frozen()['yolo'], False)
+        run = runner.snapshot(db, scope)['run']
+        for op, fields in (('send', dict(text='x', yolo=1)), ('stop', dict(run=run, yolo=True)),
+                           ('orchestrate', dict(yolo=False))):
+            with self.assertRaisesRegex(Problem, 'invalid'):
+                change(op, **fields)
+        change('stop', run=run)
+        for yolo, kind in ((False, 'plan'), (True, None)):
+            change('send', text='test', yolo=yolo)
+            state = self.propose(scope, {'a': []})
+            self.assertEqual([a['kind'] for a in state['approvals']], [kind] if kind else [])
+            self.assertEqual(state['status'], 'waiting' if kind else 'running')
+            change('stop', run=state['run'])
+        change('restart', run=state['run'], confirmed=True, yolo=True)
+        state = self.propose(scope, {'a': []}, parallel=4)
+        ticket, = state['approvals']
+        self.assertEqual(ticket['kind'], 'limit')
+        # Revising keeps the mode of the request it replaces, and the project never stores it.
+        runner.mutation(db, dict(scope, id=store.uid(), op='revise', text='smaller', approval=ticket['id'], revision=0), self.mux)
+        self.assertIs(frozen()['yolo'], True)
+        self.assertFalse(self.propose(scope, {'a': []})['approvals'])
+        self.assertNotIn('yolo', runner.snapshot(db, scope)['projects'][0]['settings'])
+
+    def test_only_parallel_tasks_are_told_never_to_commit(self):
+        spec = store.encode(dict(id='a', depends=[], goal='x'))
+        job = dict(goal='commit this', run='run', round=1, spec=spec, settings=store.encode(SETTINGS), path=str(self.path))
+        main, work, plan = (jobs.instruction(self.db, dict(job, kind=kind)) for kind in ('main', 'work', 'plan'))
+        self.assertTrue(main.endswith('commit this'))
+        self.assertIn('only as the user or the project instructions direct', main)
+        self.assertIn('Do not delegate, launch another agent, commit, push', work)
+        self.assertIn('handle it yourself with {"direct":true}', plan)
+
+    def test_committed_files_are_only_attributed_to_commits_added_on_the_same_branch(self):
+        self.assertEqual(workspace.committed(self.path, ''), [])
+        git(self.path, 'init', '-q')
+        initialize(self.path)
+        base = workspace.head(self.path)
+        self.assertEqual(workspace.committed(self.path, ''), ['base'])
+        self.assertEqual(workspace.committed(self.path, base), [])
+        (self.path / '새 파일.txt').write_text('new')
+        (self.path / 'base').rename(self.path / 'moved')
+        git(self.path, 'add', '-A')
+        commit = ['-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-qm']
+        git(self.path, *commit, 'next')
+        self.assertEqual(sorted(workspace.committed(self.path, base)), ['base', 'moved', '새 파일.txt'])
+        (self.path / 'folder').mkdir()
+        self.assertEqual(workspace.committed(self.path / 'folder', base), [])
+        latest = workspace.head(self.path)
+        git(self.path, 'checkout', '-q', '-b', 'other', base)
+        self.assertEqual(workspace.committed(self.path, latest), [])
+
+    def test_root_and_read_only_tasks_never_request_a_bypass(self):
+        def client(readonly=False, mode='yolo'):
+            return adapters.Protocol('Claude', self.path, readonly=readonly, mode=mode)
+        with patch.object(os, 'geteuid', return_value=501):
+            self.assertEqual([client(mode=m).claude_mode() for m in (None, 'auto', 'yolo')],
+                             ['manual', 'auto', 'bypassPermissions'])
+            self.assertEqual(client(readonly=True).claude_mode(), 'manual')
+        with patch.object(os, 'geteuid', return_value=0):
+            self.assertEqual(client().claude_mode(), 'auto')
+        self.assertIsNone(client(readonly=True).effective)
+
     def test_request_generation_and_one_writer_across_conversations(self):
         db = self.db
         key = self.register()
@@ -1558,6 +1632,76 @@ class LiveRunner(unittest.TestCase):
                 self.assertEqual(self.records('sessions').count(exe + ' resume'), 1)
                 self.assertEqual(self.records('sessions').count(exe + ' new'), 2)  # probe and first turn
                 self.assertEqual(self.records('starts').count(exe), 2 if agent in ('Codex', 'Agy') else 3)
+
+    def test_every_provider_runs_new_and_resumed_turns_in_the_mode_of_each_request(self):
+        self.call('register', text=str(self.path))
+        for profile in PROFILES:
+            exe = profile['agent'].lower()
+            with self.subTest(agent=exe):
+                self.install(profile['agent'])
+                revision = self.call()['projects'][0]['revision']
+                # A resumed session must not keep the mode of the previous request.
+                for turn, yolo in enumerate((True, False, True)):
+                    target = dict(conversationRevision=turn) if turn else dict(
+                        conversation='', projectRevision=revision, initial=dict(profile=profile))
+                    self.assertNotIn('error', self.call('send', text='work', yolo=yolo, **target))
+                    state = self.wait(lambda s: s['status'] == 'done' or s['approvals'])
+                    if state['approvals']:
+                        self.assertFalse(yolo)
+                        self.call('decide', approval=state['approvals'][0]['id'], revision=0, answer=False)
+                        state = self.wait(lambda s: s['status'] == 'done')
+                    self.assertNotIn('mode', [e['kind'] for e in state['events']])
+                self.assertEqual([x for x in self.records('modes') if x.startswith(exe)],
+                                 [exe + ' yolo', exe + ' auto', exe + ' yolo'])
+                self.assertEqual(self.records('sessions').count(exe + ' resume'), 2)
+
+    def test_refused_modes_step_down_and_leave_a_record(self):
+        self.call('register', text=str(self.path))
+        for agent in ('Codex', 'Claude', 'Agy'):
+            self.install(agent)
+        cases = [(CLAUDE, True, 'no-bypass', 'auto', 'auto'), (CLAUDE, True, 'limited', 'ask', 'limited'),
+                 (CLAUDE, False, 'no-auto', 'ask', 'limited'),
+                 (CODEX, True, 'no-bypass', 'auto', 'auto'), (CODEX, True, 'limited', 'ask', 'limited'),
+                 (CODEX, False, 'no-auto', 'ask', 'limited'), (CODEX, True, 'constrained', 'ask', 'limited'),
+                 (PROFILES[2], False, 'no-auto', 'edits', 'edits'), (PROFILES[2], False, 'auto-refused', 'edits', 'edits'),
+                 (PROFILES[2], False, 'limited', 'ask', 'limited')]
+        for profile, yolo, scenario, actual, reported in cases:
+            with self.subTest(agent=profile['agent'], yolo=yolo, scenario=scenario):
+                self.scenario(scenario)
+                revision = self.call()['projects'][0]['revision']
+                self.assertNotIn('error', self.call('send', conversation='', projectRevision=revision, text='work', yolo=yolo,
+                                                    initial=dict(profile=dict(dict(effort=''), **profile))))
+                state = self.wait(lambda s: s['status'] == 'done' or s['approvals'])
+                if state['approvals']:
+                    self.call('stop', run=state['run'], conversationRevision=1)
+                    self.wait(lambda s: s['status'] == 'stopped')
+                self.assertEqual(self.records('modes')[-1], profile['agent'].lower() + ' ' + actual)
+                self.assertEqual([e['body'] for e in state['events'] if e['kind'] == 'mode'], [reported])
+        self.assertFalse(self.records('writes'))
+
+    def test_yolo_plan_runs_without_cards_keeps_reviews_read_only_and_reports_commits(self):
+        initialize(self.path)
+        self.call('register', text=str(self.path))
+        for agent in ('Codex', 'Claude'):
+            self.install(agent)
+        self.call('settings', projectRevision=0, settings=SETTINGS)
+        self.call('send', conversation='', projectRevision=1, text='start', yolo=True)
+        state = self.wait(lambda s: s['status'] == 'done')
+        kinds = [e['kind'] for e in state['events']]
+        self.assertFalse({'permission', 'question', 'approved', 'mode'} & set(kinds), kinds)
+        self.assertEqual(self.records('modes'), ['codex read', 'claude yolo', 'codex read'])
+        self.assertEqual(state['workspaces'][0]['status'], 'review')
+        self.assertFalse((self.path / 'new.txt').exists())
+        # A direct chat may commit. The clean file is still part of what the agent changed.
+        self.scenario('commit')
+        revision = state['projects'][0]['revision']
+        self.call('send', conversation='', projectRevision=revision, text='commit it', yolo=True,
+                  initial=dict(profile=dict(CLAUDE, effort=''), orchestrate=False))
+        state = self.wait(lambda s: s['status'] == 'done')
+        self.assertEqual(git(self.path, 'log', '-1', '--format=%s').decode().strip(), 'from agent')
+        self.assertFalse(git(self.path, 'status', '--porcelain'))
+        files = self.call('task', task=state['tasks'][0]['id']) if 'files' not in state['tasks'][0] else state
+        self.assertIn('new.txt', json.dumps(files['tasks'][0]))
 
     def test_expired_login_and_inactive_hook_prevent_prompts_for_every_provider(self):
         self.call('register', text=str(self.path))

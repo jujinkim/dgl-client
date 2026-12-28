@@ -305,7 +305,8 @@ impl Desktop {
                     .flex_col()
                     .gap(px(PAGE_GAP))
                     .child(self.agent_settings(cx))
-                    .child(self.agent_status_settings(cx)),
+                    .child(self.agent_status_settings(cx))
+                    .child(self.vibe_permission_settings(cx)),
                 SettingsCategory::Launch => self.launch_settings(cx),
                 SettingsCategory::Sync => self.export_sync_settings(cx),
                 SettingsCategory::Security => self.settings_security(cx),

@@ -106,6 +106,7 @@ python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux
 첫 명령은 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
 `scripts/tests/vibe_cli_fixture.py`는 [Codex App Server](https://developers.openai.com/codex/app-server/), [Claude Code의 질문과 권한](https://code.claude.com/docs/en/agent-sdk/user-input), ACP의 [도구 권한](https://agentclientprotocol.com/protocol/v1/tool-calls)과 [질문 양식](https://agentclientprotocol.com/protocol/v1/elicitation)을 모의합니다.
 `LiveRunner`는 네 실행 파일의 초기화·모델 선택·훅 실행 시점, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. 질문 대기 중 클라이언트를 종료하고 다시 연결해 실행·작업·질문 ID가 유지되는지 확인합니다. 같은 답변을 원래 요청 ID로 다시 보내면 이전 결과가 돌아오고, 새 요청 ID로 중복 제출하면 거절돼야 합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
+모의 CLI는 받은 권한 모드를 기록합니다. 네 CLI의 새 대화와 복원에서 YOLO·자동 허용 인자를 대조하고, 읽기 전용 유지, root와 정책 거절 시 모드 강등, 계획 자동 시작과 한도 초과 승인, 실행 중 커밋한 파일의 보고를 검사합니다. 실제 CLI의 자동 검토 품질은 이 검사 범위에 포함되지 않습니다.
 `HostTest`에서는 동시에 같은 작업 토큰을 소비하는 경우와 이전 토큰의 쓰기, 잘못된 턴·권한 범위, 중단된 작업의 늦은 답변을 검사합니다. 장시간 대기 없이 임시 DB의 상태 갱신 시각을 옮겨 관리자 복구를 확인합니다.
 
 Codex 0.180.0은 스레드를 시작하거나 복원할 때 [시작 훅을 예약](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/session.rs#L2369-L2406)하고 [첫 턴에서 실행](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs#L412-L418)합니다. 모의 CLI도 `turn/start`까지 훅을 실행하지 않습니다. `LiveRunner`에서 설치·검사만으로는 턴을 보내지 않는지, 훅의 신뢰를 철회하면 작업이 차단되는지, 실제 훅 응답이 빠지면 결과를 버리는지 확인합니다.
@@ -130,7 +131,7 @@ macOS에서 오프라인 Metal 컴파일러가 없으면 `-p dgl-desktop` 다음
 psmux 응답 fixture, 실제 Windows 실행, 실제 로그인·유료 모델 호출, Android 실기 인계는 서로 다른 검증 범위입니다.
 
 화면 검사는 디버그 빌드와 계측용 데이터로 시작합니다. 두 화면은 `androidApp/src/androidTest/assets/vibe.json`의 같은 모델을 읽습니다.
-데스크톱은 `DGL_VIBE_SAMPLE=chat`을 지정해 디버그 실행 파일을 시작합니다. `home`, `projects`, `settings`, `models`, `tasks`, `files`, `edit`, `conflict`, `changes`도 선택할 수 있습니다.
+데스크톱은 `DGL_VIBE_SAMPLE=chat`을 지정해 디버그 실행 파일을 시작합니다. `intro`, `home`, `projects`, `settings`, `models`, `tasks`, `files`, `edit`, `conflict`, `changes`도 선택할 수 있습니다.
 `DGL_VIBE_WIDTH`, `DGL_VIBE_HEIGHT`, `DGL_VIBE_LANG`, `DGL_VIBE_THEME`로 크기와 언어·테마를 지정합니다. 샘플 공급자는 릴리스에서 제외합니다.
 400×300에서 터미널과 로그를 열고 닫아 전송·중지 버튼을 확인합니다. Tab과 Shift+Tab으로 도구 모음 양 끝까지 이동하고 삭제 확인창에서 초기 선택이 취소인지, Esc로 원래 버튼에 돌아오는지 확인합니다. GPUI의 `compact_` 검사와 `vibe_confirmation_exposes_only_its_actions_and_follows_keyboard_focus`는 위치·포커스와 AccessKit의 버튼 이름·동작을 확인합니다.
 

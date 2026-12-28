@@ -828,7 +828,7 @@ class AndroidVibeTest {
                 selected=app.selected.value
                 val saved = if (logs) listOf(HostProfile("offline","Offline","offline.test",username="test")) else emptyList()
                 // Recreating the activity must not launch a notification permission dialog.
-                app.local.value = previous.copy(hosts=saved,preferences=Preferences(vibeMode=true,
+                app.local.value = previous.copy(hosts=saved,preferences=Preferences(vibeMode=true,vibeYolo=true,
                     keepConnectionsInBackground=false, language=lang,theme=InstrumentationRegistry.getArguments().getString("dgl.vibe.theme",if(lang=="ko") "light" else "dark")))
                 app.languageChanged(lang)
                 if (ide) data.put("progress", JSONObject().put("phase", "vibe.wait_permission")

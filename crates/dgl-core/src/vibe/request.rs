@@ -113,6 +113,11 @@ impl VibeHostOverview {
             }
             q["initial"] = initial.clone();
         }
+        // A device preference, not host state: only a new run can carry it.
+        if let Some(yolo) = input.get("yolo") {
+            require(matches!(op, "send" | "restart") && yolo.is_boolean())?;
+            q["yolo"] = yolo.clone();
+        }
         if let Some(project) = project {
             q["projectRevision"] = project.revision.into();
         }

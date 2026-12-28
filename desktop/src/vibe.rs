@@ -13,6 +13,7 @@ mod folders;
 mod logs;
 mod markdown;
 mod navigation;
+mod permissions;
 mod progress;
 mod provider;
 mod references;
@@ -99,6 +100,8 @@ pub(super) struct Panel {
     prompt: Option<Prompt>,
     confirmation: modal::Modal,
     setup: Option<Setup>,
+    /// The unsaved choice of the first setup, where YOLO starts on.
+    intro_off: bool,
     category: Option<usize>,
     restore_picker: bool,
     docks: Docks,
@@ -139,6 +142,9 @@ pub(super) struct Panel {
     auto: HashMap<String, u64>,
     #[cfg(debug_assertions)]
     sample: bool,
+    /// The last request the sample provider received.
+    #[cfg(debug_assertions)]
+    sample_request: Value,
 }
 const TOOLBAR_HEIGHT: f32 = 38.;
 const CONTROL_HEIGHT: f32 = 28.;
@@ -613,6 +619,7 @@ impl Desktop {
     }
     pub(super) fn set_vibe(&mut self, on: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.local.preferences.vibe_mode = on;
+        self.vibe.intro_off = false;
         self.launcher.opened = None;
         self.chrome.stale = true;
         self.vibe.close_setup();
@@ -998,6 +1005,9 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        if self.local.preferences.vibe_yolo.is_none() {
+            return self.vibe_intro(cx);
+        }
         self.vibe.navigation.begin_frame();
         let p = self.palette;
         let width = f32::from(w.viewport_size().width);

@@ -95,6 +95,8 @@ TESTS = {
                       'aWaitingClaimOfATabNowOnTheSelectedServerWindowDoesNotFire',
                       'vibeProjectSwitchesSubmitDirectlyOnlyWhenReadyAndRoleRemovalStillAsks',
                       'vibeHostRemovalForgetsPreviewsEvenAfterDisconnect',
+                      'vibeSetupSavesOnlyAConfirmedChoiceBeforeConnecting',
+                      'vibeNewRunsCarryTheDevicePermissionAndOtherRequestsDoNot',
                       'vibeEnterSendsTheCommittedDraftOnceAndWaitsForItsReceipt',
                       'vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges',
                       'agentReviewSharesSettingsAndRejectsAReplacedConnection',
