@@ -3,6 +3,8 @@
 use super::*;
 use crate::providers::{Options, Session, Sink, quota::Tokens};
 
+const QUESTION_PREVIEW: usize = 240;
+
 pub fn ask_aside(db: &Db, project: &Value, chat: &Value, text: &Value) -> Result<()> {
     let cid = chat.s("id");
     require(chat.i("archived") == 0, "stale")?;
@@ -55,7 +57,7 @@ pub(super) fn finish(db: &Db, key: &str, text: &str, failed: bool) -> Result<()>
         )?;
         Event {
             profile: Some(&item.decode("profile")?),
-            exchange: Some(json!({"question":prefix(item.s("body"),240)})),
+            exchange: Some(json!({"question":prefix(item.s("body"),QUESTION_PREVIEW)})),
             state: failed.then_some("failed"),
         }
         .emit(db, item.s("conversation"), "", "reply", text)?;
@@ -63,7 +65,54 @@ pub(super) fn finish(db: &Db, key: &str, text: &str, failed: bool) -> Result<()>
     Ok(())
 }
 
-fn progress(db: &Db, cid: &str) -> Result<Value> {
+// Keep the question and conclusion when an example or a log fills the middle.
+fn excerpt(text: &str, limit: usize) -> String {
+    if text.chars().nth(limit).is_none() {
+        return text.to_owned();
+    }
+    let head = limit / 2;
+    format!("{}…{}", prefix(text, head), suffix(text, limit - head - 1))
+}
+
+fn recent_exchanges(db: &Db, cid: &str, before: i64) -> Result<Vec<Value>> {
+    // The v1 journal stores only a preview on each reply. The scheduler answers
+    // one question per chat in FIFO order, so read the two successful streams
+    // in that order. A queued question can predate the previous reply.
+    const PAIRS: i64 = 8;
+    let questions = db.many(
+        "SELECT e.seq,e.body FROM aside a JOIN event e ON e.seq=a.question AND e.conversation=a.conversation
+         WHERE a.conversation=? AND a.status='done' AND a.question<? ORDER BY a.question DESC LIMIT ?",
+        params![cid, before, PAIRS],
+    )?;
+    let Some(oldest) = questions.last() else {
+        return Ok(Vec::new());
+    };
+    let replies = db.many(
+        "SELECT seq,body,exchange FROM event WHERE conversation=? AND kind='reply'
+         AND coalesce(state,'')='' AND seq>? ORDER BY seq DESC LIMIT ?",
+        params![cid, oldest.i("seq"), PAIRS],
+    )?;
+    let mut remaining = 12_288;
+    let mut pairs = Vec::new();
+    for (q, r) in questions.iter().zip(replies) {
+        let preview = prefix(q.s("body"), QUESTION_PREVIEW);
+        if r.i("seq") <= q.i("seq") || r.decode("exchange")?["question"] != preview {
+            break;
+        }
+        let question = excerpt(q.s("body"), 2048);
+        let answer = excerpt(r.s("body"), 4096);
+        let size = question.chars().count() + answer.chars().count();
+        if size > remaining {
+            break;
+        }
+        remaining -= size;
+        pairs.push(json!({"question":question,"answer":answer}));
+    }
+    pairs.reverse();
+    Ok(pairs)
+}
+
+fn progress(db: &Db, cid: &str, follow_up: bool) -> Result<Value> {
     let Some(run) = db.opt(
         "SELECT * FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1",
         [cid],
@@ -73,15 +122,16 @@ fn progress(db: &Db, cid: &str) -> Result<Value> {
     };
     let id = run.s("id");
     let rows = db.many(
-        "SELECT kind,spec,profile,status,result FROM task WHERE run=? ORDER BY rowid",
-        [id],
+        "SELECT kind,spec,profile,status,substr(result,-2048) result FROM task
+         WHERE run=? ORDER BY rowid DESC LIMIT ?",
+        params![id, if follow_up { 8 } else { 32 }],
     )?;
     let writing = rows
         .iter()
         .find(|t| matches!(t.s("kind"), "main" | "propose") && t["status"] == "running")
-        .map_or("", |t| suffix(t.s("result"), 2048));
+        .map_or("", |t| t.s("result"));
     let mut tasks = Vec::new();
-    for t in &rows[rows.len().saturating_sub(32)..] {
+    for t in rows.iter().rev() {
         let mut task =
             json!({"step":t["kind"],"agent":t.decode("profile")?["agent"],"status":t["status"]});
         let spec = t.decode("spec")?;
@@ -94,14 +144,20 @@ fn progress(db: &Db, cid: &str) -> Result<Value> {
     }
     let tools: Vec<_> = db.many(
         "SELECT e.body,e.state FROM event e JOIN task t ON t.id=e.task
-         WHERE e.conversation=? AND t.run=? AND e.kind='tool' ORDER BY e.seq DESC LIMIT 20",
-        [cid, id],
+         WHERE e.conversation=? AND t.run=? AND e.kind='tool' ORDER BY e.seq DESC LIMIT ?",
+        params![cid, id, if follow_up { 6 } else { 20 }],
     )?.iter().rev().map(|t| {
         json!({"tool":prefix(t.s("body"),200),"state":t["state"].as_str().unwrap_or("unknown")})
     }).collect();
-    let added: Vec<_> = notes(db, cid)?
-        .into_iter()
-        .map(|n| prefix(n.s("body"), 1024).to_owned())
+    let added = notes(db, cid)?;
+    let start = if follow_up {
+        added.len().saturating_sub(4)
+    } else {
+        0
+    };
+    let added: Vec<_> = added[start..]
+        .iter()
+        .map(|n| excerpt(n.s("body"), if follow_up { 512 } else { 1024 }))
         .collect();
     let waiting: Vec<_> = db
         .many(
@@ -111,10 +167,19 @@ fn progress(db: &Db, cid: &str) -> Result<Value> {
         .into_iter()
         .map(|mut a| a["kind"].take())
         .collect();
-    Ok(
-        json!({"status":run["status"],"request":prefix(run.s("goal"),4096),"added":added,"waiting":waiting,
-        "tasks":tasks,"tools":tools,"writing":writing}),
-    )
+    let request = excerpt(run.s("goal"), if follow_up { 2048 } else { 4096 });
+    let mut data = json!({"status":run["status"],"request":request,"added":added,"waiting":waiting,
+        "tasks":tasks,"tools":tools,"writing":writing});
+    if follow_up
+        && let Some(row) = db.opt(
+            "SELECT e.body FROM event e JOIN task t ON t.id=e.task
+             WHERE e.conversation=? AND t.run=? AND e.kind='assistant' ORDER BY e.seq DESC LIMIT 1",
+            [cid, id],
+        )?
+    {
+        data["answer"] = json!(excerpt(row.s("body"), 2048));
+    }
+    Ok(data)
 }
 
 struct Aside<'a> {
@@ -161,21 +226,24 @@ impl Aside<'_> {
             Path::new(self.job.s("path")),
             settings["target"].as_str().unwrap_or("."),
         )?;
+        let btw = store::read(self.db, || {
+            recent_exchanges(self.db, self.job.s("conversation"), self.job.i("question"))
+        })?;
         let agent = self.profile.s("agent");
-        if providers::capabilities(agent).forkable {
+        if btw.is_empty() && providers::capabilities(agent).forkable {
             let key = json!([agent, path]).to_string();
             let sessions = self.job.decode("sessions")?;
             let id = sessions.s(&key);
             if !id.is_empty() {
-                match self.attempt(&path, id) {
+                match self.attempt(&path, id, &btw) {
                     Err(Problem("resume" | "provider" | "interrupted")) if !self.sent => (),
                     result => return result,
                 }
             }
         }
-        self.attempt(&path, "")
+        self.attempt(&path, "", &btw)
     }
-    fn attempt(&mut self, path: &Path, session: &str) -> Result<String> {
+    fn attempt(&mut self, path: &Path, session: &str, btw: &[Value]) -> Result<String> {
         self.tick(true)?;
         let agent = self.profile.s("agent");
         let mux = self.job.decode("mux")?;
@@ -188,6 +256,8 @@ impl Aside<'_> {
                 session: session.to_owned(),
                 read_only: true,
                 metered: true,
+                // With no source ID this requests an empty, non-persistent
+                // session on Codex and Claude. Only the first question forks.
                 fork: true,
                 ..Default::default()
             },
@@ -195,12 +265,15 @@ impl Aside<'_> {
         let result = (|| {
             client.start(&routes, self)?;
             let cid = self.job.s("conversation");
-            let turns = if session.is_empty() {
-                prompt::history(self.db, cid, self.job.i("question"), "", false)?.0
-            } else {
-                vec![]
-            };
-            let context = json!({"progress":progress(self.db,cid)?,"turns":turns});
+            let context = store::read(self.db, || {
+                let turns = if session.is_empty() && btw.is_empty() {
+                    prompt::history(self.db, cid, self.job.i("question"), "", false)?.0
+                } else {
+                    vec![]
+                };
+                let progress = progress(self.db, cid, !btw.is_empty())?;
+                Ok(json!({"btw":btw,"progress":progress,"turns":turns}))
+            })?;
             self.tick(true)?;
             self.sent = true;
             client.prompt(
@@ -255,4 +328,82 @@ pub(super) fn answer(db: &Db, key: &str, token: &str) -> Result<()> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Fixture;
+
+    fn enqueue(f: &Fixture, chat: &Value, question: &str) -> Result<Value> {
+        ask_aside(&f.db, &f.project()?, chat, &json!(question))?;
+        f.db.one(
+            "SELECT id,question FROM aside WHERE conversation=? ORDER BY question DESC LIMIT 1",
+            [chat.s("id")],
+        )
+    }
+
+    #[test]
+    fn queued_questions_see_completed_pairs_even_when_their_previews_match() -> Result<()> {
+        let f = Fixture::new()?;
+        let db = &f.db;
+        let chat = f.chat("c", 0)?;
+        event(db, "c", "", "user", "main")?;
+        let same = "질".repeat(240);
+        let first = enqueue(&f, &chat, &format!("{same} A"))?;
+        let failed = enqueue(&f, &chat, "skip this")?;
+        let next = enqueue(&f, &chat, &format!("{same} B"))?;
+        let last = enqueue(&f, &chat, "and then?")?;
+        assert!(recent_exchanges(db, "c", last.i("question"))?.is_empty());
+        finish(db, first.s("id"), "one", false)?;
+        finish(db, failed.s("id"), "interrupted", true)?;
+        let other = enqueue(&f, &f.chat("other", 0)?, "private")?;
+        finish(db, other.s("id"), "other answer", false)?;
+        finish(db, next.s("id"), "two", false)?;
+        let reopened = store::open_path(&f.db_path)?;
+        assert_eq!(
+            recent_exchanges(&reopened, "c", last.i("question"))?,
+            [
+                json!({"question":format!("{same} A"),"answer":"one"}),
+                json!({"question":format!("{same} B"),"answer":"two"}),
+            ]
+        );
+        assert_eq!(
+            prompt::history(db, "c", i64::MAX, "", true)?.0,
+            [json!({"role":"user","text":"main"})]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recent_pairs_have_a_fixed_budget_and_keep_both_ends_of_long_text() -> Result<()> {
+        let f = Fixture::new()?;
+        let chat = f.chat("c", 0)?;
+        for i in 0..10 {
+            let item = enqueue(&f, &chat, &format!("q{i}"))?;
+            finish(&f.db, item.s("id"), "answer", false)?;
+        }
+        let short = recent_exchanges(&f.db, "c", i64::MAX)?;
+        assert_eq!(short.len(), 8);
+        assert_eq!(short[0]["question"], "q2");
+        assert_eq!(short[7]["question"], "q9");
+        for i in 0..3 {
+            let item = enqueue(&f, &chat, &format!("시작{} {i}?", "🦀".repeat(3000)))?;
+            finish(
+                &f.db,
+                item.s("id"),
+                &format!("답{} {i}!", "가".repeat(8000)),
+                false,
+            )?;
+        }
+        let long = recent_exchanges(&f.db, "c", i64::MAX)?;
+        assert_eq!(long.len(), 2);
+        for (i, pair) in long.iter().enumerate() {
+            let (q, a) = (pair.s("question"), pair.s("answer"));
+            assert_eq!((q.chars().count(), a.chars().count()), (2048, 4096));
+            assert!(q.starts_with("시작") && q.ends_with(&format!("{}?", i + 1)));
+            assert!(a.starts_with("답") && a.ends_with(&format!("{}!", i + 1)));
+        }
+        Ok(())
+    }
 }

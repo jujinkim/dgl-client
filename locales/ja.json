@@ -816,7 +816,7 @@
   "vibe.archive": "アーカイブ",
   "vibe.archived": "アーカイブ済み",
   "vibe.aside_first": "最初のメッセージを送った後に /btw で質問できます。",
-  "vibe.aside_hint": "作業や会話の文脈に影響を与えず、メインエージェントのコピーが答えます。トークンは別途消費します。",
+  "vibe.aside_hint": "最近の /btw のやり取りを引き継ぎます。メインの作業には伝わらず、トークンは別途消費します。",
   "vibe.aside_running": "回答中",
   "vibe.attach": "選択したコードを添付",
   "vibe.attention": "要確認",

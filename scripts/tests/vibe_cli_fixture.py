@@ -371,8 +371,15 @@ def added(text):
 
 def prompt(query):
     if 'The user asks this beside the work' in query:
+        assert not native and (copied or not resumed)
+        if exe == 'claude':
+            assert '--no-session-persistence' in args
+        if exe == 'codex':
+            assert ephemeral
         log('asides', exe + ' ' + ('copy' if copied else 'text') + ' ' + mode)
         (home / (exe + '-aside')).write_text(query)
+        if scenario == 'side-queue':
+            hold()
         say('beside the work')
         spend()
         return refuse() if limited() else finish()
@@ -470,7 +477,8 @@ for line in sys.stdin:
                 claude_quota(m['request_id'])
                 continue
             assert m['request'] == dict(subtype='initialize', hooks={})
-            start('--resume' in args)
+            resumed = '--resume' in args
+            start(resumed)
             if mode == 'yolo' and no_bypass:
                 requested = mode = 'plan'
             # A disabled auto mode is still reported here, as Claude 2.1.358 does.
@@ -551,9 +559,11 @@ for line in sys.stdin:
                 continue
             copied, session = True, 'codex-copy'
             scope['threadId'] = session
-        if not params.get('ephemeral'):
+        ephemeral = params.get('ephemeral')
+        if not ephemeral:
             assert params['model'] == 'gpt-test'
-        start(method != 'thread/start')
+        resumed = method != 'thread/start'
+        start(resumed)
         if scenario == 'constrained':
             mode, access = 'ask', ('workspace-write', 'on-request', 'user')
         kinds = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess'}

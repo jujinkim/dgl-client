@@ -816,7 +816,7 @@
   "vibe.archive": "Archive",
   "vibe.archived": "Archived",
   "vibe.aside_first": "You can ask with /btw after your first message.",
-  "vibe.aside_hint": "A copy of the main agent answers without affecting the work or the chat context. It uses extra tokens.",
+  "vibe.aside_hint": "Continue recent /btw exchanges here. They stay separate from the main task and use extra tokens.",
   "vibe.aside_running": "Answering",
   "vibe.attach": "Attach selected code",
   "vibe.attention": "Needs attention",

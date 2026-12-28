@@ -199,7 +199,7 @@ impl VibeHostOverview {
             "send" => {
                 let target = q.get("target").is_some();
                 if let Some(question) = aside(string(&input["text"])?).filter(|_| !target) {
-                    // A copy of the main agent answers beside the work. There is nothing to copy before that.
+                    // Side questions share a conversation's private /btw history.
                     require(chat.is_some() && !question.is_empty())?;
                     require(question.chars().count() <= 8192)?;
                     let text = question.into();
