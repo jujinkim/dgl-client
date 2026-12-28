@@ -16,7 +16,7 @@ pub(super) fn click(ui: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
-fn ide_resizes_restores_docks_and_expands_the_same_chat_after_close(cx: &mut TestAppContext) {
+fn closing_the_last_file_keeps_the_editor_space_and_docked_draft(cx: &mut TestAppContext) {
     use super::{Chat, Files, Inspector};
     use gpui::{MouseButton, point};
     let (view, ui) = setup(cx);
@@ -64,9 +64,8 @@ fn ide_resizes_restores_docks_and_expands_the_same_chat_after_close(cx: &mut Tes
         view.read_with(ui, |s, _| {
             assert_eq!(s.vibe.inspector(), Some(Inspector::Tasks))
         });
-        click(ui, "v-max-1");
-        view.read_with(ui, |s, _| assert_eq!(s.vibe.maximized, Some(1)));
-        click(ui, "v-max-1");
+        assert!(ui.debug_bounds("v-max-0").is_none());
+        assert!(ui.debug_bounds("v-max-1").is_none());
         click(ui, "v-nav-Tasks");
         view.read_with(ui, |s, _| assert!(!s.vibe.right_visible(1440.)));
         click(ui, "v-nav-Chat");
@@ -103,12 +102,17 @@ fn ide_resizes_restores_docks_and_expands_the_same_chat_after_close(cx: &mut Tes
         }
         assert_eq!(bounds(ui, "v-chat-body").size.width, resized);
         click(ui, "v-tray-2");
+        let center = bounds(ui, "v-page-1");
         click(ui, "v-close-doc-src/connection.rs");
         view.read_with(ui, |s, cx| {
-            assert_eq!(s.vibe.here.screen, Chat);
+            assert_eq!(s.vibe.here.screen, Files);
             assert!(s.vibe.docs.is_empty());
             assert_eq!(s.vibe.drafts[&key].read(cx).content.as_ref(), "draft");
         });
+        assert_eq!(bounds(ui, "v-empty-files"), center);
+        assert_eq!(bounds(ui, "v-chat-body").size.width, resized);
+        click(ui, "v-empty-chat");
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.here.screen, Chat));
         assert_eq!(bounds(ui, "v-chat-body").size.width, expanded);
     }
 }
@@ -325,14 +329,16 @@ fn usage_of_every_agent_stays_in_view_and_opens_beside_the_work(cx: &mut TestApp
     assert_eq!(shown(ui, 1280.), Some(super::Inspector::Usage));
     click(ui, "v-nav-Usage");
     assert_eq!(shown(ui, 1280.), None);
-    // In a small window the same button uses the whole pane.
+    // In a small window the same button leaves the chat alongside the inspector.
     ui.simulate_resize(size(px(700.), px(620.)));
     redraw(ui);
     let strip = ui.debug_bounds("v-usage-strip").unwrap();
     assert!(strip.left() >= px(0.) && strip.right() <= px(700.));
     click(ui, "v-usage-strip");
     assert_eq!(shown(ui, 700.), Some(super::Inspector::Usage));
-    view.read_with(ui, |s, _| assert_eq!(s.vibe.maximized, Some(1)));
+    let page = ui.debug_bounds("v-page-1").unwrap();
+    let dock = ui.debug_bounds("v-right-dock").unwrap();
+    assert!(page.size.width >= px(crate::workspace::MIN_WIDTH) && page.right() < dock.left());
     click(ui, "v-close-1");
     assert_eq!(shown(ui, 700.), None);
     // Home shows every agent of the host at once, without choosing a project.
@@ -341,6 +347,48 @@ fn usage_of_every_agent_stays_in_view_and_opens_beside_the_work(cx: &mut TestApp
     redraw(ui);
     let cards = CARDS.map(|id| ui.debug_bounds(id).unwrap());
     assert!(cards.iter().all(|c| c.bottom() <= px(760.)));
+}
+
+#[gpui::test]
+fn opening_side_tools_preserves_the_center_in_small_and_split_windows(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    click(ui, "v-new");
+    let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
+    // Both tabs stay in the layout beside the inspector.
+    click(ui, "v-nav-Usage");
+    let panel = bounds(ui, "v-right-dock");
+    assert!(bounds(ui, "v-group-1").right() < bounds(ui, "v-group-2").left());
+    assert!(bounds(ui, "v-group-2").right() < panel.left());
+    view.read_with(ui, |s, _| assert!(s.vibe.tabs.tiled));
+    // When both groups wouldn't fit beside it, the inspector floats above the layout.
+    ui.simulate_resize(size(px(880.), px(620.)));
+    redraw(ui);
+    let group = bounds(ui, "v-group-2");
+    assert!(bounds(ui, "v-right-dock").left() < group.right());
+    assert!(bounds(ui, "v-right-dock").left() > group.left());
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    assert_eq!(bounds(ui, "v-group-2"), group);
+    view.read_with(ui, |s, _| assert!(!s.vibe.right_visible(880.)));
+    ui.simulate_resize(size(px(400.), px(520.)));
+    redraw(ui);
+    let page = bounds(ui, "v-page-2");
+    for (id, dock) in [
+        ("v-nav-List", "v-left-dock"),
+        ("v-nav-Usage", "v-right-dock"),
+    ] {
+        click(ui, id);
+        let panel = bounds(ui, dock);
+        assert!(panel.size.width > px(150.) && panel.size.width < page.size.width);
+        assert!(panel.left() >= page.left() && panel.right() <= page.right());
+        assert_eq!(bounds(ui, "v-page-2"), page);
+        view.read_with(ui, |s, _| {
+            assert!(s.vibe.chats_on_screen(400.).is_empty());
+            assert_eq!(s.vibe.tabs.workspace.selected(), Some(2));
+        });
+        click(ui, id);
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.raised, None));
+    }
 }
 
 #[gpui::test]
@@ -2962,7 +3010,7 @@ fn import_live_ssh_session(cx: &mut TestAppContext) {
             project.canonicalize().unwrap().to_str().unwrap()
         );
         assert_eq!(s.vibe.terminals[&s.vibe.scope()], [s.tabs[0].id]);
-        assert_eq!(s.vibe.maximized, Some(2));
+        assert_eq!(s.vibe.raised, Some(super::Raised::Tray));
         assert!(s.vibe.terminal_visible(s.tabs[0].id));
     });
     assert_eq!(mux(&pane), before);
@@ -3278,7 +3326,9 @@ fn split_preview_snapshots_follow_open_tabs_across_maximize_and_resize(cx: &mut 
     view.read_with(ui, check_transcript);
     click(ui, "v-tray-2");
     click(ui, "v-max-2");
-    view.read_with(ui, |s, _| assert_eq!(s.vibe.maximized, Some(2)));
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.raised, Some(super::Raised::Tray))
+    });
     click(ui, "v-max-2");
     view.read_with(ui, check_transcript);
     click(ui, "v-tray-2");
@@ -3574,7 +3624,7 @@ fn only_a_chat_whose_question_can_be_read_counts_as_seen(cx: &mut TestAppContext
         assert!(v.chats_on_screen(500.).is_empty());
         v.here.screen = Chat;
         v.docks.right = None;
-        v.maximized = Some(0);
+        v.raised = Some(super::Raised::Left);
         assert!(v.chats_on_screen(500.).is_empty());
     });
 }

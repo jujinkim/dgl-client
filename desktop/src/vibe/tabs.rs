@@ -195,18 +195,6 @@ impl Tabs {
             self.prune_snapshots();
         }
     }
-    pub(super) fn close_files(&mut self, scope: &str) {
-        let ids: Vec<_> = self
-            .pages
-            .iter()
-            .filter_map(|(&id, page)| {
-                (page.place.screen == Files && page.place.scope() == scope).then_some(id)
-            })
-            .collect();
-        for id in ids {
-            self.remove(id);
-        }
-    }
     fn remove(&mut self, tab: TabId) {
         self.workspace.close(tab);
         self.pages.remove(&tab);
@@ -221,6 +209,21 @@ impl Tabs {
             let page = self.pages.get(&group.selected?)?;
             (!page.latest && page.place.screen != Home).then_some(&page.place)
         })
+    }
+    // Also check temporarily hidden groups. They can reappear on the next resize.
+    pub(super) fn selected_elsewhere(&self, here: &Place, screen: Screen) -> bool {
+        self.multiple()
+            && self.workspace.groups.iter().any(|(id, group)| {
+                *id != self.workspace.active
+                    && group.selected.is_some_and(|tab| {
+                        let page = &self.pages[&tab];
+                        !page.latest
+                            && page.place.screen == screen
+                            && page.place.host == here.host
+                            && page.place.project == here.project
+                            && page.place.conversation == here.conversation
+                    })
+            })
     }
     /// Whether two visible groups show the open file of one project, and with it one editor.
     pub(super) fn repeats_file(&self, place: &Place) -> bool {
@@ -437,7 +440,19 @@ impl Panel {
                 tabs.open(&self.here, latest);
             }
         }
-        if !wide || self.maximized.is_some() {
+        if width >= WIDE
+            && (self.raised == Some(Raised::Left)
+                || (self.raised == Some(Raised::Right)
+                    && (!tabs.multiple()
+                        || match self.docks.right {
+                            Some(Inspector::Chat) => tabs.selected_elsewhere(&self.here, Chat),
+                            Some(Inspector::Tasks) => tabs.selected_elsewhere(&self.here, Tasks),
+                            _ => false,
+                        })))
+        {
+            self.raised = None;
+        }
+        if !wide || self.raised == Some(Raised::Tray) {
             tabs.tiled = false;
             tabs.menu = None;
         }
@@ -457,7 +472,7 @@ impl Panel {
         });
     }
     pub(super) fn single_strip(&self) -> bool {
-        self.tabs.wide && !self.tabs.multiple() && self.maximized.is_none()
+        self.tabs.wide && !self.tabs.multiple() && self.raised != Some(Raised::Tray)
     }
 }
 
@@ -484,7 +499,7 @@ impl Desktop {
         v.tabs.reveal();
         w.focus(&self.focus);
         v.reference = None;
-        v.maximized = None;
+        v.raised = None;
         let Some(id) = v.tabs.workspace.selected() else {
             v.requested = None;
             v.selecting = None;
@@ -938,12 +953,6 @@ impl Desktop {
         let view = match self.vibe.here.screen {
             Home => self.overview(width, cx),
             Chat => self.chat_view(width, height, false, cx),
-            Files
-                if !self.vibe.files.contains_key(&self.vibe.scope())
-                    && !self.vibe.tabs.multiple() =>
-            {
-                self.chat_view(width, height, false, cx)
-            }
             Files => self.code_view(cx),
             Tasks => self.task_view(false, width >= 520., cx),
             Changes => self.review_view(cx),

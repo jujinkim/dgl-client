@@ -1362,22 +1362,21 @@ impl Desktop {
         if !compact && v.tool > 0 {
             bar = bar
                 .child(div().flex_1())
-                .child(self.max_btn(2, cx))
+                .child(self.tray_max_button(cx))
                 .child(close(cx));
         }
         let mut bottom = column().bg(rgb(p.panel)).child(bar);
         if v.tool == 0 {
             return bottom.flex_shrink_0();
         }
-        bottom =
-            bottom
-                .when(v.maximized == Some(2), |d| d.flex_1())
-                .when(v.maximized.is_none(), |d| {
-                    // Keep room for the composer and a visible message above the dock.
-                    let limit = (height * 0.48).min(height - 288.).max(MIN_TRAY_HEIGHT);
-                    d.h(px(v.sizes[2].clamp(MIN_TRAY_HEIGHT, limit)))
-                        .flex_shrink_0()
-                });
+        bottom = bottom
+            .when(v.raised == Some(Raised::Tray), |d| d.flex_1())
+            .when(v.raised != Some(Raised::Tray), |d| {
+                // Keep room for the composer and a visible message above the dock.
+                let limit = (height * 0.48).min(height - 288.).max(MIN_TRAY_HEIGHT);
+                d.h(px(v.sizes[2].clamp(MIN_TRAY_HEIGHT, limit)))
+                    .flex_shrink_0()
+            });
         if v.tool == 1 {
             let mut tabs = self.vstrip("v-term-tabs");
             if v.here.screen != Home && v.state().selected().is_some() {

@@ -149,7 +149,7 @@ impl Panel {
             let visible = if side {
                 self.right_visible(width) && self.inspector() == Some(Inspector::Logs)
             } else {
-                self.tool >= 2 && self.maximized.is_none_or(|i| i == 2)
+                self.tool >= 2
             };
             if !visible {
                 continue;
@@ -272,7 +272,7 @@ impl Desktop {
         }
         if v.tool >= 2 {
             v.tool = v.log_mut(false).mode;
-            if v.here.screen == Home && v.maximized.is_none_or(|i| i == 2) {
+            if v.here.screen == Home {
                 for (id, q) in v.body_requests(cx) {
                     v.home_read(&id, q);
                 }

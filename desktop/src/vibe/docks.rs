@@ -1,6 +1,21 @@
 //! A dock changes the visible tools, never the page, tab groups or subscription.
 use super::*;
 
+/// Opening a side tool explicitly can reveal it even when the automatic layout
+/// would hide it. Only the bottom tray can replace the workspace.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Raised {
+    Left,
+    Right,
+    Tray,
+}
+
+pub(super) struct DockWidths {
+    pub left: f32,
+    pub right: f32,
+    pub drawer: Option<Raised>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Explorer {
     Files,
@@ -54,7 +69,6 @@ impl Panel {
                 )
             })
             .or(match self.here.screen {
-                Files if !self.files.contains_key(&self.scope()) => None,
                 Files | Changes => Some(Inspector::Chat),
                 Tasks => Some(Inspector::Logs),
                 _ => None,
@@ -62,13 +76,13 @@ impl Panel {
     }
 
     pub(super) fn left_visible(&self, width: f32) -> bool {
-        self.maximized == Some(0)
-            || (self.maximized.is_none()
+        self.raised == Some(Raised::Left)
+            || (self.raised != Some(Raised::Tray)
                 && !self.hide_left
                 && (width >= 1020.
-                    || (self.docks.opened_left
+                    || (self.raised.is_none() && self.docks.opened_left
                         && width >= 840.
-                        // Split tabs leave no room for an inspector, whichever page has focus.
+                        // Split tabs suppress automatic inspectors, whichever page has focus.
                         && !(self.docks.prefer_inspector
                             && !self.hide_right
                             && !self.tabs.multiple()
@@ -77,29 +91,67 @@ impl Panel {
 
     pub(super) fn right_visible(&self, width: f32) -> bool {
         self.inspector().is_some()
-            && (self.maximized == Some(1)
-                || (self.maximized.is_none()
+            && (self.raised == Some(Raised::Right)
+                || (self.raised.is_none()
                     && !self.hide_right
                     && !self.tabs.multiple()
                     && width >= 840.
                     && (width >= 1020. || !self.left_visible(width))))
     }
 
+    pub(super) fn dock_widths(&self, width: f32) -> DockWidths {
+        let available = (width - RAIL * 2.).max(0.);
+        let mut left = if self.left_visible(width) {
+            self.sizes[0].min((width * 0.26).max(190.))
+        } else {
+            0.
+        };
+        let mut right = if self.right_visible(width) {
+            self.sizes[1].min((width * 0.37).max(240.))
+        } else {
+            0.
+        };
+        // If the panel would squeeze out the editor or a split group, let it
+        // float over only part of the workspace. Keep the layout underneath.
+        let minimum = if self.tabs.multiple() {
+            self.tabs.workspace.layout.minimum().0
+        } else {
+            crate::workspace::MIN_WIDTH
+        };
+        let mut drawer = None;
+        let cap = (available - 48.).max(0.);
+        if self.raised == Some(Raised::Left) && available - left - 4. < minimum {
+            left = left.min(cap);
+            drawer = Some(Raised::Left);
+        } else if self.raised == Some(Raised::Right)
+            && right > 0.
+            && available - left - right - 8. < minimum
+        {
+            right = right.min(cap);
+            drawer = Some(Raised::Right);
+        }
+        DockWidths {
+            left,
+            right,
+            drawer,
+        }
+    }
+
     pub(super) fn reveal_chat(&mut self) {
         self.hide_right = false;
         self.docks.right = None;
         self.docks.prefer_inspector = false;
-        self.maximized = None;
+        self.raised = None;
     }
 
     pub(super) fn inspect(&mut self, tool: Inspector, width: f32) {
         let active = self.right_visible(width) && self.inspector() == Some(tool);
-        self.maximized = None;
+        self.raised = None;
         self.hide_right = active;
         self.docks.right = Some(tool);
         self.docks.prefer_inspector = !active;
         if !active && (width < 840. || self.tabs.multiple()) {
-            self.maximized = Some(1);
+            self.raised = Some(Raised::Right);
         }
     }
 }
@@ -119,7 +171,7 @@ impl Desktop {
         v.docks.prefer_inspector = false;
         v.hide_left = active;
         v.docks.opened_left = !active;
-        v.maximized = (!active && width < 840.).then_some(0);
+        v.raised = (!active && width < 840.).then_some(Raised::Left);
         if !active && tool == Explorer::Changes {
             self.load_changes(cx);
         }
@@ -191,7 +243,7 @@ impl Desktop {
                         if s.vibe.here.screen != Home {
                             s.navigate(Home, cx)
                         } else {
-                            s.vibe.maximized = None;
+                            s.vibe.raised = None;
                         }
                     },
                 )
@@ -220,13 +272,18 @@ impl Desktop {
                     let page = page.unwrap_or(s.vibe.here.screen);
                     if tool == Inspector::Usage && s.vibe.here.screen == Home {
                         // Home lists the usage of every connected host itself.
-                        s.vibe.maximized = None;
+                        s.vibe.raised = None;
                         s.vibe.navigation.reset_scroll("v-summary");
                     } else if s.vibe.here.screen == Home || s.vibe.here.project.is_empty() {
                         s.navigate(page, cx);
                     } else if tool != Inspector::Usage && s.vibe.here.screen == page {
-                        s.vibe.maximized = None;
+                        s.vibe.raised = None;
                         s.vibe.hide_right = true;
+                    } else if tool != Inspector::Usage
+                        && s.vibe.tabs.selected_elsewhere(&s.vibe.here, page)
+                    {
+                        // This chat already owns a visible list and editor. Focus its tab.
+                        s.navigate(page, cx);
                     } else {
                         s.vibe.inspect(tool, width);
                     }

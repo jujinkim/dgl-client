@@ -122,19 +122,8 @@ impl Desktop {
             if let Some(next) = self.vibe.docs.keys().find(|k| k.0 == key.0) {
                 self.vibe.files.insert(key.0, next.1.clone());
             } else {
+                // The Files page owns the middle even while it has no open documents.
                 self.vibe.files.remove(&key.0);
-                self.vibe.tabs.close_files(&key.0);
-                if self.vibe.here.screen == Files {
-                    self.vibe.here.screen = Chat;
-                    self.vibe.tabs.open(&self.vibe.here, false);
-                    self.vibe.reveal_chat();
-                }
-                self.vibe
-                    .back
-                    .retain(|place| place.screen != Files || place.scope() != key.0);
-                self.vibe
-                    .forward
-                    .retain(|place| place.screen != Files || place.scope() != key.0);
             }
         } else {
             self.vibe.docs.insert(
@@ -200,7 +189,7 @@ impl Desktop {
                             ),
                             cx,
                             move |s, _, cx| {
-                                s.vibe.maximized = None;
+                                s.vibe.raised = None;
                                 s.vibe.start = None;
                                 s.vibe.docks.opened_left = false;
                                 s.vibe.go(Changes);
@@ -405,11 +394,29 @@ impl Desktop {
                 ));
         }
         let Some(d) = v.docs.get(&key) else {
-            return column().flex_1().child(
-                self.vibe
-                    .list("v-empty-files")
-                    .child(self.file_tree(Explorer::Files, cx)),
-            );
+            return column()
+                .debug_selector(|| "v-empty-files".into())
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(
+                    self.vbtn("v-empty-tree", t("vibe.open_tree"), cx, |s, w, cx| {
+                        let width = f32::from(w.viewport_size().width);
+                        if !s.vibe.left_visible(width) || s.vibe.explorer() != Explorer::Files {
+                            s.explore(Explorer::Files, width, cx);
+                        } else if let Some(focus) = ["v-entry-0", "v-reload-tree"]
+                            .into_iter()
+                            .find_map(|id| s.vibe.navigation.rendered_button(&id.into()))
+                        {
+                            w.focus(&focus);
+                            s.vibe.navigation.reveal(Some(focus));
+                        }
+                    }),
+                )
+                .child(self.vbtn("v-empty-chat", t("vibe.chat"), cx, |s, _, cx| {
+                    s.navigate(Chat, cx);
+                }));
         };
         let input = d.input.clone();
         input.update(cx, |i, _| {

@@ -54,7 +54,7 @@ impl Desktop {
         self.vibe.open_setup(Projects);
         self.vibe.back.clear();
         self.vibe.forward.clear();
-        self.vibe.maximized = None;
+        self.vibe.raised = None;
         self.form(
             t("vibe.import_session"),
             "",

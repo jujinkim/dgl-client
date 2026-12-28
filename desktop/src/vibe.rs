@@ -12,7 +12,7 @@ mod activity;
 mod agents;
 mod code;
 mod docks;
-use docks::{Docks, Explorer, Inspector};
+use docks::{Docks, Explorer, Inspector, Raised};
 mod folders;
 mod import;
 mod logs;
@@ -150,7 +150,7 @@ pub(super) struct Panel {
     hide_right: bool,
     sizes: [f32; 3],
     drag: Option<usize>,
-    maximized: Option<usize>,
+    raised: Option<Raised>,
     pub(super) creating: HashMap<(u64, u64), (String, u64)>,
     terminals: HashMap<String, Vec<TabId>>,
     /// The terminal shown for each project.
@@ -302,21 +302,21 @@ impl Panel {
         self.tool == 1
             && self.terminal() == Some(id)
             && self.here.screen != Home
-            && self.maximized.is_none_or(|i| i == 2)
             && self.prompt.is_none()
             && self.setup.is_none()
     }
     fn open_tool(&mut self, tool: usize, window: &Window, cx: &App) {
         self.docks.suspended_tray = None;
         self.tool = tool;
-        self.maximized = (f32::from(window.viewport_size().height) < COMPACT_HEIGHT).then_some(2);
-        if self.maximized.is_some() && self.tray_focus.is_none() {
+        self.raised =
+            (f32::from(window.viewport_size().height) < COMPACT_HEIGHT).then_some(Raised::Tray);
+        if self.raised.is_some() && self.tray_focus.is_none() {
             self.tray_focus = window.focused(cx);
         }
     }
     fn close_tool(&mut self, window: &mut Window) {
         self.tool = 0;
-        self.maximized = None;
+        self.raised = None;
         if let Some(previous) = self.tray_focus.take() {
             window.focus(&previous);
         }
@@ -334,14 +334,15 @@ impl Panel {
             return vec![];
         }
         let page = |screen| matches!(screen, Chat | Tasks);
-        let center = self.maximized.is_none() && page(self.here.screen);
+        let visible = self.raised != Some(Raised::Tray) && self.dock_widths(width).drawer.is_none();
+        let center = visible && page(self.here.screen);
         let docked = self.right_visible(width)
             && matches!(self.inspector(), Some(Inspector::Chat | Inspector::Tasks));
         let mut chats = Vec::new();
         if (center || docked || self.setup == Some(Requests)) && !self.switching_page() {
             chats.push(self.state().conversation.as_str());
         }
-        if self.maximized.is_none() {
+        if visible {
             let tiled = self.tabs.background().filter(|p| page(p.screen));
             chats.extend(tiled.map(|p| p.conversation.as_str()));
         }
@@ -366,7 +367,7 @@ impl Panel {
         }
         self.tabs.open(&self.here, false);
         self.reference = None;
-        self.maximized = None;
+        self.raised = None;
         self.prompt = None;
         if screen == Home {
             self.home_tick = 0;
@@ -1072,7 +1073,7 @@ impl Desktop {
             v.selecting = None;
             v.reference = None;
             v.prompt = None;
-            v.maximized = None;
+            v.raised = None;
             if !place.project.is_empty() && place.screen != Home {
                 self.select_vibe(place.host, place.project, Some(place.conversation), cx);
             }
@@ -1115,7 +1116,7 @@ impl Desktop {
         }
         // Collapse a dock on resize. Explicitly opening it in a short window
         // uses the whole pane so it cannot cover Send, Stop or the editor.
-        if height < COMPACT_HEIGHT && self.vibe.maximized.is_none() {
+        if height < COMPACT_HEIGHT && self.vibe.raised != Some(Raised::Tray) {
             if self.vibe.tool != 0 {
                 self.vibe.docks.suspended_tray = Some(std::mem::take(&mut self.vibe.tool));
             }
@@ -1272,37 +1273,38 @@ impl Desktop {
             ));
         }
         let (rail, right_rail) = self.rails(width, cx);
-        let max = self.vibe.maximized;
-        let left = self.vibe.left_visible(width);
-        let right = self.vibe.right_visible(width);
-        let left_width = if left {
-            self.vibe.sizes[0].min(width * 0.26) + 4.
-        } else {
-            0.
+        let full_tray = self.vibe.raised == Some(Raised::Tray);
+        let panels = self.vibe.dock_widths(width);
+        let reserve = |size, side| {
+            if size > 0. && panels.drawer != Some(side) {
+                size + 4.
+            } else {
+                0.
+            }
         };
-        let right_width = if right {
-            self.vibe.sizes[1].min(width * 0.37) + 4.
-        } else {
-            0.
-        };
+        let left_width = reserve(panels.left, Raised::Left);
+        let right_width = reserve(panels.right, Raised::Right);
         let center_width = width - RAIL * 2. - left_width - right_width;
-        let mut area = div().flex().flex_1().min_h_0().min_w_0();
-        if left {
-            area = area.child(
-                column()
-                    .bg(rgb(p.panel))
-                    .when(max.is_none(), |d| d.w(px(left_width - 4.)).flex_shrink_0())
-                    .when(max.is_some(), |d| d.flex_1())
-                    .child(self.pane_header(0, cx))
-                    .child(self.vibe_tree(cx)),
-            );
-            if max.is_none() {
-                area = area.child(self.divider(0, cx));
+        let mut area = div().relative().flex().flex_1().min_h_0().min_w_0();
+        let mut drawer = None;
+        if panels.left > 0. {
+            let left = column()
+                .debug_selector(|| "v-left-dock".into())
+                .bg(rgb(p.panel))
+                .w(px(panels.left))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .child(self.pane_header(0, cx))
+                .child(self.vibe_tree(cx));
+            if panels.drawer == Some(Raised::Left) {
+                drawer = Some(left.left_0());
+            } else {
+                area = area.child(left).child(self.divider(0, cx));
             }
         }
         let mut body = column().flex_1();
-        let mut main = div().flex().flex_1().min_h_0().min_w_0();
-        if max.is_none() {
+        if !full_tray {
+            let mut main = div().flex().flex_1().min_h_0().min_w_0();
             let mut center = column().flex_1().overflow_hidden();
             if self.vibe.search {
                 let input = self.vibe.query.clone().unwrap();
@@ -1310,7 +1312,7 @@ impl Desktop {
                 center = center.child(input);
             }
             let tabs = &mut self.vibe.tabs;
-            tabs.extra_width = right_width;
+            tabs.extra_width = if tabs.multiple() { 0. } else { right_width };
             let (min_w, min_h) = tabs.workspace.layout.minimum();
             let tray = if self.vibe.tool == 0 {
                 TOOLBAR_HEIGHT
@@ -1348,50 +1350,43 @@ impl Desktop {
                 cx,
             )));
             main = main.child(center);
-        }
-        if right {
-            if max.is_none() {
-                main = main.child(self.divider(1, cx));
-            }
-            let mut side = column()
-                .bg(rgb(p.panel))
-                .when(max.is_some(), |d| d.flex_1())
-                .when(max.is_none(), |d| d.w(px(right_width - 4.)).flex_shrink_0())
-                .child(self.pane_header(1, cx));
-            side = side.child(match self.vibe.inspector().unwrap() {
-                Inspector::Chat => self.chat_view(
-                    if max.is_some() {
-                        width - RAIL * 2.
-                    } else {
-                        right_width - 4.
-                    },
-                    height,
-                    true,
-                    cx,
-                ),
-                Inspector::Logs => self.event_view(true, max == Some(1) && width >= 680., cx),
-                Inspector::Tasks => {
-                    self.task_view(max.is_none(), max.is_some() && width >= 600., cx)
-                }
-                Inspector::Usage => column().flex_1().child(self.usage_view(if max.is_some() {
-                    width - RAIL * 2.
+            if panels.right > 0. {
+                let right = column()
+                    .debug_selector(|| "v-right-dock".into())
+                    .bg(rgb(p.panel))
+                    .w(px(panels.right))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(self.pane_header(1, cx))
+                    .child(match self.vibe.inspector().unwrap() {
+                        Inspector::Chat => self.chat_view(panels.right, height, true, cx),
+                        Inspector::Logs => self.event_view(true, panels.right >= 680., cx),
+                        Inspector::Tasks => self.task_view(true, panels.right >= 600., cx),
+                        Inspector::Usage => column().flex_1().child(self.usage_view(panels.right)),
+                    });
+                if panels.drawer == Some(Raised::Right) {
+                    drawer = Some(right.right_0());
                 } else {
-                    right_width - 4.
-                })),
-            });
-            main = main.child(side)
-        }
-        if max != Some(2) {
+                    main = main.child(self.divider(1, cx)).child(right);
+                }
+            }
             body = body.child(main);
-        }
-        if max.is_none() || max == Some(2) {
-            if self.vibe.tool != 0 && max.is_none() {
+            if self.vibe.tool != 0 {
                 body = body.child(self.divider(2, cx));
             }
-            body = body.child(self.bottom_panel(height, width - RAIL * 2. - left_width, cx));
         }
-        if max != Some(0) {
-            area = area.child(body);
+        area =
+            area.child(body.child(self.bottom_panel(height, width - RAIL * 2. - left_width, cx)));
+        if let Some(panel) = drawer {
+            area = area.child(
+                panel
+                    .id("v-drawer")
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .shadow_lg(),
+            );
         }
         let state = self.vibe.state();
         let status = if screen == Home {
@@ -1728,10 +1723,11 @@ impl Desktop {
                     if !s.vibe.dismiss_log_popup(width, w, cx) {
                         if s.vibe.search {
                             s.vibe.search = false;
-                        } else if s.vibe.maximized == Some(2) && s.vibe.tray_focus.is_some() {
+                        } else if s.vibe.raised == Some(Raised::Tray) && s.vibe.tray_focus.is_some()
+                        {
                             s.vibe.close_tool(w);
                         } else {
-                            s.vibe.maximized = None;
+                            s.vibe.raised = None;
                         }
                     }
                 } else if key.modifiers.platform || key.modifiers.control {
@@ -1829,14 +1825,13 @@ impl Desktop {
                 i == 1 && self.vibe.inspector() == Some(Inspector::Usage),
                 |d| d.child(self.usage_refresh(&self.vibe.here.host, cx)),
             )
-            .child(self.max_btn(i, cx))
             .child(self.vicon(
                 format!("v-close-{i}"),
                 UiIcon::Close,
                 t("vibe.close_panel"),
                 cx,
                 move |s, _, _| {
-                    s.vibe.maximized = None;
+                    s.vibe.raised = None;
                     if i == 0 {
                         s.vibe.hide_left = true
                     } else {
@@ -1845,10 +1840,10 @@ impl Desktop {
                 },
             ))
     }
-    fn max_btn(&self, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let full = self.vibe.maximized == Some(i);
+    fn tray_max_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let full = self.vibe.raised == Some(Raised::Tray);
         self.vicon(
-            format!("v-max-{i}"),
+            "v-max-2",
             if full {
                 UiIcon::Restore
             } else {
@@ -1856,7 +1851,7 @@ impl Desktop {
             },
             t(if full { "vibe.restore" } else { "vibe.expand" }),
             cx,
-            move |s, _, _| s.vibe.maximized = (!full).then_some(i),
+            move |s, _, _| s.vibe.raised = (!full).then_some(Raised::Tray),
         )
     }
 }
