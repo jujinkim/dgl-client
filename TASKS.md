@@ -11,14 +11,14 @@
 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 `main` 상태를 확인한다.
 [직전 인수 결과](docs/HISTORY.md#바이브-출시-판단)와 [검사 범위](docs/VALIDATION.md)를 먼저 읽고, 새로 허용된 환경에서 아래 미완료 항목을 진행한다. **1번은 호스트에서 Grok 실행이 허용된 뒤 재개한다.** 조건이 같으면 2·3번에서 새로 확인 가능한 환경을 우선한다.
 
-1. [CLI 연동](crates/dgl-core/agent/vibe/adapters.py)과 [실행기](crates/dgl-core/agent/vibe/runner.py)에서 실제 CLI 버전별 인수를 이어 간다. Grok Build는 macOS 보안 정책을 유지하고 첫 실행이 허용된 환경에서 임시 HOME과 빈 작업 폴더로 `grok --version`의 [8초 이내 응답](crates/dgl-core/agent/observer.py)과 ACP 초기화를 확인한다. 로그인·훅 변경·유료 호출·업데이트는 각각 별도 요청을 받은 범위에서만 진행한다.
+1. [CLI 연동](crates/dgl-vibe/src/providers/mod.rs)과 [실행기](crates/dgl-vibe/src/host/mod.rs)에서 실제 CLI 버전별 인수를 이어 간다. Grok Build는 macOS 보안 정책을 유지하고 첫 실행이 허용된 환경에서 임시 HOME과 빈 작업 폴더로 `grok --version`의 [8초 이내 응답](crates/dgl-core/agent/observer.py)과 ACP 초기화를 확인한다. 로그인·훅 변경·유료 호출·업데이트는 각각 별도 요청을 받은 범위에서만 진행한다.
 2. [기기 인계 절차](docs/DEVELOPMENT.md#데스크톱에서-android로-질문-인계)와 [저장 범위](docs/SECURITY.md#바이브의-저장-범위와-권한)를 따른다. [모의 검사](scripts/tests/test_vibe.py)와 [격리 인계](scripts/vibe_android_smoke.py)는 회귀 확인용이다. 실기 결과에는 계정 정보와 대화 내용을 넣지 않는다. VoiceOver·TalkBack 낭독은 접근성 트리 검사와 구분한다.
 3. [Windows 관리자 인수](docs/WINDOWS.md#바이브-관리자-인수)의 사용자 실기 결과, [기능 인수](#기능-인수)와 [배포 전](#배포-전) 목록을 대조한다. 배포 후보에서 [배포 검사](docs/DEVELOPMENT.md#의존성배포-검사)를 다시 실행하고 출시 여부를 판단한다.
 
 ### 작업을 마칠 때
 
 1. 각 번호를 독립적으로 검증하고 커밋한다. 작업과 관련된 코드·테스트·번역·안내를 함께 반영한다. JVM·Android 검사 추가 시 결과 검증기의 명시적 목록도 맞춘다.
-2. 변경한 계층부터 검사한다. Rust는 `cargo test --locked -p dgl-core vibe`, GPUI는 `cargo test --locked -p dgl-desktop vibe`, 실행기는 `python3 -m unittest scripts.tests.test_vibe`, JVM은 `:app:desktopTest`와 결과 검증기를 사용한다. UI 동작은 필요한 화면만 검사한다. Android 에뮬레이터는 전용 API 36을 사용하고 API 34는 제외한다.
+2. 변경한 계층부터 검사한다. Rust는 `cargo test --locked -p dgl-core vibe`, GPUI는 `cargo test --locked -p dgl-desktop vibe`, 실행기는 `cargo test --locked -p dgl-vibe`와 `python3 -m unittest scripts.tests.test_vibe`, JVM은 `:app:desktopTest`와 결과 검증기를 사용한다. UI 동작은 필요한 화면만 검사한다. Android 에뮬레이터는 전용 API 36을 사용하고 API 34는 제외한다.
 3. 빌드할 때 버전과 대시보드 지침을 적용한다. 통과·실패·미실행을 구분하고 실기와 모의 검사를 구분한다. 미해결 조건은 재현 절차와 함께 남긴다. 유료 호출·실계정 설정 변경은 별도 요청 범위다.
 4. 완료된 항목은 이 목록에서 제거하고 **다음 작업 인계**를 갱신한다. 다음 번호, 시작할 파일, 완료 기준, 남은 제약, 세션과 Ultra 권고 및 근거를 남긴다. 완료 내역은 커밋에서 확인한다.
 5. 구현과 인계 문서를 같은 커밋에 포함하고 `git diff --cached --check`를 확인한다. `git push origin main` 후 로컬 HEAD와 원격 `refs/heads/main` 일치를 확인한다. 푸시 실패 시 미전송 커밋과 원인을 먼저 인계한다.

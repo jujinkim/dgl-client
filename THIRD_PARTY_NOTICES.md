@@ -35,7 +35,7 @@ DGL's own code is licensed under Apache-2.0 (see `LICENSE`). Third-party compone
 
 The Android, macOS, Windows and Linux packages use the versions and checksums in `Cargo.lock`.
 `scripts/collect_rust_notices.py` collects registry-provided license texts, Cargo manifests and
-`DEPENDENCIES.json` for the packaged targets, including their build dependencies. Android assets,
+`DEPENDENCIES.json` for the packaged client and embedded Vibe runner targets, including their build dependencies. Android assets,
 macOS app resources and the Windows packages (portable ZIP and optional MSIX) contain a
 `third-party-rust/` directory. The Linux DEB and AppImage place it under `usr/share/doc/dagali/`.
 An empty `licenseFiles` map identifies a crate with only a manifest license declaration.

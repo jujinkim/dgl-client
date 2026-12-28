@@ -37,7 +37,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22.23.4'
-      - run: python3 -m unittest discover -s scripts/tests -v
       - run: python3 scripts/check_prompt.py
       - run: python3 scripts/verify_wrapper.py
       - run: python3 scripts/generate_locales.py --check
@@ -47,7 +46,8 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
           rustup default 1.98.1
       - name: Rust core and binding unit tests
-        run: cargo test --locked -p dgl-core -p dgl-uniffi
+        run: cargo test --locked -p dgl-core -p dgl-uniffi -p dgl-vibe
+      - run: python3 -m unittest discover -s scripts/tests -v
       - name: Install Android build platform
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" "ndk;29.0.14206865"'
       - name: Install pinned Gitleaks

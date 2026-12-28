@@ -1,0 +1,398 @@
+use super::*;
+use crate::test_support::*;
+use mutation::mutation;
+
+fn change(db: &Db, q: Value) -> Result<Value> {
+    let mut cmd = json!({"id":uid(),"project":"p"});
+    cmd.merge(q);
+    mutation(db, &cmd, &["dummy".to_owned()])
+}
+fn snapshot(db: &Db, cid: &str) -> Result<Value> {
+    snapshot::snapshot(db, &json!({"project":"p","conversation":cid}))
+}
+
+#[test]
+fn first_send_is_atomic_including_selected_profile_and_revision() -> Result<()> {
+    let f = Fixture::new()?;
+    let id = uid();
+    let mut q = json!({"id":id,"op":"send","text":"   한글\n title ","projectRevision":0,
+        "initial":{"profile":profile("Grok"),"orchestrate":3}});
+    assert_eq!(change(&f.db, q.clone()), Err(Problem("unchecked")));
+    assert_eq!(f.project()?.i("revision"), 0);
+    assert_eq!(f.count("SELECT count(*) FROM conversation")?, 0);
+    assert_eq!(f.count("SELECT count(*) FROM request")?, 0);
+    q["initial"]["profile"] = profile("Claude");
+    let first = change(&f.db, q.clone())?;
+    assert_eq!(change(&f.db, q.clone())?, first);
+    q["text"] = json!("different");
+    assert_eq!(change(&f.db, q), Err(Problem("stale")));
+    assert_eq!(f.project()?.decode("settings")?, settings());
+    assert_eq!(f.count("SELECT count(*) FROM event")?, 1);
+    let state = snapshot(&f.db, first.s("conversation"))?;
+    let chat = &state["conversations"][0];
+    assert_eq!(chat["name"], "한글 title");
+    assert_eq!(chat["orchestrate"], 3);
+    assert_eq!(chat["revision"], 1);
+    assert_eq!(chat["profile"], profile("Claude"));
+    let frozen = f.run()?.decode("settings")?;
+    assert!(frozen.flag("native") && !frozen.flag("orchestrate") && !frozen.flag("yolo"));
+    Ok(())
+}
+
+#[test]
+fn malformed_initial_options_and_flags_never_grant_more_access() -> Result<()> {
+    let f = Fixture::new()?;
+    for fields in [
+        json!({"initial":{}}),
+        json!({"initial":{"orchestrate":4}}),
+        json!({"initial":{"orchestrate":"1"}}),
+        json!({"initial":{"profile":{"agent":"Codex","model":"fixture"}}}),
+        json!({"initial":{"yolo":true}}),
+        json!({"plan":"true"}),
+        json!({"yolo":1}),
+        json!({"op":"new","yolo":false}),
+        json!({"op":"new","plan":true}),
+        json!({"op":"new","initial":{"profile":profile("Codex")}}),
+    ] {
+        let mut q = json!({"op":"send","projectRevision":0,"text":"first"});
+        q.merge(fields);
+        assert!(change(&f.db, q).is_err());
+    }
+    assert_eq!(f.count("SELECT count(*) FROM run")?, 0);
+    assert_eq!(f.project()?.i("revision"), 0);
+    Ok(())
+}
+
+#[test]
+fn old_client_keeps_new_settings_and_bad_profile_rolls_back_whole_change() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut revised = settings();
+    revised["fallback"] = json!([profile("Claude")]);
+    revised["roles"]["reader"]["model"] = json!("unknown");
+    let save = |revision: i64, settings: &Value| {
+        change(
+            &f.db,
+            json!({"op":"settings","settings":settings,"projectRevision":revision}),
+        )
+    };
+    assert_eq!(save(0, &revised), Err(Problem("model")));
+    assert_eq!(f.project()?.decode("settings")?, settings());
+    revised["roles"]["reader"] = profile("Codex");
+    save(0, &revised)?;
+    let mut old = revised.clone();
+    for field in ["discuss", "native", "fallback"] {
+        old.as_object_mut().unwrap().remove(field);
+    }
+    old["isolate"] = json!(true);
+    save(1, &old)?;
+    revised["isolate"] = json!(true);
+    assert_eq!(f.project()?.decode("settings")?, revised);
+    assert_eq!(save(1, &old), Err(Problem("stale")));
+    f.db.execute("DELETE FROM agent_profile WHERE agent='Claude'", [])?;
+    revised["autoPlan"] = json!(true);
+    save(2, &revised)?; // Unchanged broken roles can be fixed later.
+    revised["fallback"] = json!([profile("Claude"), profile("Claude")]);
+    assert_eq!(save(3, &revised), Err(Problem("invalid")));
+    Ok(())
+}
+
+#[test]
+fn two_clients_recover_one_receipt_even_if_one_response_is_lost() -> Result<()> {
+    let f = Fixture::new()?;
+    let q = json!({"id":uid(),"op":"new","text":"one chat","projectRevision":0});
+    let copies = std::thread::scope(|s| {
+        let threads = (0..4)
+            .map(|_| s.spawn(|| change(&store::open_path(&f.db_path)?, q.clone())))
+            .collect::<Vec<_>>();
+        threads
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Result<Vec<_>>>()
+    })?;
+    assert!(copies.iter().all(|r| r == &copies[0]));
+    assert_eq!(f.count("SELECT count(*) FROM conversation")?, 1);
+    assert_eq!(f.project()?.i("revision"), 1);
+    Ok(())
+}
+
+#[test]
+fn saving_has_a_durable_reservation_and_never_rewrites_after_an_external_edit() -> Result<()> {
+    let f = Fixture::new()?;
+    let file = f.path.join("f.txt");
+    std::fs::write(&file, b"old")?;
+    let q = json!({"op":"save","id":uid(),"name":"f.txt","revision":editor::document(&f.path,"f.txt")?["revision"],"text":"mine"});
+    let saved = change(&f.db, q.clone())?;
+    assert_eq!(
+        saved["saved"],
+        editor::document(&f.path, "f.txt")?["revision"]
+    );
+    std::fs::write(&file, b"later")?;
+    assert_eq!(change(&f.db, q.clone())?, saved);
+    assert_eq!(std::fs::read_to_string(&file)?, "later");
+    let mut retry = q;
+    retry["id"] = json!(uid());
+    assert_eq!(change(&f.db, retry.clone()), Err(Problem("changed")));
+    assert_eq!(change(&f.db, retry), Err(Problem("uncertain")));
+    assert_eq!(std::fs::read_to_string(file)?, "later");
+    Ok(())
+}
+
+#[test]
+fn concurrent_saves_of_one_revision_can_replace_it_only_once() -> Result<()> {
+    let f = Fixture::new()?;
+    let file = f.path.join("f.txt");
+    std::fs::write(&file, b"old")?;
+    let doc = editor::document(&f.path, "f.txt")?;
+    let results = std::thread::scope(|s| {
+        let jobs = ["first", "second"].map(|text| {
+            let path = &f.db_path;
+            let q = json!({"op":"save","name":"f.txt","revision":doc["revision"],"text":text});
+            s.spawn(move || change(&store::open_path(path)?, q))
+        });
+        jobs.map(|t| t.join().unwrap())
+    });
+    let winner = results.iter().position(|r| r.is_ok()).unwrap();
+    assert_eq!(results[1 - winner], Err(Problem("changed")));
+    assert_eq!(std::fs::read_to_string(file)?, ["first", "second"][winner]);
+    Ok(())
+}
+
+#[test]
+fn a_writer_blocks_saves_inside_its_directory_and_blocks_deletion() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    let chat = change(
+        db,
+        json!({"op":"send","text":"hello","projectRevision":0,"initial":{"orchestrate":false}}),
+    )?;
+    let claim = jobs::schedule(db, "p", "manager")?.1.unwrap();
+    assert!(store::busy(db, &f.path.join("nested"))?);
+    std::fs::write(f.path.join("f.txt"), b"old")?;
+    let q = json!({"op":"save","name":"f.txt","revision":editor::document(&f.path,"f.txt")?["revision"],"text":"new"});
+    assert_eq!(change(db, q.clone()), Err(Problem("busy")));
+    let delete = json!({"op":"delete","conversation":chat["conversation"],"conversationRevision":1,"confirmed":true});
+    assert_eq!(change(db, delete.clone()), Err(Problem("busy")));
+    jobs::interrupted(db, &claim.task)?;
+    db.execute(
+        "INSERT INTO workspace(id,task,status) VALUES('work',?,'review')",
+        [&claim.task],
+    )?;
+    assert_eq!(change(db, delete.clone()), Err(Problem("conflict")));
+    db.execute("UPDATE workspace SET status='clean'", [])?;
+    change(db, q)?;
+    change(db, delete)?;
+    assert_eq!(f.count("SELECT count(*) FROM run")?, 0);
+    Ok(())
+}
+
+#[test]
+fn question_summary_keeps_ids_and_counts_but_no_prompt_or_permission_body() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    let chat = change(db, json!({"op":"new","text":"title","projectRevision":0}))?;
+    change(
+        db,
+        json!({"op":"send","conversation":chat["conversation"],"conversationRevision":0,"text":"SECRET GOAL"}),
+    )?;
+    let run = f.run()?;
+    let task: String = db.scalar("SELECT id FROM task", [])?;
+    let id = store::approval(
+        db,
+        run.s("id"),
+        &task,
+        "permission",
+        &json!({"command":"SECRET FILE"}),
+    )?;
+    let mut cache = Cache::default();
+    let state = handle(db, &mut json!({"op":"questions"}), &[], &[], &mut cache)?;
+    assert_eq!(
+        state["summaries"][0]["asks"][0],
+        json!({"id":id,"kind":"permission","agent":"Codex"})
+    );
+    assert!(!state.to_string().contains("SECRET"));
+    assert!(state.get("events").is_none() && state.get("usage").is_none());
+    assert_eq!(f.count("SELECT count(*) FROM quota")?, 0);
+    Ok(())
+}
+
+#[test]
+fn home_paging_keeps_archived_sources_and_does_not_return_stream_rows() -> Result<()> {
+    let f = Fixture::new()?;
+    f.chat("c1", 0)?;
+    f.chat("c2", 0)?;
+    let db = &f.db;
+    db.execute("UPDATE conversation SET archived=1 WHERE id='c2'", [])?;
+    let first = store::event(db, "c1", "", "user", "first")?;
+    let text = "韓".repeat(241);
+    for _ in 0..120 {
+        store::event(db, "c2", "", "assistant", &text)?;
+    }
+    let stream = store::event(db, "c2", "", "stream", "")?;
+    let state = snapshot::snapshot(db, &json!({"summary":true}))?;
+    assert_eq!(state["summaries"].list().len(), 1);
+    assert_eq!(state["events"].list().len(), 120);
+    assert!(state.flag("homeOlder"));
+    let top = &state["events"][0];
+    assert_eq!(top["conversation"], "c2");
+    assert_eq!(top["project"], "p");
+    assert_eq!(top.s("body").chars().count(), 240);
+    assert!(top.flag("truncated") && top.get("profile").is_none());
+    let older = snapshot::home_page(db, top.i("seq"))?;
+    assert_eq!(older["events"][0]["seq"], first);
+    assert!(!older.flag("homeOlder"));
+    let body = snapshot::home_bodies(db, &json!([top["seq"], stream, 999]))?;
+    assert_eq!(body["events"][0]["body"], text);
+    assert_eq!(body["missing"], json!([stream, 999]));
+    assert_eq!(
+        snapshot::home_bodies(db, &json!([true])),
+        Err(Problem("invalid"))
+    );
+    Ok(())
+}
+
+#[test]
+fn utf8_pages_are_bounded_by_bytes_but_include_one_complete_reply() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    f.chat("c", 0)?;
+    db.execute(
+        "INSERT INTO run(id,conversation,settings,status) VALUES('r','c','{}','done')",
+        [],
+    )?;
+    let text = "🚀".repeat(131072);
+    let seq = store::event(db, "c", "", "assistant", &text)?;
+    store::event(db, "c", "", "assistant", "next")?;
+    let body = snapshot::home_bodies(db, &json!([seq, seq + 1]))?;
+    assert_eq!(body["events"].list().len(), 1);
+    assert_eq!(body["events"][0]["body"], text);
+    let state = snapshot(db, "c")?;
+    assert!(state.flag("older"));
+    assert_eq!(state["events"].list().len(), 1);
+    let older = snapshot::snapshot(
+        db,
+        &json!({"project":"p","conversation":"c","before":seq+1}),
+    )?;
+    assert_eq!(older["events"][0]["body"], text);
+    assert!(!older.flag("older"));
+    Ok(())
+}
+
+#[test]
+fn only_selected_large_reports_and_running_main_are_returned_in_full() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    f.chat("c", 0)?;
+    db.execute(
+        "INSERT INTO run(id,conversation,settings,status) VALUES('r','c','{}','running')",
+        [],
+    )?;
+    let block = format!("```rust\n{}\n```", "x".repeat(9000));
+    for (task, kind, status) in [
+        ("old", "main", "done"),
+        ("live", "main", "running"),
+        ("review", "review", "done"),
+    ] {
+        db.execute("INSERT INTO task(id,kind,status,run,profile,spec,result) VALUES(?,?,?,'r','{}','{}',?)",
+            params![task,kind,status,block])?;
+    }
+    let state = snapshot::snapshot(
+        db,
+        &json!({"project":"p","conversation":"c","task":"review"}),
+    )?;
+    assert_eq!(state["tasks"][0]["result"], "");
+    assert_eq!(state["tasks"][1]["result"], block);
+    assert_eq!(state["tasks"][2]["result"], block);
+    Ok(())
+}
+
+#[test]
+fn folders_page_only_direct_children_and_leave_registration_untouched() -> Result<()> {
+    let f = Fixture::new()?;
+    for n in 0..100 {
+        std::fs::create_dir(f.path.join(format!("sub{n:03}")))?;
+    }
+    std::fs::create_dir(f.path.join(".hidden"))?;
+    std::fs::create_dir(f.path.join("sub000/leaf"))?;
+    std::fs::write(f.path.join("not a directory"), [])?;
+    let mut q = json!({"op":"folders","path":f.path});
+    let first = mux::folders(&q)?;
+    assert_eq!(first["entries"].list().len(), 100);
+    assert!(first.flag("more"));
+    assert_eq!(first["entries"][0]["name"], "sub000");
+    q["page"] = json!(1);
+    let second = mux::folders(&q)?;
+    assert!(!second.flag("more"));
+    assert_eq!(second["entries"].list().len(), 1);
+    assert_eq!(second["entries"][0]["name"], ".hidden");
+    for page in [json!(-1), json!(false), json!(u64::MAX)] {
+        q["page"] = page;
+        assert_eq!(mux::folders(&q), Err(Problem("invalid")));
+    }
+    assert_eq!(f.count("SELECT count(*) FROM project")?, 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_manager_requires_matching_server_generation_and_heartbeat() -> Result<()> {
+    let f = Fixture::new()?;
+    let key = uid();
+    let fixture = f.path.join("mux");
+    let log = f.path.join("calls");
+    std::fs::write(
+        &fixture,
+        format!(
+            r#"echo "$2" >> "$1"
+test "$2" = list-sessions || exit 1
+printf '$17|dgl-vibe-{key}|42\r\n'
+"#
+        ),
+    )?;
+    let mux = vec![
+        "/bin/sh".to_string(),
+        path_text(&fixture)?.to_owned(),
+        path_text(&log)?.to_owned(),
+    ];
+    f.db.execute("DELETE FROM agent_profile", [])?;
+    f.db.execute(
+        "UPDATE project SET id=?,mux=?,server='$16:42',heartbeat=?",
+        params![key, serde_json::to_string(&mux)?, now()],
+    )?;
+    assert_eq!(mux::ensure(&f.db, &key, &mux), Err(Problem("owner")));
+    f.db.execute("UPDATE project SET server='$17:42',generation=''", [])?;
+    assert_eq!(mux::ensure(&f.db, &key, &mux), Err(Problem("owner")));
+    f.db.execute("UPDATE project SET generation='current',heartbeat=0", [])?;
+    assert_eq!(mux::ensure(&f.db, &key, &mux), Err(Problem("owner")));
+    f.db.execute("UPDATE project SET heartbeat=?", [now()])?;
+    mux::ensure(&f.db, &key, &mux)?;
+    assert_eq!(std::fs::read_to_string(log)?, "list-sessions\n".repeat(4));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn session_folder_rechecks_identity_and_uses_the_user_socket() -> Result<()> {
+    let f = Fixture::new()?;
+    let name = "work | dev";
+    let lookup = json!({"session":"$3","name":name});
+    let session_mux = vec!["/bin/sh".to_owned(), "-c".to_owned(),
+        r#"test "$2 $3 $4 $5 $6 $7" = "-S user -u display-message -p -t" && test "$8" = '$3:' || exit 1
+printf '$3\twork | dev\t123:45:%%6\t%s\n' "$1""#.to_owned(),
+        "mux".to_owned(), path_text(&f.path)?.to_owned(), "-S".to_owned(), "user".to_owned()];
+    let page = mux::session_folder(&session_mux, &lookup)?;
+    assert_eq!(page["path"], json!(f.path));
+    assert_eq!(
+        page["tmux"],
+        json!({"session":"$3","name":name,"token":"123:45:%6","root":""})
+    );
+    for bad in [
+        json!({"session":"$3","name":"renamed"}),
+        json!({"session":"-a","name":name}),
+    ] {
+        assert_eq!(
+            mux::session_folder(&session_mux, &bad),
+            Err(Problem("stale"))
+        );
+    }
+    Ok(())
+}

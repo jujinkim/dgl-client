@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from build_rust_android import TARGETS as ANDROID_TARGETS
+from build_vibe_runners import TARGETS as VIBE_TARGETS
 
 ROOT = Path(__file__).resolve().parents[1]
 # Packages shipped only for fixed targets; notices follow those targets when no --target is given.
@@ -16,10 +17,7 @@ def host_target():
     output = subprocess.check_output(["rustc", "-vV"], cwd=ROOT, text=True)
     return next(line.split(":", 1)[1].strip() for line in output.splitlines() if line.startswith("host:"))
 
-def collect(package, output, target=None):
-    targets = [target] if isinstance(target, str) else list(target or PACKAGE_TARGETS.get(package, ()))
-    if not targets:
-        raise ValueError(f"No packaging target for {package}; notices must follow the shipped platform")
+def dependencies(package, targets):
     command = ["cargo", "metadata", "--locked", "--format-version", "1"]
     for item in targets:
         command += ["--filter-platform", item]
@@ -34,11 +32,22 @@ def collect(package, output, target=None):
             continue
         seen.add(item)
         pending.extend(nodes[item]["dependencies"])
+    return {identifier: packages[identifier] for identifier in seen}
+
+
+def collect(package, output, target=None):
+    targets = [target] if isinstance(target, str) else list(target or PACKAGE_TARGETS.get(package, ()))
+    if not targets:
+        raise ValueError(f"No packaging target for {package}; notices must follow the shipped platform")
+    # Keep the two graphs separate. Windows dependencies of the embedded
+    # runner do not make the Windows desktop UI a dependency of Android.
+    packages = dependencies("dgl-vibe", VIBE_TARGETS.values())
+    packages.update(dependencies(package, targets))
     if (output / "DEPENDENCIES.json").is_file():
         shutil.rmtree(output)  # A previous collection; drop crates no longer in the filtered graph.
     output.mkdir(parents=True, exist_ok=True)
     inventory = []
-    for identifier in sorted(seen):
+    for identifier in sorted(packages):
         p = packages[identifier]
         if not p["source"]:
             continue
@@ -65,7 +74,8 @@ def collect(package, output, target=None):
                           "source": f'https://crates.io/crates/{p["name"]}/{p["version"]}'})
     (output / "DEPENDENCIES.json").write_text(json.dumps(inventory, indent=2) + "\n")
     (output / "README.txt").write_text("Registry-provided license texts for the locked candidate dependency graph.\n"
-                                    f"Filtered to packaged target(s): {', '.join(targets)}; build dependencies of that graph are included. Cargo.lock records registry checksums.\n"
+                                    f"Packaged platforms include {', '.join(targets)} and Vibe runners for {', '.join(VIBE_TARGETS.values())}.\n"
+                                    "Build dependencies are included. Cargo.lock records registry checksums.\n"
                                     "A missing license text is recorded by an empty licenseFiles map; no license is invented.\n")
     print(f"Collected {len(inventory)} Rust dependency entries for {package}; {sum(not i['licenseFiles'] for i in inventory)} use manifest license declarations only.")
 

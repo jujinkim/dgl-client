@@ -2818,41 +2818,71 @@ def serve(tmux):
         sys.stdout.flush()
 
 
-def start_vibe(args):
-    """Install only on an explicit client request. Never import code from the project."""
-    if sys.version_info < (3, 9) or not re.fullmatch('[0-9a-f]{64}', args.token):
-        raise Problem('python', 'Unsupported runner')
-    root = Path.home() / '.local/share/dgl-vibe/v1'
-    target = root / args.token
-    files = {'adapters.py', 'jobs.py', 'workspace.py', 'runner.py', 'store.py', 'observer.py'}
-    if root.is_symlink() or target.is_symlink():
-        raise Problem('storage', 'Invalid runner folder')
-    if args.action == 'vibe-install':
-        raw = sys.stdin.buffer.readline(1024 * 1024).rstrip(b'\r\n')
-        bundle = json.loads(raw)
-        if hashlib.sha256(raw).hexdigest() != args.token or set(bundle) != files:
-            raise Problem('storage', 'Incomplete runner')
-        for name in sorted(files):
-            write_private(target / name, bundle[name].encode('utf8'))
-    if any((target / f).is_symlink() or not (target / f).is_file() for f in files):
-        print('\x1e{"installed":false}', flush=True)
-        return
-    checked = {f: (target / f).read_bytes().decode('utf8') for f in sorted(files)}
-    if hashlib.sha256(json.dumps(checked, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest() != args.token:
-        raise Problem('storage', 'Changed runner')
-    mux = [args.tmux, *TMUX_ARGS]
-    session_mux = mux.copy()
-    if not WINDOWS and not TMUX_ARGS:
-        mux.extend(['-L', 'dgl-vibe-v1', '-f', '/dev/null'])
-    os.execv(sys.executable, [sys.executable, '-I', '-X', 'utf8', '-u', str(target / 'runner.py'),
-                              'serve', json.dumps(mux), json.dumps(session_mux)])
+def vibe_observer(q, source):
+    """The native runner uses the same hook inspection, commands and setup tokens as manual mode.
+    No Vibe database, prompts, job state or provider messages enter this interface.
+    """
+    extend_path()
+    agent, tmux = q.get('agent'), q.get('tmux')
+    if q['op'] == 'path':
+        return {}
+    if q['op'] == 'command':
+        return dict(command=config_command(q['argv']))
+    if agent not in EVENTS:
+        return dict(error='invalid')
+    if q['op'] == 'inUse':
+        return dict(busy=any(agent in (p['agent'], p['daemon']) for p in processes().values()))
+    result = {}
+    if q['op'] == 'hook':
+        try:
+            info = configure(tmux, q['token'], q['install'], source, change_agents=[agent], scoped=True,
+                             status_agents=[agent] if q.get('detailed') else [],
+                             preserve_status='detailed' not in q)
+        except Problem as exc:
+            return dict(error='setup_' + exc.code)
+        except (OSError, ValueError):
+            return dict(error='setup_failed')
+    elif q['op'] == 'probe':
+        info = inspect(tmux, agents=[agent])
+    else:
+        info = None
+    if info is None:
+        version, why = cli_version(agent)
+    else:
+        config = next(c for c in info['configs'] if c['agent'] == agent)
+        result['config'] = config
+        if config.get('error'):
+            return dict(result, error=config['error'])
+        result['token'] = info['token']
+        version, why = config['version'], config['unsupported']
+    if not version or why:
+        return dict(result, error='version_failed' if why == 'failed' else why or 'missing')
+    if agent in MINIMUM and not release_supported(agent, version):
+        return dict(result, error='old')
+    adapter = ADAPTERS[agent]
+    try:
+        _, data = adapter.load(config_paths()[agent])
+        if not any(owned(h) for h in adapter.handlers(data)):
+            return dict(result, error='hook')
+        if (data.get('disableAllHooks') or data.get('enabled', True) is False or
+                data.get('dgl-observer-v1', {}).get('enabled', True) is False):
+            return dict(result, error='hooks_disabled')
+        events = hook_events(agent, version)
+        if data != transformed(data, agent, tmux, True, events):
+            return dict(result, error='repair')
+    except Problem as exc:
+        return dict(result, error=exc.code)
+    except (OSError, ValueError):
+        return dict(result, error='config')
+    if agent == 'Codex':
+        result['routes'] = [[event[0].lower() + event[1:], hook_command(agent, tmux)] for event in events]
+    return result
 
 
 def main(source=''):
     umask = os.umask(0o077)
     p = argparse.ArgumentParser()
-    p.add_argument('action', choices=['serve', 'record', 'statusline', 'inspect', 'install', 'remove',
-                                      'vibe', 'vibe-install'])
+    p.add_argument('action', choices=['serve', 'record', 'statusline', 'inspect', 'install', 'remove'])
     p.add_argument('--tmux', required=True)
     p.add_argument('--tmux-args', default='[]')
     p.add_argument('--framed', action='store_true')
@@ -2880,9 +2910,6 @@ def main(source=''):
             return
         # Not for hooks and the statusline: a user's command there keeps its own PATH.
         extend_path()
-        if args.action in ('vibe', 'vibe-install'):
-            start_vibe(args)
-            return
         if args.action == 'serve':
             serve(args.tmux)
             return

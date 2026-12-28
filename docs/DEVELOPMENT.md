@@ -36,7 +36,7 @@ python3 scripts/prune_rust_cache.py --apply  # 오래된 중간 파일 정리
 ```
 
 - 플랫폼·프로필별로 DGL의 라이브러리, 실행 파일, 각 테스트 등 종류별 최근 컴파일 결과 3개를 남깁니다. 증분 캐시도 종류별로 최근 3개를 보관하며 30분 이내에 생성·갱신한 결과는 추가로 보호합니다.
-- 저장소의 기본 `target/`과 그 아래 `android/`, `dgl-run-build/`에서 Cargo가 만든 디렉터리만 검사합니다. 외부 의존성, 최종 실행 파일과 배포 패키지, 별도로 지정한 외부 빌드 경로는 유지합니다.
+- 저장소의 기본 `target/`과 그 아래 `android/`, `dgl-run-build/`, `vibe-host/`, `vibe-cross/`에서 Cargo가 만든 디렉터리만 검사합니다. 외부 의존성, 최종 실행 파일과 배포 패키지, 별도로 지정한 외부 빌드 경로는 유지합니다.
 - 다른 빌드가 사용 중이거나 구조를 확인할 수 없는 경로는 건너뜁니다. 정리 중 파일이 잠겨 있으면 다음 실행에서 다시 시도합니다.
 
 ## 기본 검사
@@ -47,7 +47,7 @@ python3 scripts/verify_wrapper.py
 python3 scripts/generate_locales.py --check
 python3 scripts/generate_ui_icons.py --check
 python3 -m unittest discover -s scripts/tests -v
-cargo test --locked -p dgl-core -p dgl-uniffi
+cargo test --locked -p dgl-core -p dgl-uniffi -p dgl-vibe
 ./gradlew :app:desktopTest
 python3 scripts/verify_test_results.py --mode linux --output artifacts/jvm-tests.json
 npm test --prefix web
@@ -91,44 +91,52 @@ GPUI 검사는 실제 OS 표시와 Windows MSVC 빌드를 대신하지 않습니
 
 ### 바이브 실행기와 클라이언트
 
-호스트 패키지는 `crates/dgl-core/agent/vibe/`에 있습니다. `store.py`는 SQLite, `runner.py`는 계정별 요청과 프로젝트 관리자,
-`jobs.py`는 계획·스케줄링·작업 프로세스, `workspace.py`는 파일·Git, `adapters.py`는 설치 확인과 에이전트별 프로토콜을 담당합니다.
-`adapters.py`의 `Session`은 프로세스·훅 확인·중복 제거·제한 시간처럼 공통인 부분을 맡습니다. CLI별 형식은 `CodexSession`, `ClaudeSession`과 `AcpSession` 아래의 `AgySession`·`GrokSession`에 있습니다.
-작업 중 메시지 전달(`steerable`), 세션 복제(`forkable`), 읽기 전용 보장(`enforces_readonly`), 모델별 한도(`quota_per_model`)는 각 클래스가 선언합니다. `jobs.py`에서는 에이전트 이름을 비교하지 말고 `adapters.traits(agent)`로 확인하세요. 세션 클래스는 `SESSIONS`에 등록해야 하며, 등록하지 않은 에이전트는 실행하지 않습니다.
-소스는 Rust 코어에 포함합니다. 파일을 추가할 때 `src/vibe.rs`와 `agent/observer.py`의 설치 목록과 번들 검사를 함께 바꾸세요.
+[Rust 호스트 실행기](../crates/dgl-vibe/src/main.rs)의 `serve`는 기존 SSH·Local 표준 입출력으로 요청을 받고, `manage`는 프로젝트별 tmux·psmux 세션에서 대기합니다. `worker`는 일회용 토큰으로 작업 하나를 맡습니다. `store.rs`와 `schema.sql`은 기존 v1 SQLite DB와 요청 처리 결과를 유지합니다. `host/`는 조회·변경·자동 검사, `jobs/`는 계획·승인·스케줄링, `editor.rs`와 `git.rs`는 파일과 변경 검토를 담당합니다.
+`providers/`의 `Session`은 프로세스·훅 확인·중복 제거·제한 시간을 관리합니다. CLI별 형식은 `codex.rs`, `claude.rs`, `acp.rs`에 있습니다. 작업 중 메시지 전달, 세션 복제, 읽기 전용과 모델별 한도는 `providers::capabilities`에서 확인합니다.
+[설치·시작 코드](../crates/dgl-core/agent/vibe.py)와 [공통 CLI 관측·훅 설정](../crates/dgl-core/agent/observer.py)은 호스트의 Python 3.9 이상을 사용합니다. Rust 실행기에 포함한 관측 코드를 격리 모드에서 호출합니다. 실행기 설치와 CLI 설정 변경에는 각각 동의가 필요합니다.
+
+일반 Cargo 빌드는 빌드 머신용 실행기 한 개만 `target/vibe-host/`에 만들어 코어에 넣습니다. Android와 데스크톱 패키저는 [실행기 빌드 스크립트](../scripts/build_vibe_runners.py)로 macOS·Linux의 ARM64와 x86_64, Windows x64용 파일을 모두 준비합니다. Linux용은 musl 정적 링크를 사용합니다. 첫 빌드에서 Rustup으로 누락된 타깃을 추가하고, pip로 [버전과 해시가 고정된 도구](../scripts/vibe-build-tools.txt)를 `.tools/`에 설치합니다. Windows의 cargo-zigbuild는 `cargo install --locked`를 사용합니다. 빌드 캐시는 `target/vibe-cross/`, 내장할 파일은 `target/vibe-runners/`에 둡니다.
+같은 실행기를 여러 기기용 앱에 넣으려면 신뢰할 수 있는 빌드에서 생성한 다섯 파일을 함께 사용하세요. `DGL_VIBE_RUNNERS_DIR`가 있으면 패키저가 도구 설치와 실행기 빌드를 건너뜁니다. 코어는 형식과 CPU를 검사하고 원본 SHA-256과 압축 파일을 내장합니다. 내용이 다르면 각 버전의 최초 연결에서 별도 설치 동의를 받습니다.
+
+```sh
+python3 scripts/build_vibe_runners.py
+DGL_VIBE_RUNNERS_DIR="$PWD/target/vibe-runners" cargo test --locked -p dgl-core vibe
+```
+
+macOS·Linux에서 `cargo build --locked -p dgl-vibe --profile vibe` 후 `python3 scripts/benchmark_vibe_runner.py target/vibe/dgl-vibe`로 실행기 자체를 측정합니다. `--legacy <이전 runner.py 경로>`를 덧붙이면 같은 폴더에 나머지 모듈이 있는 이전 실행기도 측정합니다. 임시 HOME에 같은 파일을 배치해 무결성 검사를 거친 재시작(`verifiedStartup`)과 직접 실행(`startup`)의 첫 응답까지 각각 21회 측정합니다. 대화 5개와 이벤트 1,500개를 채운 뒤 질문·홈·대화 조회도 각 120회 측정합니다. 중앙값과 95백분위수는 ms 단위입니다. SSH 연결, 최초 설치 전송, 모델 호출은 제외합니다. `payloadBytes`는 모의 설치에 쓴 파일 묶음 크기이고 실제 앱의 압축 크기와 약간 다를 수 있습니다.
 화면 변경은 [코어 API](CORE_API.md#바이브-채널), [사용 안내](VIBE.md)와 공통 번역을 함께 확인합니다.
 
 ```sh
+cargo test --locked -p dgl-vibe
 python3 -m unittest scripts.tests.test_vibe -v
 python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-core --test ssh_integration vibe_host_consent_and_handoff -- --ignored --exact
 python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop vibe::tests::project_editor_round_trip -- --ignored --exact
 python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop vibe::tests::import_live_ssh_session -- --ignored --exact
 ```
 
-첫 명령은 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
+`cargo test`는 실행기 단위 검사를 수행합니다. `test_vibe`는 실행기를 빌드하고 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. `DGL_VIBE_TEST_BINARY`를 지정하면 해당 파일을 설치해 검사합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
 `scripts/tests/vibe_cli_fixture.py`는 [Codex App Server](https://developers.openai.com/codex/app-server/), [Claude Code의 질문과 권한](https://code.claude.com/docs/en/agent-sdk/user-input), ACP의 [도구 권한](https://agentclientprotocol.com/protocol/v1/tool-calls)과 [질문 양식](https://agentclientprotocol.com/protocol/v1/elicitation)을 모의합니다.
 `LiveRunner`는 네 실행 파일의 초기화·모델 선택·훅 실행 시점, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. 질문 대기 중 클라이언트를 종료하고 다시 연결해 실행·작업·질문 ID가 유지되는지 확인합니다. 같은 답변을 원래 요청 ID로 다시 보내면 이전 결과가 돌아오고, 새 요청 ID로 중복 제출하면 거절돼야 합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
 모의 CLI는 받은 권한 모드를 기록합니다. 네 CLI의 새 대화와 복원에서 YOLO·자동 허용 인자를 대조하고, 읽기 전용 유지, root와 정책 거절 시 모드 강등, 계획 자동 시작과 한도 초과 승인, 실행 중 커밋한 파일의 보고를 검사합니다. 실제 CLI의 자동 검토 품질은 이 검사 범위에 포함되지 않습니다.
 사용량 검사는 네 CLI의 한도 응답과 토큰 이벤트를 모의하고, 한도 거절 뒤 대체 에이전트가 같은 작업·폴더·변경 파일을 이어받는지, 초기화 뒤 원래 에이전트로 돌아가는지 확인합니다. 로그인 만료는 시작 전과 턴 도중을 나눠 검사하고, 고장 난 역할의 제외와 남은 역할이 없을 때의 직접 처리도 확인합니다. `scenario` 파일에 `claude:expired`처럼 쓰면 해당 CLI에만 적용됩니다. 테스트에서 모의 실행 파일을 지우면 `PATH`의 실제 CLI가 실행될 수 있으므로 실패하는 스크립트로 바꿔 놓으세요.
 추가 메시지는 네 CLI에서 턴 도중, 답변 완료 직후, 수신 확인이 없는 경우로 나눠 한 번만 전달되는지 검사합니다. `/btw`는 작업과 동시에 답하고 원래 세션과 다음 요청에 섞이지 않는지, 플랜 모드는 YOLO에서도 승인 전에 쓰기 권한을 받지 않는지 확인합니다. 모의 CLI의 결과이므로 AGY와 Grok Build의 실제 동작은 별도로 확인해야 합니다.
 협업 단계 3은 `scenario=crew`로 검사합니다. 모의 CLI가 먼저 답하고 하위 에이전트는 나중에 끝내며, 그때까지 요청이 완료되지 않는지, 늦은 보고·토큰 합계·하위 에이전트 표시가 맞는지, 나머지 단계에서 차단 인자를 받는지 확인합니다. 실제 울트라코드와 Codex `ultra` 실행은 이 검사 범위에 포함되지 않습니다.
-`HostTest`에서는 동시에 같은 작업 토큰을 소비하는 경우와 이전 토큰의 쓰기, 잘못된 턴·권한 범위, 중단된 작업의 늦은 답변을 검사합니다. 장시간 대기 없이 임시 DB의 상태 갱신 시각을 옮겨 관리자 복구를 확인합니다.
+Rust 단위 검사에서는 동시에 같은 작업 토큰을 소비하는 경우와 이전 토큰의 쓰기, 잘못된 턴·권한 범위, 중단된 작업의 늦은 답변을 검사합니다. 장시간 대기 없이 임시 DB의 상태 갱신 시각을 옮겨 관리자 복구를 확인합니다.
 
 Codex 0.180.0은 스레드를 시작하거나 복원할 때 [시작 훅을 예약](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/session.rs#L2369-L2406)하고 [첫 턴에서 실행](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs#L412-L418)합니다. 모의 CLI도 `turn/start`까지 훅을 실행하지 않습니다. `LiveRunner`에서 설치·검사만으로는 턴을 보내지 않는지, 훅의 신뢰를 철회하면 작업이 차단되는지, 실제 훅 응답이 빠지면 결과를 버리는지 확인합니다.
 
 AGY 1.6.0은 [새 대화의 시작 훅과 매번 실행하는 모델 호출 직전 훅](https://antigravity.google/docs/hooks/?tab=cli)을 구분합니다. 모의 CLI는 세션 생성과 복원에는 훅을 보내지 않고 `session/prompt` 뒤에 각각 `SessionStart`와 `PreInvocation`을 보냅니다. 연결 확인 시 요청이 없는지, 다른 대화 유형의 훅이나 이전 대화의 출력으로 검사를 통과할 수 없는지 확인합니다.
 
-Codex 파일 권한 형식은 `codex app-server generate-json-schema --experimental --out <임시 폴더>`가 생성한 `PermissionsRequestApprovalParams.json`에서 확인할 수 있습니다. `test_codex_nullable_file_fields_still_require_the_exact_card_and_one_turn`은 명시적인 파일 경로와 함께 전달된 `entries: null` 또는 `globScanMaxDepth: null`을 검사합니다. 경로가 없거나 알 수 없는 필드, glob 또는 탐색 깊이가 지정된 파일 권한은 부여하지 않습니다.
+Codex 파일 권한 형식은 `codex app-server generate-json-schema --experimental --out <임시 폴더>`가 생성한 `PermissionsRequestApprovalParams.json`에서 확인할 수 있습니다. `permissions_must_show_concrete_scope_even_with_nullable_fields`는 명시적인 파일 경로와 함께 전달된 `entries: null` 또는 `globScanMaxDepth: null`을 검사합니다. 경로가 없거나 알 수 없는 필드, glob 또는 탐색 깊이가 지정된 파일 권한은 부여하지 않습니다.
 
-Claude Code의 macOS 네이티브 설치는 `~/.local/share/claude/versions` 바로 아래에 실행 파일이 있거나 해당 버전 링크가 같은 버전의 `bundles/…/claude.app/Contents/MacOS/claude`를 가리킬 때 인식합니다. `HostTest`는 임시 링크와 모의 명령으로 설치 방식 판별, 미승인·사용 중 업데이트 차단, 승인 후 재검사를 확인합니다.
+Claude Code의 macOS 네이티브 설치는 `~/.local/share/claude/versions` 바로 아래에 실행 파일이 있거나 해당 버전 링크가 같은 버전의 `bundles/…/claude.app/Contents/MacOS/claude`를 가리킬 때 인식합니다. Rust 단위 검사는 임시 링크로 설치 방식을 판별하고, 미승인·사용 중 업데이트를 차단하는지 확인합니다.
 
 계획 검사는 제공자 응답을 주입해 분기·합류와 실패, 차수별 이름 재사용, 순환·누락 참조, 재배정·계획 수정 후 이전 승인 거절을 확인합니다. 동시 3개와 누적 16개의 경계 및 각 한도 초과를 따로 검사합니다.
-경합 검사는 독립 SQLite 연결 두 개에서 같은 계획의 승인·재배정, 같은 파일의 저장, 같은 worktree 적용을 동시에 시작합니다. 파일 교체 직전에 스케줄러가 쓰기 잠금을 기다리는지, AI 쓰기가 시작된 뒤 저장이 거절되는지 확인합니다. 외부 파일 교체, worktree 이동, 서브모듈 참조 변경과 Git 적용 직후 DB 기록 중단도 재현합니다.
-외부 쓰기의 한계는 `test_save_detects_external_replace_before_and_after_rename`의 임시 파일로 재현할 수 있습니다. 별도 실험에서 `moment`를 `'gap'`으로 두어 교체 전후의 두 분기를 모두 건너뜁니다. `race_replace`의 실제 `replace(*args, **kwargs)` 호출 바로 앞에서 `file.write_text('external')`을 실행하고 호출 직후 파일을 읽어 보세요. 최종 검사 이후에 쓴 `external`이 `mine`으로 바뀔 수 있습니다. [저장 범위와 권한](SECURITY.md#바이브의-저장-범위와-권한)을 참고하세요.
+경합 검사는 독립 SQLite 연결에서 같은 계획의 승인·재배정, 같은 파일의 저장과 작업 선점을 동시에 시도합니다. 진행 중인 쓰기와 충돌하는 저장을 거절하고 변경 검토가 실제 Git 인덱스를 건드리지 않는지 확인합니다. 외부 프로세스가 최종 확인과 파일 교체 사이에 쓴 내용은 덮어쓸 수 있습니다. [저장 범위와 권한](SECURITY.md#바이브의-저장-범위와-권한)을 참고하세요.
 
-두 번째 명령은 격리 SSH 계정에서 설치 동의와 두 연결 간 대화 복원을 확인합니다. 첫 연결의 응답 방향을 막고 호스트에서 저장을 확인한 뒤 연결을 끊습니다. 재접속 후 이전 버전 거부, 결과 불확실 표시, 두 번째 연결과 파일 리비전 일치 여부를 확인합니다. 임시 DB에 이벤트 301건을 넣고 홈 요약과 전체 본문, 홈·대화의 이전 페이지, 대화 선택과 전송 확인 값도 대조합니다.
-세 번째 명령은 GPUI에서 같은 방식으로 실행기를 설치하고 SSH 계정의 홈에서 폴더를 선택합니다. 등록을 확정하기 전에는 프로젝트가 생기지 않는지 확인합니다. 등록 후에는 `@` 검색·삽입과 전송 확인 값 보존, 다국어 파일 저장과 외부 수정 시 충돌 비교를 확인합니다.
-네 번째 명령은 격리된 tmux에서 실행 중인 세션을 수동 모드 메뉴와 바이브 프로젝트 등록 창 양쪽에서 불러옵니다. 작업 폴더·Git 루트 감지, 기존 프로젝트와 탭 재사용, pane의 프로세스 유지를 확인합니다.
+`vibe_host_consent_and_handoff`는 격리 SSH 계정에서 설치 동의와 두 연결 간 대화 복원을 확인합니다. 첫 연결의 응답 방향을 막고 호스트에서 저장을 확인한 뒤 연결을 끊습니다. 재접속 후 이전 버전 거부, 결과 불확실 표시, 두 번째 연결과 파일 리비전 일치 여부를 확인합니다. 임시 DB에 이벤트 301건을 넣고 홈 요약과 전체 본문, 홈·대화의 이전 페이지, 대화 선택과 전송 확인 값도 대조합니다.
+`project_editor_round_trip`은 GPUI에서 같은 방식으로 실행기를 설치하고 SSH 계정의 홈에서 폴더를 선택합니다. 등록을 확정하기 전에는 프로젝트가 생기지 않는지 확인합니다. 등록 후에는 `@` 검색·삽입과 전송 확인 값 보존, 다국어 파일 저장과 외부 수정 시 충돌 비교를 확인합니다.
+`import_live_ssh_session`은 격리된 tmux에서 실행 중인 세션을 수동 모드 메뉴와 바이브 프로젝트 등록 창 양쪽에서 불러옵니다. 작업 폴더·Git 루트 감지, 기존 프로젝트와 탭 재사용, pane의 프로세스 유지를 확인합니다.
 일반 GPUI 검사와 JVM의 `WorkspaceTest`·`VibeWorkspaceTest`에서는 전용 확인 연결에서 탭으로 전환할 때 이전 요청의 응답을 버리는지 확인합니다. 유휴 60초는 시계를 조절해 검사합니다. 수동 모드, 닫힌 탭, 새 연결에서의 초안과 미저장 편집본도 확인합니다. Android에서는 앱이 백그라운드로 갈 때 구독을 멈추고 모델 선택 창이 포커스를 가져갈 때는 배정 요청이 전달되어야 합니다.
 
 `LiveRunner`는 기존 훅이 있는 새 프로젝트에서 별도 연결 확인이나 시험 메시지 없이 모델과 역할을 저장하는지 검사합니다. GPUI의 `settings_geometry_survives_agent_results_and_model_selection`은 400×300부터 1440×900까지 다섯 창 크기에서 확인 결과 수신, 훅 검토, 모델 선택과 카테고리 이동 전후의 패널과 버튼 위치를 비교합니다. JVM의 `agentDiscoveryKeepsTheDraftAndUpdatesTheOpenPicker`는 모델 선택 중에 확인이 끝나도 초안이 남는지 검사합니다.

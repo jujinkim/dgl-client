@@ -1051,6 +1051,7 @@
   "vibe.role_left_out": "{1} isn’t available, so this request runs without the “{0}” role. {2}",
   "vibe.round": "Round",
   "vibe.runner_missing": "This host needs the current runner. Open Projects and select Install runner.",
+  "vibe.runner_unsupported": "This app does not include a Vibe runner for the host’s operating system and CPU.",
   "vibe.running": "Running",
   "vibe.search": "Search",
   "vibe.selected": "Selected",

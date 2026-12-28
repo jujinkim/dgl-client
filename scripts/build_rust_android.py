@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from prune_rust_cache import after_build
+from build_vibe_runners import build as build_vibe_runners
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {"arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
@@ -46,7 +47,7 @@ def main():
     toolchain = ndk / "toolchains/llvm/prebuilt" / host / "bin"
     if not toolchain.is_dir():
         raise SystemExit(f"NDK toolchain missing: {toolchain}. Install NDK {NDK_VERSION} in Android Studio's SDK Manager.")
-    host_env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"))
+    host_env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"), DGL_VIBE_RUNNERS_DIR=build_vibe_runners())
     run(["cargo", "build", "--locked", "-p", "dgl-uniffi", "--features", "cli"], env=host_env)
     library = ROOT / "target/debug" / library_name
     generated = ROOT / "coreBindings/src/main/kotlin"
@@ -58,7 +59,7 @@ def main():
     for source in generated.glob("*.kt"):
         shutil.move(source, destination / source.name)
     for abi, (target, clang) in TARGETS.items():
-        env = os.environ.copy()
+        env = host_env.copy()
         env[f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER"] = str(toolchain / f"{clang}34-clang{compiler_suffix}")
         env[f"CC_{target.replace('-', '_')}"] = str(toolchain / f"{clang}34-clang{compiler_suffix}")
         env[f"AR_{target.replace('-', '_')}"] = str(toolchain / f"llvm-ar{executable_suffix}")

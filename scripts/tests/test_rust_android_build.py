@@ -37,9 +37,11 @@ class AndroidRustBuildTest(unittest.TestCase):
 
                 with patch.object(build, "ROOT", root), patch.object(build.platform, "system", return_value=system), \
                      patch.dict(os.environ, {"ANDROID_HOME": str(sdk)}, clear=True), patch.object(build, "run", side_effect=run), \
+                     patch.object(build, "build_vibe_runners", return_value="runners") as runners, \
                      patch.object(build, "after_build") as cleanup:
                     build.main()
 
+                runners.assert_called_once_with()
                 cleanup.assert_called_once_with(root, root / "target")
                 self.assertEqual(commands[0][1]["CARGO_TARGET_DIR"], str(root / "target"))
                 bindgen = commands[1][0]
@@ -49,6 +51,7 @@ class AndroidRustBuildTest(unittest.TestCase):
                 self.assertEqual(len(commands), 6)
                 for (abi, (target, clang)), (args, env) in zip(build.TARGETS.items(), commands[2:]):
                     self.assertIn(target, args)
+                    self.assertEqual(env["DGL_VIBE_RUNNERS_DIR"], "runners")
                     self.assertEqual(env[f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER"], str(tools / f"{clang}34-clang{cc_suffix}"))
                     self.assertEqual(env[f"AR_{target.replace('-', '_')}"], str(tools / f"llvm-ar{ar_suffix}"))
                     self.assertEqual((root / "coreBindings/src/main/jniLibs" / abi / "libdgl_uniffi.so").read_bytes(), target.encode())

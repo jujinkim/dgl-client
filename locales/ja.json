@@ -1051,6 +1051,7 @@
   "vibe.role_left_out": "{1} を使用できないため、このリクエストでは役割「{0}」を除外しました。{2}",
   "vibe.round": "ラウンド",
   "vibe.runner_missing": "このホストには最新のランナーが必要です。「プロジェクト」で「ランナーをインストール」を押してください。",
+  "vibe.runner_unsupported": "このアプリにはホストの OS と CPU に対応する Vibe 実行ファイルが含まれていません。",
   "vibe.running": "実行中",
   "vibe.search": "検索",
   "vibe.selected": "選択中",

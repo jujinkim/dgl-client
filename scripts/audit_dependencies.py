@@ -10,6 +10,7 @@ import subprocess
 import sys
 import urllib.request
 from evidence import context
+from build_vibe_runners import TARGETS as VIBE_TARGETS
 
 ROOT = Path(__file__).resolve().parents[1]
 UTP_GRAPHS = {(':androidApp', 'unified-test-platform-' + name) for name in (
@@ -140,6 +141,8 @@ def cargo_metadata():
 
 def cargo_inventory():
     runtime = {target: cargo_runtime(package, target) for target, package in CARGO_TARGETS.items()}
+    for target in VIBE_TARGETS.values():
+        runtime.setdefault(target, set()).update(cargo_runtime('dgl-vibe', target))
     return cargo_packages(cargo_metadata(), runtime)
 
 

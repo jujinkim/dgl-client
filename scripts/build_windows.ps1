@@ -47,6 +47,10 @@ else {
     try {
         Invoke-Checked -Executable $python.Source -Arguments @('-c', 'import sys; print(sys.version); sys.exit(sys.version_info < (3, 9))')
     } catch { $problems.Add("Python 3.9+: $($_.Exception.Message)") }
+    if ($CheckOnly -and -not $env:DGL_VIBE_RUNNERS_DIR) {
+        try { Invoke-Checked -Executable $python.Source -Arguments @('-m', 'pip', '--version') }
+        catch { $problems.Add("pip for the first Vibe runner build: $($_.Exception.Message)") }
+    }
 }
 Write-Host "MSVC: $vsPath"
 if ($CheckOnly) {
@@ -103,7 +107,7 @@ try {
     if ($Test) {
         # dgl-uniffi is the Android binding: not shipped on Windows and tested by the Linux "Build and verify" CI.
         try {
-            Invoke-Checked -Executable cargo -Arguments @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'dgl-core', '-p', 'dgl-desktop')
+            Invoke-Checked -Executable cargo -Arguments @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'dgl-core', '-p', 'dgl-desktop', '-p', 'dgl-vibe')
         } finally {
             & $python.Source scripts/prune_rust_cache.py --apply
             if ($LASTEXITCODE -ne 0) { Write-Warning 'Rust cache cleanup deferred.' }

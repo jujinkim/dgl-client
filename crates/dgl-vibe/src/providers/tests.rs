@@ -1,0 +1,359 @@
+//! Exercise protocol boundaries with in-memory peers. No CLI, credentials or network.
+use super::*;
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+
+#[derive(Default, Clone)]
+struct Mock {
+    input: Rc<RefCell<VecDeque<Value>>>,
+    output: Rc<RefCell<Vec<Value>>>,
+    proof: Rc<RefCell<Option<&'static str>>>,
+}
+impl Mock {
+    fn connect(&self, agent: &'static str) -> Session {
+        let opts = Options {
+            session: "thread".into(),
+            ..Default::default()
+        };
+        let mut s = Session::connected(agent, Path::new("."), opts, Box::new(self.clone()));
+        s.started = true;
+        s
+    }
+    fn codex(&self) -> Result<Session> {
+        let mut s = self.connect("Codex");
+        self.input
+            .borrow_mut()
+            .push_back(json!({"id":1,"result":{"turn":{"id":"turn"}}}));
+        s.codex_submit("fixture", &mut ())?;
+        self.output.borrow_mut().clear();
+        Ok(s)
+    }
+}
+impl Peer for Mock {
+    fn take(&self) -> Result<Option<Value>> {
+        self.input
+            .borrow_mut()
+            .pop_front()
+            .map(Some)
+            .ok_or(Problem("interrupted"))
+    }
+    fn check_open(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn consume(&self, agent: &str) -> Result<bool> {
+        if *self.proof.borrow() == Some(agent) {
+            self.proof.borrow_mut().take();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn send(&mut self, m: &Value) -> Result<()> {
+        self.output.borrow_mut().push(m.clone());
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct Cards(Vec<Value>);
+impl Sink for Cards {
+    fn ask(
+        &mut self,
+        kind: &str,
+        body: &Value,
+        open: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Value> {
+        open()?;
+        self.0.push(body.clone());
+        Ok(if kind == "permission" {
+            json!(true)
+        } else {
+            json!("yes")
+        })
+    }
+}
+
+fn scope() -> Value {
+    json!({"threadId":"thread","turnId":"turn","itemId":"item"})
+}
+
+#[test]
+fn codex_requires_its_own_proof_before_any_answer_or_permission() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.codex()?;
+    let mut cards = Cards::default();
+    *mock.proof.borrow_mut() = Some("Claude");
+    let mut request = scope();
+    request["command"] = json!("example");
+    for method in ["item/started", "item/agentMessage/delta"] {
+        assert_eq!(
+            s.codex_notice(method, &request, &mut cards),
+            Err(Problem("codex_session"))
+        );
+    }
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[0], &request, &mut cards),
+        Err(Problem("codex_session"))
+    );
+    assert!(cards.0.is_empty());
+    *mock.proof.borrow_mut() = Some("Codex");
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[0], &request, &mut cards)?["decision"],
+        "accept"
+    );
+    assert!(mock.proof.borrow().is_none());
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[0], &request, &mut cards)?["decision"],
+        "decline"
+    );
+    request["command"] = json!("different");
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[0], &request, &mut cards),
+        Err(Problem("protocol"))
+    );
+    assert_eq!(cards.0.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn ambiguous_or_mismatched_codex_requests_never_reach_a_card() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.codex()?;
+    *mock.proof.borrow_mut() = Some("Codex");
+    let mut cards = Cards::default();
+    let mut p = scope();
+    for m in &codex::REQUESTS[..2] {
+        assert_eq!(s.codex_request(m, &p, &mut cards)?["decision"], "decline");
+    }
+    p.merge(json!({"command":"example","availableDecisions":["acceptForSession"]}));
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[0], &p, &mut cards)?["decision"],
+        "decline"
+    );
+    p["availableDecisions"] = json!(["accept"]);
+    s.opts.read_only = true;
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[0], &p, &mut cards)?["decision"],
+        "decline"
+    );
+    for field in ["threadId", "turnId"] {
+        let mut mismatch = scope();
+        mismatch[field] = json!("different");
+        assert_eq!(
+            s.codex_request(codex::REQUESTS[0], &mismatch, &mut cards),
+            Err(Problem("protocol"))
+        );
+    }
+    s.handle(
+        &json!({"id":2,"method":"session/request_permission","params":p}),
+        &mut cards,
+    )?;
+    assert_eq!(mock.output.borrow()[0]["error"]["code"], -32601);
+    assert!(cards.0.is_empty());
+    Ok(())
+}
+
+#[test]
+fn codex_approvals_preserve_the_exact_file_and_permission_scope() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.codex()?;
+    *mock.proof.borrow_mut() = Some("Codex");
+    let mut p = scope();
+    let mut cards = Cards::default();
+    let changes = json!([{"path":"one.txt","diff":"content"}]);
+    p["item"] = json!({"id":"item","type":"fileChange","changes":changes});
+    s.codex_notice("item/started", &p, &mut cards)?;
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[1], &scope(), &mut cards)?["decision"],
+        "accept"
+    );
+    assert_eq!(cards.0[0]["changes"], changes);
+    let mut p = scope();
+    p["permissions"] = json!({"network":{"enabled":true}});
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[2], &p, &mut cards)?,
+        json!({"permissions":p["permissions"],"scope":"turn"})
+    );
+    assert_eq!(cards.0[1], p);
+    Ok(())
+}
+
+#[test]
+fn acp_accepts_exactly_one_unambiguous_once_option_in_the_right_session() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.connect("Agy");
+    let mut cards = Cards::default();
+    let mut p = json!({"sessionId":"thread","toolCall":{"title":"example","toolCallId":"call"}});
+    s.hook_deadline = Some(Instant::now() + Duration::from_secs(10));
+    let request = acp::REQUESTS[0];
+    assert_eq!(
+        s.acp_request(request, &p, &mut cards),
+        Err(Problem("agy_session"))
+    );
+    *mock.proof.borrow_mut() = Some("Agy");
+    let allow = json!({"kind":"allow_once","optionId":"once"});
+    for options in [
+        json!([]),
+        json!([{"kind":"allow_always","optionId":"always"}]),
+        json!([allow,{"optionId":"once","kind":"reject_once"}]),
+        json!([allow,{"optionId":"two","kind":"allow_once"}]),
+    ] {
+        p["options"] = options;
+        assert_eq!(
+            s.acp_request(request, &p, &mut cards)?["outcome"]["outcome"],
+            "cancelled"
+        );
+    }
+    p["options"] = json!([allow,{"kind":"allow_always","optionId":"always"}]);
+    p["sessionId"] = json!("other");
+    assert_eq!(
+        s.acp_request(request, &p, &mut cards),
+        Err(Problem("protocol"))
+    );
+    assert!(cards.0.is_empty());
+    p["sessionId"] = json!("thread");
+    assert_eq!(
+        s.acp_request(request, &p, &mut cards)?["outcome"],
+        json!({"outcome":"selected","optionId":"once"})
+    );
+    assert_eq!(
+        s.acp_request(request, &p, &mut cards)?["outcome"]["outcome"],
+        "cancelled"
+    );
+    assert_eq!(cards.0.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn elicitation_cannot_open_a_url_collect_a_secret_or_return_an_unknown_choice() -> Result<()> {
+    let mut s = Mock::default().connect("Grok");
+    let mut cards = Cards::default();
+    let mut p = json!({"sessionId":"thread","mode":"url","message":"select",
+        "requestedSchema":{"type":"object","properties":{"answer":{"type":"string","enum":["no"]}}}});
+    let request = "elicitation/create";
+    assert_eq!(s.acp_request(request, &p, &mut cards)?["action"], "decline");
+    p["mode"] = json!("form");
+    p["requestedSchema"]["properties"]["answer"]["format"] = json!("password");
+    assert_eq!(s.acp_request(request, &p, &mut cards)?["action"], "decline");
+    assert!(cards.0.is_empty());
+    p["requestedSchema"]["properties"]["answer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("format");
+    assert_eq!(s.acp_request(request, &p, &mut cards)?["action"], "decline");
+    p["requestedSchema"]["properties"]["answer"]["enum"] = json!(["yes", "no"]);
+    assert_eq!(
+        s.acp_request(request, &p, &mut cards)?["content"]["answer"],
+        "yes"
+    );
+    Ok(())
+}
+
+#[test]
+fn claude_rejects_agent_tools_outside_native_mode_and_reused_request_ids() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.connect("Claude");
+    let mut cards = Cards::default();
+    let mut control = json!({"type":"control_request","request":{"subtype":"can_use_tool","input":{"command":"example"}}});
+    for tool in [
+        "Agent",
+        "Task",
+        "Workflow",
+        "TeamCreate",
+        "EnterWorktree",
+        "",
+    ] {
+        control["request_id"] = json!(format!("id-{tool}"));
+        control["request"]["tool_name"] = json!(tool);
+        s.handle(&control, &mut cards)?;
+        assert_eq!(
+            mock.output.borrow().last().unwrap()["response"]["response"]["behavior"],
+            "deny"
+        );
+    }
+    assert!(cards.0.is_empty());
+    control["request"]["tool_name"] = json!("Bash");
+    assert_eq!(s.handle(&control, &mut cards), Err(Problem("protocol")));
+    control["request_id"] = json!("new");
+    s.handle(&control, &mut cards)?;
+    s.handle(&control, &mut cards)?;
+    assert_eq!(cards.0.len(), 1);
+    control["session_id"] = json!("other");
+    assert_eq!(s.handle(&control, &mut cards), Err(Problem("resume")));
+    Ok(())
+}
+
+#[test]
+fn only_final_provider_refusals_allow_a_quota_fallback() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.codex()?;
+    *mock.proof.borrow_mut() = Some("Codex");
+    let mut err = scope();
+    err.merge(json!({"willRetry":true,"error":{"codexErrorInfo":"usageLimitExceeded"}}));
+    s.codex_notice("error", &err, &mut ())?;
+    err["willRetry"] = json!(false);
+    assert_eq!(
+        s.codex_notice("error", &err, &mut ()),
+        Err(Problem("usage_limit"))
+    );
+    let mut claude = mock.connect("Claude");
+    claude.handle(
+        &json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}),
+        &mut (),
+    )?;
+    assert_eq!(
+        claude.handle(&json!({"type":"result","is_error":true}), &mut ()),
+        Err(Problem("usage_limit"))
+    );
+    for (method, expected) in [
+        ("session/new", "provider"),
+        ("session/prompt", "usage_limit"),
+    ] {
+        let mut acp = mock.connect("Grok");
+        mock.input
+            .borrow_mut()
+            .push_back(json!({"id":1,"jsonrpc":"2.0","error":{"code":429,"message":"limited"}}));
+        assert_eq!(acp.rpc(method, json!({}), &mut ()), Err(Problem(expected)));
+    }
+    Ok(())
+}
+
+#[test]
+fn read_only_and_forked_turns_cannot_enable_yolo_or_native_agents() {
+    for agent in AGENTS {
+        for (read_only, fork) in [(true, false), (false, true)] {
+            let mut opts = Options {
+                read_only,
+                fork,
+                mode: Mode::Yolo,
+                native: true,
+                ..Default::default()
+            };
+            opts.restrict(&capabilities(agent));
+            assert_eq!(opts.mode, Mode::Ask);
+            assert!(!opts.native);
+        }
+    }
+}
+
+#[test]
+fn mismatched_responses_and_reused_ids_are_never_reinterpreted_as_new_messages() -> Result<()> {
+    for bad in [
+        json!({"id":2,"result":{}}),
+        json!({"id":1,"result":{},"error":{}}),
+        json!({"id":1,"error":null}),
+    ] {
+        let mock = Mock::default();
+        let mut s = mock.connect("Codex");
+        mock.input.borrow_mut().push_back(bad);
+        assert_eq!(s.rpc("read", json!({}), &mut ()), Err(Problem("protocol")));
+    }
+    let mock = Mock::default();
+    let mut s = mock.connect("Claude");
+    let first = json!({"type":"assistant","uuid":"unique","message":"first"});
+    mock.input.borrow_mut().extend([
+        first.clone(),
+        first.clone(),
+        json!({"type":"assistant","uuid":"unique","message":"second"}),
+    ]);
+    assert_eq!(s.receive(&mut ())?, Some(first));
+    assert_eq!(s.receive(&mut ()), Err(Problem("protocol")));
+    Ok(())
+}

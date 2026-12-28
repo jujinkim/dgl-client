@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/dgl-core", "crates/dgl-uniffi", "desktop"]
-default-members = ["crates/dgl-core", "crates/dgl-uniffi"]
+members = ["crates/dgl-core", "crates/dgl-uniffi", "crates/dgl-vibe", "desktop"]
+default-members = ["crates/dgl-core", "crates/dgl-uniffi", "crates/dgl-vibe"]
 resolver = "2"
 
 [workspace.package]
@@ -24,3 +24,10 @@ uniffi = { version = "=0.32.2", features = ["tokio"] }
 [profile.release]
 lto = "thin"
 strip = "debuginfo"
+
+# The host binary travels over the existing SSH channel, including for debug clients.
+[profile.vibe]
+inherits = "release"
+strip = "symbols"
+codegen-units = 1
+opt-level = "s"

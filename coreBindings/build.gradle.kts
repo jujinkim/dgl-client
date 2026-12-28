@@ -20,6 +20,8 @@ val buildRustBindings by tasks.registering(Exec::class) {
     }
     inputs.files(rootProject.file("scripts/build_rust_android.py"), rootProject.fileTree("crates"), rootProject.fileTree("locales"), rootProject.file("Cargo.toml"), rootProject.file("Cargo.lock"))
     inputs.file(rootProject.file("scripts/prune_rust_cache.py"))
+    inputs.files(rootProject.file("scripts/build_vibe_runners.py"), rootProject.file("scripts/vibe-build-tools.txt"))
+    providers.environmentVariable("DGL_VIBE_RUNNERS_DIR").orNull?.let { inputs.dir(it) }
     outputs.dir("src/main/jniLibs")
     outputs.dir("src/main/kotlin/uniffi")
 }
@@ -33,6 +35,7 @@ val prepareRustNotices by tasks.registering(RustNotices::class) {
     commandLine("python3", "scripts/collect_rust_notices.py", "--package", "dgl-uniffi", "--output", "coreBindings/build/generated/rustNotices/third-party-rust")
     inputs.file(rootProject.file("Cargo.lock"))
     inputs.file(rootProject.file("scripts/collect_rust_notices.py"))
+    inputs.file(rootProject.file("scripts/build_vibe_runners.py"))
     inputs.file(rootProject.file("scripts/build_rust_android.py")) // default Android target triples
     outputs.dir(layout.buildDirectory.dir("generated/rustNotices"))
 }

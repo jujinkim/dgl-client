@@ -44,7 +44,10 @@ class AgentObserverTest(unittest.TestCase):
                         patch.object(observer, 'config_paths', return_value={a: self.root / (a + '.json') for a in observer.EVENTS}),
                         patch.object(observer, 'status_paths', return_value={'Agy': self.root / 'agy-settings.json'}),
                         # Passive status sources must never read this machine's CLI homes.
-                        patch.dict(os.environ, {'GROK_HOME': str(self.root / 'grok-home'), 'CODEX_HOME': str(self.root / 'codex-home')})]
+                        patch.dict(os.environ, {'GROK_HOME': str(self.root / 'grok-home'),
+                                                'CODEX_HOME': str(self.root / 'codex-home'),
+                                                # A parent Vibe session must not intercept manual hook fixtures.
+                                                'DGL_VIBE_CHALLENGE': ''})]
         for p in self.patches:
             p.start()
         self.addCleanup(self.tmp.cleanup)
@@ -463,6 +466,26 @@ class AgentObserverTest(unittest.TestCase):
         stdin = type('Input', (), {'buffer': io.BytesIO(json.dumps(payload).encode())})()
         with patch.object(observer.sys, 'stdin', stdin):
             observer.record(agent, '/bin/tmux', event if explicit else None)
+
+    def test_vibe_probe_receipts_are_agent_and_resume_specific_and_bypass_manual_history(self):
+        challenge = 'a' * 32
+        probe = self.root / '.local/share/dgl-vibe/v1/probes' / challenge
+        probe.parent.mkdir(parents=True)
+        with patch.dict(os.environ, {'DGL_VIBE_CHALLENGE': challenge}), \
+                patch.object(observer.Path, 'home', return_value=self.root), \
+                patch.object(observer, 'record_payload') as manual:
+            probe.write_text('Codex')
+            self.emit('Claude', 'SessionStart', {})
+            self.assertEqual(probe.read_text(), 'Codex')
+            self.emit('Codex', 'SessionStart', {})
+            self.assertEqual(probe.read_text(), 'Codex:active')
+            probe.write_text('Agy:resume')
+            self.emit('Agy', 'SessionStart', {})
+            self.emit('Agy', 'PreInvocation', {'hookEventName': 'SessionStart'})
+            self.assertEqual(probe.read_text(), 'Agy:resume')
+            self.emit('Agy', 'PreInvocation', {})
+            self.assertEqual(probe.read_text(), 'Agy:active')
+            manual.assert_not_called()
 
     def test_codex_app_server_daemon_is_not_a_cli(self):
         start = 'Fri Oct 23 12:00:00 2026'

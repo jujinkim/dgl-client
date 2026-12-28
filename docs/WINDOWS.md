@@ -46,7 +46,7 @@ Windows·DGL·Python·psmux 버전과 경로별 결과, 경과 시간만 기록�
 
 ## 1. 빌드 환경 준비
 
-1. Git for Windows, Python 3.9 이상(`python.exe`가 PATH에 있어야 함),
+1. Git for Windows, pip를 포함한 Python 3.9 이상(`python.exe`가 PATH에 있어야 함),
    [Rustup](https://www.rust-lang.org/tools/install)을 설치한다. Rust는 MSVC 호스트를 선택한다.
 2. Visual Studio 2022 Build Tools에서 **Desktop development with C++**를 설치한다.
    Visual Studio Installer에서 [`desktop/windows.vsconfig`](../desktop/windows.vsconfig)를
@@ -60,6 +60,8 @@ Windows·DGL·Python·psmux 버전과 경로별 결과, 경과 시간만 기록�
 `x86_64-pc-windows-msvc` target을 설치한다. Rust의 전역 기본 버전은 변경하지 않는다.
 VS·Python·Rustup 자체는 자동 설치하지 않으며 누락된 도구를 명시하고 중단한다.
 WSL은 Linux 호스트이므로 이 Windows 패키지 빌드에는 사용하지 않는다.
+
+첫 패키징에서 [바이브 실행기 빌드](DEVELOPMENT.md#바이브-실행기와-클라이언트)가 Rustup으로 부족한 타깃을 추가한다. Windows에서는 pip로 Zig를, `cargo install --locked`로 고정 버전의 cargo-zigbuild를 `.tools/`에 설치한다. Windows 호스트에 전송할 `dgl-vibe.exe`는 GNU x64 타깃으로 교차 빌드하고 데스크톱 앱은 기존 MSVC x64로 빌드한다. `DGL_VIBE_RUNNERS_DIR`에 미리 빌드한 실행기 다섯 개가 있는 디렉터리의 절대 경로를 지정하면 이 추가 설치를 건너뛴다.
 
 빌드 전 도구만 확인하려면 Rust 1.98.1을 설치한 뒤:
 

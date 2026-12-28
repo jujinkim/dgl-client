@@ -15,10 +15,11 @@ def metadata(root):
     (crate / "Cargo.toml").write_text("[package]\nname = \"shared\"\n")
     (crate / "LICENSE-MIT").write_text("MIT text\n")
     return {"packages": [
+        {"id": "runner", "name": "dgl-vibe", "version": "0.1.0", "source": None},
         {"id": "app", "name": "dgl-uniffi", "version": "0.1.0", "source": None, "manifest_path": str(root / "app/Cargo.toml")},
         {"id": "shared", "name": "shared", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index",
          "manifest_path": str(crate / "Cargo.toml"), "license": "MIT", "repository": None, "license_file": None}],
-        "resolve": {"nodes": [{"id": "app", "dependencies": ["shared"]}, {"id": "shared", "dependencies": []}]}}
+        "resolve": {"nodes": [{"id": "runner", "dependencies": ["shared"]}, {"id": "app", "dependencies": ["shared"]}, {"id": "shared", "dependencies": []}]}}
 
 
 class RustNoticeTest(unittest.TestCase):
@@ -31,6 +32,10 @@ class RustNoticeTest(unittest.TestCase):
             (output / "DEPENDENCIES.json").write_text("[]\n")
             with patch.object(notices.subprocess, "check_output", return_value=json.dumps(metadata(root))) as cargo:
                 notices.collect(package, output, target)
+            self.assertEqual(cargo.call_count, 2)
+            runners = cargo.call_args_list[0].args[0]
+            self.assertEqual([runners[i + 1] for i, arg in enumerate(runners) if arg == "--filter-platform"],
+                             list(notices.VIBE_TARGETS.values()))
             inventory = json.loads((output / "DEPENDENCIES.json").read_text())
             return cargo.call_args.args[0], inventory, stale.exists(), (output / "shared-1.0.0/LICENSE-MIT").read_text()
 

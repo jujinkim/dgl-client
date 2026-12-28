@@ -734,12 +734,21 @@ impl Snapshot {
     }
 }
 
+const VIBE_BOOTSTRAP: &str = include_str!("../agent/vibe.py");
+
+fn helper_source(args: &[&str]) -> &'static str {
+    match args.first().copied() {
+        Some("vibe" | "vibe-install") => VIBE_BOOTSTRAP,
+        _ => HELPER,
+    }
+}
+
 // Send the bundled source on stdin. Windows command lines and Unix single-argument
 // sizes are both too small for an inlined observer; the following bytes remain the poll lane.
 fn helper_args(tmux: &str, extra: &[String], args: &[&str]) -> Vec<String> {
     let bootstrap = format!(
         "import sys;print(chr(30)+'true',flush=True);s=sys.stdin.buffer.read({}).decode('utf-8');g={{'__name__':'dgl_observer'}};exec(compile(s,'dgl-observer','exec'),g);g['main'](s)",
-        HELPER.len()
+        helper_source(args).len()
     );
     let mut argv = vec![
         "-X".into(),
@@ -748,6 +757,9 @@ fn helper_args(tmux: &str, extra: &[String], args: &[&str]) -> Vec<String> {
         "-c".into(),
         bootstrap,
     ];
+    if matches!(args.first().copied(), Some("vibe" | "vibe-install")) {
+        argv.splice(..0, ["-I".into(), "-S".into()]);
+    }
     argv.extend(args.iter().map(|v| (*v).to_owned()));
     argv.extend(["--framed".into(), "--tmux".into(), tmux.into()]);
     if !extra.is_empty() {
@@ -779,7 +791,7 @@ async fn ssh_helper(ssh: &Ssh, args: &[&str]) -> Result<crate::transport::Stream
     Ok(ssh.process(&command).await?.into())
 }
 
-pub(crate) async fn helper(
+async fn helper(
     transport: &crate::transport::Transport,
     args: &[&str],
 ) -> Result<crate::transport::Stream> {
@@ -816,7 +828,7 @@ pub(crate) async fn setup(
 ) -> Result<serde_json::Value> {
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let stream = helper(transport, args).await?;
-        let mut o = Observer::bootstrap(stream).await?;
+        let mut o = Observer::bootstrap(stream, helper_source(args)).await?;
         let reply = o.reply().await;
         o.close().await;
         reply.map(localize_setup)
@@ -974,12 +986,22 @@ pub struct Observer {
 }
 impl Observer {
     pub async fn start(ssh: &Ssh) -> Result<Self> {
-        Self::bootstrap(ssh_helper(ssh, &["serve"]).await?).await
+        Self::bootstrap(ssh_helper(ssh, &["serve"]).await?, HELPER).await
     }
     pub(crate) async fn for_transport(transport: &crate::transport::Transport) -> Result<Self> {
-        Self::bootstrap(helper(transport, &["serve"]).await?).await
+        Self::for_action(transport, "serve").await
     }
-    pub(crate) async fn bootstrap(stream: crate::transport::Stream) -> Result<Self> {
+    pub(crate) async fn for_action(
+        transport: &crate::transport::Transport,
+        action: &str,
+    ) -> Result<Self> {
+        Self::bootstrap(
+            helper(transport, &[action]).await?,
+            helper_source(&[action]),
+        )
+        .await
+    }
+    async fn bootstrap(stream: crate::transport::Stream, source: &str) -> Result<Self> {
         let mut observer = Self {
             stream,
             buffer: Vec::new(),
@@ -992,7 +1014,7 @@ impl Observer {
         if ready.as_bool() != Some(true) {
             return Err(Error::Protocol);
         }
-        observer.stream.write(HELPER.as_bytes()).await?;
+        observer.stream.write(source.as_bytes()).await?;
         Ok(observer)
     }
     /// A helper that is missing or exits ends its stream: `NotReady`. Every session of
@@ -1001,6 +1023,14 @@ impl Observer {
         let request = serde_json::json!({"session": "", "after": after, "epoch": epoch});
         self.exchange(&request).await
     }
+    pub(crate) async fn upload(&self, bytes: &[u8]) -> Result<()> {
+        // Bound the payload of a single SSH write on high latency connections.
+        for chunk in bytes.chunks(64 * 1024) {
+            self.stream.write(chunk).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn exchange(
         &mut self,
         request: &serde_json::Value,

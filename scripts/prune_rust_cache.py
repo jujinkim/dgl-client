@@ -17,8 +17,8 @@ TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
 DESKTOP = ("x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu",
            "aarch64-apple-darwin", "x86_64-apple-darwin")
 ANDROID = ("aarch64-linux-android", "armv7-linux-androideabi", "i686-linux-android", "x86_64-linux-android")
-PACKAGE = re.compile(r"(dgl-(?:core|desktop|uniffi))-([0-9a-f]{16})")
-UNIT = (r"dgl_core|dgl_desktop|dgl_uniffi|uniffi_bindgen|contract|password_shell|"
+PACKAGE = re.compile(r"(dgl-(?:core|desktop|uniffi|vibe))-([0-9a-f]{16})")
+UNIT = (r"dgl_core|dgl_desktop|dgl_uniffi|dgl_vibe|uniffi_bindgen|contract|password_shell|"
         r"local_integration|ssh_integration|psmux_fixture|client_timings|vibe_frame_probe")
 INCREMENTAL = re.compile(rf"({UNIT})-[0-9a-z]{{13}}")
 OUTPUT = re.compile(rf"(?:lib)?(?:{UNIT})-([0-9a-f]{{16}})(?:\.(?:d|rlib|rmeta|pdb|exe|[\w.-]+\.rcgu\.o))?")
@@ -130,7 +130,9 @@ def prune(root, *, apply=False):
     target = root.resolve() / "target"
     cutoff = time.time() - GRACE_SECONDS
     count = 0
+    runners = DESKTOP + ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl")
     for base, triples in ((target, DESKTOP), (target / "android", ANDROID),
+                          (target / "vibe-host", runners), (target / "vibe-cross", runners),
                           (target / "dgl-run-build", ("x86_64-pc-windows-msvc",))):
         if not local_dir(base):
             continue
@@ -139,7 +141,7 @@ def prune(root, *, apply=False):
             # run.lock can pre-create the target root before Cargo writes its cache tags.
             if not marked and not (triple and tagged(base / triple)):
                 continue
-            for mode in ("debug", "release"):
+            for mode in ("debug", "release", "vibe"):
                 profile = base / triple / mode
                 if not local_dir(profile):
                     continue

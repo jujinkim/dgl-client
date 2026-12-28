@@ -54,7 +54,7 @@ F1–F9(탭), R(새로고침), C/V(복사/붙여넣기)입니다. Ctrl+C 등은 
 Ubuntu 24.04 x86_64에서 Python 3.9 이상과 Rust 1.98.1을 준비합니다.
 
 ```sh
-sudo apt install build-essential pkg-config cmake clang libclang-dev libssl-dev libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libdbus-1-dev desktop-file-utils squashfs-tools tmux
+sudo apt install python3-pip build-essential pkg-config cmake clang libclang-dev libssl-dev libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libdbus-1-dev desktop-file-utils squashfs-tools tmux
 cargo test --locked --workspace
 DGL_LOCAL_TMUX=/usr/bin/tmux cargo test --locked -p dgl-core --test local_integration -- --ignored
 python3 scripts/package_rust_linux.py

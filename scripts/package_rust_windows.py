@@ -20,6 +20,7 @@ import zipfile
 from app_version import from_cargo, msix_version, version_code
 from collect_rust_notices import collect
 from prune_rust_cache import after_build
+from build_vibe_runners import TARGETS as VIBE_TARGETS, build as build_vibe_runners
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-pc-windows-msvc"
@@ -138,7 +139,9 @@ def input_hash(env):
     files = [ROOT / name for name in ("Cargo.toml", "Cargo.lock", "crates/dgl-uniffi/Cargo.toml",
                                       "scripts/package_rust_windows.py", "scripts/app_version.py",
                                       "scripts/collect_rust_notices.py", "licenses/simple-icons-LICENSE.md")]
-    for name in ("desktop", "crates/dgl-core", "assets", "locales", "fixtures"):
+    if env.get("DGL_VIBE_RUNNERS_DIR"):
+        files.extend(Path(env["DGL_VIBE_RUNNERS_DIR"]) / name for name in VIBE_TARGETS)
+    for name in ("desktop", "crates/dgl-core", "crates/dgl-vibe", "assets", "locales", "fixtures"):
         files.extend(p for p in (ROOT / name).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     cargo_home = Path(env.get("CARGO_HOME", Path.home() / ".cargo"))
     for folder in [cargo_home, ROOT / ".cargo", *(p / ".cargo" for p in ROOT.parents)]:
@@ -194,7 +197,7 @@ def main():
         raise SystemExit("Run scripts/build_windows.ps1 on native Windows; GPUI release shaders require fxc.exe.")
     # Restrict static CRT flags to this executable build. `-Test` builds keep
     # their default CRT configuration, as do the Mac/Android targets.
-    env = dict(os.environ)
+    env = dict(os.environ, DGL_VIBE_RUNNERS_DIR=build_vibe_runners())
     flags = env.get("CARGO_ENCODED_RUSTFLAGS")
     if flags is None:
         flags = "\x1f".join(env.get("RUSTFLAGS", "").split())

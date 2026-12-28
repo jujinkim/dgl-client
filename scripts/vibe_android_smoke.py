@@ -13,6 +13,7 @@ import time
 from android_device import (APKS, PACKAGE, REMOVE_FIXTURE, RUNNER, WRITE_FIXTURE, adb_base,
                             pull_cache_png, restore_setting, ssh_fixture)
 from verify_android_results import expected_for_selection, verify
+from build_vibe_runners import build as build_vibe_runners
 
 TEST = PACKAGE + '.AndroidVibeTest'
 # Height in dp, density, language. Keep the larger AVD framebuffers small.
@@ -106,6 +107,8 @@ def prepare(handoff=False):
     home = root / 'home'
     if not root.name.startswith('dgl-integration-') or not home.is_dir() or home.is_symlink() or any(home.iterdir()):
         raise ValueError('Run with scripts/integration.py --agent-home on a fresh fixture')
+    # The seed client must install the exact same bytes as the Android client.
+    os.environ['DGL_VIBE_RUNNERS_DIR'] = build_vibe_runners()
     if handoff:
         (home / 'reconnect').mkdir()
     else:

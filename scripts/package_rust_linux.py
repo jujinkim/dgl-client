@@ -14,6 +14,7 @@ import urllib.request
 from app_version import from_cargo, version_code
 from collect_rust_notices import collect
 from prune_rust_cache import after_build
+from build_vibe_runners import build as build_vibe_runners
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
 DOC_DIR = Path("usr/share/doc/dagali")
@@ -153,7 +154,8 @@ def main():
     os_release = {key: value.strip('"\'') for key, value in os_release.items()}
     if os_release.get("ID") != "ubuntu" or os_release.get("VERSION_ID") != "24.04":
         parser.error("The distribution build baseline is Ubuntu 24.04; newer OS builds can break compatibility")
-    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "dgl-desktop", "--target", TARGET], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "dgl-desktop", "--target", TARGET],
+                   env=dict(os.environ, DGL_VIBE_RUNNERS_DIR=build_vibe_runners()), cwd=ROOT, check=True)
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
     version = from_cargo(next(p["version"] for p in metadata["packages"] if p["name"] == "dgl-desktop"))
     binary = Path(metadata["target_directory"]) / TARGET / "release/dgl-desktop"

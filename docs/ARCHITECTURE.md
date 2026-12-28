@@ -11,7 +11,8 @@ iOS/iPadOS 앱·Swift/Xcode 타깃은 이 저장소에 없으며 연결 수명·
 | `crates/dgl-core/src/vibe.rs` · `src/vibe/{model,request}.rs` | 연결별 스냅샷 구독, 메시지·diff 구성, 요청 범위·세대·승인 리비전 검증 |
 | `desktop/src/vibe.rs` · `desktop/src/vibe/` | GPUI 프로젝트 탐색, 연결 집계, 대화와 편집 버퍼, 작업·검토·터미널 패널 |
 | `app/src/jvmSharedMain`의 `ui/Vibe*.kt` | UniFFI 스냅샷을 표시하는 Compose 화면과 AppModel 수명의 메모리 상태 |
-| `crates/dgl-core/agent/vibe` | 호스트 계정의 프로젝트 DB, tmux·psmux 관리자, 작업별 프로세스, CLI 어댑터와 Git 검토 |
+| `crates/dgl-vibe` | Rust 호스트 실행기. 계정별 프로젝트 DB, tmux·psmux 관리자, 작업별 프로세스, CLI 프로토콜과 파일·Git 검토 |
+| `crates/dgl-core/build.rs` · `agent/vibe.py` | 플랫폼별 실행기 압축·내장, 접속 시 호스트 식별·무결성 검사와 동의한 실행기 설치·시작 |
 | `crates/dgl-uniffi` | 연결 상태·명령·바이트 출력, SFTP 탐색·전송과 Android 문서 제공자 콜백의 UniFFI 경계 |
 | `coreBindings` | 생성 Kotlin 바인딩, Android 네이티브 라이브러리·Rust 의존성 고지 |
 | `mobileUi` | Rust 연결·알림·파일 동기화 어댑터, SFTP와 Android 문서 선택기 간 연결 |

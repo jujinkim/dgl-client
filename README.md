@@ -11,6 +11,8 @@ Start a remote build from your laptop, then open the same tmux session on your p
 
 **Vibe** brings SSH projects and desktop Local folders into one dashboard. Open a project to chat with agents, approve tools, edit code or start a project terminal. On large screens, drag tabs to view two chats or compare code and task progress side by side. Review Git diffs line by line and apply a whole isolated task. See the remaining limits and token use of every agent in one place, and choose which agent takes over when one reaches its limit. Reopen the same host account on another device to continue. [Setup and safeguards (Korean)](docs/VIBE.md)
 
+Vibe installs a bundled Rust runner on request. Supported hosts are macOS and Linux on ARM64 or x86_64, and Windows x64. Python 3.9+ handles installation, startup checks and shared CLI hooks. Hosts do not need Rust or a compiler.
+
 Use the project menu to switch projects or manage hosts. On wide screens, chat fills the workspace until you open a file. It moves beside the editor and expands again when you close the last file. Use the left toolbar for files, projects and Git changes, and the right toolbar for chat and tasks. Select a tool again to hide it. Drag a divider to resize a panel. In **Agents & settings**, expand an agent to manage hooks or choose **Models and roles** to edit defaults.
 
 On phones, use **Chat**, **Files**, **Changes**, **Terminal** and **More**. Open **More** for projects, tasks, the run log, settings and the overview. Adding selected lines to a draft keeps the editor open.
@@ -71,6 +73,7 @@ DGL supports tmux Control Mode 3.3–3.7. Server tests have covered 3.3a and 3.7
 ## Building from source
 
 Set up the tools in the [development guide](docs/DEVELOPMENT.md), then run the commands for your platform from the repository root.
+The packaging scripts build all five Vibe runners with Rustup, Python and pip. On the first build they cache Zig and cargo-zigbuild under `.tools/`. To reuse trusted binaries across client builds, set `DGL_VIBE_RUNNERS_DIR` to the absolute output path of `python3 scripts/build_vibe_runners.py`. A plain Cargo build embeds only the build host's runner.
 
 ### Android
 

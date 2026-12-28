@@ -11,6 +11,7 @@ import subprocess
 from app_version import from_cargo, version_code
 from collect_rust_notices import collect, host_target
 from prune_rust_cache import after_build
+from build_vibe_runners import build as build_vibe_runners
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,7 +19,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--release", action="store_true")
     args = parser.parse_args()
-    env = dict(os.environ, DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer")
+    env = dict(os.environ, DGL_VIBE_RUNNERS_DIR=build_vibe_runners(), DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer")
     subprocess.run(["cargo", "build", "--locked", "-p", "dgl-desktop"] + (["--release"] if args.release else []), cwd=ROOT, env=env, check=True)
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))

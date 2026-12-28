@@ -8,6 +8,7 @@
 
 | 도구 | 역할·출력 |
 |---|---|
+| `build_vibe_runners.py` | [바이브 호스트용 Rust 실행기](../docs/DEVELOPMENT.md#바이브-실행기와-클라이언트) 다섯 개를 `target/vibe-runners/`에 준비. Android·데스크톱 패키저에서 호출 |
 | `build_rust_android.py` | Windows·macOS·Linux에서 Gradle이 선택한 SDK/NDK로 Rust 네 ABI 빌드·UniFFI 생성 |
 | `prune_rust_cache.py` | [Rust 빌드 캐시](../docs/DEVELOPMENT.md#rust-빌드-캐시) 정리 대상 미리보기. `--apply`로 적용. Android Rust 빌드와 데스크톱 패키징 성공 시 자동 실행 |
 | `collect_rust_android.py` | 원본 Debug APK의 ID·SDK·네 ABI·Rust payload·서명 확인, `artifacts/rust-candidate/android/build.json` 기록 |
@@ -20,7 +21,7 @@
 | `windows_tools.ps1` | Windows 필수 도구 전체 점검·선택적 설치/업데이트 |
 | `build_windows.ps1` | Windows MSVC 환경 구성·빌드·ZIP. `-CheckOnly`, `-Test`, `-Run`, `-Msix`(Store MSIX 추가) 지원 |
 | `package_rust_windows.py` | x64 PE 검사·고지·해시를 포함한 미서명 ZIP 생성. `--msix`일 때 Store 제출용 MSIX(`makeappx`)도 생성 |
-| `collect_rust_notices.py` | 배포 대상(Android 네 ABI·macOS host·Windows MSVC·Linux x86_64)으로 걸러낸 Cargo registry 고지·manifest·의존성 목록 수집, 패키저와 `:coreBindings`에서 사용 |
+| `collect_rust_notices.py` | 배포 대상(Android 네 ABI·macOS host·Windows MSVC·Linux x86_64)과 내장 바이브 실행기에 필요한 Cargo registry 고지·manifest·의존성 목록 수집, 패키저와 `:coreBindings`에서 사용 |
 | `generate_app_icons.py` | 공통 앱 아이콘과 플랫폼별 리소스·미리보기 생성. `--check`로 저장 파일 비교. [아이콘 안내](../assets/app-icon/README.md) |
 
 두 APK 검사 도구는 `androidApp/build/outputs/apk/debug/androidApp-debug.apk` 원본을 사용합니다.
@@ -57,6 +58,7 @@ JVM·Android 테스트를 추가/삭제하면 `verify_test_results.py` / `verify
 | `build_test_tmux.py` | 3.3a/3.7c를 `.tools/`에 빌드; 사용자 tmux는 변경하지 않음 |
 | `integration.py` | 임시 OpenSSH·키·독립 tmux socket 생성/정리. 기본은 Rust `ssh_integration` 전체(`--agent-home` 필요), `--command`로 개별 Rust·JVM 참조·Android 지정 |
 | `android_integration.py` | fixture 안에서 APK 빌드·설치·전체 기본 runner 실행·이름별 결과 검증 |
+| `benchmark_vibe_runner.py` | macOS·Linux에서 실행 파일 경로를 받아 임시 DB로 시작·질문·홈·대화 조회 시간 측정. 기존 실행기와 비교할 때만 `--legacy <경로>` 사용 |
 | `vibe_android_smoke.py` | [바이브 화면 검사](../docs/DEVELOPMENT.md#바이브-실행기와-클라이언트). 전용 API 36 AVD에서 `--width`로 320·390(기본)·720·900·1240dp 중 하나를 골라 샘플·격리 SSH, IME·터치 영역, 파일 저장과 프로젝트 터미널 확인. `--sample-only --theme light|dark`는 메모리 표본으로 IDE 배치만 검사합니다. `--handoff`는 390dp에서 GPUI 종료 뒤 모의 CLI의 질문·권한·결과가 한 번씩 반영되는지 확인 |
 | `rust_android_integration.py` | 빌드된 APK의 API36 후보 검사·화면 수집. 명시적 이름 목록과 대조하며 fixture 안에서 실행 |
 | `workspace_android.py` | 전용 API36 작업 공간·모바일 입력·볼륨키·계층 검사. 기본 구간은 `workspace`, `mobile-input`, `compact`. `--section mobile-capture`는 모바일 입력·플랫폼 검사를 실행하고 생성된 화면을 `artifacts/android-workspace/`에 수집 |

@@ -21,6 +21,7 @@ class MacPackageTest(unittest.TestCase):
                 path.write_bytes(name.encode())
             metadata = {"target_directory": str(root / "custom-target"), "packages": [{"name": "dgl-desktop", "version": "9.8.7+456"}]}
             with patch.object(mac, "ROOT", root), patch.object(sys, "argv", ["package_rust_mac.py", "--release"]), \
+                 patch.object(mac, "build_vibe_runners", return_value="runners"), \
                  patch.object(mac.subprocess, "run"), patch.object(mac.subprocess, "check_output", return_value=json.dumps(metadata)), \
                  patch.object(mac, "host_target", return_value="aarch64-apple-darwin"), patch.object(mac, "collect") as notices:
                 mac.main()

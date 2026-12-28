@@ -22,36 +22,40 @@ use crate::{
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
-fn bundle() -> &'static (Value, String) {
-    static BUNDLE: OnceLock<(Value, String)> = OnceLock::new();
-    BUNDLE.get_or_init(|| {
-        let files = json!({
-            "adapters.py":include_str!("../agent/vibe/adapters.py"),
-            "jobs.py":include_str!("../agent/vibe/jobs.py"),
-            "observer.py":agent::HELPER,
-            "runner.py":include_str!("../agent/vibe/runner.py"),
-            "store.py":include_str!("../agent/vibe/store.py"),
-            "workspace.py":include_str!("../agent/vibe/workspace.py")
-        });
-        let hash = Sha256::digest(files.to_string().as_bytes());
-        (files, hash.iter().map(|b| format!("{b:02x}")).collect())
-    })
+struct Runner {
+    target: &'static str,
+    sha256: &'static str,
+    size: usize,
+    data: &'static [u8],
 }
 
+const RUNNERS: &[Runner] = include!(concat!(env!("OUT_DIR"), "/vibe_runners.rs"));
+
 async fn open(transport: &Transport, install: bool) -> Result<Option<Observer>> {
-    let (files, hash) = bundle();
     let action = if install { "vibe-install" } else { "vibe" };
-    let stream = agent::helper(transport, &[action, "--token", hash]).await?;
-    let mut pipe = Observer::bootstrap(stream).await?;
-    let reply = if install {
-        pipe.exchange(files).await?
-    } else {
-        pipe.reply().await?
+    let mut pipe = Observer::for_action(transport, action).await?;
+    let hello = pipe.reply().await?;
+    let target = hello["target"].as_str().ok_or(Error::Protocol)?;
+    let Some(runner) = RUNNERS.iter().find(|r| r.target == target) else {
+        pipe.close().await;
+        return Err(Error::LocalToolUnsupported);
     };
+    let mut reply = pipe
+        .exchange(&json!({
+            "sha256":runner.sha256, "size":runner.size, "compressed":runner.data.len()
+        }))
+        .await?;
+    if reply["upload"] == true {
+        if !install {
+            return Err(Error::Protocol);
+        }
+        pipe.upload(runner.data).await?;
+        reply = pipe.reply().await?;
+    }
     match reply["installed"].as_bool() {
         Some(true) => Ok(Some(pipe)),
         Some(false) if !install => {
@@ -68,6 +72,7 @@ fn error(value: &str) -> &str {
         "missing" => t("vibe.missing"),
         "old" => t("vibe.old"),
         "runner_missing" => t("vibe.runner_missing"),
+        "runner_unsupported" => t("vibe.runner_unsupported"),
         "version_failed" => t("agent.version_failed"),
         "version_timeout" => t("agent.version_timeout"),
         "version_timeout_macos" => t("agent.version_timeout_macos"),
@@ -924,7 +929,17 @@ impl Client {
                 let install = request["op"] == "install";
                 let reply = tokio::time::timeout(Duration::from_secs(145), async {
                     if pipe.is_none() || install {
-                        pipe = open(transport, install).await?;
+                        pipe = match open(transport, install).await {
+                            Err(Error::LocalToolUnsupported) => {
+                                absent = true;
+                                let mut result = json!({"installed":false, "projects":[], "error":"runner_unsupported"});
+                                if let Some(id) = request.get("id") {
+                                    result["requestId"] = id.clone();
+                                }
+                                return Ok(result);
+                            }
+                            other => other?,
+                        };
                     }
                     let Some(client) = &mut pipe else {
                         absent = true;

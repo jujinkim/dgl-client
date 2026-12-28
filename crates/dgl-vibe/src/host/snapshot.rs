@@ -1,0 +1,392 @@
+//! Read a consistent view under one deferred transaction. Do not probe a CLI
+//! or read the working tree while holding the snapshot.
+use super::*;
+use crate::{observer, providers::AGENTS};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) const WEEK: f64 = 7. * 86400.;
+pub(super) fn summaries(db: &Db) -> Result<Vec<Value>> {
+    let mut rows = db.many(
+        "SELECT c.project,c.id AS conversation,c.name,r.id AS run,coalesce(r.status,'') AS status,
+         coalesce(json_extract(r.settings,'$.main.agent'),'') AS agent,
+         (SELECT count(*) FROM approval WHERE run=r.id AND answer IS NULL) approvals,
+         (SELECT count(*) FROM workspace w JOIN task t ON t.id=w.task JOIN run u ON u.id=t.run
+             WHERE u.conversation=c.id AND w.status='review') reviews,
+         (SELECT count(*) FROM task WHERE run=r.id) total,
+         (SELECT count(*) FROM task WHERE run=r.id AND status='done') done,
+         (SELECT time FROM event WHERE conversation=c.id AND kind!='stream' ORDER BY seq DESC LIMIT 1) time,
+         (SELECT time FROM event WHERE conversation=c.id AND kind='user' ORDER BY seq DESC LIMIT 1) started
+         FROM conversation c LEFT JOIN run r ON r.rowid=(SELECT rowid FROM run WHERE conversation=c.id ORDER BY rowid DESC LIMIT 1)
+         WHERE c.archived=0 ORDER BY approvals DESC,reviews DESC,r.status IN ('running','waiting','stopping') DESC,
+         time DESC LIMIT 500",
+        [],
+    )?;
+    for item in &mut rows {
+        // Which questions are open, never what they say.
+        let asks = if item.i("approvals") > 0 {
+            db.many(
+                "SELECT a.id,a.kind,coalesce(nullif(json_extract(t.profile,'$.agent'),''),?) AS agent
+                 FROM approval a LEFT JOIN task t ON t.id=a.task
+                 WHERE a.run=? AND a.answer IS NULL ORDER BY a.rowid",
+                [item.s("agent"), item.s("run")],
+            )?
+        } else {
+            vec![]
+        };
+        item.as_object_mut().unwrap().remove("run");
+        item["asks"] = Value::Array(asks);
+    }
+    Ok(rows)
+}
+
+pub(super) fn home_page(db: &Db, before: i64) -> Result<Value> {
+    require(before > 0, "invalid")?;
+    let mut rows = db.many(
+        "SELECT e.seq,e.time,e.kind,e.task,coalesce(nullif(e.agent,''),json_extract(t.profile,'$.agent'),'') AS agent,
+         coalesce(e.state,'') AS state,substr(e.body,1,240) body,length(e.body)>240 AS truncated,c.project,e.conversation,c.name AS conversationName
+         FROM event e JOIN conversation c ON c.id=e.conversation LEFT JOIN task t ON e.task=t.id
+         WHERE e.kind!='stream' AND e.seq<? ORDER BY e.seq DESC LIMIT 121",
+        [before],
+    )?;
+    let mut result = json!({"installed":true,"homeOlder":rows.len()>120});
+    rows.truncate(120);
+    for e in &mut rows {
+        e["truncated"] = json!(e.i("truncated") != 0);
+    }
+    rows.reverse();
+    result["events"] = Value::Array(rows);
+    Ok(result)
+}
+
+pub(super) fn home_bodies(db: &Db, seqs: &Value) -> Result<Value> {
+    let seqs = seqs.list();
+    require(
+        (1..=120).contains(&seqs.len())
+            && seqs.iter().all(|v| v.as_i64().is_some_and(|seq| seq > 0)),
+        "invalid",
+    )?;
+    store::read(db, || {
+        let (mut events, mut missing, mut bytes) = (vec![], vec![], 0);
+        for seq in seqs {
+            let Some(row) = db.opt(
+                "SELECT e.seq,e.body,c.project,e.conversation FROM event e
+                JOIN conversation c ON c.id=e.conversation WHERE e.seq=? AND e.kind!='stream'",
+                [seq.as_i64()],
+            )?
+            else {
+                missing.push(seq);
+                continue;
+            };
+            bytes += row.s("body").len();
+            if !events.is_empty() && bytes > 512000 {
+                break;
+            }
+            events.push(row);
+        }
+        let mut result = json!({"installed":true,"missing":missing});
+        result["events"] = Value::Array(events);
+        Ok(result)
+    })
+}
+
+pub(super) fn in_use(db: &Db) -> Result<Vec<&'static str>> {
+    let mut active = vec![];
+    for agent in AGENTS {
+        if db.exists(
+            "SELECT 1 FROM agent_profile WHERE agent=? AND json_extract(details,'$.active')=1",
+            [agent],
+        )? {
+            active.push(agent);
+        }
+    }
+    Ok(active)
+}
+
+fn usage(db: &Db, cid: &str) -> Result<Value> {
+    let now = now();
+    let mut spent = json!({});
+    for (name, filter, param) in [
+        (
+            "chat",
+            "conversation=?",
+            rusqlite::types::Value::Text(cid.to_owned()),
+        ),
+        ("hours", "time>=?", (now - 5. * 3600.).into()),
+        ("week", "time>=?", (now - WEEK).into()),
+    ] {
+        for mut row in db.many(
+            &format!(
+                "SELECT agent,sum(input) AS input,sum(cached) AS cached,sum(output) AS output
+            FROM spend WHERE {filter} GROUP BY agent"
+            ),
+            [param],
+        )? {
+            let agent = row.as_object_mut().unwrap().remove("agent").unwrap();
+            spent[agent.as_str().ok_or(Problem("storage"))?][name] = row;
+        }
+    }
+    let active = in_use(db)?;
+    let quota = db.many("SELECT * FROM quota", [])?;
+    let mut result = vec![];
+    for agent in AGENTS {
+        let row = quota
+            .iter()
+            .find(|r| r["agent"] == agent)
+            .unwrap_or(&Value::Null);
+        if !active.contains(&agent) && spent.get(agent).is_none() && row.f("sampled") < now - WEEK {
+            continue;
+        }
+        let mut held = BTreeSet::new();
+        let mut latest = 0f64;
+        let blocked = row.decode("blocked")?;
+        if let Some(models) = blocked.as_object() {
+            for (model, entry) in models {
+                if let Some(until) = entry[0].as_f64().filter(|t| *t > now) {
+                    held.insert(model.as_str());
+                    latest = latest.max(until);
+                }
+            }
+        }
+        if held.contains("") {
+            held.clear();
+        }
+        let limits = if row.is_null() {
+            json!([])
+        } else {
+            row.decode("limits")?
+        };
+        let mut item = json!({"agent":agent,"limits":limits,"sampled":row.f("sampled"),"blocked":latest,"blockedModels":held});
+        item.merge(spent[agent].take());
+        result.push(item);
+    }
+    Ok(Value::Array(result))
+}
+
+fn checked_agents(db: &Db, key: &str) -> Result<Value> {
+    let profiles = jobs::checks(db, key)?;
+    let mut agents = vec![];
+    if let Value::Object(map) = profiles {
+        for (agent, mut profile) in map {
+            if profile["error"] == "helper" && observer::recorder(&agent) {
+                // A previous runner may have rejected a compatible recorder.
+                profile.merge(json!({"error":"unchecked","active":false,"models":{}}));
+                profile.as_object_mut().unwrap().remove("token");
+            }
+            agents.push(profile);
+        }
+    }
+    Ok(Value::Array(agents))
+}
+
+fn events(db: &Db, cid: &str, before: i64, state: &mut Value) -> Result<()> {
+    let mut stmt = db.prepare_cached(
+        "SELECT e.seq,e.task,e.kind,e.body,e.time,
+         coalesce(nullif(e.agent,''),json_extract(t.profile,'$.agent'),'') AS agent,
+         CASE WHEN coalesce(e.agent,'')='' THEN coalesce(json_extract(t.profile,'$.model'),'') ELSE coalesce(e.model,'') END AS model,
+         coalesce(e.state,'') AS state,e.exchange FROM event e
+         LEFT JOIN task t ON t.id=e.task WHERE e.conversation=? AND e.kind!='stream'
+         AND e.seq<? ORDER BY e.seq DESC LIMIT 301",
+    )?;
+    let rows = stmt.query_map(params![cid, before], store::row)?;
+    let mut bytes = 0;
+    let mut entries = Vec::new();
+    for row in rows {
+        let mut row = row?;
+        bytes += row.s("body").len() + row.s("exchange").len();
+        if (!entries.is_empty() && bytes > 512000) || entries.len() == 300 {
+            state["older"] = json!(true);
+            break;
+        }
+        row["exchange"] = row.decode("exchange")?;
+        entries.push(row);
+    }
+    entries.reverse();
+    state["events"] = Value::Array(entries);
+    Ok(())
+}
+
+fn tasks(db: &Db, q: &Value, state: &Value, run: &Value, root: &Path) -> Result<Value> {
+    let selected = q
+        .get("task")
+        .or_else(|| q.get("resultTask"))
+        .and_then(Value::as_str);
+    let mut tasks = db.many(
+        "SELECT id,coalesce(round,0) AS round,kind,spec,profile,origin,status,error,files,cwd,
+        CASE WHEN status='running' THEN coalesce(crew,0) ELSE 0 END AS crew,
+        CASE WHEN id=? OR (kind IN ('main','propose') AND status='running') OR length(result)<=8192
+            THEN result ELSE '' END AS result
+        FROM task WHERE run=? ORDER BY rowid",
+        params![selected, run.s("id")],
+    )?;
+    let mut plans = BTreeMap::<i64, Vec<&Value>>::new();
+    let mut finished = BTreeMap::new();
+    for task in &mut tasks {
+        for field in ["spec", "profile", "files", "origin"] {
+            task[field] = task.decode(field)?;
+        }
+        if task["kind"] == "work" {
+            task["access"] = json!(if jobs::readonly("work", &task["spec"], &task["profile"]) {
+                "read"
+            } else {
+                "write"
+            });
+            plans
+                .entry(task.i("round"))
+                .or_default()
+                .push(&task["spec"]);
+            if task["status"] == "done" {
+                finished.insert(
+                    (task.i("round"), task["spec"].s("id").to_owned()),
+                    task.s("id").to_owned(),
+                );
+            }
+        }
+    }
+    let mut stages = BTreeMap::new();
+    for (step, specs) in plans {
+        stages.insert(step, jobs::stages(specs)?);
+    }
+    let waiting = state["workspaces"]
+        .list()
+        .iter()
+        .filter(|w| w["status"] == "review")
+        .map(|w| w.s("task"))
+        .collect::<BTreeSet<_>>();
+    let approvals = state["approvals"]
+        .list()
+        .iter()
+        .map(|a| (a.s("task"), a.s("kind")))
+        .collect::<BTreeMap<_, _>>();
+    let full =
+        run["status"] == "running" && jobs::at_capacity(db, state.s("project"), run.i("parallel"))?;
+    for task in &mut tasks {
+        let step = task.i("round");
+        if task["kind"] == "work" {
+            task["stage"] = json!(stages[&step][task["spec"].s("id")]);
+        }
+        let wait = match task.s("status") {
+            "proposed" => "approval",
+            "running" => approvals.get(task.s("id")).copied().unwrap_or_default(),
+            "queued" => {
+                let spec = &task["spec"];
+                let deps = spec["depends"]
+                    .list()
+                    .iter()
+                    .map(|dep| finished.get(&(step, dep.as_str().unwrap_or_default().to_owned())))
+                    .collect::<Vec<_>>();
+                if deps.iter().any(Option::is_none) {
+                    "depends"
+                } else if deps
+                    .iter()
+                    .flatten()
+                    .any(|id| waiting.contains(id.as_str()))
+                {
+                    "review"
+                } else if full {
+                    "slots"
+                } else if !jobs::readonly(task.s("kind"), spec, &task["profile"])
+                    && store::busy(db, &root.join(state.s("target")).join(spec.s("target")))?
+                {
+                    "writer"
+                } else {
+                    ""
+                }
+            }
+            _ => "",
+        };
+        if !wait.is_empty() {
+            task["wait"] = json!(wait);
+        }
+    }
+    Ok(Value::Array(tasks))
+}
+
+pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
+    let mut projects = db.many(
+        "SELECT id,name,path,settings,revision FROM project ORDER BY name",
+        [],
+    )?;
+    for p in &mut projects {
+        let mut settings = mutation::defaults();
+        settings.merge(p.decode("settings")?);
+        p["settings"] = settings;
+    }
+    let selected = projects.iter().find(|p| p["id"] == q["project"]);
+    let (key, mut cid) = if selected.is_some() {
+        (q.s("project"), q.s("conversation"))
+    } else {
+        ("", "")
+    };
+    let root = selected.map(|p| PathBuf::from(p.s("path")));
+    let seq: i64 = db.scalar(
+        "SELECT coalesce(max(seq),0) FROM sqlite_sequence WHERE name='event'",
+        [],
+    )?;
+    let before = seq.saturating_add(1);
+    let mut state = json!({"installed":true,"project":key,"conversation":cid,"conversations":[],"agents":[],"tasks":[],
+        "approvals":[],"events":[],"workspaces":[],"seq":seq});
+    state["projects"] = Value::Array(projects);
+    state["summaries"] = Value::Array(summaries(db)?);
+    if q.flag("summary") || key.is_empty() {
+        state["usage"] = usage(db, cid)?;
+        if q.flag("summary") {
+            state.merge(home_page(db, before)?);
+        }
+        return Ok(state);
+    }
+    state["agents"] = checked_agents(db, key)?;
+    let mut chats = db.many(
+        "SELECT c.id,c.name,c.archived,c.revision,c.orchestrate,c.profile,
+        (SELECT status FROM run WHERE conversation=c.id ORDER BY rowid DESC LIMIT 1) AS status
+        FROM conversation c WHERE c.project=? ORDER BY c.archived,
+        (SELECT max(seq) FROM event WHERE conversation=c.id) DESC,c.rowid DESC",
+        [key],
+    )?;
+    for c in &mut chats {
+        c["profile"] = c.decode("profile")?;
+    }
+    if q.flag("latest") {
+        cid = chats
+            .iter()
+            .find(|c| c.i("archived") == 0)
+            .map_or("", |c| c.s("id"));
+    }
+    state["usage"] = usage(db, cid)?;
+    let cid = if chats.iter().any(|c| c["id"] == cid) {
+        cid.to_owned()
+    } else {
+        String::new()
+    };
+    state["conversation"] = json!(cid);
+    state["conversations"] = Value::Array(chats);
+    if cid.is_empty() {
+        return Ok(state);
+    }
+    let Some(run) = db.opt(
+        "SELECT id,status,settings,parallel FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1",
+        [&cid],
+    )?
+        else { return Ok(state); };
+    let settings = run.decode("settings")?;
+    let target = settings["target"].as_str().unwrap_or(".");
+    state.merge(json!({"run":run["id"],"status":run["status"],"target":target}));
+    state["approvals"] = Value::Array(db.many(
+        "SELECT id,task,kind,body,revision FROM approval
+        WHERE run=? AND answer IS NULL",
+        [run.s("id")],
+    )?);
+    state["workspaces"] = Value::Array(db.many(
+        "SELECT w.id,w.task,w.path,w.status,w.digest,w.source,w.base FROM workspace w
+        JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run WHERE r.conversation=?
+        AND (r.id=? OR w.status IN ('review','working','creating'))",
+        [cid.as_str(), run.s("id")],
+    )?);
+    state["tasks"] = tasks(db, q, &state, &run, &root.ok_or(Problem("stale"))?)?;
+    events(
+        db,
+        &cid,
+        q["before"].as_i64().filter(|v| *v > 0).unwrap_or(before),
+        &mut state,
+    )?;
+    Ok(state)
+}

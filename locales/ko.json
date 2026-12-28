@@ -1051,6 +1051,7 @@
   "vibe.role_left_out": "{1} 에이전트를 사용할 수 없어 이번 요청에서 ‘{0}’ 역할을 제외했습니다. {2}",
   "vibe.round": "계획 차수",
   "vibe.runner_missing": "이 호스트의 실행기를 설치하거나 갱신해야 합니다. ‘프로젝트’에서 ‘실행기 설치’를 누르세요.",
+  "vibe.runner_unsupported": "이 앱에는 호스트의 운영체제와 CPU에 맞는 바이브 실행기가 없습니다.",
   "vibe.running": "진행 중",
   "vibe.search": "검색",
   "vibe.selected": "선택됨",
