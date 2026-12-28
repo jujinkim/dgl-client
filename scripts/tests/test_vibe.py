@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[1] / 'crates/dgl-core/agent'
@@ -1224,6 +1224,29 @@ class HostTest(unittest.TestCase):
         latest = workspace.head(self.path)
         git(self.path, 'checkout', '-q', '-b', 'other', base)
         self.assertEqual(workspace.committed(self.path, latest), [])
+
+    def test_a_finished_codex_turn_ends_with_its_last_confirmation_and_not_with_the_deadline(self):
+        scope = dict(threadId='thread', turnId='turn')
+        for taken in (True, False):
+            with self.subTest(taken=taken):
+                client, inbox, added = adapters.Protocol('Codex', self.path, session='thread'), Mock(), [(1, 'more words')]
+                inbox.take.side_effect = lambda: added.pop() if added else None
+                client.turn = 'turn'
+
+                def send(**message):
+                    # The turn is already over in the queue when the CLI answers the added message.
+                    self.assertEqual(message['method'], 'turn/steer')
+                    client.messages.put(dict(id=message['id'], **(dict(result={}) if taken else dict(error=dict(code=-32600)))))
+
+                client.messages.put(dict(method='item/completed', params=dict(scope, item=dict(
+                    type='agentMessage', phase='final_answer', text='answer'))))
+                client.messages.put(dict(method='turn/completed', params=dict(threadId='thread', turn=dict(id='turn', status='completed'))))
+                begun = time.monotonic()
+                with patch.object(client, 'submit'), patch.object(client, 'send', side_effect=send):
+                    self.assertEqual(client.prompt('go', lambda *_: None, lambda *_: None, lambda _: None, inbox), 'answer')
+                self.assertLess(time.monotonic() - begun, 5)
+                inbox.settle.assert_called_once_with(1, taken)
+                self.assertFalse(client.outbox)
 
     def test_every_agent_has_its_own_session_and_an_unknown_one_never_borrows_another(self):
         self.assertEqual(set(adapters.SESSIONS), set(adapters.AGENTS))

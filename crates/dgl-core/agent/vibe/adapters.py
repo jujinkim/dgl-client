@@ -573,6 +573,7 @@ class Session(ABC):
         return message
 
     def receive(self):
+        """The next message to act on. None once a finished turn has its last confirmation."""
         while True:
             self.tick()
             self.check_turn_hook()
@@ -586,6 +587,8 @@ class Session(ABC):
             if self.reading and self.receive_quota(message):
                 continue
             if self.outbox and self.receive_note(message):
+                if self.done and not self.outbox:
+                    return None
                 continue
             identity = self.identity(message)
             if identity and not self.first(*identity, message):
@@ -676,7 +679,9 @@ class Session(ABC):
         # An answer can be complete before the CLI has confirmed the last note.
         while not self.done or self.outbox:
             try:
-                self.handle(self.receive())
+                message = self.receive()
+                if message is not None:
+                    self.handle(message)
             except Problem as exc:
                 # The answer is complete. Only a message that came too late was never confirmed.
                 if str(exc) != 'timeout' or not (self.done or self.answers):
