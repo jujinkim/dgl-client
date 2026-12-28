@@ -363,20 +363,23 @@ fn usage_figures_keep_limits_and_blocks_readable(cx: &mut TestAppContext) {
     assert_eq!(super::usage::percent(0.), "0");
     assert_eq!(super::usage::percent(0.4), "1");
     assert_eq!(super::usage::percent(99.6), "100");
+    let now = 1_800_000_000_000;
     let mut usage = super::VibeUsage {
-        blocked: (dgl_core::agent::now_ms() / 1000 + 7260) as f64,
+        blocked: (now / 1000 + 7260) as f64,
         ..Default::default()
     };
-    let whole = super::usage::retry(&usage).unwrap();
+    let whole = super::usage::retry(&usage, now).unwrap();
     assert!(whole.contains("2h"), "{whole}");
+    let time = jiff::Timestamp::from_second(usage.blocked as i64).unwrap();
+    assert!(whole.ends_with(&crate::i18n::local_time(time, "%H:%M")));
     usage.blocked_models = vec!["gemini-pro".into()];
     assert!(
-        super::usage::retry(&usage)
+        super::usage::retry(&usage, now)
             .unwrap()
             .starts_with("gemini-pro")
     );
     usage.blocked = 1.;
-    assert!(super::usage::retry(&usage).is_none());
+    assert!(super::usage::retry(&usage, now).is_none());
 }
 
 #[gpui::test]

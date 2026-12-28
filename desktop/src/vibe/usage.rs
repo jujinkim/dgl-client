@@ -11,6 +11,51 @@ pub(super) fn percent(value: f64) -> String {
     format!("{:.0}", if value > 0. { value.max(1.) } else { 0. })
 }
 
+fn window_order(limit: &VibeLimit) -> u8 {
+    match limit.window.as_str() {
+        "five_hour" => 0,
+        "seven_day" => 1,
+        _ => 2,
+    }
+}
+
+// Providers can return the weekly window first or interleave model families.
+// Keep the families in their original order, with unscoped limits before any heading.
+fn card_limits(usage: &VibeUsage) -> Vec<&VibeLimit> {
+    let mut scopes = HashMap::from([("", 0)]);
+    for (index, limit) in usage.limits.iter().enumerate() {
+        scopes.entry(&limit.scope).or_insert(index + 1);
+    }
+    let mut limits: Vec<_> = usage.limits.iter().collect();
+    limits.sort_by_key(|l| (scopes[l.scope.as_str()], window_order(l)));
+    limits
+}
+
+fn strip_limits(usage: &VibeUsage) -> Vec<&VibeLimit> {
+    let mut limits = usage.tightest();
+    limits.sort_by_key(|l| window_order(l));
+    limits
+}
+
+fn with_clock(text: String, seconds: u64) -> String {
+    let Some(time) = i64::try_from(seconds)
+        .ok()
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+    else {
+        return text;
+    };
+    format!("{text} · {}", crate::i18n::local_time(time, "%H:%M"))
+}
+
+fn reset(limit: &VibeLimit, now: u64) -> Option<String> {
+    let limit = limit.limit();
+    let left = limit.resets_in_s(now)?;
+    Some(with_clock(
+        tr!("agent_status.limit.resets_in", format_duration_s(left)),
+        limit.resets_at?,
+    ))
+}
+
 fn tokens(usage: &VibeTokens) -> String {
     tr!(
         "vibe.usage_cached",
@@ -20,10 +65,13 @@ fn tokens(usage: &VibeTokens) -> String {
     )
 }
 
-pub(super) fn retry(usage: &VibeUsage) -> Option<String> {
-    let text = tr!(
-        "vibe.usage_blocked",
-        format_duration_s(usage.blocked_for(now_ms())?)
+pub(super) fn retry(usage: &VibeUsage, now: u64) -> Option<String> {
+    let text = with_clock(
+        tr!(
+            "vibe.usage_blocked",
+            format_duration_s(usage.blocked_for(now)?)
+        ),
+        usage.blocked as u64,
     );
     Some(if usage.blocked_models.is_empty() {
         text
@@ -49,6 +97,7 @@ impl Desktop {
     pub(super) fn usage_strip(&self, width: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let p = self.palette;
         let state = self.vibe.state();
+        let now = now_ms();
         let mut spoken = vec![t("vibe.usage").to_owned()];
         // The HUD counts what is used. Say that this counts down.
         let mut line = row().gap_3().min_w_0().overflow_hidden().child(
@@ -63,13 +112,24 @@ impl Desktop {
                 .flex_shrink_0()
                 .child(self.usage_icon(&usage.agent));
             let mut words = vec![usage.label().to_owned()];
-            let blocked = usage.blocked_for(now_ms());
+            let blocked = usage.blocked_for(now);
             if let Some(wait) = blocked {
-                let wait = format!("× {}", format_duration_s(wait));
-                words.extend(retry(usage));
+                let wait = with_clock(
+                    format!("× {}", format_duration_s(wait)),
+                    usage.blocked as u64,
+                );
+                words.extend(retry(usage, now));
                 item = item.child(div().text_color(rgb(p.danger)).child(wait));
             }
-            let mut limits = usage.tightest();
+            let mut limits = strip_limits(usage);
+            for limit in &limits {
+                let name = limit.limit().title();
+                words.push(format!(
+                    "{name} {}",
+                    tr!("vibe.usage_left", percent(limit.remaining()))
+                ));
+                words.extend(reset(limit, now));
+            }
             if width < 1020. {
                 // Keep the one that ends the work first.
                 limits.sort_by(|a, b| a.remaining().total_cmp(&b.remaining()));
@@ -78,7 +138,6 @@ impl Desktop {
             for limit in &limits {
                 let name = limit.limit().title();
                 let left = percent(limit.remaining());
-                words.push(format!("{name} {}", tr!("vibe.usage_left", left)));
                 item = item
                     .child(div().text_color(rgb(p.muted)).child(name))
                     .child(
@@ -100,6 +159,7 @@ impl Desktop {
                 cx,
                 move |s, _, _| s.vibe.inspect(Inspector::Usage, width),
             )
+            .native_tooltip(spoken.join("\n"))
             .h(px(22.))
             .min_w_0()
             .flex_initial()
@@ -142,43 +202,47 @@ impl Desktop {
                         String::new()
                     })),
             );
-        if let Some(text) = retry(usage) {
-            card = card.child(line().text_color(rgb(p.danger)).child(title(text)));
+        if let Some(text) = retry(usage, now) {
+            card = card.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.danger))
+                    .child(text),
+            );
         }
         if usage.limits.is_empty() && !checking {
             card = card.child(line().child(muted(t("vibe.usage_none").into())));
         }
         let mut scope = "";
-        for limit in &usage.limits {
+        for limit in card_limits(usage) {
             // AGY has one pair of windows for every model family.
             if limit.scope != scope {
                 scope = &limit.scope;
                 card = card.child(line().child(muted(scope.into())));
             }
             let left = limit.remaining();
-            card = card
+            let mut label = line()
                 .child(
-                    line()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(limit.limit().title()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(rgb(self.remaining_color(limit)))
-                                .child(tr!("vibe.usage_left", percent(left))),
-                        )
-                        .when_some(limit.limit().resets_in_s(now), |d, secs| {
-                            d.child(muted(tr!(
-                                "agent_status.limit.resets_in",
-                                format_duration_s(secs)
-                            )))
-                        }),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(limit.limit().title()),
                 )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(self.remaining_color(limit)))
+                        .child(tr!("vibe.usage_left", percent(left))),
+                );
+            let mut reset = reset(limit, now).map(muted);
+            if width >= 320. {
+                label = label.children(reset.take());
+            }
+            card = card
+                .child(label)
+                .children(reset.map(|text| line().child(text)))
                 .child(
                     self.gauge(left / 100., self.limit_color(limit.used))
                         .flex_none(),
@@ -279,5 +343,46 @@ impl Desktop {
             self.vibe.tick = 0;
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VibeLimit, VibeUsage, card_limits, reset, strip_limits, with_clock};
+
+    #[test]
+    fn every_scope_and_the_strip_show_five_hours_before_seven_days() {
+        let limit = |scope: &str, window: &str, used| VibeLimit {
+            scope: scope.into(),
+            window: window.into(),
+            used,
+            ..Default::default()
+        };
+        let usage = VibeUsage {
+            limits: vec![
+                limit("Gemini", "seven_day", 60.),
+                limit("Claude", "seven_day", 30.),
+                limit("", "credits", 4.),
+                limit("Claude", "five_hour", 10.),
+                limit("Gemini", "five_hour", 5.),
+            ],
+            ..Default::default()
+        };
+        let shown = |limits: Vec<&VibeLimit>| limits.iter().map(|l| l.used).collect::<Vec<_>>();
+        assert_eq!(shown(card_limits(&usage)), [4., 5., 60., 10., 30.]);
+        assert_eq!(shown(strip_limits(&usage)), [10., 60., 4.]);
+    }
+
+    #[test]
+    fn reset_pairs_the_countdown_with_the_local_clock_only_when_known() {
+        let now = 1_800_000_000_000;
+        let time = jiff::Timestamp::from_second(1_800_000_000 + 3 * 86400 + 22 * 60).unwrap();
+        let mut limit = VibeLimit::default();
+        assert_eq!(reset(&limit, now), None);
+        limit.resets_at = Some(time.as_second() as f64);
+        let label = reset(&limit, now).unwrap();
+        assert!(label.contains("3d"), "{label}");
+        assert!(label.ends_with(&crate::i18n::local_time(time, "%H:%M")));
+        assert_eq!(with_clock("wait".into(), u64::MAX), "wait");
     }
 }
