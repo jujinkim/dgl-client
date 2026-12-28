@@ -689,7 +689,7 @@ impl Desktop {
                         d.child(self.vicon(
                             format!("v-tab-menu-{tab}"),
                             UiIcon::More,
-                            tr!("workspace.tab_menu", label),
+                            dgl_core::i18n::interpolate(t("workspace.tab_menu"), &[label]),
                             cx,
                             move |s, _, _| {
                                 let menu = &mut s.vibe.tabs.menu;
