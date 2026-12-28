@@ -72,6 +72,12 @@ struct PendingDraft {
     text: Option<String>,
     initial: Option<Value>,
 }
+struct PageSelection {
+    latest: bool,
+    // A rejected selection has no receipt. Keep the page pinned until the
+    // user selects again, even if another overview arrives in the meantime.
+    receipt: Option<String>,
+}
 #[derive(Default)]
 pub(super) struct Panel {
     pub(crate) tabs: tabs::Tabs,
@@ -81,7 +87,7 @@ pub(super) struct Panel {
     hosts: BTreeMap<String, VibeHostOverview>,
     connections: HashMap<String, Arc<Connection>>,
     requested: Option<(String, Value)>,
-    selecting: Option<String>,
+    selecting: Option<PageSelection>,
     tick: u64,
     home_tick: u64,
     progress_due: Option<u64>,
@@ -187,6 +193,9 @@ fn title(label: impl Into<SharedString>) -> Div {
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
+fn on_off(checked: bool) -> &'static str {
+    t(if checked { "vibe.on" } else { "vibe.off" })
+}
 fn profile(v: &Value) -> String {
     ["agent", "model", "effort"]
         .map(|k| text(&v[k]))
@@ -273,6 +282,10 @@ impl Panel {
         self.initial_options()
             .and_then(|v| v.get("profile"))
             .unwrap_or_else(|| self.state().profile())
+    }
+    fn can_send(&self) -> bool {
+        let state = self.state();
+        state.connected && !state.running() && !state.busy && !self.switching_page()
     }
     fn orchestrating(&self) -> bool {
         if let Some(chat) = self.state().chat() {
@@ -423,10 +436,7 @@ impl Panel {
         }
         if let Some(f) = &mut self.prompt
             && f.host == host
-            && matches!(
-                text(&f.command["op"]),
-                "hook" | "model" | "toggle" | "removeRole"
-            )
+            && matches!(text(&f.command["op"]), "hook" | "model" | "removeRole")
             && let Some(old) = self.hosts.get(host)
             && old.version == f.version
             && old.checking_agents != s.checking_agents
@@ -496,11 +506,24 @@ impl Panel {
                 self.initial.remove(&sent.key);
             }
         }
-        // A late snapshot of the old conversation must not rename the selected tab.
+        // A missing conversation may come back as an empty one even with a
+        // matching receipt. Only a project shortcut can resolve to another ID.
+        let mut resolved_latest = false;
         if host == self.here.host
-            && (!s.connected || (!s.busy && self.selecting.as_ref() == Some(&s.ack)))
+            && let Some(selection) = &mut self.selecting
         {
-            self.selecting = None;
+            if !s.connected || !s.installed || (!s.busy && !s.error.is_empty()) {
+                selection.receipt = None;
+            } else if !s.busy && selection.receipt.as_ref() == Some(&s.ack) {
+                if self.here.project == s.project
+                    && (selection.latest || self.here.conversation == s.conversation)
+                {
+                    resolved_latest = selection.latest;
+                    self.selecting = None;
+                } else {
+                    selection.receipt = None;
+                }
+            }
         }
         // An import must verify the session and the registration receipt
         // before switching the workspace to the returned project.
@@ -519,7 +542,7 @@ impl Panel {
             }
             self.here.project = s.project.clone();
             self.here.conversation = s.conversation.clone();
-            self.tabs.resolved(&self.here);
+            self.tabs.resolved(&self.here, resolved_latest);
             let selected = self.task();
             if !selected.is_empty() && !s.tasks.iter().any(|t| t.id == selected) {
                 self.select_log_task(String::new());
@@ -688,6 +711,29 @@ impl Desktop {
         self.icon_labelled(button, icon, label)
     }
 
+    fn vcheckbox(
+        &self,
+        id: impl Into<SharedString>,
+        name: &'static str,
+        checked: bool,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        self.vbutton(
+            id.into(),
+            format!("{name} · {}", on_off(checked)).into(),
+            cx,
+            action,
+        )
+        .gap_1()
+        .child(if checked {
+            UiIcon::CheckboxChecked.render(self.palette.accent)
+        } else {
+            UiIcon::Checkbox.render(self.palette.fg)
+        })
+        .child(div().min_w_0().flex_auto().child(name))
+    }
+
     fn vbutton(
         &self,
         id: SharedString,
@@ -776,13 +822,19 @@ impl Desktop {
         q: Value,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.vbtn(id, label, cx, self.cmd_action(q))
+    }
+    fn cmd_action(
+        &self,
+        q: Value,
+    ) -> impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static {
         let host = self.vibe.target_host().to_owned();
         let version = self.vibe.target_state().version;
-        self.vbtn(id, label, cx, move |s, _, cx| {
+        move |s, _, cx| {
             if host == s.vibe.target_host() {
                 s.dispatch(version, q.clone(), cx);
             }
-        })
+        }
     }
     fn ask(
         &self,
@@ -1559,15 +1611,7 @@ impl Desktop {
                     }
                 } else if key.modifiers.platform || key.modifiers.control {
                     match key.key.as_str() {
-                        "enter"
-                            if s.vibe.prompt.is_none()
-                                && s.vibe
-                                    .drafts
-                                    .get(&s.vibe.key())
-                                    .is_some_and(|field| field.focus_handle(cx).is_focused(w)) =>
-                        {
-                            s.send_vibe(cx)
-                        }
+                        "enter" if s.composer_accepts_key(w, cx) => s.send_vibe(cx),
                         "s" if s.vibe.here.screen == Files => s.save_vibe(cx),
                         "f" => {
                             s.vibe.search = true;

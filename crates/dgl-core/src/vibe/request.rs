@@ -91,7 +91,6 @@ impl VibeHostOverview {
                 | "restart"
                 | "apply"
                 | "module"
-                | "toggle"
                 | "removeRole"
         ) {
             require(confirmed)?;

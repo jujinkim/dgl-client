@@ -1315,6 +1315,41 @@ mod tests {
     }
 
     #[test]
+    fn project_toggles_need_no_confirmation_but_removing_a_role_does() {
+        let settings = json!({
+            "orchestrate":true, "isolate":false, "autoPlan":false, "autoApply":true,
+            "roles":{"reviewer":{"agent":"Codex"}}
+        });
+        let state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true, "project":"p",
+            "projects":[{"id":"p","revision":3,"settings":settings}]
+        }))
+        .unwrap();
+        for (field, next) in [
+            ("orchestrate", false),
+            ("isolate", true),
+            ("autoPlan", true),
+            ("autoApply", false),
+        ] {
+            let request = state
+                .prepare(&json!({"op":"toggle","field":field}))
+                .unwrap();
+            let mut expected = settings.clone();
+            expected[field] = next.into();
+            assert_eq!(request["op"], "settings");
+            assert_eq!(request["projectRevision"], 3);
+            assert_eq!(request["settings"], expected);
+            assert!(request.get("confirmed").is_none());
+        }
+        let mut remove = json!({"op":"removeRole","role":"reviewer"});
+        assert_eq!(state.prepare(&remove), Err(Error::InvalidArgument));
+        remove["confirmed"] = true.into();
+        let request = state.prepare(&remove).unwrap();
+        assert_eq!(request["confirmed"], true);
+        assert_eq!(request["settings"]["roles"], json!({}));
+    }
+
+    #[test]
     fn initial_preferences_only_apply_to_valid_first_messages() {
         let mut state: VibeHostOverview = serde_json::from_value(json!({
             "installed":true, "project":"p", "projects":[{"id":"p","revision":3,"settings":{"main":null}}],

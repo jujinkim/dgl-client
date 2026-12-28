@@ -313,8 +313,7 @@ mod tests {
     fn vibe_disconnect_and_device_mode_do_not_export_or_replay() {
         let mut local = dgl_core::model::LocalState::default();
         local.preferences.vibe_mode = true;
-        let saved = serde_json::to_string(&local).unwrap();
-        assert!(saved.contains("vibeMode"));
+        local.preferences.vibe_enter_sends = true;
         local.preferences.vibe_recent.insert(
             "demo".into(),
             vec![dgl_core::model::RecentProject {
@@ -324,9 +323,22 @@ mod tests {
         );
         local.preferences.vibe_auto.push("demo".into());
         let saved = serde_json::to_string(&local).unwrap();
-        let shared = export_settings(saved).unwrap();
-        for token in ["vibeMode", "Private project", "vibeAuto", "vibeRecent"] {
-            assert!(!shared.contains(token));
+        let shared = export_settings(saved.clone()).unwrap();
+        let remote = new_sync_document().unwrap();
+        let result = exchange_sync(None, saved.clone(), remote, "[]".into()).unwrap();
+        let sync: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(sync["local"]["preferences"]["vibeEnterSends"], true);
+        let document = sync["document"].as_str().unwrap();
+        for token in [
+            "vibeMode",
+            "vibeEnterSends",
+            "Private project",
+            "vibeAuto",
+            "vibeRecent",
+        ] {
+            assert!(saved.contains(token), "{token}");
+            assert!(!shared.contains(token), "{token}");
+            assert!(!document.contains(token), "{token}");
         }
         let c = NativeConnection::new(
             r#"{"id":"vibe-test","alias":"test","hostname":"127.0.0.1","port":1,"username":"test","credentialRef":"test"}"#.into(),

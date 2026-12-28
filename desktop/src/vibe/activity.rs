@@ -36,6 +36,70 @@ pub(super) fn goal(task: &VibeTask) -> String {
     }
     .into()
 }
+
+pub(super) fn start_hint(model: &str, state: Option<&VibeHostOverview>) -> &'static str {
+    if !model.is_empty() {
+        t("vibe.first_message")
+    } else if state.is_some_and(|s| {
+        !s.checking_agents.is_empty() && !s.agents.iter().any(VibeAgent::selectable)
+    }) {
+        t("vibe.discovering")
+    } else {
+        t("vibe.start")
+    }
+}
+
+pub(super) fn model_label(model: String) -> String {
+    if model.is_empty() {
+        t("vibe.choose").into()
+    } else {
+        model
+    }
+}
+
+pub(super) fn composer_panel(p: theme::Palette) -> Div {
+    column()
+        .w_full()
+        .max_w(px(840.))
+        .flex_shrink_0()
+        .bg(rgb(p.panel))
+        .border_t_1()
+        .border_color(rgb(p.line))
+        .pt_2()
+        .px(px(GUTTER))
+}
+
+pub(super) fn message(p: theme::Palette, m: &VibeMessage, body: Div) -> Div {
+    let who = if m.is_user_action() {
+        t("vibe.you")
+    } else if m.agent.is_empty() {
+        t("vibe.main")
+    } else {
+        &m.agent
+    };
+    let message = if m.is_user_action() {
+        group(p).gap_1()
+    } else {
+        column().gap_1().px(px(GUTTER + 1.)).py_1()
+    };
+    message
+        .child(
+            row()
+                .text_size(px(12.))
+                .text_color(rgb(if m.is_user_action() {
+                    p.muted
+                } else {
+                    p.accent
+                }))
+                .child(title(format!(
+                    "{who} {}",
+                    if m.streaming { "…" } else { "" }
+                )))
+                .child(stamp(m.time)),
+        )
+        .child(body)
+}
+
 #[derive(PartialEq)]
 enum ChatRow {
     More,
@@ -599,21 +663,6 @@ impl Desktop {
             cx,
         ));
         q["answer"] = true.into();
-        let label = match a.kind.as_str() {
-            "question" => "vibe.question",
-            "plan" => "vibe.plan",
-            "limit" => "vibe.limit",
-            "permission" => "vibe.permission",
-            _ => return column().child(t("vibe.protocol")),
-        };
-        let agent = self
-            .vibe
-            .state()
-            .tasks
-            .iter()
-            .find(|task| task.id == a.task)
-            .map(|task| text(&task.profile["agent"]))
-            .unwrap_or_default();
         buttons = buttons.child(
             if a.kind == "question" {
                 self.ask(
@@ -645,6 +694,40 @@ impl Desktop {
                 cx,
             ));
         }
+        let expand = (!details).then(|| {
+            self.vicon(
+                format!("v-request-{}", a.id),
+                UiIcon::Expand,
+                t("vibe.approval"),
+                cx,
+                |s, _, _| s.vibe.open_setup(Requests),
+            )
+        });
+        let state = self.vibe.state();
+        self.approval_card(a, state, expand, state.connected.then_some(buttons))
+    }
+
+    pub(super) fn approval_card(
+        &self,
+        a: &VibeApproval,
+        state: &VibeHostOverview,
+        expand: Option<Stateful<Div>>,
+        buttons: Option<Div>,
+    ) -> Div {
+        let p = self.palette;
+        let label = match a.kind.as_str() {
+            "question" => "vibe.question",
+            "plan" => "vibe.plan",
+            "limit" => "vibe.limit",
+            "permission" => "vibe.permission",
+            _ => return column().child(t("vibe.protocol")),
+        };
+        let agent = state
+            .tasks
+            .iter()
+            .find(|task| task.id == a.task)
+            .map(|task| text(&task.profile["agent"]))
+            .unwrap_or_default();
         group(p)
             .border_l_2()
             .border_color(rgb(p.caution))
@@ -662,15 +745,7 @@ impl Desktop {
                         .render(p.caution),
                     )
                     .child(title(format!("{}  {agent}", t(label))))
-                    .when(!details, |bar| {
-                        bar.child(self.vicon(
-                            format!("v-request-{}", a.id),
-                            UiIcon::Expand,
-                            t("vibe.approval"),
-                            cx,
-                            |s, _, _| s.vibe.open_setup(Requests),
-                        ))
-                    }),
+                    .children(expand),
             )
             .child(
                 div()
@@ -678,12 +753,11 @@ impl Desktop {
                     .text_size(px(12.))
                     .child(a.body.clone()),
             )
-            .when(self.vibe.state().connected, |card| card.child(buttons))
+            .children(buttons)
     }
     pub(super) fn send_vibe(&mut self, cx: &mut Context<Self>) {
         let key = self.vibe.key();
-        let s = self.vibe.state();
-        if !s.connected || s.running() || s.busy {
+        if !self.vibe.can_send() {
             return;
         }
         let Some(i) = self.vibe.drafts.get(&key).map(|v| v.read(cx)) else {
@@ -698,7 +772,11 @@ impl Desktop {
             return;
         }
         let value = i.content.to_string();
-        self.dispatch(s.version, json!({"op":"send","text":value}), cx);
+        self.dispatch(
+            self.vibe.state().version,
+            json!({"op":"send","text":value}),
+            cx,
+        );
     }
     fn chat_row(&self, key: &str, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let chat = &self.vibe.chats[key];
@@ -710,21 +788,11 @@ impl Desktop {
             ChatRow::More => {
                 item.child(self.cmd("v-more", t("vibe.more"), json!({"op":"older"}), cx))
             }
-            ChatRow::Start => {
-                let hint = if !profile(v.composer_profile()).is_empty() {
-                    "vibe.first_message"
-                } else if !state.checking_agents.is_empty()
-                    && !state.agents.iter().any(VibeAgent::selectable)
-                {
-                    "vibe.discovering"
-                } else {
-                    "vibe.start"
-                };
-                item.child(t(hint))
-                    .child(self.vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
-                        s.vibe.open_setup(Settings)
-                    }))
-            }
+            ChatRow::Start => item
+                .child(start_hint(&profile(v.composer_profile()), Some(state)))
+                .child(self.vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
+                    s.vibe.open_setup(Settings)
+                })),
             ChatRow::Finished => item
                 .debug_selector(|| "v-chat-finished".into())
                 .child(badge(p, &state.status)),
@@ -832,42 +900,9 @@ impl Desktop {
                     }
                     tool
                 } else {
-                    let who = if m.is_user_action() {
-                        t("vibe.you")
-                    } else if m.agent.is_empty() {
-                        t("vibe.main")
-                    } else {
-                        &m.agent
-                    };
-                    let message = if m.is_user_action() {
-                        group(p).gap_1()
-                    } else {
-                        column().gap_1().px(px(GUTTER + 1.)).py_1()
-                    };
-                    item.child(
-                        message
-                            .child(
-                                row()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(if m.is_user_action() {
-                                        p.muted
-                                    } else {
-                                        p.accent
-                                    }))
-                                    .child(title(format!(
-                                        "{who} {}",
-                                        if m.streaming { "…" } else { "" }
-                                    )))
-                                    .child(stamp(m.time)),
-                            )
-                            .child(self.markdown(
-                                &format!("v-msg-{seq}"),
-                                &m.body,
-                                &m.blocks,
-                                &m.links,
-                                cx,
-                            )),
-                    )
+                    let body =
+                        self.markdown(&format!("v-msg-{seq}"), &m.body, &m.blocks, &m.links, cx);
+                    item.child(message(p, m, body))
                 }
             }
         }
@@ -949,12 +984,7 @@ impl Desktop {
                 .progress
                 .as_ref()
                 .is_some_and(|p| p.phase == "vibe.sending");
-        let model = profile(v.composer_profile());
-        let model = if model.is_empty() {
-            t("vibe.choose").to_owned()
-        } else {
-            model
-        };
+        let model = model_label(profile(v.composer_profile()));
         let mut rows = Vec::with_capacity(state.messages.len() + state.approvals.len() + 2);
         if state.older {
             rows.push(ChatRow::More);
@@ -1008,11 +1038,7 @@ impl Desktop {
                         } else {
                             "vibe.orchestrate"
                         }),
-                        t(if v.orchestrating() {
-                            "vibe.on"
-                        } else {
-                            "vibe.off"
-                        })
+                        on_off(v.orchestrating())
                     ),
                     json!({"op":"orchestrate"}),
                     cx,
@@ -1021,6 +1047,21 @@ impl Desktop {
                 .when(v.orchestrating(), |d| {
                     d.bg(rgb(p.selection)).text_color(rgb(p.accent))
                 }),
+            )
+            .child(
+                self.vcheckbox(
+                    "v-enter-send",
+                    t("vibe.enter_send"),
+                    self.local.preferences.vibe_enter_sends,
+                    cx,
+                    |s, _, _| {
+                        s.local.preferences.vibe_enter_sends =
+                            !s.local.preferences.vibe_enter_sends;
+                        s.save();
+                    },
+                )
+                .whitespace_nowrap()
+                .native_tooltip(t("vibe.enter_send_hint")),
             );
         let send = if state.running() {
             self.cmd(
@@ -1065,15 +1106,7 @@ impl Desktop {
             .child(chat)
             .children(progress)
             .child(
-                column()
-                    .w_full()
-                    .max_w(px(840.))
-                    .flex_shrink_0()
-                    .bg(rgb(p.panel))
-                    .border_t_1()
-                    .border_color(rgb(p.line))
-                    .pt_2()
-                    .px(px(GUTTER))
+                composer_panel(p)
                     .child(self.reference_view(draft, cx))
                     .when(connected, |composer| {
                         composer.child(

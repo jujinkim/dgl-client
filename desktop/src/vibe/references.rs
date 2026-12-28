@@ -189,19 +189,22 @@ impl Desktop {
         cx.notify();
     }
 
+    pub(super) fn composer_accepts_key(&self, w: &Window, cx: &App) -> bool {
+        self.dialog.is_none()
+            && self.vibe.setup.is_none()
+            && self.vibe.prompt.is_none()
+            && self.vibe.drafts.get(&self.vibe.key()).is_some_and(|draft| {
+                draft.focus_handle(cx).is_focused(w) && !draft.read(cx).is_composing()
+            })
+    }
+
     pub(super) fn reference_key(
         &mut self,
         key: &str,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(draft) = self.vibe.drafts.get(&self.vibe.key()) else {
-            return false;
-        };
-        if !draft.focus_handle(cx).is_focused(w) || self.vibe.prompt.is_some() {
-            return false;
-        }
-        self.reference_action(key, w, cx)
+        self.composer_accepts_key(w, cx) && self.reference_action(key, w, cx)
     }
 
     fn reference_action(&mut self, action: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -257,6 +260,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut area = column()
+            .key_context("VibeComposer")
             .flex_shrink_0()
             .capture_action(cx.listener(|s, _: &crate::text_input::Up, w, cx| {
                 s.reference_key("up", w, cx);
@@ -265,7 +269,16 @@ impl Desktop {
                 s.reference_key("down", w, cx);
             }))
             .capture_action(cx.listener(|s, _: &crate::text_input::Newline, w, cx| {
-                s.reference_key("enter", w, cx);
+                if !s.composer_accepts_key(w, cx) || s.reference_action("enter", w, cx) {
+                    return;
+                }
+                if s.local.preferences.vibe_enter_sends {
+                    s.send_vibe(cx);
+                    cx.notify();
+                    // Even a blocked send must not insert a newline.
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
             }));
         let key = self.vibe.key();
         let Some(search) = self

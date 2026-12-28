@@ -3,11 +3,13 @@ package kim.jujin.dglc.ui
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.focus.FocusRequester
@@ -19,8 +21,13 @@ import kim.jujin.dglc.ui.VibeScreen.*
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.launch
 
-private val VibeMemory.running get() = overview.status in listOf("running","waiting","stopping")
 private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
+
+internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
+    profile.isNotEmpty() -> "vibe.first_message"
+    state != null && state.checkingAgents.isNotEmpty() && state.agents.none { it.selectable } -> "vibe.discovering"
+    else -> "vibe.start"
+})
 
 @Composable internal fun VibeMemory.ApprovalRequest(a: VibeApproval) {
     val label = when (a.kind) {
@@ -85,17 +92,22 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     }
 }
 
-@Composable internal fun VibeMemory.Conversation() {
+@Composable internal fun VibeMemory.Conversation(enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Insets, the log dock and split windows can leave less than two rows above the IME.
         val height = maxHeight
+        val width = minOf(maxWidth, 840.dp)
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
-            Column(Modifier.widthIn(max=840.dp).fillMaxSize()) { ConversationContent(height) }
+            Column(Modifier.widthIn(max=840.dp).fillMaxSize()) {
+                ConversationContent(width, height, enterSends, onEnterSendsChange)
+            }
         }
     }
 }
 
-@Composable private fun VibeMemory.ConversationContent(height: Dp) {
+@Composable private fun VibeMemory.ConversationContent(
+    width: Dp, height: Dp, enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit,
+) {
     val s = overview
     val list = lists.getOrPut(key) { LazyListState() }
     val approvalCount = s.approvals.size
@@ -103,7 +115,13 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
     val colors = MaterialTheme.colorScheme
     val progress = s.progress.takeIf { s.connected }
     val sending = progress?.phase == "vibe.sending"
-    val inline = height < 192.dp || (progress != null && height < 232.dp) || (reference?.key == key && height < 256.dp)
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val narrow = width < 448.dp * scale
+    // Reserve the second toolbar row, progress and reference suggestions before
+    // deciding how many lines fit above the keyboard.
+    val available = height - (if (narrow) VibeTarget else 0.dp) - (if (progress != null) VibeTarget else 0.dp) -
+        (if (reference?.key == key) 68.dp else 0.dp)
+    val inline = available < 192.dp * scale
     if (!inline) {
         Row(Modifier.fillMaxWidth().background(colors.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
             ChatShortcut("${t("vibe.tasks")} ${s.tasks.count { it.status=="done" }}/${s.tasks.size}") { showScreen(Tasks) }
@@ -143,11 +161,7 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
             }
             if (start) item {
                 VGroup(Modifier.padding(VibeInset)) {
-                    Text(t(when {
-                        composerProfile.isNotEmpty() -> "vibe.first_message"
-                        s.checkingAgents.isNotEmpty() && s.agents.none { it.selectable } -> "vibe.discovering"
-                        else -> "vibe.start"
-                    }))
+                    Text(startHint(composerProfile, s))
                     VAction(t("vibe.setup")) { go(Settings) }
                 }
             }
@@ -208,39 +222,38 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
         if (progress != null) ChatProgress(progress, height)
         val focus = remember(key) { FocusRequester() }
         val primary: @Composable () -> Unit = {
-            val available = s.connected && !s.busy && pending == null
-            val modifier = Modifier.widthIn(min = 64.dp)
-            if (running) VAction(t("vibe.stop"), modifier = modifier, style = VActionStyle.Danger, enabled = available) {
+            val modifier = if (inline) Modifier.width(64.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)
+            if (running) VAction(t("vibe.stop"), modifier = modifier, style = VActionStyle.Danger, enabled = canSubmit) {
                 submit(command("stop", "run" to s.run))
             } else VAction(t("vibe.send"), modifier = modifier, style = VActionStyle.Primary,
-                enabled = available && drafts[key]?.text?.isNotBlank() == true) { send() }
+                enabled = canSubmit && drafts[key]?.text?.isNotBlank() == true) { send() }
         }
         Column(Modifier.fillMaxWidth().padding(if (inline) 0.dp else 8.dp).background(colors.surfaceContainerLowest)
             .border(1.dp,colors.outlineVariant).padding(horizontal = VibeGap)) {
             // Keep the field in the same composition slot across rotations and inset animations.
-            key(key) { DraftField(focus, inline, height < 280.dp, primary) }
-            if (!inline) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
-                VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
-                    if (startReference()) focus.requestFocus()
+            key(key) {
+                DraftField(focus, inline, available < 280.dp * scale, narrow, enterSends, onEnterSendsChange, primary) {
+                    VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
+                        if (startReference()) focus.requestFocus()
+                    }
+                    VAction(composerProfile.ifEmpty { t("vibe.choose") },
+                        modifier = Modifier.weight(1f), maxLines = 2) { pick("chat") }
+                    val mode = t(if (orchestrating) "vibe.on" else "vibe.off")
+                    VAction("${t("vibe.team")} $mode", orchestrating,
+                        Modifier.widthIn(max = 100.dp).semantics {
+                            contentDescription = t("vibe.orchestrate")
+                            stateDescription = mode
+                        }, maxLines = 2) { toggleOrchestration() }
                 }
-                VAction(composerProfile.ifEmpty { t("vibe.choose") },
-                    modifier = Modifier.weight(1f), maxLines = 2) { pick("chat") }
-                val mode = t(if (orchestrating) "vibe.on" else "vibe.off")
-                VAction("${t("vibe.team")} $mode", orchestrating,
-                    Modifier.widthIn(max = 100.dp).semantics {
-                        contentDescription = t("vibe.orchestrate")
-                        stateDescription = mode
-                    }, maxLines = 2) { toggleOrchestration() }
-                primary()
             }
         }
     }
 }
 
 @Composable internal fun VibeMemory.AgentSettings(settings: () -> Unit, narrow: Boolean) {
-    val config = project?.settings.takeUnless { onHome || loadingPage }
     val chosen = category ?: VibeCategory.Agents.takeUnless { narrow }
+    val switches = chosen == VibeCategory.Collaboration || chosen == VibeCategory.Git
+    val config = project?.settings.takeUnless { onHome || (loadingPage && !switches) }
     Row(Modifier.fillMaxSize()) {
         if (!narrow || chosen == null) Column((if (narrow) Modifier.weight(1f) else Modifier.width(184.dp))
             .verticalScroll(rememberScrollState()).padding(4.dp)) {
@@ -276,19 +289,18 @@ private fun VibeMemory.pick(value: String) { picker = value; go(Models) }
                         VAction(t("vibe.add_role")) { pick("add") }
                     }
                     VibeCategory.Collaboration, VibeCategory.Git -> {
+                        val version = overview.version
                         val options = if (chosen == VibeCategory.Git)
                             listOf("isolate" to "vibe.isolate", "autoApply" to "vibe.auto_apply")
                         else listOf("orchestrate" to "vibe.orchestrate", "autoPlan" to "vibe.auto_plan")
                         for ((field, label) in options) {
-                            val enabled = config.str(field) == "true"
+                            val checked = config.str(field) == "true"
                             Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
-                                .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(enabled) }
-                                .clickable(role = Role.Switch) {
-                                    confirm(if (enabled) "vibe.disable" else "vibe.enable",
-                                        command("toggle", "field" to field), t(label))
+                                .toggleable(checked, enabled = canSubmit, role = Role.Switch) {
+                                    submit(command("toggle", "field" to field), version)
                                 }, verticalAlignment = Alignment.CenterVertically) {
                                 Text(t(label), Modifier.weight(1f).padding(end = 8.dp), fontSize = 14.sp, lineHeight = 20.sp)
-                                AccentSwitch(enabled, onCheckedChange = null)
+                                AccentSwitch(checked, onCheckedChange = null, enabled = canSubmit)
                             }
                         }
                     }

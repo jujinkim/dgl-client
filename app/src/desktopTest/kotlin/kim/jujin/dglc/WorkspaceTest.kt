@@ -3,6 +3,9 @@ package kim.jujin.dglc
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.*
 import kim.jujin.dglc.ui.*
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -648,6 +651,124 @@ class WorkspaceTest {
             assertEquals(2, client.requests.size)
         }
     }
+    @Test fun vibeHostRemovalForgetsPreviewsEvenAfterDisconnect() = runBlocking {
+        withModel { model, _ ->
+            val view = model.vibe
+            val tabs = view.tabs
+            tabs.resize(true, view)
+            val profiles = listOf("lab", "old", "lab-other").map { HostProfile(it, it, "example.test", username = "test") }
+            model.modify { it.copy(hosts = profiles) }
+            val pages = profiles.associate { profile ->
+                view.host = profile.id
+                view.bind(Connection(profile))
+                val state = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
+                    messages = listOf(VibeMessage(body = profile.id)))
+                view.accept(profile.id, state)
+                view.go(VibeScreen.Chat)
+                val page = assertNotNull(tabs.selected)
+                tabs.remember(profile.id, state)
+                view.go(VibeScreen.Home)
+                profile.id to page
+            }
+            view.unbind("old")
+            for (page in pages.values) assertNotNull(tabs.snapshot(page))
+            model.modify { it.copy(hosts = profiles.takeLast(1)) }
+            inspectVibePanel(960, 540, content = { VibeWorkspace(model, {}, {}, {}) }) {
+                assertTrue(view.clients.isEmpty())
+                assertEquals(setOf("lab-other"), view.hosts.keys.toSet())
+                assertNull(tabs.snapshot(pages.getValue("lab")))
+                assertNull(tabs.snapshot(pages.getValue("old")))
+                tabs.remember("old", VibeHostOverview(project = "p", conversation = "c"), preview = true)
+                assertNull(tabs.snapshot(pages.getValue("old")))
+                assertEquals("lab-other", tabs.snapshot(pages.getValue("lab-other"))?.messages?.single()?.body)
+            }
+        }
+    }
+
+    @Test fun vibeProjectSwitchesSubmitDirectlyOnlyWhenReadyAndRoleRemovalStillAsks() {
+        val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        val config = vibeJson.parseToJsonElement("""{"orchestrate":true,"isolate":true,"roles":{"review":{}}}""")
+        val ready = VibeHostOverview(connected = true, installed = true, project = "p", projects = listOf(VibeProject("p", settings = config)))
+        view.go(VibeScreen.Chat)
+        for ((category, field, label) in listOf(
+            Triple(VibeCategory.Collaboration, "orchestrate", "vibe.orchestrate"),
+            Triple(VibeCategory.Collaboration, "autoPlan", "vibe.auto_plan"),
+            Triple(VibeCategory.Git, "isolate", "vibe.isolate"),
+            Triple(VibeCategory.Git, "autoApply", "vibe.auto_apply"),
+        )) {
+            view.accept(view.host, ready)
+            view.showCategory(category)
+            inspectVibePanel(320, 480, content = { view.AgentSettings({}, narrow = true) }) { nodes ->
+                val toggle = nodes.vibeControl(t(label))
+                assertEquals(Role.Switch, toggle.config[SemanticsProperties.Role])
+                assertFalse(toggle.config.contains(SemanticsProperties.Disabled))
+                assertTrue(toggle.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertTrue(view.overview.busy)
+            assertNull(view.prompt)
+            assertEquals(command("toggle", "field" to field).toString(), client.requests.last())
+        }
+        assertEquals(4, client.requests.size)
+        view.accept(view.host, ready)
+        inspectVibePanel(320, 480, content = { view.AgentSettings({}, narrow = true) }) { nodes ->
+            val toggle = nodes.vibeControl(t("vibe.isolate"))
+            view.accept(view.host, ready.copy(version = ready.version + 1))
+            assertTrue(toggle.config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(t("vibe.stale"), view.warning)
+            assertFalse(view.overview.busy)
+            assertEquals(4, client.requests.size)
+        }
+        for (state in listOf(ready.copy(busy = true), ready.copy(connected = false), ready)) {
+            view.accept(view.host, state)
+            if (state == ready) view.pending = command("snapshot", "project" to "p")
+            inspectVibePanel(320, 480, content = { view.AgentSettings({}, narrow = true) }) { nodes ->
+                assertTrue(nodes.vibeControl(t("vibe.isolate")).config.contains(SemanticsProperties.Disabled))
+                assertTrue(nodes.vibeControl(t("vibe.auto_apply")).config.contains(SemanticsProperties.Disabled))
+            }
+        }
+        view.pending = null
+        view.showCategory(VibeCategory.ModelsRoles)
+        inspectVibePanel(320, 480, content = { view.AgentSettings({}, narrow = true) }) { nodes ->
+            assertTrue(nodes.vibeControl(t("vibe.delete")).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertEquals(4, client.requests.size)
+        assertNotNull(view.prompt).confirm("")
+        assertEquals(command("removeRole", "role" to "review", "confirmed" to true).toString(), client.requests.last())
+    }
+
+    @Test fun vibeEnterSendsTheCommittedDraftOnceAndWaitsForItsReceipt() {
+        val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        val ready = VibeHostOverview(version = 7, connected = true, installed = true, project = "p", conversation = "c",
+            projects = listOf(VibeProject("p", settings = vibeJson.parseToJsonElement("""{"main":{"model":"test"}}"""))))
+        view.accept(view.host, ready)
+        view.go(VibeScreen.Chat)
+        val key = view.key
+        view.editDraft(key, TextFieldValue("한그", TextRange(2), TextRange(1, 2)))
+        view.inputDraft(key, TextFieldValue("한글\n", TextRange(3)), enterSends = true)
+        assertEquals(command("send", "text" to "한글").toString(), client.requests.single())
+        val accepted = TextFieldValue("한글", TextRange(2))
+        assertEquals(accepted, view.drafts[key])
+        assertTrue(view.draftEnter(key, Key.NumPadEnter, enterSends = true))
+        view.inputDraft(key, accepted.insertDraft("\n"), enterSends = true)
+        assertEquals(1, client.requests.size)
+        assertEquals(accepted, view.drafts[key])
+        view.accept(view.host, ready.copy(version = 8, ack = "request-1"))
+        assertNull(view.drafts[key])
+        view.editDraft(key, accepted)
+        assertTrue(view.draftEnter(key, Key.NumPadEnter, enterSends = true))
+        assertEquals(2, client.requests.size)
+        val next = accepted.insertDraft("!")
+        view.inputDraft(key, next, enterSends = true)
+        view.accept(view.host, ready.copy(version = 9, ack = "request-2"))
+        assertEquals(next, view.drafts[key])
+    }
+
     @Test fun vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges() = runBlocking {
         withModel { model, created ->
             val host = HostProfile("lab", "Lab", "example.test", username = "test")
@@ -1034,7 +1155,7 @@ class WorkspaceTest {
             assertEquals(listOf(second), log.toList())
         }
     }
-    private class Connection(override val host: HostProfile) : ClientConnection {
+    internal class Connection(override val host: HostProfile) : ClientConnection {
         val requests = mutableListOf<String>()
         override fun vibeRequest(version: Long, command: String): String {
             requests += command

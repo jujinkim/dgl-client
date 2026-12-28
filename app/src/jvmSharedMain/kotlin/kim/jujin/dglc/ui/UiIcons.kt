@@ -54,6 +54,7 @@ internal object UiIcons {
     val restore: ImageVector by lazy { outline("Restore", "M3 9H9V3 M15 3V9H21 M21 15H15V21 M9 21V15H3") }
     val search: ImageVector by lazy { outline("Search", "M17 10.5A6.5 6.5 0 1 1 4 10.5A6.5 6.5 0 1 1 17 10.5 M15.5 15.5L21 21") }
     val settings: ImageVector by lazy { outline("Settings", "M9 3H15L16 6L19 7L21 12L19 17L16 18L15 21H9L8 18L5 17L3 12L5 7L8 6Z M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12Z") }
+    val sliders: ImageVector by lazy { outline("Sliders", "M3 5H5.5M10.5 5H21 M10.5 5A2.5 2.5 0 1 1 5.5 5A2.5 2.5 0 1 1 10.5 5Z M3 12H13.5M18.5 12H21 M18.5 12A2.5 2.5 0 1 1 13.5 12A2.5 2.5 0 1 1 18.5 12Z M3 19H5.5M10.5 19H21 M10.5 19A2.5 2.5 0 1 1 5.5 19A2.5 2.5 0 1 1 10.5 19Z") }
     val splitHorizontal: ImageVector by lazy { outline("SplitHorizontal", "M3 4H21V20H3Z M12 4V20") }
     val splitVertical: ImageVector by lazy { outline("SplitVertical", "M3 4H21V20H3Z M3 12H21") }
     val starOff: ImageVector by lazy { outline("StarOff", "M12 3L15 9L21 10L17 15L18 21L12 18L6 21L7 15L3 10L9 9Z M4 3L21 21") }

@@ -109,6 +109,8 @@ fn history_limit<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result
 pub struct Preferences {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub vibe_mode: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vibe_enter_sends: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub vibe_recent: BTreeMap<String, Vec<RecentProject>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -161,6 +163,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             vibe_mode: false,
+            vibe_enter_sends: false,
             vibe_recent: Default::default(),
             vibe_auto: vec![],
             language: "system".into(),
@@ -198,6 +201,22 @@ impl Default for Preferences {
 #[cfg(test)]
 mod preference_tests {
     use super::{LinuxWindowDecorations, LocalState};
+
+    #[test]
+    fn vibe_enter_sends_defaults_to_false_and_round_trips_only_when_enabled() {
+        let mut local = LocalState::decode(br#"{"preferences":{}}"#).unwrap();
+        assert!(!local.preferences.vibe_enter_sends);
+        let encoded = serde_json::to_value(&local).unwrap();
+        assert!(encoded["preferences"].get("vibeEnterSends").is_none());
+
+        local.preferences.vibe_enter_sends = true;
+        let encoded = serde_json::to_value(&local).unwrap();
+        assert_eq!(encoded["preferences"]["vibeEnterSends"], true);
+        assert_eq!(
+            LocalState::decode(encoded.to_string().as_bytes()).unwrap(),
+            local
+        );
+    }
 
     #[test]
     fn composer_history_limit_defaults_clamps_and_round_trips() {

@@ -5,6 +5,7 @@ use crate::workspace_ui::{DragPreview, PointerState, TabDropTarget};
 
 const LAYOUT_FILE: &str = "vibe-layout.json";
 const WIDE: f32 = 840.;
+const PREVIEW_MESSAGES: usize = 32;
 
 impl Place {
     pub(super) fn scope(&self) -> String {
@@ -23,6 +24,51 @@ impl Place {
                     && self.project == other.project
                     && self.conversation == other.conversation))
     }
+    fn chat<'a>(&self, panel: &'a Panel) -> Option<&'a VibeConversation> {
+        let host = panel.host_state(&self.host);
+        host.conversations
+            .iter()
+            .find(|c| host.project == self.project && c.id == self.conversation)
+            .or_else(|| panel.tabs.snapshots.get(&self.key())?.chat())
+    }
+    fn chat_title<'a>(&'a self, panel: &'a Panel) -> &'a str {
+        if self.conversation.is_empty() {
+            return t("vibe.new");
+        }
+        self.chat(panel)
+            .map(|c| c.name.as_str())
+            .or_else(|| {
+                panel
+                    .host_state(&self.host)
+                    .summaries
+                    .iter()
+                    .find(|c| c.project == self.project && c.conversation == self.conversation)
+                    .map(|c| c.name.as_str())
+            })
+            .unwrap_or(&self.conversation)
+    }
+    pub(super) fn preview_profile<'a>(&self, panel: &'a Panel) -> &'a Value {
+        let choice = if self.conversation.is_empty() {
+            panel
+                .initial
+                .get(&self.key())
+                .and_then(|v| v.get("profile"))
+        } else {
+            self.chat(panel)
+                .map(|c| &c.profile)
+                .filter(|p| p.is_object())
+        };
+        choice
+            .or_else(|| {
+                panel
+                    .host_state(&self.host)
+                    .projects
+                    .iter()
+                    .find(|p| p.id == self.project)
+                    .map(|p| &p.settings["main"])
+            })
+            .unwrap_or(&Value::Null)
+    }
 }
 
 #[derive(Clone)]
@@ -38,7 +84,7 @@ pub(crate) struct Tabs {
     wide: bool,
     pub(super) tiled: bool,
     pub(super) preview: Option<TabDropTarget>,
-    snapshots: HashMap<String, VibeHostOverview>,
+    pub(super) snapshots: HashMap<String, VibeHostOverview>,
     pub(super) menu: Option<TabId>,
     // Space recovered from the automatic task/chat sidebar on the first split.
     pub(super) extra_width: f32,
@@ -108,18 +154,22 @@ impl Tabs {
         self.reveal();
     }
     // The server resolves a project shortcut and assigns a conversation ID on first send.
-    pub(super) fn resolved(&mut self, place: &Place) {
-        if !self.wide || place.screen == Home {
+    pub(super) fn resolved(&mut self, place: &Place, latest: bool) {
+        if place.screen == Home {
             return;
         }
         let Some(id) = self.workspace.selected() else {
             return;
         };
-        if self
-            .pages
-            .get(&id)
-            .is_none_or(|p| !p.latest && p.place.same_page(place))
-        {
+        let Some(page) = self.pages.get(&id) else {
+            return;
+        };
+        if page.latest {
+            // The reply can arrive while a resize temporarily hides the tab strip.
+            if !latest || page.place.host != place.host || page.place.project != place.project {
+                return;
+            }
+        } else if !self.wide || page.place.same_page(place) {
             return;
         }
         if self
@@ -137,6 +187,7 @@ impl Tabs {
                     latest: false,
                 },
             );
+            self.prune_snapshots();
         }
     }
     pub(super) fn close_files(&mut self, scope: &str) {
@@ -154,6 +205,7 @@ impl Tabs {
     fn remove(&mut self, tab: TabId) {
         self.workspace.close(tab);
         self.pages.remove(&tab);
+        self.prune_snapshots();
         self.menu = None;
     }
     pub(super) fn background(&self) -> impl Iterator<Item = &Place> {
@@ -165,6 +217,24 @@ impl Tabs {
             (!page.latest && page.place.screen != Home).then_some(&page.place)
         })
     }
+    // Visibility controls the preview subscription, not the lifetime of its data.
+    fn snapshot_pages(&self) -> impl Iterator<Item = &Place> {
+        self.pages
+            .values()
+            .filter(|p| !p.latest && matches!(p.place.screen, Chat | Tasks))
+            .map(|p| &p.place)
+    }
+    fn prune_snapshots(&mut self) {
+        if !self.snapshots.is_empty() {
+            let open: HashSet<_> = self.snapshot_pages().map(Place::key).collect();
+            self.snapshots.retain(|key, _| open.contains(key));
+        }
+    }
+    pub(super) fn forget_host(&mut self, host: &str) {
+        for page in self.pages.values().filter(|p| p.place.host == host) {
+            self.snapshots.remove(&page.place.key());
+        }
+    }
     pub(super) fn sent(&mut self, key: &str, conversation: &str) {
         for page in self.pages.values_mut() {
             if !page.latest
@@ -173,19 +243,24 @@ impl Tabs {
                 && page.place.key() == key
             {
                 page.place.conversation = conversation.to_string();
+                self.snapshots.remove(key);
             }
         }
     }
     pub(super) fn remember(&mut self, host: &str, old: &VibeHostOverview) {
         let key = self
-            .background()
+            .snapshot_pages()
             .find(|p| p.host == host && p.matches(old))
             .map(Place::key);
         if let Some(key) = key {
             self.snapshots.insert(
                 key,
                 VibeHostOverview {
-                    messages: old.messages.clone(),
+                    project: old.project.clone(),
+                    conversation: old.conversation.clone(),
+                    conversations: old.chat().cloned().into_iter().collect(),
+                    messages: old.messages[old.messages.len().saturating_sub(PREVIEW_MESSAGES)..]
+                        .to_vec(),
                     tasks: old.tasks.clone(),
                     status: old.status.clone(),
                     approvals: old.approvals.clone(),
@@ -216,10 +291,21 @@ impl Tabs {
         for page in pages {
             let key = page.key();
             let after = self.snapshots.get(&key).map_or(0, |s| s.version);
-            if let Some(view) = conn
+            if let Some(mut view) = conn
                 .vibe()
                 .preview(&page.project, &page.conversation, after)
             {
+                // Preview replies omit conversation names and model overrides.
+                // Keep only this chat's metadata from its last foreground visit.
+                if let Some(previous) = self.snapshots.get_mut(&key) {
+                    if view.seq < previous.seq {
+                        continue;
+                    }
+                    view.conversations = std::mem::take(&mut previous.conversations);
+                }
+                view.events.clear();
+                view.messages
+                    .drain(..view.messages.len().saturating_sub(PREVIEW_MESSAGES));
                 self.snapshots.insert(key, view);
                 changed = true;
             }
@@ -253,6 +339,12 @@ impl Tabs {
 }
 
 impl Panel {
+    pub(super) fn selecting_latest(&self) -> bool {
+        self.requested
+            .as_ref()
+            .is_some_and(|(_, q)| q["latest"] == true)
+            || self.selecting.as_ref().is_some_and(|s| s.latest)
+    }
     pub(super) fn switching_page(&self) -> bool {
         self.here.screen != Home
             && (self.requested.is_some()
@@ -273,6 +365,7 @@ impl Panel {
     }
     pub(super) fn prepare_tabs(&mut self, width: f32, height: f32, window: &Window, cx: &App) {
         let wide = width >= WIDE && height >= COMPACT_HEIGHT;
+        let latest = self.selecting_latest();
         let tabs = &mut self.tabs;
         if wide != tabs.wide {
             tabs.wide = wide;
@@ -281,12 +374,7 @@ impl Panel {
                 || tabs.workspace.selected().is_some()
                 || tabs.pages.is_empty()
             {
-                tabs.open(
-                    &self.here,
-                    self.requested
-                        .as_ref()
-                        .is_some_and(|(_, q)| q["latest"] == true),
-                );
+                tabs.open(&self.here, latest);
             }
         }
         if !wide || self.maximized.is_some() {
@@ -307,8 +395,6 @@ impl Panel {
                 target.edge.is_some() || !tabs.workspace.groups[&target.group].tabs.contains(&tab)
             })
         });
-        let visible: HashSet<_> = tabs.background().map(Place::key).collect();
-        tabs.snapshots.retain(|key, _| visible.contains(key));
     }
     pub(super) fn single_strip(&self) -> bool {
         self.tabs.wide && !self.tabs.multiple() && self.maximized.is_none()
@@ -439,22 +525,7 @@ impl Desktop {
             .unwrap_or(&place.project);
         let name = match place.screen {
             Chat if page.latest => t("vibe.chat"),
-            Chat if place.conversation.is_empty() => t("vibe.new"),
-            Chat => state
-                .conversations
-                .iter()
-                .find(|c| state.project == place.project && c.id == place.conversation)
-                .map(|c| c.name.as_str())
-                .or_else(|| {
-                    state
-                        .summaries
-                        .iter()
-                        .find(|c| {
-                            c.project == place.project && c.conversation == place.conversation
-                        })
-                        .map(|c| c.name.as_str())
-                })
-                .unwrap_or(&place.conversation),
+            Chat => place.chat_title(&self.vibe),
             Tasks => t("vibe.tasks"),
             Files => t("vibe.files"),
             Changes => t("vibe.changes"),
@@ -686,11 +757,24 @@ impl Desktop {
         if active && (selected.is_some() || !self.vibe.tabs.multiple()) {
             let screen = self.vibe.here.screen;
             let content = if self.vibe.switching_page() {
+                let state = self.vibe.state();
+                let hint = if !state.connected || !state.installed {
+                    t("vibe.connect")
+                } else if self
+                    .vibe
+                    .selecting
+                    .as_ref()
+                    .is_some_and(|s| s.receipt.is_none())
+                {
+                    t("vibe.stale")
+                } else {
+                    t("preview.loading")
+                };
                 column()
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .child(t("vibe.connect"))
+                    .child(hint)
                     .child(
                         self.vbtn("v-select-project", t("vibe.projects"), cx, |s, _, _| {
                             s.vibe.open_setup(Projects)
@@ -756,6 +840,138 @@ impl Desktop {
         body
     }
 
+    // Links and code-copy buttons belong to the active transcript only.
+    fn preview_message(&self, tab: TabId, m: &VibeMessage, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let mut body = column().w_full().gap_1().text_size(px(14.));
+        if m.blocks.is_empty() {
+            body = body.child(m.body.clone());
+        }
+        for (i, block) in m.blocks.iter().enumerate() {
+            body = body.child(match block {
+                VibeBlock::Code { text, .. } => div()
+                    .p_2()
+                    .bg(rgb(p.input))
+                    .font_family(platform::TERMINAL_FONT)
+                    .text_size(px(13.))
+                    .child(text.clone()),
+                _ => self.markdown(
+                    &format!("v-preview-{tab}-{}-{i}", m.seq),
+                    "",
+                    std::slice::from_ref(block),
+                    &[],
+                    cx,
+                ),
+            });
+        }
+        activity::message(p, m, body)
+            .flex_shrink_0()
+            .debug_selector(|| format!("v-preview-message-{tab}-{}", m.seq))
+    }
+
+    fn chat_preview(
+        &self,
+        tab: TabId,
+        place: &Place,
+        state: Option<&VibeHostOverview>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let v = &self.vibe;
+        let p = self.palette;
+        let host = v.host_state(&place.host);
+        let model = profile(place.preview_profile(v));
+        let mut bar = toolbar(p).flex_shrink().min_h(px(CONTROL_HEIGHT)).child(
+            title(place.chat_title(v).to_owned())
+                .debug_selector(|| format!("v-preview-title-{tab}")),
+        );
+        if !host.connected {
+            bar = bar.child(div().text_color(rgb(p.caution)).child(t("vibe.offline")));
+        }
+        // Follow the tail without changing the foreground ListState or its reading position.
+        let mut rows = list(("v-preview", tab))
+            .w_full()
+            .max_w(px(840.))
+            // In a minimum-height split reserve a line for the start hint.
+            .min_h(px(TOOLBAR_HEIGHT))
+            .flex_col_reverse()
+            .px(px(GUTTER))
+            .py_1()
+            .gap_2();
+        if let Some(s) = state {
+            if !s.status.is_empty() {
+                bar = bar.child(badge(p, &s.status));
+            }
+            for approval in s.approvals.iter().rev() {
+                rows = rows.child(
+                    self.approval_card(approval, s, None, None)
+                        .debug_selector(|| format!("v-preview-approval-{tab}-{}", approval.id)),
+                );
+            }
+            for m in s.messages.iter().rev().take(PREVIEW_MESSAGES) {
+                rows = rows.child(self.preview_message(tab, m, cx));
+            }
+        }
+        if state.is_none() && !place.conversation.is_empty() {
+            rows = rows.child(preview_notice(tab, "preview.loading"));
+        } else if state.is_none_or(|s| s.messages.is_empty() && s.approvals.is_empty()) {
+            rows = rows.child(
+                div()
+                    .flex_shrink_0()
+                    .debug_selector(|| format!("v-preview-start-{tab}"))
+                    .child(activity::start_hint(
+                        &model,
+                        (host.project == place.project).then_some(host),
+                    )),
+            );
+        }
+        // Reading the text is intentional. Mounting the TextInput here would
+        // give an inactive page focus, IME and send actions.
+        let draft = v.drafts.get(&place.key()).map(|d| &d.read(cx).content);
+        let input = div()
+            .h(px(62.))
+            .min_h(px(CONTROL_HEIGHT))
+            .px_1()
+            .py(px(2.))
+            .bg(rgb(p.input))
+            .border_1()
+            .border_color(rgb(p.line))
+            .text_size(px(14.))
+            .line_height(px(22.))
+            .overflow_hidden();
+        let input = if let Some(text) = draft.filter(|d| !d.is_empty()) {
+            input
+                .debug_selector(|| format!("v-preview-draft-{tab}"))
+                .child(text.clone())
+        } else {
+            input
+                .debug_selector(|| format!("v-preview-placeholder-{tab}"))
+                .text_color(rgb(p.muted))
+                .child(t("vibe.message"))
+        };
+        let composer = activity::composer_panel(p)
+            .flex_shrink()
+            .child(input)
+            .child(
+                row()
+                    .flex_shrink()
+                    .min_h(px(CONTROL_HEIGHT))
+                    .h(px(TOOLBAR_HEIGHT))
+                    .text_size(px(13.))
+                    .child(
+                        title(activity::model_label(model))
+                            .debug_selector(|| format!("v-preview-model-{tab}")),
+                    )
+                    .child(div().text_color(rgb(p.muted)).child(t("vibe.read"))),
+            );
+        column()
+            .flex_1()
+            .items_center()
+            .bg(rgb(p.bg))
+            .child(bar)
+            .child(rows)
+            .child(composer)
+    }
+
     fn vibe_preview(&self, tab: TabId, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
@@ -773,13 +989,18 @@ impl Desktop {
                 .or_else(|| place.matches(current).then_some(current))
         };
         let mut content = column().flex_1().overflow_hidden();
-        if place.screen != Home && !current.connected {
+        if place.screen != Home && (place.screen != Chat || page.latest) && !current.connected {
             content = content.child(
                 div()
                     .px_2()
                     .text_color(rgb(p.caution))
                     .child(t("vibe.offline")),
             );
+        }
+        // A project shortcut has no conversation yet. Its empty ID must
+        // never expose the draft of the project's explicit New chat tab.
+        if page.latest {
+            return content.child(preview_notice(tab, "preview.loading"));
         }
         let mut rows = list(("v-preview", tab)).p_2().gap_2();
         match place.screen {
@@ -796,68 +1017,11 @@ impl Desktop {
                     }
                 }
             }
-            Chat => {
-                if let Some(state) = state {
-                    // The inactive transcript follows the tail. Keep the full, paged
-                    // ListState (including its reading position) for activation.
-                    rows = rows.flex_col_reverse();
-                    for a in state.approvals.iter().rev() {
-                        rows =
-                            rows.child(group(p).child(badge(p, "waiting")).child(a.body.clone()));
-                    }
-                    for m in state.messages.iter().rev().take(32) {
-                        let name = if m.is_user_action() {
-                            t("vibe.you")
-                        } else if m.agent.is_empty() {
-                            t("vibe.main")
-                        } else {
-                            &m.agent
-                        };
-                        rows = rows.child(
-                            column()
-                                .flex_shrink_0()
-                                .gap_1()
-                                .p_2()
-                                .when(m.is_user_action(), |d| d.bg(rgb(p.panel)).rounded_sm())
-                                .child(
-                                    row()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(p.accent))
-                                        .child(title(name.to_owned()))
-                                        .child(activity::stamp(m.time)),
-                                )
-                                .child(self.markdown(
-                                    &format!("v-preview-{tab}-{}", m.seq),
-                                    &m.body,
-                                    &m.blocks,
-                                    &[],
-                                    cx,
-                                )),
-                        );
-                    }
-                    if state.messages.is_empty() && state.approvals.is_empty() {
-                        rows = rows.child(t("vibe.first_message"));
-                    }
-                    content = content.child(row().px_2().h(px(30.)).child(badge(p, &state.status)));
-                }
-                if let Some(draft) = v
-                    .drafts
-                    .get(&key)
-                    .filter(|d| !d.read(cx).content.is_empty())
-                {
-                    return content.child(rows).child(
-                        div()
-                            .p_2()
-                            .bg(rgb(p.input))
-                            .truncate()
-                            .child(draft.read(cx).content.clone()),
-                    );
-                }
-            }
+            Chat => return content.child(self.chat_preview(tab, place, state, cx)),
             Tasks => {
                 if let Some(s) = state {
                     if s.tasks.is_empty() {
-                        rows = rows.child(t("vibe.empty"));
+                        rows = rows.child(preview_notice(tab, "vibe.empty"));
                     }
                     for task in &s.tasks {
                         rows = rows.child(
@@ -868,6 +1032,8 @@ impl Desktop {
                                 .child(activity::goal(task)),
                         );
                     }
+                } else {
+                    rows = rows.child(preview_notice(tab, "preview.loading"));
                 }
             }
             Files => {
@@ -879,9 +1045,14 @@ impl Desktop {
                         .font_family(platform::TERMINAL_FONT)
                         .child(doc.input.read(cx).content.clone());
                 } else if let Some(tree) = v.trees.get(&scope) {
+                    if tree.entries.is_empty() {
+                        rows = rows.child(preview_notice(tab, "files.empty"));
+                    }
                     for entry in &tree.entries {
                         rows = rows.child(entry.name.clone());
                     }
+                } else {
+                    rows = rows.child(preview_notice(tab, "vibe.open_tree"));
                 }
             }
             Changes => {
@@ -899,11 +1070,27 @@ impl Desktop {
                         rows = rows.child(file.clone());
                     }
                     if changes.files.is_empty() {
-                        rows = rows.child(t("vibe.clean"));
+                        rows = rows.child(preview_notice(tab, "vibe.clean"));
                     }
+                } else {
+                    rows = rows.child(preview_notice(tab, "preview.loading"));
                 }
             }
         }
         content.child(rows)
     }
+}
+
+fn preview_notice(tab: TabId, key: &'static str) -> Div {
+    div()
+        .debug_selector(|| {
+            let kind = if key == "preview.loading" {
+                "loading"
+            } else {
+                "empty"
+            };
+            format!("v-preview-{kind}-{tab}")
+        })
+        .p_2()
+        .child(t(key))
 }

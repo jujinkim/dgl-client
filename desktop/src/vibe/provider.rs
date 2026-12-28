@@ -53,9 +53,13 @@ impl Desktop {
         for id in removed {
             self.vibe.disconnect_host(&id, cx);
         }
-        self.vibe
-            .hosts
-            .retain(|id, _| hosts.iter().any(|h| &h.id == id));
+        self.vibe.hosts.retain(|id, _| {
+            let keep = hosts.iter().any(|h| &h.id == id);
+            if !keep {
+                self.vibe.tabs.forget_host(id);
+            }
+            keep
+        });
         for host in hosts {
             let id = &host.id;
             let selected = visible && !home && id == self.vibe.target_host();
@@ -127,7 +131,8 @@ impl Desktop {
                     self.vibe.requested = Some((
                         id.clone(),
                         json!({"op":"snapshot",
-                        "project":place.project, "conversation":place.conversation}),
+                        "project":place.project, "conversation":place.conversation,
+                        "latest":self.vibe.selecting_latest()}),
                     ));
                 }
             }
@@ -183,17 +188,23 @@ impl Desktop {
                     let q = request.clone();
                     self.vibe.requested = None;
                     if s.installed {
-                        let receipt = self.dispatch(s.version, q, cx);
-                        if self.vibe.tabs.wide() {
-                            self.vibe.selecting = receipt;
-                        }
+                        self.dispatch_selection(s.version, q, cx);
                     } else {
+                        self.vibe.selecting = Some(PageSelection {
+                            latest: q["latest"] == true,
+                            receipt: None,
+                        });
                         self.vibe.open_setup(Projects);
                     }
                     cx.notify();
                 }
             }
         }
+    }
+    pub(super) fn dispatch_selection(&mut self, version: u64, q: Value, cx: &mut Context<Self>) {
+        let latest = q["latest"] == true;
+        let receipt = self.dispatch(version, q, cx);
+        self.vibe.selecting = Some(PageSelection { latest, receipt });
     }
     pub(super) fn dispatch(
         &mut self,
@@ -207,6 +218,7 @@ impl Desktop {
             let state = v.state();
             if state.version != version
                 || v.requested.is_some()
+                || v.selecting.is_some()
                 || state.selected().is_none()
                 || state.project != v.here.project
                 || !state.conversation.is_empty()
@@ -258,12 +270,16 @@ impl Desktop {
         Some(id)
     }
     fn dispatch_host(&mut self, version: u64, q: Value, cx: &mut Context<Self>) -> Option<String> {
+        let state = self.vibe.target_state();
+        if state.version != version || !state.connected || state.busy {
+            self.snackbar.show_snackbar(t("vibe.stale"));
+            return None;
+        }
         #[cfg(debug_assertions)]
         if self.vibe.sample {
             return self.simulate(q, cx);
         }
         let host = self.vibe.target_host().to_owned();
-        let state = self.vibe.target_state();
         let conn = self.vibe.connections.get(&host)?.clone();
         if !self.showing_vibe()
             || self
@@ -284,9 +300,6 @@ impl Desktop {
                     || host != self.vibe.here.host
                     || state.project != self.vibe.here.project
                     || state.conversation != self.vibe.here.conversation))
-            || state.version != version
-            || !state.connected
-            || state.busy
         {
             self.snackbar.show_snackbar(t("vibe.stale"));
             return None;
@@ -385,7 +398,7 @@ impl Desktop {
         self.vibe.task_scroll = ScrollHandle::new();
         #[cfg(debug_assertions)]
         if self.vibe.sample {
-            self.simulate(request, cx);
+            self.dispatch_selection(self.vibe.state().version, request, cx);
             return;
         }
         self.vibe.requested = (!project.is_empty()).then_some((host.clone(), request));
@@ -669,21 +682,24 @@ impl Desktop {
                 }
                 let enabled = settings[key] == true;
                 options = options.child(
-                    row().child(div().flex_1().min_w_0().child(t(label))).child(
-                        self.ask(
-                            format!("v-toggle-{key}"),
-                            t(if enabled {
-                                "vibe.disable"
-                            } else {
-                                "vibe.enable"
-                            }),
-                            "",
-                            json!({"op":"toggle","field":key,"context":t(label)}),
-                            cx,
-                        )
-                        .min_w(px(76.))
-                        .when(enabled, |d| d.bg(rgb(p.selection))),
-                    ),
+                    self.vcheckbox(
+                        format!("v-toggle-{key}"),
+                        t(label),
+                        enabled,
+                        cx,
+                        self.cmd_action(json!({"op":"toggle","field":key})),
+                    )
+                    .w_full()
+                    .h_auto()
+                    .min_h(px(CONTROL_HEIGHT))
+                    .py_1()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .child(on_off(enabled)),
+                    )
+                    .when(s.busy || !s.connected, |d| d.opacity(0.6)),
                 );
             }
             out = out.child(options);

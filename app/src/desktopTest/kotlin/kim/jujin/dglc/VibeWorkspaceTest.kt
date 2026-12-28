@@ -1,13 +1,143 @@
 package kim.jujin.dglc
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.scene.CanvasLayersComposeScene
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import kim.jujin.dglc.core.*
+import kim.jujin.dglc.storage.LocalRepository
+import kim.jujin.dglc.storage.MemoryCredentialStore
 import kim.jujin.dglc.ui.*
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
+// Render the shared UI into an in-memory canvas. No window or Android device is required.
+@OptIn(InternalComposeUiApi::class)
+internal fun inspectVibePanel(width: Int, height: Int, scale: Float = 1f, content: @Composable () -> Unit,
+                              check: (List<SemanticsNode>) -> Unit) = runTest {
+    lateinit var owner: SemanticsOwner
+    val windowSize = IntSize(width, height)
+    val platform = object : PlatformContext by PlatformContext.Empty {
+        override val windowInfo = object : WindowInfo by PlatformContext.Empty.windowInfo {
+            override val containerSize = windowSize
+        }
+        override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
+            override fun onSemanticsOwnerAppended(semanticsOwner: SemanticsOwner) { owner = semanticsOwner }
+            override fun onSemanticsOwnerRemoved(semanticsOwner: SemanticsOwner) = Unit
+            override fun onSemanticsChange(semanticsOwner: SemanticsOwner) = Unit
+            override fun onLayoutChange(semanticsOwner: SemanticsOwner, semanticsNodeId: Int) = Unit
+        }
+    }
+    // Run effects between frames, never synchronously inside a subcomposition's measure pass.
+    val scene = CanvasLayersComposeScene(size = windowSize, density = Density(1f, scale),
+        platformContext = platform, coroutineContext = coroutineContext)
+    try {
+        scene.setContent(content)
+        val canvas = Canvas(ImageBitmap(width, height))
+        scene.render(canvas, 0L)
+        testScheduler.runCurrent()
+        scene.render(canvas, 16_000_000L)
+        check(owner.getAllSemanticsNodes(true))
+    } finally { scene.close() }
+}
+
+internal fun List<SemanticsNode>.vibeControl(label: String) = single { node ->
+    node.config.contains(SemanticsActions.OnClick) &&
+        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+}
+
 class VibeWorkspaceTest {
+    private fun client(id: String = "lab") = WorkspaceTest.Connection(HostProfile(id, id, "example.test", username = "test"))
+
+    private fun splitChat(conversation: String = "first", live: () -> Boolean = { true }): VibeMemory {
+        val view = VibeMemory { live() }
+        view.host = "lab"
+        view.bind(client())
+        view.accept(view.host, VibeHostOverview(version = 1, connected = true, installed = true,
+            project = "p", conversation = conversation))
+        view.go(VibeScreen.Chat)
+        view.tabs.resize(true, view)
+        view.tabs.change(view) { it.split(it.activeGroup, SplitAxis.Horizontal, 1000f, 600f) }
+        return view
+    }
+
+    @Test fun composerReservesTouchTargetsInNarrowSplitAndInlineLayouts() {
+        val profile = buildJsonObject { put("model", "long-model".repeat(30)) }
+        val ready = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
+            conversations = listOf(VibeConversation("c", profile = profile)),
+            references = VibeReferences(id = "files", paths = listOf("src/".repeat(60))))
+        for (running in listOf(false, true)) {
+            val label = t(if (running) "vibe.stop" else "vibe.send")
+            for ((width, height, scale) in listOf(Triple(280, 132, 1f), Triple(320, 240, 2f), Triple(360, 460, 1.5f),
+                Triple(448, 192, 1f), Triple(640, 88, 1f), Triple(840, 480, 1f))) {
+                val view = VibeMemory()
+                view.host = "lab"
+                view.go(VibeScreen.Chat)
+                view.accept(view.host, if (running) ready.copy(status = "running", progress = VibeProgress("vibe.working")) else ready)
+                val draft = if (width == 320 || width == 448) "draft" else "draft @src"
+                view.editDraft(view.key, TextFieldValue(draft, TextRange(draft.length)))
+                view.reference = view.reference?.copy(id = "files")
+                var checked = false
+                inspectVibePanel(width, height, scale, { view.Conversation(false) { checked = it } }) { nodes ->
+                    val primary = nodes.vibeControl(label).boundsInRoot
+                    val checkbox = nodes.vibeControl(t("vibe.enter_send"))
+                    for (bounds in listOf(primary, checkbox.boundsInRoot)) {
+                        assertTrue(bounds.width >= 48 && bounds.height >= 48 && bounds.right <= width && bounds.bottom <= height,
+                            "$width x $height ($scale) $label $bounds")
+                    }
+                    assertFalse(primary.overlaps(checkbox.boundsInRoot))
+                    assertEquals(Role.Checkbox, checkbox.config[SemanticsProperties.Role])
+                    assertTrue(checkbox.config[SemanticsActions.OnClick].action!!.invoke())
+                    assertTrue(checked)
+                }
+            }
+        }
+    }
+
+    @Test fun inactiveChatShowsItsOwnComposerAndOnlyActivatesItsGroup() {
+        val view = VibeMemory()
+        view.host = "lab"
+        val chat = VibeConversation("chat", "Chat title", profile = buildJsonObject { put("model", "chat-model") })
+        val state = VibeHostOverview(connected = true, installed = true, project = "p", conversation = chat.id,
+            conversations = listOf(chat), messages = listOf(VibeMessage(seq = 1, body = "raw code block",
+                blocks = listOf(VibeBlock.Code("kt", "example")), links = listOf("file.kt"))))
+        view.accept(view.host, state)
+        view.go(VibeScreen.Chat)
+        val tabs = view.tabs
+        tabs.resize(true, view)
+        val left = tabs.workspace.activeGroup
+        view.editDraft(view.key, TextFieldValue("read-only draft"))
+        tabs.change(view) { it.split(left, SplitAxis.Horizontal, 900f, 420f) }
+        view.openProject(view.host, "other", "second")
+        view.pending = null
+        view.accept(view.host, state.copy(project = "other", conversation = "second", conversations = emptyList(), messages = emptyList()))
+        inspectVibePanel(900, 420, content = { Column { VibeGroups(view) {} } }) { nodes ->
+            val labels = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+            for (label in listOf(chat.name, "example", "read-only draft", "chat-model", t("vibe.read"))) assertContains(labels, label)
+            for (label in listOf(t("vibe.copy_code"), "file.kt", t("vibe.send"), t("vibe.stop"))) assertFalse(label in labels)
+            assertTrue(nodes.none { it.config.contains(SemanticsActions.SetText) })
+            assertTrue(nodes.vibeControl(t("vibe.read")).config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(left, tabs.workspace.activeGroup)
+            assertEquals(chat.id, view.pending.str("conversation"))
+            assertNull(view.popup)
+            assertTrue(view.pendingDrafts.isEmpty())
+        }
+    }
+
     @Test fun agentDiscoveryKeepsTheDraftAndUpdatesTheOpenPicker() {
         val view = VibeMemory()
         val state = vibeJson.decodeFromString<VibeHostOverview>("""{
@@ -202,6 +332,337 @@ class VibeWorkspaceTest {
             assertEquals("second", view.pending.str("conversation"))
             assertEquals(2, view.drafts.size)
         } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun mismatchedSelectionKeepsBothTabsAndRetriesTheOriginalTarget() {
+        for ((project, chat) in listOf("p" to "", "p" to "other", "other" to "wanted")) {
+            val view = splitChat(chat)
+            val tabs = view.tabs
+            view.openProject(view.host, "p", "wanted")
+            val before = tabs.workspace
+            val page = assertNotNull(tabs.selected)
+            view.submitSelection()
+            val wrong = view.overview.copy(busy = false, project = project, conversation = chat, ack = "request-1")
+            view.accept(view.host, wrong)
+            view.accept(view.host, wrong.copy(version = 3))
+            assertEquals(before, tabs.workspace)
+            assertEquals(page, tabs.selected)
+            assertTrue(view.loadingPage)
+            assertFalse(view.canSubmit)
+            assertFalse(view.attach("late reference"))
+            view.editDraft(view.key, TextFieldValue("late edit"))
+            assertTrue(view.drafts.isEmpty())
+            // A failed receipt cannot become valid on a subsequent poll.
+            val correct = wrong.copy(project = "p", conversation = "wanted")
+            view.accept(view.host, correct)
+            assertTrue(view.loadingPage)
+            tabs.change(view) { it.select(assertNotNull(before.activeTab)) }
+            assertEquals(page.selection(), view.pending)
+            view.submitSelection()
+            view.accept(view.host, correct.copy(ack = "request-2"))
+            assertFalse(view.loadingPage)
+            assertEquals(before, tabs.workspace)
+        }
+    }
+
+    @Test fun rejectedAndFailedSelectionsIgnoreLateRepliesUntilRetried() {
+        for (rejected in listOf(true, false)) {
+            var live = !rejected
+            val view = splitChat { live }
+            val tabs = view.tabs
+            val first = view.overview
+            view.openProject(view.host, "p", if (rejected) "" else null)
+            val page = assertNotNull(tabs.selected)
+            val before = tabs.workspace
+            view.submitSelection()
+            if (!rejected) view.accept(view.host, first.copy(error = "failed"))
+            view.accept(view.host, first.copy(conversation = "late", ack = "request-1"))
+            assertEquals(before, tabs.workspace)
+            assertEquals(page, tabs.selected)
+            assertTrue(view.loadingPage)
+            assertFalse(view.canSubmit)
+            live = true
+            tabs.change(view) { it.select(assertNotNull(before.activeTab)) }
+            assertEquals(page.selection(), view.pending)
+            view.submitSelection()
+            view.accept(view.host, first.copy(conversation = if (rejected) "" else "latest",
+                ack = if (rejected) "request-1" else "request-2"))
+            assertFalse(view.loadingPage)
+            assertEquals(view.overview.conversation, tabs.selected?.conversation)
+        }
+    }
+
+    private fun withIdeModel(check: (AppModel) -> Unit) {
+        val directory = java.nio.file.Files.createTempDirectory("dgl-vibe-selection").toFile()
+        val keys = object : KeyTools {
+            override fun ed25519(): GeneratedKey = error("unused")
+            override fun publicKey(credential: Credential): String = error("unused")
+        }
+        val model = AppModel(LocalRepository(directory), MemoryCredentialStore(), "test", keys) { _, _, _, _ ->
+            error("unexpected connection")
+        }
+        try { check(model) } finally { model.close(); directory.deleteRecursively() }
+    }
+
+    private fun List<SemanticsNode>.withText(label: String) = filter { node ->
+        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+    }
+
+    private fun List<SemanticsNode>.projectsBelow(label: String): SemanticsNode {
+        val hint = withText(label).single()
+        // The header also has a Projects menu. Use the action below the hint.
+        val button = filter { it.boundsInRoot.top >= hint.boundsInRoot.bottom }.vibeControl(t("vibe.projects"))
+        assertTrue(button.boundsInRoot.height >= 48)
+        return button
+    }
+
+    @Test fun rejectedSelectionCanReopenTheProjectOnPhoneAndWideScreens() = checkSelectionRetry(rejected = true)
+
+    @Test fun mismatchedSelectionCanReopenTheProjectOnPhoneAndWideScreens() = checkSelectionRetry(rejected = false)
+
+    private fun checkSelectionRetry(rejected: Boolean) = withIdeModel { model ->
+        for ((width, wide) in listOf(360 to false, 960 to true)) {
+            var live = !rejected
+            val view = VibeMemory { live }
+            val client = client()
+            val project = VibeProject("p", "Test project")
+            val first = VibeHostOverview(version = 1, connected = true, installed = true, project = project.id,
+                projects = listOf(project), conversation = "first", messages = listOf(VibeMessage(body = "Previous message")))
+            view.bind(client)
+            view.accept(client.host.id, first)
+            view.openProject(client.host.id, project.id, "wanted")
+            view.submitSelection()
+            if (!rejected) view.accept(view.host, first.copy(ack = "request-1"))
+            assertFalse(view.canSubmit)
+            val ide: @Composable () -> Unit = { view.Ide(model, {}, {}, {}) }
+            inspectVibePanel(width, 640, content = ide) { nodes ->
+                assertTrue(nodes.withText(t("preview.loading")).isEmpty(), "Still loading at width $width")
+                assertEquals(wide, view.tabs.wide)
+                assertTrue(nodes.withText("Previous message").isEmpty())
+                val button = nodes.projectsBelow(t("vibe.stale"))
+                assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertEquals(VibeScreen.Projects, view.popup)
+            // A late reply while the chooser is open cannot complete the rejected selection.
+            val reply = first.copy(conversation = "wanted", conversations = listOf(VibeConversation("wanted", "Wanted")),
+                messages = listOf(VibeMessage(body = "Selected message")))
+            view.accept(view.host, reply.copy(ack = "request-1"))
+            assertFalse(view.canSubmit)
+            assertNull(view.pending)
+            assertEquals(if (rejected) 0 else 1, client.requests.size)
+            live = true
+            inspectVibePanel(width, 640, content = ide) { nodes ->
+                assertTrue(nodes.vibeControl(project.name).config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertNull(view.popup)
+            assertEquals(project.id, view.pending.str("project"))
+            assertEquals(JsonPrimitive(true), view.pending?.get("latest"))
+            view.submitSelection()
+            inspectVibePanel(width, 640, content = ide) { nodes ->
+                assertEquals(1, nodes.withText(t("preview.loading")).size)
+                assertTrue(nodes.withText(t("vibe.stale")).isEmpty())
+                assertTrue(nodes.withText("Selected message").isEmpty())
+            }
+            view.accept(view.host, reply.copy(ack = if (rejected) "request-1" else "request-2"))
+            assertTrue(view.canSubmit)
+            inspectVibePanel(width, 640, content = ide) { nodes ->
+                assertEquals(1, nodes.withText("Selected message").size)
+                assertTrue(nodes.withText(t("preview.loading")).isEmpty())
+            }
+        }
+    }
+
+    @Test fun failedSelectionKeepsServerErrorAndPrioritizesConnectionGuidance() = withIdeModel { model ->
+        val view = VibeMemory()
+        val client = client()
+        val ready = VibeHostOverview(connected = true, installed = true, project = "p")
+        view.bind(client)
+        view.accept(client.host.id, ready)
+        view.openProject(client.host.id, "p", "wanted")
+        view.submitSelection()
+        val failed = ready.copy(error = "Server refused selection")
+        for (state in listOf(failed, failed.copy(connected = false), failed.copy(installed = false))) {
+            view.accept(view.host, state)
+            inspectVibePanel(360, 640, content = { view.Ide(model, {}, {}, {}) }) { nodes ->
+                val connected = state.connected && state.installed
+                assertEquals(1, nodes.withText(failed.error).size)
+                nodes.projectsBelow(t(if (connected) "vibe.stale" else "vibe.connect"))
+                assertTrue(nodes.withText(t(if (connected) "vibe.connect" else "vibe.stale")).isEmpty())
+                assertTrue(nodes.withText(t("preview.loading")).isEmpty())
+            }
+        }
+    }
+
+    @Test fun latePreviousChatCannotCompleteOrUndoASelection() {
+        val view = splitChat()
+        val first = view.overview
+        view.openProject(view.host, "p", "next")
+        val before = view.tabs.workspace
+        view.submitSelection()
+        val next = first.copy(conversation = "next", ack = "request-1")
+        view.accept(view.host, next.copy(ack = "old"))
+        assertTrue(view.loadingPage, "even the right ID needs its own receipt")
+        view.accept(view.host, first.copy(ack = "old"))
+        assertEquals(before, view.tabs.workspace)
+        view.accept(view.host, next)
+        assertFalse(view.loadingPage)
+        view.tabs.resize(false, view)
+        view.accept(view.host, first.copy(ack = "old"))
+        assertTrue(view.loadingPage)
+        view.tabs.resize(true, view)
+        assertEquals(before, view.tabs.workspace)
+        assertEquals("next", view.tabs.selected?.conversation)
+        assertTrue(view.loadingPage)
+        view.tabs.change(view) { it.select(assertNotNull(before.activeTab)) }
+        assertEquals("next", view.pending.str("conversation"))
+    }
+
+    @Test fun projectShortcutResolvesWhileNarrowAndReusesTheExistingGroup() {
+        for (chat in listOf("first", "next", "")) {
+            val view = splitChat()
+            val tabs = view.tabs
+            val original = tabs.workspace.groups.values.flatMap { it.tabs }.single()
+            val first = view.overview
+            view.openProject(view.host, "p")
+            val shortcut = assertNotNull(tabs.workspace.activeTab)
+            view.submitSelection()
+            tabs.resize(false, view)
+            view.accept(view.host, first.copy(conversation = chat, ack = "request-1"))
+            assertEquals(chat, tabs.selected?.conversation)
+            tabs.resize(true, view)
+            assertFalse(view.loadingPage)
+            assertEquals(if (chat == "first") original else shortcut, tabs.workspace.activeTab)
+            assertEquals(if (chat == "first") 1 else 2, tabs.workspace.groups.values.sumOf { it.tabs.size })
+        }
+    }
+
+    @Test fun projectShortcutRequiresItsOwnHostAndProjectAcrossResizes() {
+        val view = splitChat()
+        val tabs = view.tabs
+        val first = view.overview
+        view.openProject(view.host, "p")
+        val shortcut = assertNotNull(tabs.selected)
+        val before = tabs.workspace
+        tabs.resize(false, view)
+        view.submitSelection()
+        view.accept("elsewhere", first.copy(ack = "request-1"))
+        tabs.resize(true, view)
+        assertEquals(before, tabs.workspace)
+        assertEquals(shortcut, tabs.selected)
+        view.accept(view.host, first.copy(ack = "request-1", project = "other"))
+        view.accept(view.host, first.copy(ack = "request-1"))
+        assertTrue(view.loadingPage)
+        assertEquals(shortcut, tabs.selected)
+        tabs.change(view) { it.select(assertNotNull(before.activeTab)) }
+        assertEquals(shortcut.selection(), view.pending)
+        view.submitSelection()
+        view.accept(view.host, first.copy(ack = "request-2"))
+        assertFalse(view.loadingPage)
+        assertEquals(1, tabs.workspace.groups.values.sumOf { it.tabs.size })
+    }
+
+    @Test fun confirmedDeletionCanReturnToTheOpenNewChat() {
+        val view = splitChat("")
+        val tabs = view.tabs
+        val newChat = tabs.workspace.groups.values.flatMap { it.tabs }.single()
+        val empty = view.overview
+        view.openProject(view.host, "p", "existing")
+        view.submitSelection()
+        view.accept(view.host, empty.copy(conversation = "existing", ack = "request-1"))
+        assertTrue(view.canSubmit)
+        val receipt = assertNotNull(view.submit(command("delete", "confirmed" to true)))
+        view.accept(view.host, empty.copy(ack = receipt))
+        assertEquals(newChat, tabs.workspace.activeTab)
+        assertEquals("", tabs.selected?.conversation)
+        assertEquals(1, tabs.workspace.groups.values.sumOf { it.tabs.size })
+        assertFalse(view.loadingPage)
+    }
+
+    @Test fun hiddenSplitSnapshotsKeepChatMetadataUntilTheLastTabCloses() {
+        val view = VibeMemory()
+        val tabs = view.tabs
+        view.host = "lab"
+        val chat = VibeConversation("a", "First chat", profile = buildJsonObject { put("model", "first-model") })
+        val first = VibeHostOverview(connected = true, installed = true, project = "one", conversation = chat.id,
+            conversations = listOf(chat, VibeConversation("other")), seq = 7, ack = "private receipt",
+            messages = listOf(VibeMessage(seq = 7, body = "first")), tasks = listOf(VibeTask(id = "work")))
+        view.accept(view.host, first)
+        view.go(VibeScreen.Chat)
+        tabs.resize(true, view)
+        val page = assertNotNull(tabs.selected)
+        val chatId = assertNotNull(tabs.workspace.activeTab)
+        view.go(VibeScreen.Tasks)
+        val tasksId = assertNotNull(tabs.workspace.activeTab)
+        tabs.change(view) { it.split(it.activeGroup, SplitAxis.Horizontal, 1000f, 600f, newId = "right") }
+        // The first group is hidden before the next foreground snapshot arrives.
+        tabs.showing(emptySet())
+        view.openProject("lab", "two", "a")
+        view.pending = null
+        val other = first.copy(project = "two", conversations = listOf(chat.copy(name = "Other chat",
+            profile = buildJsonObject { put("model", "other-model") })), messages = emptyList())
+        view.accept(view.host, other)
+        val cached = assertNotNull(tabs.snapshot(page, other))
+        assertEquals(first.messages, cached.messages)
+        assertEquals(first.tasks, cached.tasks)
+        assertEquals(listOf(chat), cached.conversations)
+        assertEquals("", cached.ack)
+        assertEquals("other-model", view.composerProfile)
+        assertEquals("first-model", view.previewProfile(page))
+        tabs.showing(tabs.workspace.groups.keys)
+        val update = VibeHostOverview(version = 42, project = "one", conversation = "a", seq = 8,
+            messages = listOf(VibeMessage(seq = 8, body = "updated")))
+        tabs.remember(view.host, update, preview = true)
+        tabs.remember(view.host, first, preview = true)
+        tabs.remember("elsewhere", update.copy(seq = 9, messages = emptyList()), preview = true)
+        tabs.showing(emptySet())
+        tabs.resize(false, view)
+        assertTrue(tabs.background.isEmpty())
+        tabs.resize(true, view)
+        tabs.showing(tabs.workspace.groups.keys)
+        assertEquals(update.messages, tabs.snapshot(page, first, summary = true)?.messages)
+        assertEquals(42L, tabs.snapshot(page)?.version)
+        assertEquals(chat, view.previewChat(page))
+        assertEquals("first-model", view.previewProfile(page))
+        tabs.change(view) { it.close(chatId) }
+        assertEquals(update.messages, tabs.snapshot(assertNotNull(tabs.page(tasksId)))?.messages)
+        tabs.change(view) { it.close(tasksId) }
+        tabs.remember(view.host, update, preview = true)
+        assertNull(tabs.snapshot(page))
+    }
+
+    @Test fun newChatPreviewKeepsLocalChoicesSeparateFromProjectShortcutsAndFirstSend() {
+        val view = VibeMemory()
+        val tabs = view.tabs
+        view.host = "host"
+        view.bind(client(view.host))
+        val project = VibeProject("p", settings = Json.parseToJsonElement("""{"main":{"model":"default"}}"""))
+        val initial = VibeHostOverview(connected = true, installed = true, project = "p", projects = listOf(project))
+        view.accept(view.host, initial)
+        view.go(VibeScreen.Chat)
+        tabs.resize(true, view)
+        val page = assertNotNull(tabs.selected)
+        val id = assertNotNull(tabs.workspace.activeTab)
+        assertEquals("default", view.previewProfile(page))
+        view.picker = "chat"
+        view.chooseProfile(buildJsonObject { put("model", "custom") })
+        view.editDraft(view.key, TextFieldValue("unsent"))
+        tabs.change(view) { it.split(it.activeGroup, SplitAxis.Horizontal, 1000f, 600f) }
+        view.openProject("host", "p")
+        val shortcut = assertNotNull(tabs.selected)
+        assertNull(shortcut.conversation)
+        assertNull(tabs.snapshot(shortcut, initial))
+        assertEquals("", view.previewProfile(shortcut))
+        assertNull(view.drafts[shortcut.key])
+        view.submitSelection()
+        view.accept(view.host, initial.copy(conversation = "existing", ack = "request-1"))
+        assertEquals("default", view.composerProfile)
+        assertEquals("custom", view.previewProfile(page))
+        assertEquals("unsent", view.drafts[page.key]?.text)
+        assertNotNull(tabs.snapshot(page))
+        tabs.sent(page.key, "created")
+        assertNull(tabs.snapshot(page))
+        assertEquals("created", tabs.page(id)?.conversation)
+        assertEquals("existing", tabs.selected?.conversation)
     }
 
     @Test fun splitPagesReuseTheRightGroupAndFollowFirstSendReceipts() {
@@ -441,6 +902,189 @@ class VibeWorkspaceTest {
         assertNull(view.modelRequest(model))
     }
 
+    @Test fun draftEnterSelectsReferencesBeforeSendingAndShiftInsertsOneNewline() {
+        val view = VibeMemory()
+        view.host = "lab"
+        view.accept(view.host, VibeHostOverview(connected = true, installed = true, project = "p",
+            references = VibeReferences(id = "files", paths = listOf("src/a", "docs/b", "src/c"))))
+        view.go(VibeScreen.Chat)
+        val key = view.key
+        val typed = TextFieldValue("use @src", TextRange(8))
+        for (enabled in listOf(false, true)) {
+            for (pressed in listOf(Key.Enter, Key.NumPadEnter, null)) {
+                view.editDraft(key, typed)
+                view.reference = assertNotNull(view.reference).copy(id = "files", index = 1)
+                if (pressed == null) view.inputDraft(key, typed.insertDraft("\n"), enabled)
+                else assertTrue(view.draftEnter(key, pressed, enabled))
+                assertEquals("use @src/c ", view.drafts[key]?.text)
+                assertNull(view.reference)
+                assertNull(view.popup)
+            }
+            view.editDraft(key, typed)
+            view.reference = assertNotNull(view.reference).copy(id = "files")
+            assertTrue(view.draftEnter(key, Key.Enter, enabled, shift = true))
+            assertEquals(typed.insertDraft("\n"), view.drafts[key])
+            assertNull(view.reference)
+            val selection = TextFieldValue("one two", TextRange(7, 4))
+            view.editDraft(key, selection)
+            assertTrue(view.draftEnter(key, Key.NumPadEnter, enabled, shift = true))
+            assertEquals(TextFieldValue("one \n", TextRange(5)), view.drafts[key])
+            assertNull(view.popup)
+        }
+        val draft = TextFieldValue("send", TextRange(4))
+        view.editDraft(key, draft)
+        assertFalse(view.draftEnter(key, Key.Tab, true))
+        assertFalse(view.draftEnter("stale", Key.Enter, true))
+        assertFalse(view.draftEnter(key, Key.Enter, false))
+        view.inputDraft(key, draft.insertDraft("\n"), false)
+        assertEquals(draft.insertDraft("\n"), view.drafts[key])
+        assertNull(view.popup)
+        for (pressed in listOf(Key.Enter, Key.NumPadEnter)) {
+            view.editDraft(key, draft)
+            assertTrue(view.draftEnter(key, pressed, true))
+            assertEquals(VibeScreen.Models, view.popup, "Enter uses the same model selection as Send")
+            assertEquals(draft, view.drafts[key])
+            view.dismissPopup()
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test fun hardwareSendShortcutsSubmitOncePerPressRegardlessOfEnterSetting() = runTest {
+        val client = client()
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        val ready = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "a",
+            projects = listOf(VibeProject("p", settings = vibeJson.parseToJsonElement("""{"main":{"model":"test"}}"""))))
+        view.accept(view.host, ready)
+        view.go(VibeScreen.Chat)
+        val draft = TextFieldValue("send me", TextRange(7, 5))
+        for (enabled in listOf(false, true)) {
+            val focus = FocusRequester()
+            val scene = CanvasLayersComposeScene(size = IntSize(640, 240), coroutineContext = coroutineContext)
+            try {
+                view.editDraft(view.key, draft)
+                scene.setContent { view.DraftField(focus, false, false, false, enabled, {}, {}, {}) }
+                val canvas = Canvas(ImageBitmap(640, 240))
+                scene.render(canvas, 0L)
+                focus.requestFocus()
+                testScheduler.runCurrent()
+                var frame = 16_000_000L
+                scene.render(canvas, frame)
+                for (key in listOf(Key.Enter, Key.NumPadEnter)) for (ctrl in listOf(true, false)) {
+                    val press = KeyEvent(key, KeyEventType.KeyDown, isCtrlPressed = ctrl, isMetaPressed = !ctrl)
+                    val release = KeyEvent(key, KeyEventType.KeyUp)
+                    val count = client.requests.size
+                    view.accept(view.host, ready.copy(busy = true))
+                    assertTrue(scene.sendKeyEvent(press))
+                    view.accept(view.host, ready)
+                    assertTrue(scene.sendKeyEvent(press))
+                    assertEquals(count, client.requests.size)
+                    assertEquals(draft, view.drafts[view.key])
+                    scene.sendKeyEvent(release)
+                    view.editDraft(view.key, draft)
+                    assertTrue(scene.sendKeyEvent(press))
+                    assertEquals(count + 1, client.requests.size)
+                    assertEquals(command("send", "text" to draft.text).toString(), client.requests.last())
+                    assertEquals(draft, view.drafts[view.key])
+                    view.accept(view.host, ready.copy(ack = "request-${count + 1}"))
+                    assertNull(view.drafts[view.key])
+                    // Repeated downs must not send the next draft, even after a fast receipt.
+                    view.editDraft(view.key, draft)
+                    frame += 16_000_000L
+                    scene.render(canvas, frame)
+                    repeat(2) { assertTrue(scene.sendKeyEvent(press)) }
+                    assertEquals(count + 1, client.requests.size)
+                    scene.sendKeyEvent(release)
+                }
+            } finally { scene.close() }
+        }
+    }
+
+    @Test fun softEnterRetainsCommittedTextAndIgnoresCompositionAndMultilinePastes() {
+        val view = VibeMemory()
+        view.host = "lab"
+        view.accept(view.host, VibeHostOverview(connected = true, project = "p"))
+        view.go(VibeScreen.Chat)
+        val key = view.key
+        val prefix = "😀 "
+        for ((word, final) in listOf("하" to "한", "한" to "한", "にほんご" to "日本語")) {
+            val end = prefix.length + word.length
+            val composing = TextFieldValue(prefix + word + "!", TextRange(end), TextRange(prefix.length, end))
+            val committed = TextFieldValue(prefix + final + "!", TextRange(prefix.length + final.length))
+            val newline = committed.insertDraft("\n")
+            view.editDraft(key, composing)
+            assertFalse(view.draftEnter(key, Key.Enter, true))
+            assertFalse(view.draftEnter(key, Key.NumPadEnter, true, shift = true))
+            assertFalse(view.draftEnter(key, Key.Enter, false, shortcut = true))
+            assertEquals(composing, view.drafts[key])
+            assertNull(composing.beforeSoftEnter(newline.copy(composition = composing.composition)))
+            assertNull(composing.beforeSoftEnter(committed))
+            assertEquals(committed, composing.beforeSoftEnter(newline))
+            view.inputDraft(key, newline, true)
+            assertEquals(committed, view.drafts[key])
+            assertEquals(VibeScreen.Models, view.popup)
+            view.dismissPopup()
+        }
+        val selected = TextFieldValue("a word b", TextRange(6, 2))
+        assertEquals(selected, selected.beforeSoftEnter(selected.insertDraft("\n")))
+        for (paste in listOf("a\nb", "text\n", "\n\n", "한글\n日本語\n", "\r\n")) {
+            view.editDraft(key, selected)
+            val next = selected.insertDraft(paste)
+            assertNull(selected.beforeSoftEnter(next))
+            view.inputDraft(key, next, true)
+            assertEquals(next, view.drafts[key])
+            assertNull(view.popup)
+        }
+        val existing = TextFieldValue("a\nb", TextRange(1))
+        assertNull(existing.beforeSoftEnter(existing.copy(selection = TextRange(2))))
+        assertNull(existing.beforeSoftEnter(TextFieldValue("a\nb\n", TextRange(4))))
+        assertNull(existing.beforeSoftEnter(TextFieldValue("a\n\nb", TextRange(1, 2))))
+        assertTrue(view.pendingDrafts.isEmpty())
+    }
+
+    @Test fun blockedEnterKeepsTheDraftAndSelectionWithoutOpeningThePicker() {
+        val view = VibeMemory()
+        view.host = "lab"
+        view.go(VibeScreen.Chat)
+        val ready = VibeHostOverview(connected = true, project = "p")
+        val selected = TextFieldValue("keep this", TextRange(9, 5))
+        for (state in listOf(ready.copy(connected = false), ready.copy(busy = true), ready.copy(status = "running"),
+            ready.copy(status = "waiting"), ready.copy(status = "stopping"))) {
+            view.accept(view.host, state)
+            view.editDraft(view.key, selected)
+            for (pressed in listOf(Key.Enter, Key.NumPadEnter)) {
+                assertTrue(view.draftEnter(view.key, pressed, enterSends = true))
+                assertFalse(view.draftEnter(view.key, pressed, enterSends = false))
+            }
+            view.inputDraft(view.key, selected.insertDraft("\n"), enterSends = true)
+            assertEquals(selected, view.drafts[view.key])
+            view.inputDraft(view.key, selected.insertDraft("\n"), enterSends = false)
+            assertEquals(selected.insertDraft("\n"), view.drafts[view.key])
+            assertNull(view.popup)
+            for (enabled in listOf(false, true)) {
+                view.editDraft(view.key, selected)
+                assertTrue(view.draftEnter(view.key, Key.NumPadEnter, enabled, shortcut = true))
+                assertEquals(selected, view.drafts[view.key])
+                assertNull(view.popup)
+                assertTrue(view.draftEnter(view.key, Key.Enter, enabled, shift = true))
+                assertEquals(selected.insertDraft("\n"), view.drafts[view.key])
+            }
+        }
+        view.accept(view.host, ready)
+        view.editDraft(view.key, selected)
+        view.openProject(view.host, "next")
+        assertFalse(view.canSubmit)
+        for (enabled in listOf(false, true)) {
+            assertTrue(view.draftEnter(view.key, Key.Enter, enabled))
+            assertTrue(view.draftEnter(view.key, Key.Enter, enabled, shortcut = true))
+            view.inputDraft(view.key, selected.insertDraft("\n"), enabled)
+            assertEquals(selected, view.drafts[view.key])
+        }
+        assertNull(view.popup)
+        assertTrue(view.pendingDrafts.isEmpty())
+    }
+
     @Test fun fileReferencesPreserveSelectionsCompositionAndRejectLateResponses() {
         val view = VibeMemory()
         val path = "src/한글 日本語.rs"
@@ -577,6 +1221,19 @@ class VibeWorkspaceTest {
         }
         view.back()
         assertEquals(VibeScreen.Home,view.screen)
+        view.bind(client("a"))
+        view.tabs.resize(true, view)
+        view.go(VibeScreen.HomeLogs)
+        val row = rows.first()
+        view.openHomeLog(row)
+        view.submitSelection()
+        assertEquals(row, view.openingLog)
+        view.accept(row.host, a.copy(project = row.event.project, conversation = row.event.conversation, ack = "request-1"))
+        assertNull(view.openingLog)
+        assertFalse(view.loadingPage)
+        assertEquals("a:p:c", view.tabs.selected?.key)
+        view.back()
+        assertEquals(VibeScreen.HomeLogs, view.screen)
     }
     @Test fun logFiltersScopeSearchAndBodyRequestsToTheVisibleHistory() {
         val view = VibeMemory()
@@ -725,8 +1382,11 @@ class VibeWorkspaceTest {
         val json = Json { encodeDefaults = true }
         val old = json.decodeFromString<Preferences>("{}")
         assertFalse(old.vibeMode)
+        assertFalse(old.vibeEnterSends)
         assertFalse(json.encodeToString(old).contains("vibeMode"))
+        assertFalse(json.encodeToString(old).contains("vibeEnterSends"))
         assertTrue(json.decodeFromString<Preferences>(json.encodeToString(old.copy(vibeMode = true))).vibeMode)
+        assertTrue(json.decodeFromString<Preferences>(json.encodeToString(old.copy(vibeEnterSends = true))).vibeEnterSends)
     }
     @Test fun semanticSnapshotsPreserveApprovalRevisions() {
         val state = vibeJson.decodeFromString<VibeHostOverview>("""{

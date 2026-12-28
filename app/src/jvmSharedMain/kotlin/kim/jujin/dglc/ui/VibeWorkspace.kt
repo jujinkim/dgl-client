@@ -110,11 +110,11 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
             if (missing) editHost(h) else model.connectVibeHost(h)
         }
     }
-    LaunchedEffect(visible,connections,host,onHome,refresh,target,browsing) {
-        clients.keys.toList().filter { it !in connections }.forEach { id ->
-            unbind(id)
-            if (id !in saved) hosts.remove(id)
-        }
+    LaunchedEffect(visible,connections,host,onHome,refresh,target,browsing,saved.keys) {
+        clients.keys.toList().filter { it !in connections }.forEach(::unbind)
+        // The profile can be removed long after its last connection disappeared.
+        hosts.keys.toList().filter { it !in saved && it !in connections }.forEach { hosts.remove(it) }
+        this@Subscribe.tabs.retainHosts(saved.keys)
         if (!visible) return@LaunchedEffect
         while (true) {
             for ((id,client) in connections) {
@@ -131,7 +131,7 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
                 }
                 snapshot.onFailure { warning=t("vibe.error") }.getOrNull()?.let { state ->
                     if (!receive(client, before, state)) return@let
-                    if (selected && state.connected && !state.busy && pending==null && id in saved) {
+                    if (selected && state.connected && !state.busy && !loadingPage && id in saved) {
                         project?.let { p ->
                             val recent = RecentProject(p.id,p.name)
                             if (model.local.value.preferences.vibeRecent[id]?.firstOrNull()!=recent) {

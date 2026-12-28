@@ -54,10 +54,6 @@ class AndroidVibeTest {
             fixture.getJSONArray("approvals").put(JSONObject().put("id", "new").put("kind", "permission")
                 .put("body", "Read file?").put("revision", 1))
         }
-        @Synchronized fun switchWithLateList() {
-            fixture.put("version",fixture.getLong("version") + 1).put("project","1").put("conversation","3")
-            fixture.getJSONObject("references").put("loading", false)
-        }
         @Synchronized override fun vibeOverview(after: Long, summary: Boolean): String? {
             if (!summary) detailReads++
             return fixture.takeIf { it.getLong("version") != after }?.toString()
@@ -131,8 +127,15 @@ class AndroidVibeTest {
                 "orchestrate" -> edits++
                 "snapshot" -> {
                     selection = q
-                    fixture.remove("references")
-                    fixture.put("project",q.getString("project")).put("conversation",q.optString("conversation","0"))
+                    val project = q.getString("project")
+                    val chat = if (q.optBoolean("latest")) {
+                        val summaries = fixture.getJSONArray("summaries")
+                        (0 until summaries.length()).asSequence().map { summaries.getJSONObject(it) }
+                            .firstOrNull { it.getString("project") == project }?.getString("conversation").orEmpty()
+                    } else q.optString("conversation", "0")
+                    if (delayList) fixture.optJSONObject("references")?.put("loading", false)
+                    else fixture.remove("references")
+                    fixture.put("project", project).put("conversation", chat)
                     if (fixture.getString("conversation").isEmpty()) {
                         fixture.put("status","").put("run","")
                         fixture.remove("progress")
@@ -186,7 +189,7 @@ class AndroidVibeTest {
         val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 840
         val back = { instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) }
         if (!wide) awaitNode(t("common.more"),true)
-        awaitNode(t(if (wide) "vibe.setup" else "common.settings"),true)
+        awaitNode(t("vibe.setup"),true)
         awaitNode(t("vibe.agent_connections"))
         if (!wide) awaitNode(t("vibe.agent_connections"),true)
         awaitNode("Codex")
@@ -243,7 +246,7 @@ class AndroidVibeTest {
             assertTrue(left.right <= right.left)
         }
         awaitNode(t("common.more"), true)
-        for (label in listOf("vibe.projects", "vibe.tasks", "vibe.logs", "common.settings", "vibe.home")) awaitNode(t(label))
+        for (label in listOf("vibe.projects", "vibe.tasks", "vibe.logs", "vibe.setup", "vibe.home")) awaitNode(t(label))
         automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         awaitNode(t("vibe.approval") + " 1")
     }
@@ -576,8 +579,13 @@ class AndroidVibeTest {
         sample.delayList = true
         typeInEditor("private @start")
         runBlocking { withTimeout(5000) { while (sample.referenceReads == reads) delay(25) } }
-        sample.switchWithLateList()
+        // Deliver the old file list with an acknowledged project selection, also on split screens.
+        scenario.onActivity { it.window.insetsController?.hide(android.view.WindowInsets.Type.ime()) }
+        awaitNode("DGL · Mac Studio", true)
+        awaitNode("Dashboard · Mac Studio", true)
         awaitNode("Dashboard · Mac Studio")
+        assertEquals("1", sample.selection?.getString("project"))
+        assertTrue(sample.selection?.optBoolean("latest") == true)
         automation.clearCache()
         val root = automation.rootInActiveWindow
         assertNull(find(root, "docs/start.md"))

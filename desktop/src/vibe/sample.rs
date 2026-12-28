@@ -173,6 +173,13 @@ impl Desktop {
                     }
                 }
             }
+            "toggle" => {
+                let field = q["field"].as_str()?;
+                let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
+                project.settings[field] = (project.settings[field] != true).into();
+                // Keep the displayed version busy until the deferred reply arrives.
+                self.vibe.hosts.get_mut(&host)?.busy = true;
+            }
             "orchestrate" => {
                 if let Some(c) = state
                     .conversations

@@ -4,15 +4,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kim.jujin.dglc.core.t
@@ -72,7 +76,7 @@ private fun TextFieldValue.token(key: String): ReferenceSearch? {
 }
 
 internal fun VibeMemory.editDraft(chatKey: String, value: TextFieldValue) {
-    if (chatKey != key || pending != null) return
+    if (chatKey != key || loadingPage) return
     drafts[chatKey] = value
     // Leave composition and its selection entirely to the input method.
     if (value.composition != null) return
@@ -87,7 +91,7 @@ internal fun VibeMemory.editDraft(chatKey: String, value: TextFieldValue) {
 
 internal fun VibeMemory.startReference(): Boolean {
     val old = drafts[key] ?: TextFieldValue()
-    if (old.composition != null || pending != null) return false
+    if (old.composition != null || loadingPage) return false
     if (old.token(key) != null) editDraft(key, old)
     else {
         val marker = if (old.text.getOrNull(old.selection.min - 1)?.boundary() == false) " @" else "@"
@@ -98,7 +102,7 @@ internal fun VibeMemory.startReference(): Boolean {
 }
 
 private fun VibeMemory.currentSearch(search: ReferenceSearch): TextFieldValue? {
-    if (reference !== search || search.key != key || pending != null) return null
+    if (reference !== search || search.key != key || loadingPage) return null
     val draft = drafts[key] ?: return null
     val active = draft.token(key) ?: return null
     return draft.takeIf { active.query == search.query && active.range == search.range }
@@ -121,6 +125,61 @@ internal fun VibeMemory.pickReference(search: ReferenceSearch, path: String): Bo
     return true
 }
 
+private fun VibeReferences?.pathsFor(search: ReferenceSearch?): List<String> {
+    if (this == null || search == null || id != search.id || failed || loading) return emptyList()
+    return paths.filter { it.contains(search.query, ignoreCase = true) }
+}
+
+// Accept a single newline at the selection, including an IME's final replacement
+// of the composing span. A paste or an edit elsewhere stays a normal text edit.
+internal fun TextFieldValue.beforeSoftEnter(next: TextFieldValue): TextFieldValue? {
+    val newline = next.selection.start - 1
+    if (next.composition != null || !next.selection.collapsed || next.text.getOrNull(newline) != '\n' ||
+        next.text == text) return null
+    val range = composition ?: selection
+    val suffix = text.length - range.max
+    if (newline < range.min || next.text.length != newline + 1 + suffix ||
+        !next.text.regionMatches(0, text, 0, range.min) ||
+        !next.text.regionMatches(newline + 1, text, range.max, suffix)) return null
+    if (composition == null) return takeIf { newline == range.min }
+    if (newline == range.min || newline > range.max ||
+        next.text.substring(range.min, newline).any { it == '\n' || it == '\r' }) return null
+    return TextFieldValue(next.text.removeRange(newline, newline + 1), TextRange(newline))
+}
+
+internal fun VibeMemory.draftEnter(
+    chatKey: String, pressed: Key, enterSends: Boolean, shift: Boolean = false, shortcut: Boolean = false,
+): Boolean {
+    if (chatKey != key || (pressed != Key.Enter && pressed != Key.NumPadEnter)) return false
+    val draft = drafts[chatKey] ?: TextFieldValue()
+    if (draft.composition != null) return false
+    if (loadingPage) return true
+    if (shift) {
+        editDraft(chatKey, draft.insertDraft("\n"))
+        return true
+    }
+    if (!shortcut) {
+        reference?.takeIf { it.key == chatKey }?.let { search ->
+            val path = overview.references.pathsFor(search).getOrNull(search.index)
+            if (path != null && pickReference(search, path)) return true
+        }
+        if (!enterSends) return false
+    }
+    send()
+    return true
+}
+
+internal fun VibeMemory.inputDraft(chatKey: String, next: TextFieldValue, enterSends: Boolean) {
+    if (chatKey != key || loadingPage) return
+    val draft = drafts[chatKey] ?: TextFieldValue()
+    val committed = draft.beforeSoftEnter(next)
+    if (committed != null) {
+        if (draft.composition != null) editDraft(chatKey, committed)
+        if (draftEnter(chatKey, Key.Enter, enterSends)) return
+    }
+    editDraft(chatKey, next)
+}
+
 private fun VibeMemory.readReferences(search: ReferenceSearch) {
     val state = overview
     if (currentSearch(search) == null || search.id != null || state.busy || !state.connected || !state.installed) return
@@ -130,22 +189,39 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
     reference = search.copy(id = id.orEmpty())
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun EnterSendCheckbox(checked: Boolean, change: (Boolean) -> Unit, compact: Boolean) {
+    val label = t("vibe.enter_send")
+    TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(t("vibe.enter_send_hint")) } }, state = rememberTooltipState(), focusable = false) {
+        val toggle = Modifier.heightIn(min = VibeTarget).toggleable(checked, role = Role.Checkbox, onValueChange = change)
+        if (compact) Column(toggle.width(88.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            AccentCheckbox(checked, onCheckedChange = null)
+            Text(label, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else Row(toggle.widthIn(max = 144.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+            AccentCheckbox(checked, onCheckedChange = null)
+            Text(label, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable internal fun VibeMemory.DraftField(
-    focus: FocusRequester, inline: Boolean, short: Boolean, primary: @Composable () -> Unit,
+    focus: FocusRequester, inline: Boolean, short: Boolean, narrow: Boolean,
+    enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit,
+    primary: @Composable () -> Unit, tools: @Composable RowScope.() -> Unit,
 ) {
     val chatKey = key
     val draft = drafts[chatKey] ?: TextFieldValue()
-    val search = reference?.takeIf { it.key == chatKey && pending == null && draft.composition == null }
+    val search = reference?.takeIf { it.key == chatKey && !loadingPage && draft.composition == null }
     val state = overview
     LaunchedEffect(search, state.busy, state.connected, state.installed, clients[host]) {
         if (search != null) readReferences(search)
     }
     val result = state.references?.takeIf { it.id == search?.id }
-    val paths = remember(result, search?.query) {
-        if (search == null || result == null || result.failed || result.loading) emptyList()
-        else result.paths.filter { it.contains(search.query, ignoreCase = true) }
-    }
+    val paths = remember(result, search?.query) { result.pathsFor(search) }
     fun act(key: Key): Boolean {
         if (search == null || reference !== search) return false
         if (key == Key.Escape) return cancelReference(search)
@@ -160,9 +236,21 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
         }
         return true
     }
-    fun handle(event: KeyEvent): Boolean =
-        event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isShiftPressed &&
-            !event.isAltPressed && !event.isMetaPressed && act(event.key)
+    // Both key routes and auto-repeat share the same press, even across a fast send receipt.
+    val held = remember(chatKey) { mutableSetOf<Key>() }
+    fun handle(event: KeyEvent): Boolean {
+        val key = event.key
+        if (event.type == KeyEventType.KeyUp) return held.remove(key)
+        if (event.type != KeyEventType.KeyDown || event.isAltPressed) return false
+        val shortcut = event.isCtrlPressed || event.isMetaPressed
+        if (key != Key.Enter && key != Key.NumPadEnter)
+            return !shortcut && !event.isShiftPressed && act(key)
+        if (key in held) return true
+        if (shortcut && event.isShiftPressed) return false
+        if (!draftEnter(chatKey, key, enterSends, event.isShiftPressed, shortcut)) return false
+        held.add(key)
+        return true
+    }
     VibeBack(search != null) { act(Key.Escape) }
     if (search != null && !inline) {
         if (result?.truncated == true) VLabel(t("vibe.reference_partial"), Modifier.padding(horizontal = 8.dp))
@@ -189,30 +277,43 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
             VAction(t("vibe.cancel")) { if (act(Key.Escape)) focus.requestFocus() }
         }
     }
-    // A hardware Enter can be converted to commitText("\n") by the IME before
-    // onPreviewKeyEvent. During composition, search is null and all keys pass through.
+    // Consume Shift+Enter before the IME can turn it into an unmodified commitText("\n").
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
-        OutlinedTextField(draft, { next ->
-            // Software keyboards may submit a newline without a key event.
-            val enter = search != null && next.text.length == draft.text.length + 1 && next == draft.insertDraft("\n")
-            if (!enter || !act(Key.Enter)) editDraft(chatKey, next)
-        },
+        OutlinedTextField(draft, { next -> inputDraft(chatKey, next, enterSends) },
             Modifier.weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLowest).focusRequester(focus)
+                .onFocusChanged { if (!it.isFocused) held.clear() }
                 .onPreInterceptKeyBeforeSoftKeyboard(::handle).onPreviewKeyEvent(::handle),
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor=androidx.compose.ui.graphics.Color.Transparent,
                 unfocusedBorderColor=androidx.compose.ui.graphics.Color.Transparent),
-            maxLines = if (short) 1 else 4, placeholder = { Text(t("vibe.message"), fontSize = 14.sp) })
+            maxLines = if (short) 1 else 4, placeholder = {
+                Text(t("vibe.message"), fontSize = 14.sp, maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
+            })
         if (inline) {
-            if (search != null) {
+            // Only the field and suggestions share the remaining width. A long
+            // path cannot shrink the checkbox or the send/stop touch target.
+            if (search != null) Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically) {
                 paths.getOrNull(search.index)?.let { path ->
-                    VAction(path, true, Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                    VAction(path, true) {
                         if (act(Key.Enter)) focus.requestFocus()
                     }
                     VIcon(UiIcons.arrowDown, t("vibe.forward")) { act(Key.DirectionDown) }
                 }
                 VAction(t("vibe.cancel")) { if (act(Key.Escape)) focus.requestFocus() }
             }
+            EnterSendCheckbox(enterSends, onEnterSendsChange, compact = true)
+            primary()
+        }
+    }
+    if (!inline) {
+        if (narrow) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(VibeGap), content = tools)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+            if (!narrow) tools()
+            EnterSendCheckbox(enterSends, onEnterSendsChange, compact = false)
+            if (narrow) Spacer(Modifier.weight(1f))
             primary()
         }
     }

@@ -54,11 +54,19 @@ internal data class HomeLogRow(val host: String, val source: String, val event: 
 internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? = null,
                           private val live: (ClientConnection) -> Boolean = { true }) {
     val tabs = VibeTabs(geometry)
-    private var selecting by mutableStateOf<String?>(null)
+    // A null receipt keeps a rejected target covered until the user retries or navigates away.
+    private data class PageSelection(val page: VibeTab, val receipt: String?)
+    private var selecting by mutableStateOf<PageSelection?>(null)
+    val selectionRejected get() = selecting?.let { it.receipt == null } == true
+    val requestedPage get() = pending?.let { request ->
+        VibeTab(screen, host, request.str("project"),
+            if (request["latest"] == JsonPrimitive(true)) null else request.str("conversation"))
+    } ?: selecting?.page
+    private val pendingDeletes = mutableMapOf<String, Pair<String, String>>()
     val loadingPage get() = pending != null || selecting != null ||
-        (tabs.wide && screen in listOf(VibeScreen.Chat, VibeScreen.Code, VibeScreen.Files, VibeScreen.Changes,
+        (screen in listOf(VibeScreen.Chat, VibeScreen.Code, VibeScreen.Files, VibeScreen.Changes,
             VibeScreen.Diff, VibeScreen.Tasks, VibeScreen.Logs) &&
-            tabs.selected?.let { it.host != host || !it.matches(overview) } == true)
+            tabs.foreground?.let { it.host != host || !it.matches(overview) } == true)
     var screen by mutableStateOf(VibeScreen.Home)
     val onHome get() = screen == VibeScreen.Home || screen == VibeScreen.HomeLogs
     private val history = mutableListOf<VibePlace>()
@@ -155,7 +163,6 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             prompt = null
             warning = t("vibe.session_error")
         }
-        if (id == host) selecting = null
         clients.remove(id)
         generations.remove(id)
         val old = hosts[id] ?: return
@@ -172,7 +179,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (id == host && !onHome && pending == null) {
             // The visible page may have changed while the previous connection was busy.
             // Only restore selection. A lost mutation is never queued on a new connection.
-            val page = tabs.selected?.takeIf { tabs.wide && it.host == id && it.screen == screen }
+            val page = requestedPage ?: tabs.foreground?.takeIf { it.host == id && it.screen == screen }
+            selecting = null
             if (page != null) pending = page.selection()
             else if (overview.project.isNotEmpty())
                 pending = command("snapshot", "project" to overview.project, "conversation" to overview.conversation)
@@ -195,8 +203,10 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     private var logReceipt: String? = null
     var warning by mutableStateOf("")
     val overview get() = hosts[host] ?: VibeHostOverview()
+    val running get() = overview.status in listOf("running", "waiting", "stopping")
+    val canSubmit get() = overview.connected && !overview.busy && !loadingPage
     val project get() = overview.projects.find { it.id == overview.project }
-    val chat get() = overview.conversations.find { it.id == overview.conversation }
+    val chat get() = if (loadingPage) null else overview.conversations.find { it.id == overview.conversation }
     val scope get() = "$host:${overview.project}"
     val key get() = "$scope:${overview.conversation}"
     val drafts = mutableStateMapOf<String, TextFieldValue>()
@@ -211,8 +221,25 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     val orchestrating get() = chat?.let { it.orchestrate == 1 }
         ?: ((initialOptions?.get("orchestrate") ?: project?.settings.getField("orchestrate")) == JsonPrimitive(true))
 
+    fun previewChat(page: VibeTab): VibeConversation? {
+        val state = hosts[page.host]
+        return state?.conversations?.find { state.project == page.project && it.id == page.conversation }
+            ?: tabs.snapshot(page)?.conversations?.firstOrNull()
+    }
+
+    fun previewProfile(page: VibeTab): String {
+        val choice = when (page.conversation) {
+            null -> return ""
+            "" -> overrides[page.key]?.get("profile")
+            else -> previewChat(page)?.profile as? JsonObject
+        }
+        val project = hosts[page.host]?.projects?.find { it.id == page.project }
+            ?: tabs.snapshot(page)?.projects?.firstOrNull()
+        return (choice ?: project?.settings.getField("main")).profile()
+    }
+
     private fun setInitialOption(name: String, value: JsonElement) {
-        if (project == null || pending != null || overview.conversation.isNotEmpty()) return
+        if (project == null || loadingPage || overview.conversation.isNotEmpty()) return
         overrides[key] = JsonObject(initialOptions.orEmpty() + (name to value))
     }
     fun toggleOrchestration() {
@@ -260,7 +287,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     var query by mutableStateOf("")
     var search by mutableStateOf(false)
     var picker by mutableStateOf("")
-    val task get() = if (onHome || pending != null) "" else logState.task
+    val task get() = if (onHome || loadingPage) "" else logState.task
     private var assignment by mutableStateOf<VibeApproval?>(null)
     val selectedTask get() = overview.tasks.find { it.id == task }
     val planApproval get() = overview.approvals.singleOrNull { it.kind == "plan" || it.kind == "limit" }
@@ -334,13 +361,15 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
 
     fun submitSelection() {
         val request = pending ?: return
+        val page = requestedPage ?: return
         pending = null
         if (!overview.installed) {
+            selecting = PageSelection(page, null)
             go(VibeScreen.Projects)
             return
         }
         val receipt = submit(request)
-        if (tabs.wide) selecting = receipt
+        selecting = PageSelection(page, receipt)
         if (openingLog != null) {
             logReceipt = receipt
             if (receipt == null) {
@@ -379,11 +408,12 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         }
         if (to == VibeScreen.Code || to == VibeScreen.Diff) docks.explorer = null
         screen = to
-        if (to == VibeScreen.Home || switching) selecting = null
+        if (to == VibeScreen.Home || to == VibeScreen.Terminal || switching) selecting = null
         if (!switching) tabs.show(this)
     }
 
     fun activatePage(page: VibeTab?) {
+        val interrupted = selecting != null || pending != null
         openingFile = null
         reference = null
         openingLog = null
@@ -401,7 +431,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val wasHome = onHome
         host = page.host
         screen = page.screen
-        if (wasHome || !page.matches(overview) || !overview.connected || overview.busy) {
+        if (wasHome || interrupted || !page.matches(overview) || !overview.connected || overview.busy) {
             pending = page.selection()
         }
         refresh++
@@ -463,6 +493,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val id = runCatching { client?.vibeRequest(expected, request.toString()) }.getOrNull()
         warning = if (id == null) t("vibe.stale") else ""
         if (id != null) {
+            if (q.str("op") == "delete") pendingDeletes[host] = id to key
             if (sending) {
                 // A submodule prompt sends its own message and never consumes composer text.
                 val text = q.str("text").takeUnless { "target" in q }
@@ -486,7 +517,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             }
             // Finishing a different agent's check does not invalidate the reviewed choice.
             val agent = q.str("agent").ifEmpty { q.getField("profile").str("agent") }
-            val version = if (q.str("op") in setOf("hook", "model", "toggle", "removeRole") &&
+            val version = if (q.str("op") in setOf("hook", "model", "removeRole") &&
                 original.checkingAgents != overview.checkingAgents &&
                 original.project == overview.project && original.conversation == overview.conversation &&
                 original.projects.find { it.id == original.project } == project &&
@@ -501,6 +532,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (hooks != null) prompt = prompt?.copy(hooks = hooks)
     }
     fun send() {
+        if (!canSubmit || running) return
         val draft = drafts[key] ?: return
         if (draft.composition != null || draft.text.isBlank()) return
         if (composerProfile.isEmpty()) {
@@ -512,7 +544,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     }
     fun attach(value: String): Boolean {
         val old = drafts[key] ?: TextFieldValue()
-        if (pending != null || old.composition != null) return false
+        if (loadingPage || old.composition != null) return false
         reference = null
         drafts[key] = old.insertDraft(value)
         if (screen == VibeScreen.Code || screen == VibeScreen.Diff) docks.revealChat()
@@ -552,17 +584,34 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         } else active[scope] = next.second
     }
 
+    private fun acceptSelection(id: String, state: VibeHostOverview) {
+        val selection = selecting ?: return
+        val page = selection.page
+        if (page.host != id || selection.receipt == null) return
+        if (!state.connected || !state.installed || (!state.busy && state.error.isNotEmpty())) {
+            selecting = selection.copy(receipt = null)
+            if (state.error.isNotEmpty()) warning = state.error
+        } else if (!state.busy && state.ack == selection.receipt) {
+            // A deleted conversation can return an empty ID even with the right receipt.
+            if (page.project != state.project || (page.conversation != null && page.conversation != state.conversation)) {
+                selecting = selection.copy(receipt = null)
+                warning = t("vibe.stale")
+                return
+            }
+            selecting = null
+            if (page.conversation == null) tabs.resolved(page, state)
+        }
+    }
+
     fun accept(id: String, state: VibeHostOverview) {
         val previous = hosts.put(id, state)
         if (previous != null && (previous.project != state.project || previous.conversation != state.conversation))
             tabs.remember(id, previous)
-        if (id == host && !state.busy && pending == null) {
-            val target = selecting
-            selecting = null
-            if (registration?.first != id && state.connected && (target == null || state.ack == target) &&
-                screen !in listOf(VibeScreen.Home, VibeScreen.HomeLogs, VibeScreen.Projects) && prompt?.sessions == null &&
-                (target != null || pendingDrafts[id]?.id == state.ack || previous?.conversation != state.conversation))
-                tabs.resolved(id, state)
+        val deleted = if (!state.busy) pendingDeletes.remove(id) else null
+        if (id == host && pending == null && !onHome && registration?.first != id && prompt?.sessions == null) {
+            if (selecting != null) acceptSelection(id, state)
+            else if (deleted != null && state.connected && state.error.isEmpty() && state.ack == deleted.first &&
+                state.conversation.isEmpty()) tabs.deleted(deleted.second, state.project)
         }
         if (id == projectHost && prompt?.folders != null && (!state.connected || !state.installed)) prompt = null
         if (registration?.first == id && !state.busy) {
@@ -575,8 +624,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val target = openingLog
         if (target != null && target.host == id && (!state.connected || (pending == null && !state.busy))) {
             openingLog = null
-            if (!state.connected || state.ack != logReceipt || target.event.project != state.project ||
-                target.event.conversation != state.conversation) {
+            if (!state.connected || !state.installed || state.error.isNotEmpty() || state.ack != logReceipt ||
+                target.event.project != state.project || target.event.conversation != state.conversation) {
                 back()
                 warning = state.error.ifEmpty { t("vibe.stale") }
             }
@@ -594,7 +643,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (id == host && (!state.connected || !state.installed || reference?.key != chatKey)) reference = null
         if (!state.busy) {
             pendingDrafts.remove(id)?.let { sent ->
-                if (state.connected && sent.id == state.ack) tabs.sent(sent.key, state.conversation)
+                if (state.connected && state.error.isEmpty() && sent.id == state.ack && sent.key == "$projectKey:")
+                    tabs.sent(sent.key, state.conversation)
                 val draft = drafts[sent.key]
                 if (state.connected && sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() && draft?.composition == null) {
                     if (sent.value != null) {
@@ -622,7 +672,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             changes[chatKey] = detail
             if (detail.file.isEmpty()) {
                 diffs.remove(chatKey)
-                if (host == id && screen == VibeScreen.Diff) go(VibeScreen.Changes)
+                if (host == id && screen == VibeScreen.Diff && !loadingPage) go(VibeScreen.Changes)
             }
         }
         if (detail.file.isNotEmpty()) diffs[chatKey] = detail

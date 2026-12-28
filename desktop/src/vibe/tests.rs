@@ -223,6 +223,93 @@ fn agent_connection_review_keeps_changes_local_and_controls_visible(cx: &mut Tes
 }
 
 #[gpui::test]
+fn project_checkboxes_apply_immediately_but_role_removal_still_prompts(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1020.), px(680.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    click(ui, "v-nav-Settings");
+    let panel = ui.debug_bounds("v-setup-panel").unwrap();
+    for (category, options) in [
+        (
+            "v-category-2",
+            [
+                ("v-toggle-orchestrate", "orchestrate"),
+                ("v-toggle-autoPlan", "autoPlan"),
+            ],
+        ),
+        (
+            "v-category-3",
+            [
+                ("v-toggle-isolate", "isolate"),
+                ("v-toggle-autoApply", "autoApply"),
+            ],
+        ),
+    ] {
+        click(ui, category);
+        for (id, field) in options {
+            let row = ui.debug_bounds(id).unwrap();
+            assert!(
+                row.top() >= panel.top() && row.bottom() <= panel.bottom(),
+                "{id}"
+            );
+            let (mut version, initial) = view.read_with(ui, |s, _| {
+                let state = s.vibe.state();
+                (
+                    state.version,
+                    state.selected().unwrap().settings[field] == true,
+                )
+            });
+            for expected in [!initial, initial] {
+                click(ui, id);
+                version += 1;
+                assert_eq!(ui.debug_bounds(id).unwrap(), row);
+                view.read_with(ui, |s, _| {
+                    assert!(s.vibe.prompt.is_none());
+                    assert_eq!(s.vibe.setup, Some(super::Settings));
+                    let state = s.vibe.state();
+                    assert!(!state.busy);
+                    assert_eq!(state.version, version, "{id}");
+                    assert_eq!(state.selected().unwrap().settings[field], expected);
+                });
+            }
+        }
+    }
+    click(ui, "v-category-1");
+    click(ui, "v-drop-UX");
+    view.read_with(ui, |s, _| {
+        let prompt = s.vibe.prompt.as_ref().unwrap();
+        assert_eq!(prompt.command["op"], "removeRole");
+        assert_eq!(prompt.command["role"], "UX");
+    });
+}
+
+#[gpui::test]
+fn project_toggle_rejects_duplicate_and_stale_requests(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| s.preview_vibe("settings", cx));
+    redraw(ui);
+    let toggle = serde_json::json!({"op":"toggle","field":"orchestrate"});
+    let version = view.update(ui, |s, cx| {
+        let version = s.vibe.state().version;
+        assert!(s.dispatch(version, toggle.clone(), cx).is_some());
+        assert!(s.vibe.state().busy);
+        assert!(s.dispatch(version, toggle.clone(), cx).is_none());
+        version
+    });
+    redraw(ui);
+    view.update(ui, |s, cx| {
+        assert_eq!(s.vibe.state().version, version + 1);
+        assert!(!s.vibe.state().busy);
+        assert!(s.dispatch(version, toggle, cx).is_none());
+        assert_eq!(
+            s.vibe.state().selected().unwrap().settings["orchestrate"],
+            false
+        );
+    });
+}
+
+#[gpui::test]
 fn setup_panels_keep_the_editor_layout_and_restore_focus(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1440.), px(900.)));
@@ -578,6 +665,50 @@ fn vibe_controls_share_baselines_and_reserve_space_for_send_and_stop(cx: &mut Te
     let stop = bounds(ui, "v-stop");
     click(ui, "v-stop");
     assert_eq!(bounds(ui, "v-send"), stop);
+}
+
+#[gpui::test]
+fn composer_send_stays_visible_in_a_short_window_and_narrow_right_panel(cx: &mut TestAppContext) {
+    for (screen, width, height) in [("chat", 400., 300.), ("edit", 840., 600.)] {
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(width), px(height)));
+        view.update(ui, |s, cx| {
+            s.preview_vibe(screen, cx);
+            s.vibe.sizes = [224., 240., 180.];
+        });
+        redraw(ui);
+        click(ui, "v-stop");
+        let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
+        let chat = bounds(ui, "v-chat-body");
+        let send = bounds(ui, "v-send");
+        if screen == "edit" {
+            assert_eq!(chat.size.width, px(240.));
+            assert!(chat.left() >= bounds(ui, "v-divider-1").right());
+        }
+        assert!(send.size.width >= px(64.) && send.size.height >= px(30.));
+        assert!(send.left() >= chat.left() && send.right() <= chat.right());
+        assert!(send.bottom() <= bounds(ui, "v-tray-1").top());
+        assert!(bounds(ui, "v-model").right() < send.left());
+        // Tabbing reveals the checkbox inside the strip without moving Send.
+        ui.update(|w, cx| {
+            w.focus(&view.read(cx).vibe.navigation.button(&"v-orch".into(), cx));
+        });
+        ui.simulate_keystrokes("tab");
+        redraw(ui);
+        let check = bounds(ui, "v-enter-send");
+        assert!(check.left() >= chat.left() && check.right() < send.left());
+        assert_eq!(check.center().y, send.center().y);
+        click(ui, "v-enter-send");
+        assert_eq!(bounds(ui, "v-send"), send);
+        view.update(ui, |s, cx| {
+            assert!(s.local.preferences.vibe_enter_sends);
+            s.vibe.drafts[&s.vibe.key()].update(cx, |i, cx| i.set_content("submit", cx));
+        });
+        click(ui, "v-send");
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.state().events.last().unwrap().body, "submit");
+        });
+    }
 }
 
 #[gpui::test]
@@ -1617,6 +1748,163 @@ fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn composer_enter_setting_persists_and_keeps_both_send_shortcuts(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    click(ui, "v-stop");
+    let draft = view.read_with(ui, |s, _| {
+        assert!(!s.local.preferences.vibe_enter_sends);
+        s.vibe.drafts[&s.vibe.key()].clone()
+    });
+    for enabled in [true, false] {
+        click(ui, "v-enter-send");
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.local.preferences.vibe_enter_sends, enabled);
+            let saved = dgl_core::model::LocalState::decode(&fs::read(&s.path).unwrap()).unwrap();
+            assert_eq!(saved.preferences.vibe_enter_sends, enabled);
+        });
+        ui.update(|w, cx| w.focus(&draft.focus_handle(cx)));
+        ui.simulate_input("첫 줄");
+        ui.simulate_keystrokes("shift-enter");
+        ui.simulate_input("둘째 줄");
+        let text = "첫 줄\n둘째 줄";
+        draft.read_with(ui, |i, _| assert_eq!(i.content.as_ref(), text));
+        let before = view.read_with(ui, |s, _| s.vibe.state().events.len());
+        ui.simulate_keystrokes("enter");
+        redraw(ui);
+        view.read_with(ui, |s, cx| {
+            let events = &s.vibe.state().events;
+            assert_eq!(events.len(), before + usize::from(enabled));
+            if enabled {
+                assert_eq!(events.last().unwrap().body, text);
+                assert!(draft.read(cx).content.is_empty());
+            } else {
+                assert_eq!(draft.read(cx).content.as_ref(), format!("{text}\n"));
+            }
+        });
+        for shortcut in ["ctrl-enter", "cmd-enter"] {
+            draft.update(ui, |i, cx| i.set_content(shortcut, cx));
+            ui.simulate_keystrokes(shortcut);
+            redraw(ui);
+            view.read_with(ui, |s, cx| {
+                assert_eq!(s.vibe.state().events.last().unwrap().body, shortcut);
+                assert!(draft.read(cx).content.is_empty());
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn composer_enter_respects_ime_and_selects_references_before_sending(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        s.local.preferences.vibe_enter_sends = true;
+    });
+    redraw(ui);
+    click(ui, "v-stop");
+    let (draft, before) = view.read_with(ui, |s, _| {
+        (
+            s.vibe.drafts[&s.vibe.key()].clone(),
+            s.vibe.state().events.len(),
+        )
+    });
+    ui.update(|w, cx| {
+        w.focus(&draft.focus_handle(cx));
+        draft.update(cx, |i, cx| {
+            i.replace_and_mark_text_in_range(None, "한", Some(1..1), w, cx);
+        });
+    });
+    redraw(ui);
+    ui.simulate_keystrokes("enter");
+    ui.update(|w, cx| {
+        draft.update(cx, |i, cx| {
+            assert!(i.is_composing());
+            assert_eq!(i.content.as_ref(), "한");
+            i.replace_text_in_range(None, "한", w, cx);
+        });
+    });
+    ui.simulate_input(" @input");
+    redraw(ui);
+    assert!(ui.debug_bounds("v-ref-pick").is_some());
+    ui.simulate_keystrokes("shift-enter");
+    draft.read_with(ui, |i, _| assert_eq!(i.content.as_ref(), "한 @input\n"));
+    ui.simulate_input("@input");
+    redraw(ui);
+    ui.simulate_keystrokes("enter");
+    redraw(ui);
+    let expected = "한 @input\n@src/input.rs ";
+    view.read_with(ui, |s, cx| {
+        assert!(s.vibe.reference.is_none());
+        assert_eq!(draft.read(cx).content.as_ref(), expected);
+        assert_eq!(s.vibe.state().events.len(), before);
+    });
+    ui.simulate_keystrokes("enter");
+    redraw(ui);
+    view.read_with(ui, |s, cx| {
+        let events = &s.vibe.state().events;
+        assert_eq!(events.len(), before + 1);
+        assert_eq!(events.last().unwrap().body, expected);
+        assert!(draft.read(cx).content.is_empty());
+    });
+}
+
+#[gpui::test]
+fn composer_enter_preserves_the_draft_while_running_busy_or_offline(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let draft = view.read_with(ui, |s, _| s.vibe.drafts[&s.vibe.key()].clone());
+    for (status, busy, connected) in [
+        ("running", false, true),
+        ("", true, true),
+        ("", false, false),
+    ] {
+        for enabled in [true, false] {
+            let version = view.update(ui, |s, cx| {
+                s.local.preferences.vibe_enter_sends = enabled;
+                let mut state = s.vibe.state().clone();
+                state.status = status.into();
+                state.busy = busy;
+                state.connected = connected;
+                s.vibe.accept("Mac Studio", state, cx);
+                s.vibe.state().version
+            });
+            redraw(ui);
+            ui.update(|w, cx| w.focus(&draft.focus_handle(cx)));
+            for (key, newline) in [
+                ("enter", !enabled),
+                ("shift-enter", true),
+                ("ctrl-enter", false),
+                ("cmd-enter", false),
+            ] {
+                draft.update(ui, |i, cx| i.set_content("draft", cx));
+                ui.simulate_keystrokes("shift-left");
+                ui.simulate_keystrokes(key);
+                redraw(ui);
+                view.read_with(ui, |s, cx| {
+                    assert_eq!(s.vibe.state().version, version);
+                    assert!(s.vibe.sent.is_empty());
+                    let input = draft.read(cx);
+                    let expected = if newline {
+                        ("draf\n", 5..5)
+                    } else {
+                        ("draft", 4..5)
+                    };
+                    assert_eq!(
+                        (input.content.as_ref(), input.selection_range()),
+                        expected,
+                        "{key}, enabled={enabled}, status={status:?}, busy={busy}, connected={connected}"
+                    );
+                });
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn reference_picker_edits_the_selection_and_ignores_stale_results(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1240.), px(800.)));
@@ -2171,6 +2459,360 @@ fn split_chat_tabs_keep_their_own_target_and_restore_only_geometry(cx: &mut Test
     });
 }
 
+fn split_chat(cx: &mut TestAppContext) -> (gpui::Entity<Desktop>, &mut VisualTestContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    click(ui, "v-split-1-Horizontal");
+    (view, ui)
+}
+
+// Queue a selection without letting the in-memory provider resolve it yet.
+fn queue_chat(s: &mut Desktop, project: &str, chat: Option<&str>, cx: &mut gpui::Context<Desktop>) {
+    s.vibe.sample = false;
+    s.open_vibe(
+        "Mac Studio".into(),
+        project.into(),
+        chat.map(str::to_owned),
+        cx,
+    );
+    s.vibe.sample = true;
+    assert!(s.vibe.requested.is_some());
+}
+
+#[gpui::test]
+fn split_preview_keeps_new_chat_and_activates_without_editing(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| queue_chat(s, "0", Some(""), cx));
+    redraw(ui);
+    click(ui, "v-tab-1");
+    view.read_with(ui, |s, _| {
+        assert!(!s.vibe.tabs.snapshots.contains_key("Mac Studio:0:"));
+        assert!(!s.vibe.drafts.contains_key("Mac Studio:0:"));
+    });
+    let page = ui.debug_bounds("v-page-2").unwrap();
+    for id in [
+        "v-preview-title-2",
+        "v-preview-start-2",
+        "v-preview-placeholder-2",
+        "v-preview-model-2",
+    ] {
+        let bounds = ui
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+        assert!(page.contains(&bounds.center()), "{id} outside the preview");
+    }
+    click(ui, "v-preview-placeholder-2");
+    click(ui, "v-model");
+    click(ui, "v-model-Claude-Sonnet-low");
+    let (draft, new_chat) = view.update(ui, |s, cx| {
+        let draft = s.vibe.drafts[&s.vibe.key()].clone();
+        draft.update(cx, |i, cx| i.set_content("unsent second draft", cx));
+        (draft, s.vibe.here.clone())
+    });
+    click(ui, "v-tab-1");
+    assert!(ui.debug_bounds("v-preview-draft-2").is_some());
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.composer_profile()["model"], "gpt-5");
+        assert_eq!(new_chat.preview_profile(&s.vibe)["model"], "Sonnet");
+        assert_eq!(new_chat.preview_profile(&s.vibe)["effort"], "low");
+        assert_eq!(s.vibe.tabs.workspace.active, 1);
+    });
+    click(ui, "v-preview-model-2");
+    view.read_with(ui, |s, cx| {
+        let v = &s.vibe;
+        assert_eq!(v.tabs.workspace.active, 2);
+        assert_eq!(v.tabs.workspace.visible_tabs(), [1, 2]);
+        assert!(v.here.conversation.is_empty());
+        assert!(v.setup.is_none() && v.sent.is_empty());
+        assert_eq!(v.drafts[&v.key()], draft);
+        assert_eq!(draft.read(cx).content.as_ref(), "unsent second draft");
+        assert_eq!(v.composer_profile()["model"], "Sonnet");
+        assert_eq!(v.composer_profile()["effort"], "low");
+    });
+    ui.update(|w, cx| assert!(!draft.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn split_preview_snapshots_follow_open_tabs_across_maximize_and_resize(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    click(ui, "v-new");
+    let key = "Mac Studio:0:0";
+    let check_transcript = |s: &Desktop, _: &gpui::App| {
+        let snapshot = &s.vibe.tabs.snapshots[key];
+        assert_eq!(snapshot.messages.last().unwrap().seq, 6);
+        assert_eq!(snapshot.approvals[0].id, "qa");
+    };
+    view.read_with(ui, check_transcript);
+    click(ui, "v-tray-2");
+    click(ui, "v-max-2");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.maximized, Some(2)));
+    click(ui, "v-max-2");
+    view.read_with(ui, check_transcript);
+    click(ui, "v-tray-2");
+    for width in [600., 1440.] {
+        ui.simulate_resize(size(px(width), px(900.)));
+        redraw(ui);
+        view.read_with(ui, check_transcript);
+    }
+    assert!(ui.debug_bounds("v-preview-message-1-6").is_some());
+    assert!(ui.debug_bounds("v-preview-approval-1-qa").is_some());
+    click(ui, "v-tab-1");
+    for width in [600., 1440.] {
+        ui.simulate_resize(size(px(width), px(900.)));
+        redraw(ui);
+        view.read_with(ui, |s, _| {
+            assert!(s.vibe.tabs.snapshots.contains_key("Mac Studio:0:"))
+        });
+    }
+    assert!(ui.debug_bounds("v-preview-start-2").is_some());
+    click(ui, "v-close-tab-2");
+    view.read_with(ui, |s, _| {
+        assert!(!s.vibe.tabs.snapshots.contains_key("Mac Studio:0:"))
+    });
+}
+
+#[gpui::test]
+fn split_preview_waits_for_latest_and_unloaded_conversations(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        let draft = super::field("", cx);
+        draft.update(cx, |i, cx| i.set_content("unrelated new chat", cx));
+        s.vibe.drafts.insert("Mac Studio:1:".into(), draft);
+        queue_chat(s, "1", None, cx);
+        assert_eq!(s.vibe.requested.as_ref().unwrap().1["latest"], true);
+    });
+    redraw(ui);
+    click(ui, "v-tab-1");
+    assert!(ui.debug_bounds("v-preview-loading-2").is_some());
+    assert!(ui.debug_bounds("v-preview-start-2").is_none());
+    assert!(ui.debug_bounds("v-preview-draft-2").is_none());
+    click(ui, "v-preview-loading-2");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.key(), "Mac Studio:1:3");
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [1, 2]);
+    });
+    view.update(ui, |s, cx| queue_chat(s, "0", Some("1"), cx));
+    redraw(ui);
+    click(ui, "v-tab-1");
+    assert!(ui.debug_bounds("v-preview-loading-3").is_some());
+}
+
+#[gpui::test]
+fn split_preview_rejected_selection_cannot_merge_the_new_chat(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        queue_chat(s, "0", Some(""), cx);
+        // A version change between overview and dispatch rejects the request
+        // before there is a receipt. The next overview still describes tab 1.
+        let (_, request) = s.vibe.requested.take().unwrap();
+        let mut previous = s.vibe.state().clone();
+        s.dispatch_selection(previous.version + 1, request, cx);
+        previous.version += 1;
+        s.vibe.accept("Mac Studio", previous, cx);
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [1, 2]);
+        assert_eq!(s.vibe.tabs.workspace.active, 2);
+        assert!(s.vibe.here.conversation.is_empty());
+        assert!(s.vibe.switching_page());
+    });
+    redraw(ui);
+    click(ui, "v-tab-1");
+    click(ui, "v-tab-2");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.key(), "Mac Studio:0:");
+        assert!(!s.vibe.switching_page());
+    });
+}
+
+#[gpui::test]
+fn split_preview_failed_shortcut_ignores_a_late_receipt(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        queue_chat(s, "0", None, cx);
+        let v = &mut s.vibe;
+        v.requested = None;
+        v.selecting = Some(super::PageSelection {
+            latest: true,
+            receipt: Some("shortcut".into()),
+        });
+        let mut reply = v.state().clone();
+        // A runner error completes the operation without acknowledging it.
+        reply.error = "stale".into();
+        v.accept("Mac Studio", reply.clone(), cx);
+        assert!(v.selecting.as_ref().unwrap().receipt.is_none());
+        reply.error.clear();
+        reply.ack = "shortcut".into();
+        v.accept("Mac Studio", reply, cx);
+        assert!(v.switching_page());
+        assert_eq!(v.tabs.workspace.visible_tabs(), [1, 2]);
+    });
+}
+
+#[gpui::test]
+fn split_preview_missing_chat_reply_cannot_replace_the_tab_with_new_chat(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    click(ui, "v-new");
+    view.update(ui, |s, cx| {
+        let v = &mut s.vibe;
+        v.tabs.workspace.select(1, 1);
+        v.here.conversation = "0".into();
+        v.selecting = Some(super::PageSelection {
+            latest: false,
+            receipt: Some("lookup".into()),
+        });
+        // The runner returns an empty conversation if the requested ID has disappeared.
+        let mut missing = v.state().clone();
+        missing.ack = "lookup".into();
+        v.accept("Mac Studio", missing.clone(), cx);
+        v.accept("Mac Studio", missing, cx);
+        assert_eq!(v.tabs.workspace.visible_tabs(), [1, 2]);
+        assert_eq!(v.tabs.workspace.active, 1);
+        assert_eq!(v.here.conversation, "0");
+        assert!(v.switching_page());
+    });
+}
+
+#[gpui::test]
+fn split_preview_approval_and_code_only_activate_their_host(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| {
+        let first = s.vibe.hosts.get_mut("Mac Studio").unwrap();
+        let last = first.messages.last_mut().unwrap();
+        last.blocks = vec![super::VibeBlock::Code {
+            language: "rust".into(),
+            text: "resume();".into(),
+        }];
+        let mut other = first.clone();
+        other.approvals.clear();
+        other.messages.clear();
+        s.vibe.accept("Lab", other, cx);
+        s.open_vibe("Lab".into(), "0".into(), Some("0".into()), cx);
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-preview-1-6-code-0-copy").is_none());
+    for selector in ["v-preview-message-1-6", "v-preview-approval-1-qa"] {
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.here.host, "Lab"));
+        click(ui, selector);
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.here.host, "Mac Studio");
+            assert_eq!(s.vibe.state().approvals[0].id, "qa");
+            assert!(s.vibe.setup.is_none() && s.vibe.prompt.is_none());
+            assert!(s.vibe.sent.is_empty());
+        });
+        click(ui, "v-tab-2");
+    }
+}
+
+#[gpui::test]
+fn split_preview_keeps_the_chat_model_until_its_host_is_removed(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    let chat = view.update(ui, |s, cx| {
+        let mut chat = s.vibe.here.clone();
+        chat.screen = super::Chat;
+        s.vibe.hosts.get_mut("Mac Studio").unwrap().conversations[0].profile =
+            serde_json::json!({"agent":"Claude","model":"Sonnet","effort":"low"});
+        s.open_vibe("Mac Studio".into(), "1".into(), Some("3".into()), cx);
+        chat
+    });
+    redraw(ui);
+    view.update(ui, |s, cx| {
+        assert_eq!(s.vibe.composer_profile()["model"], "gpt-5");
+        assert_eq!(chat.preview_profile(&s.vibe)["model"], "Sonnet");
+        s.vibe.disconnect_host("Mac Studio", cx);
+    });
+    redraw(ui);
+    view.update(ui, |s, cx| {
+        assert!(s.vibe.tabs.snapshots.contains_key(&chat.key()));
+        // The fixture host is absent from the saved list on the next real poll.
+        s.vibe.sample = false;
+        s.vibe.tick = 0;
+        s.poll_vibe(cx);
+        s.vibe.sample = true;
+    });
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert!(!s.vibe.hosts.contains_key("Mac Studio"));
+        assert!(s.vibe.tabs.snapshots.is_empty());
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [1, 2]);
+    });
+}
+
+#[gpui::test]
+fn split_preview_resolves_latest_while_the_strip_is_hidden(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    view.update(ui, |s, cx| queue_chat(s, "1", None, cx));
+    ui.simulate_resize(size(px(600.), px(500.)));
+    redraw(ui);
+    view.update(ui, |s, cx| {
+        let (_, q) = s.vibe.requested.take().unwrap();
+        s.dispatch_selection(s.vibe.state().version, q, cx);
+    });
+    redraw(ui);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    redraw(ui);
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.key(), "Mac Studio:1:3");
+        assert_eq!(s.vibe.tabs.workspace.groups[&2].tabs, [2]);
+    });
+    click(ui, "v-tab-1");
+    view.read_with(ui, |s, _| {
+        let other = s.vibe.tabs.background().next().unwrap();
+        assert_eq!(other.key(), "Mac Studio:1:3");
+    });
+}
+
+#[gpui::test]
+fn split_preview_shows_an_empty_or_loading_notice_for_other_pages(cx: &mut TestAppContext) {
+    let (view, ui) = split_chat(cx);
+    click(ui, "v-tab-1");
+    for (screen, selector) in [
+        (super::Files, "v-preview-empty-2"),
+        (super::Changes, "v-preview-loading-3"),
+        (super::Tasks, "v-preview-loading-4"),
+    ] {
+        view.update(ui, |s, _| {
+            let tabs = &mut s.vibe.tabs;
+            tabs.workspace.active = 2;
+            tabs.open(
+                &super::Place {
+                    host: "Mac Studio".into(),
+                    project: "1".into(),
+                    conversation: "3".into(),
+                    screen,
+                },
+                false,
+            );
+            tabs.workspace.select(1, 1);
+        });
+        redraw(ui);
+        let page = ui.debug_bounds("v-page-2").unwrap();
+        assert!(page.contains(&ui.debug_bounds(selector).unwrap().center()));
+    }
+}
+
+#[gpui::test]
+fn split_preview_fits_in_a_short_vertical_group(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    click(ui, "v-split-1-Vertical");
+    click(ui, "v-new");
+    click(ui, "v-tab-1");
+    ui.simulate_resize(size(px(1440.), px(470.)));
+    redraw(ui);
+    view.read_with(ui, |s, _| assert!(s.vibe.tabs.tiled));
+    let page = ui.debug_bounds("v-page-2").unwrap();
+    let start = ui.debug_bounds("v-preview-start-2").unwrap();
+    let input = ui.debug_bounds("v-preview-placeholder-2").unwrap();
+    let model = ui.debug_bounds("v-preview-model-2").unwrap();
+    assert!(start.top() >= ui.debug_bounds("v-preview-title-2").unwrap().bottom());
+    assert!(start.bottom() <= input.top() && input.bottom() <= model.top());
+    assert!(model.bottom() <= page.bottom());
+}
+
 #[gpui::test]
 fn vibe_drag_to_edge_and_resize_keeps_the_chat_and_tasks(cx: &mut TestAppContext) {
     use gpui::{MouseButton, point};
@@ -2233,7 +2875,10 @@ fn only_the_selected_conversation_receipt_can_resolve_a_tab(cx: &mut TestAppCont
         let previous = v.state().clone();
         v.here.conversation = "next".into();
         v.tabs.open(&v.here, false);
-        v.selecting = Some("selected".into());
+        v.selecting = Some(super::PageSelection {
+            latest: false,
+            receipt: Some("selected".into()),
+        });
         v.accept("Mac Studio", previous.clone(), cx);
         assert_eq!(v.here.conversation, "next");
         assert!(v.switching_page());

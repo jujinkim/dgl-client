@@ -240,7 +240,7 @@ impl Desktop {
         }
         right = right.child(div().flex_1()).child(self.vicon(
             "v-nav-Settings",
-            UiIcon::Settings,
+            UiIcon::Sliders,
             t("vibe.setup"),
             cx,
             |s, _, _| s.vibe.open_setup(Settings),

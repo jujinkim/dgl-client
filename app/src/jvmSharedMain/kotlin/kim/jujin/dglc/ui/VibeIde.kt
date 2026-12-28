@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
@@ -25,7 +26,15 @@ import kim.jujin.dglc.ui.VibeScreen.*
     val local by model.local.collectAsState()
     val focus = LocalFocusManager.current
     val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val conversation = remember(this) { movableContentOf { Conversation() } }
+    val conversation = remember(this, model) {
+        movableContentOf {
+            Conversation(local.preferences.vibeEnterSends) { enabled ->
+                runCatching {
+                    model.modify { it.copy(preferences = it.preferences.copy(vibeEnterSends = enabled)) }
+                }.onFailure { warning = tr("app.settings_save_failed", it.message.orEmpty()) }
+            }
+        }
+    }
     val editor = remember(this) { movableContentOf { Editor() } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = maxWidth
@@ -105,12 +114,28 @@ import kim.jujin.dglc.ui.VibeScreen.*
                 s.progress?.phase in listOf("vibe.sending", "vibe.stopping")
             if ((s.busy && !chatReceipt) || openingLog != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (openingLog != null) return@Column
-            val error = warning.ifEmpty { if (onHome || s.error == t("vibe.offline")) "" else s.error }
+            val selectionHint = when {
+                !switching -> null
+                !s.connected || !s.installed -> t("vibe.connect")
+                selectionRejected -> t("vibe.stale")
+                else -> null
+            }
+            val error = when {
+                warning.isNotEmpty() && warning != selectionHint -> warning
+                onHome || s.error == t("vibe.offline") || s.error == selectionHint -> ""
+                else -> s.error
+            }
             if (projectMode && !s.connected) VAction(t("vibe.offline"),true) { go(Projects) }
             if (error.isNotEmpty()) Text(error,Modifier.padding(horizontal=VibeInset),fontSize=13.sp,color=MaterialTheme.colorScheme.error)
             val page: @Composable ColumnScope.() -> Unit = {
-                if (switching) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { Text(t("vibe.connect")) }
-                else when (screen) {
+                if (switching) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (selectionHint == null) Text(t("preview.loading"))
+                    else Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = VibeInset),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(selectionHint, textAlign = TextAlign.Center)
+                        VAction(t("vibe.projects"), style = VActionStyle.Primary) { go(Projects) }
+                    }
+                } else when (screen) {
                     Home -> {
                         Column(Modifier.weight(1f)) { Overview(model,edit,left == Projects) }
                         if (!wide) VAction(t("vibe.home_logs"), modifier=Modifier.fillMaxWidth()) { go(HomeLogs) }

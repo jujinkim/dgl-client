@@ -31,6 +31,7 @@ actions!(
         Cut,
         Copy,
         Newline,
+        ShiftNewline,
         Up,
         Down,
         SelectUp,
@@ -800,7 +801,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(|s, _: &Newline, w, cx| s.newline(w, cx)))
+            .on_action(cx.listener(|s, _: &ShiftNewline, w, cx| s.newline(w, cx)))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::select_up))
@@ -882,6 +884,11 @@ pub fn bind_keys(cx: &mut App) {
     }
     cx.bind_keys([
         KeyBinding::new("enter", Newline, Some("MultilineInput")),
+        KeyBinding::new(
+            "shift-enter",
+            ShiftNewline,
+            Some("VibeComposer > MultilineInput"),
+        ),
         KeyBinding::new("up", Up, Some("MultilineInput")),
         KeyBinding::new("down", Down, Some("MultilineInput")),
         KeyBinding::new("shift-up", SelectUp, Some("MultilineInput")),

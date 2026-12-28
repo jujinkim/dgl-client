@@ -79,7 +79,7 @@ impl TextInput {
         }
     }
 
-    pub(super) fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.multiline.is_some() && !self.is_composing() {
             let mut newline = String::from("\n");
             if self.code.is_some() {

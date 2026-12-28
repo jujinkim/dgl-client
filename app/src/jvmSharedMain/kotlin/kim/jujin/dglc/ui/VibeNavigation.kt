@@ -24,7 +24,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
 private data class Destination(val screen: VibeScreen, val label: String, val icon: ImageVector)
 private val home = Destination(Home, "vibe.home", UiIcons.home)
 private val projects = Destination(Projects, "vibe.projects", UiIcons.projects)
-private val settings = Destination(Settings, "common.settings", UiIcons.settings)
+private val settings = Destination(Settings, "vibe.setup", UiIcons.sliders)
 private val tasks = Destination(Tasks, "vibe.tasks", UiIcons.tasks)
 private val files = Destination(Files, "vibe.files", UiIcons.folder)
 private val changesTool = Destination(Changes, "vibe.diff", UiIcons.changes)
@@ -113,7 +113,7 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
                 }
             }
         }
-        if (!left) VIcon(UiIcons.settings, t("vibe.setup")) { go(Settings) }
+        if (!left) VIcon(settings.icon, t(settings.label)) { go(Settings) }
     }
 }
 
