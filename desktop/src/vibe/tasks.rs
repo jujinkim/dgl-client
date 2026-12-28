@@ -222,11 +222,17 @@ impl Desktop {
                 .border_color(rgb(if selected { p.accent } else { p.line }))
                 .bg(rgb(if selected { p.selection } else { p.panel }))
                 .child(
-                    div()
+                    row()
                         .w_full()
-                        .truncate()
-                        .text_color(rgb(color))
-                        .child(format!("{mark} {}  ·  {status}", job.spec.id)),
+                        .children(self.logo(text(&job.profile["agent"]), 14.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_color(rgb(color))
+                                .child(format!("{mark} {}  ·  {status}", job.spec.id)),
+                        ),
                 )
                 .child(
                     div()
@@ -392,6 +398,7 @@ impl Desktop {
                         .w_full()
                         .gap_2()
                         .child(badge(p, &task.status).max_w(relative(0.45)))
+                        .children(self.logo(text(&task.profile["agent"]), 16.))
                         .child(title(label)),
                 )
                 .when(selected, |d| {

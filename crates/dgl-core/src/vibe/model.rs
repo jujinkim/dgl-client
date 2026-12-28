@@ -87,13 +87,22 @@ impl VibeAgent {
     }
 }
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
-    access:String, target:String, done:String });
+    access:String, target:String, done:String, turn:u32 });
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, origin:Value, access:String, status:String, error:String,
     files:Vec<String>, cwd:String, result:String, wait:String, blocks:Vec<VibeBlock>, links:Vec<String> });
+record!(VibeMember {
+    role: String,
+    agent: String
+});
+// What agents tell each other: an instruction, a report, or a discussion with
+// its members and their statements. The event's agent is the sender.
+record!(VibeExchange { peer:String, name:String, role:String, done:String, depends:Vec<String>, turn:u32,
+    members:Vec<VibeMember>, excerpt:String });
 record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String,
-    truncated:bool, more_before:bool,
+    exchange:Option<VibeExchange>, truncated:bool, more_before:bool,
     project:String, conversation:String, conversation_name:String });
-record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, blocks:Vec<VibeBlock>, links:Vec<String> });
+record!(VibeMessage { seq:u64, role:String, body:String, agent:String, time:Option<f64>, streaming:bool, blocks:Vec<VibeBlock>, links:Vec<String>,
+    task:String, exchange:Option<VibeExchange> });
 impl VibeMessage {
     pub fn is_user_action(&self) -> bool {
         matches!(
@@ -152,6 +161,14 @@ record!(VibeReviewComment {
     body: String
 });
 
+pub fn collaboration_level(settings: &Value) -> u8 {
+    match (settings["orchestrate"] == true, settings["discuss"] == true) {
+        (false, _) => 0,
+        (_, false) => 1,
+        _ => 2,
+    }
+}
+
 impl VibeHostOverview {
     pub fn selected(&self) -> Option<&VibeProject> {
         self.projects.iter().find(|p| p.id == self.project)
@@ -160,6 +177,19 @@ impl VibeHostOverview {
         self.conversations
             .iter()
             .find(|c| c.id == self.conversation)
+    }
+    /// The chosen collaboration level of the open chat, or of the project for a new one.
+    pub fn level(&self) -> u8 {
+        self.chat().map(|c| c.orchestrate).unwrap_or_else(|| {
+            self.selected()
+                .map_or(0, |p| collaboration_level(&p.settings))
+        })
+    }
+    /// Without roles the main agent works alone, and a discussion needs two of them.
+    pub fn roles(&self) -> u8 {
+        self.selected()
+            .and_then(|p| p.settings["roles"].as_object())
+            .map_or(0, |roles| roles.len().min(2) as u8)
     }
     pub fn running(&self) -> bool {
         matches!(self.status.as_str(), "running" | "waiting" | "stopping")
@@ -191,6 +221,10 @@ impl VibeHostOverview {
                         | "conflict"
                         | "fallback"
                         | "plan"
+                        | "delegate"
+                        | "report"
+                        | "discuss"
+                        | "statement"
                         | "answer"
                         | "approved"
                         | "declined"
@@ -203,14 +237,20 @@ impl VibeHostOverview {
                     && old.role == e.kind
                     && old.agent == e.agent
                     && old.time == e.time
+                    && old.exchange.is_some() == e.exchange.is_some()
                 {
                     return old.clone();
                 }
-                let (blocks, links) = if matches!(e.kind.as_str(), "tool" | "failed" | "fallback") {
-                    Default::default()
-                } else {
-                    super::markdown::parse(&e.body)
-                };
+                let (blocks, links) =
+                    if matches!(e.kind.as_str(), "tool" | "failed" | "fallback" | "plan") {
+                        Default::default()
+                    } else {
+                        super::markdown::parse(&e.body)
+                    };
+                let mut exchange = e.exchange.clone();
+                if let Some(x) = &mut exchange {
+                    x.excerpt = super::markdown::excerpt(&blocks);
+                }
                 VibeMessage {
                     role: e.kind.clone(),
                     body: e.body.clone(),
@@ -220,6 +260,8 @@ impl VibeHostOverview {
                     blocks,
                     links,
                     streaming: false,
+                    task: e.task.clone(),
+                    exchange,
                 }
             })
             .collect();

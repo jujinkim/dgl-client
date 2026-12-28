@@ -132,7 +132,7 @@ macOS에서 오프라인 Metal 컴파일러가 없으면 `-p dgl-desktop` 다음
 psmux 응답 fixture, 실제 Windows 실행, 실제 로그인·유료 모델 호출, Android 실기 인계는 서로 다른 검증 범위입니다.
 
 화면 검사는 디버그 빌드와 계측용 데이터로 시작합니다. 두 화면은 `androidApp/src/androidTest/assets/vibe.json`의 같은 모델을 읽습니다.
-데스크톱은 `DGL_VIBE_SAMPLE=chat`을 지정해 디버그 실행 파일을 시작합니다. `intro`, `home`, `projects`, `settings`, `models`, `tasks`, `files`, `edit`, `conflict`, `changes`, `usage`도 선택할 수 있습니다.
+데스크톱은 `DGL_VIBE_SAMPLE=chat`을 지정해 디버그 실행 파일을 시작합니다. `intro`, `home`, `projects`, `settings`, `models`, `tasks`, `files`, `edit`, `conflict`, `changes`, `usage`, 에이전트 간 대화 카드가 있는 `team`, 협업 단계 선택창을 여는 `levels`도 선택할 수 있습니다.
 `DGL_VIBE_WIDTH`, `DGL_VIBE_HEIGHT`, `DGL_VIBE_LANG`, `DGL_VIBE_THEME`로 크기와 언어·테마를 지정합니다. 샘플 공급자는 릴리스에서 제외합니다.
 400×300에서 터미널과 로그를 열고 닫아 전송·중지 버튼을 확인합니다. Tab과 Shift+Tab으로 도구 모음 양 끝까지 이동하고 삭제 확인창에서 초기 선택이 취소인지, Esc로 원래 버튼에 돌아오는지 확인합니다. GPUI의 `compact_` 검사와 `vibe_confirmation_exposes_only_its_actions_and_follows_keyboard_focus`는 위치·포커스와 AccessKit의 버튼 이름·동작을 확인합니다.
 
@@ -172,7 +172,7 @@ ANDROID_SERIAL=emulator-5580 python3 scripts/integration.py --agent-home --tmux-
 `AndroidVibeTest#questionAndRetryRequireExplicitAnswersAfterRecovery`는 대화의 진행 표시에서 질문을 열고 답변한 뒤 작업 중·응답 작성 중 표시와 연결 단절 시 표시 해제를 확인합니다. GPUI의 `chat_progress_stays_visible_and_links_to_the_current_request_or_tasks`는 다른 에이전트의 실행 여부에 따른 막대 동작과 승인·작업 현황 바로가기를 검사합니다.
 `androidApp/src/androidTest/assets/vibe-message.json`은 코어 파싱 결과와 GPUI·JVM·Android 표시를 대조하는 공통 표본입니다. GPUI에서는 이전 페이지를 추가할 때와 작업 결과 위에 승인 카드가 나타날 때도 읽던 위치를 검사합니다.
 샘플만 실행할 때 320·390dp에서는 `-e dgl.vibe.ime true -e dgl.vibe.rotate true`로 회전을, 720dp에서는 `-e dgl.vibe.sheet true`로 시트·Activity 재생성·저장 충돌을 검사합니다.
-900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 협업 여부 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
+900×700dp에서는 `-e dgl.vibe.first true`로 새 대화의 모델·추론 수준과 협업 단계 선택, 첫 요청 본문과 다음 대화의 기본값 복원을 검사합니다. 이 옵션은 메모리 샘플에서 별도로 실행합니다.
 데스크톱 1240×800·1440×900·840×600·400×300과 Android 320·390·720·900·1240dp에서 화면을 비교합니다. 실제 계정이나 사용자 대화는 캡처하지 않습니다.
 
 #### 데스크톱에서 Android로 질문 인계

@@ -150,7 +150,7 @@ class AndroidVibeTest {
                         val initial = q.getJSONObject("initial")
                         fixture.getJSONArray("conversations").put(JSONObject().put("id",id).put("name","New request")
                             .put("profile",initial.getJSONObject("profile"))
-                            .put("orchestrate",if (initial.getBoolean("orchestrate")) 1 else 0))
+                            .put("orchestrate",initial.getInt("orchestrate")))
                         fixture.put("conversation",id)
                     }
                     fixture.getJSONArray("messages").put(JSONObject().put("seq",version + 20).put("role","user").put("body",q.getString("text")))
@@ -446,7 +446,10 @@ class AndroidVibeTest {
         awaitNode("low",true)
         awaitNode("Codex · gpt-5 · low")
         awaitNode(t("vibe.orchestrate"),true)
-        awaitNode("${t("vibe.team")} ${t("vibe.off")}")
+        awaitNode(t("vibe.team_cost"))
+        awaitNode("0  ${t("vibe.level_0")}",true)
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        awaitNode("${t("vibe.team")} ${t("vibe.level_0")}")
         capture("first-message")
         typeInEditor("첫 요청")
         awaitNode(t("vibe.send"),true)
@@ -456,12 +459,12 @@ class AndroidVibeTest {
         assertEquals(0,sample.edits)
         assertEquals("첫 요청",q.getString("text"))
         assertEquals("low",q.getJSONObject("initial").getJSONObject("profile").getString("effort"))
-        assertFalse(q.getJSONObject("initial").getBoolean("orchestrate"))
+        assertEquals(0,q.getJSONObject("initial").getInt("orchestrate"))
         instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         Thread.sleep(400)
         start()
         awaitNode("Codex · gpt-5 · high")
-        awaitNode("${t("vibe.team")} ${t("vibe.on")}")
+        awaitNode("${t("vibe.team")} 1 · ${t("vibe.level_1")}")
     }
 
     private fun checkHomeLogs(app: AppModel, studio: Sample, build: Sample) {

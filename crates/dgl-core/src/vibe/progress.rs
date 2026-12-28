@@ -97,6 +97,7 @@ impl VibeHostOverview {
                 "plan" => "vibe.planning",
                 "review" => "vibe.reviewing",
                 "main" if !task.result.is_empty() => "vibe.responding",
+                "work" if task.spec.turn > 0 => "vibe.discussing",
                 _ => "vibe.working",
             };
             (phase, names(active.iter().copied()), true)

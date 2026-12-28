@@ -9,6 +9,10 @@ fn require(ok: bool) -> Result<()> {
         Err(Error::InvalidArgument)
     }
 }
+/// 0 is off, 1 delegates to the roles and 2 also lets them discuss.
+fn level(v: &Value) -> Result<u64> {
+    v.as_u64().filter(|n| *n <= 2).ok_or(Error::InvalidArgument)
+}
 fn string(v: &Value) -> Result<&str> {
     v.as_str().ok_or(Error::InvalidArgument)
 }
@@ -108,7 +112,7 @@ impl VibeHostOverview {
             for (key, value) in fields {
                 match key.as_str() {
                     "profile" => self.validate_profile(value)?,
-                    "orchestrate" => require(value.is_boolean())?,
+                    "orchestrate" => _ = level(value)?,
                     _ => return Err(Error::InvalidArgument),
                 }
             }
@@ -160,7 +164,11 @@ impl VibeHostOverview {
                 q["task"] = id.into();
             }
             "register" | "new" | "renameProject" | "terminal" | "usage" => (),
-            "rename" | "archive" | "delete" | "orchestrate" => require(chat.is_some())?,
+            "rename" | "archive" | "delete" => require(chat.is_some())?,
+            "orchestrate" => {
+                require(chat.is_some())?;
+                q["level"] = level(&input["level"])?.into();
+            }
             "restart" => {
                 require(
                     chat.is_some()
@@ -222,18 +230,21 @@ impl VibeHostOverview {
                     q["answer"] = input["answer"].clone();
                 }
             }
-            "toggle" | "removeRole" | "model" | "removeFallback" | "raiseFallback" => {
+            "toggle" | "collaborate" | "removeRole" | "model" | "removeFallback"
+            | "raiseFallback" => {
                 let mut config = project.ok_or(Error::NotReady)?.settings.clone();
                 require(config.is_object())?;
                 q["op"] = "settings".into();
                 match op {
                     "toggle" => {
                         let field = string(&input["field"])?;
-                        require(matches!(
-                            field,
-                            "orchestrate" | "isolate" | "autoPlan" | "autoApply"
-                        ))?;
+                        require(matches!(field, "isolate" | "autoPlan" | "autoApply"))?;
                         config[field] = (!config[field].as_bool().ok_or(Error::Protocol)?).into();
+                    }
+                    "collaborate" => {
+                        let level = level(&input["level"])?;
+                        config["orchestrate"] = (level > 0).into();
+                        config["discuss"] = (level > 1).into();
                     }
                     "removeRole" => {
                         config["roles"]

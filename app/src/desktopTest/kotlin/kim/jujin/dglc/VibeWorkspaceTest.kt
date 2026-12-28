@@ -1616,27 +1616,27 @@ class VibeWorkspaceTest {
         view.accept("a",base)
         view.picker = "chat"
         view.chooseProfile(profile)
-        assertTrue(view.orchestrating)
-        view.toggleOrchestration()
+        assertEquals(1,view.level)
+        view.chooseLevel(2)
         val options = assertNotNull(view.initialOptions)
         assertEquals(profile,options["profile"])
-        assertEquals(JsonPrimitive(false),options["orchestrate"])
+        assertEquals(JsonPrimitive(2),options["orchestrate"])
         assertEquals(settings,view.project?.settings)
         val key = view.key
         view.drafts[key] = TextFieldValue("first")
         view.accept("a",base.copy(project="two"))
         assertNull(view.initialOptions)
         assertNull(view.drafts[view.key])
-        assertTrue(view.orchestrating)
+        assertEquals(1,view.level)
         view.host = "b"
         view.accept("b",base)
         assertNull(view.initialOptions)
         view.host = "a"
         view.accept("a",base.copy(conversation="existing"))
-        assertTrue(view.orchestrating)
+        assertEquals(1,view.level)
         assertEquals("Codex · a · high",view.composerProfile)
         view.accept("a",base)
-        assertFalse(view.orchestrating)
+        assertEquals(2,view.level)
         assertEquals("Codex · b · low",view.composerProfile)
         val sent = PendingDraft("receipt",key,"first",options)
         view.pendingDrafts["a"] = sent
@@ -1654,15 +1654,102 @@ class VibeWorkspaceTest {
         view.accept("a",base)
         assertNull(view.drafts[key])
         assertNull(view.initialOptions)
-        assertTrue(view.orchestrating)
+        assertEquals(1,view.level)
         assertEquals("Codex · a · high",view.composerProfile)
+    }
+    @Test fun collaborationLevelsExplainTheirCostAndNeedRoles() {
+        val client = client()
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        fun state(roles: String, chat: String = "c") = VibeHostOverview(connected = true, installed = true, project = "p",
+            conversation = chat, conversations = listOf(VibeConversation(id = "c", orchestrate = 2)),
+            projects = listOf(VibeProject("p", settings = vibeJson.parseToJsonElement(
+                """{"main":{"agent":"Codex"},"orchestrate":true,"discuss":false,"roles":$roles}"""))))
+        fun texts(yolo: Boolean = false, project: Boolean = false): List<String> {
+            val found = mutableListOf<String>()
+            inspectVibePanel(320, 900, content = { view.TeamChoices(project, yolo) }) { nodes ->
+                nodes.forEach { node -> node.config.getOrNull(SemanticsProperties.Text)?.forEach { found += it.text } }
+            }
+            return found
+        }
+        view.accept(view.host, state("{}"))
+        texts().let {
+            assertTrue(t("vibe.team_empty") in it)
+            assertFalse(t("vibe.team_cost") in it)
+        }
+        view.accept(view.host, state("""{"ux":{"agent":"Claude"}}"""))
+        texts().let {
+            assertTrue(t("vibe.team_single") in it && t("vibe.team_cost") in it)
+            assertFalse(t("vibe.team_cost_talk") in it)
+        }
+        view.accept(view.host, state("""{"ux":{"agent":"Claude"},"core":{"agent":"AGY"}}"""))
+        texts().let {
+            assertTrue(listOf("vibe.team_cost", "vibe.team_cost_talk", "vibe.team_ask").all { key -> t(key) in it })
+            assertTrue(it.containsAll(listOf("ux", "core", "Codex", "Claude", "AGY")))
+        }
+        // The project's own default is still one step lower, and YOLO starts plans without asking.
+        texts(yolo = true, project = true).let {
+            assertTrue(t("vibe.team_auto") in it)
+            assertFalse(t("vibe.team_cost_talk") in it)
+        }
+        val names = listOf(t("vibe.level_0"), t("vibe.level_1"), t("vibe.level_2"))
+        fun choose(project: Boolean, level: Int) =
+            inspectVibePanel(320, 900, content = { view.TeamChoices(project, false) }) { nodes ->
+                val choice = nodes.vibeControl("$level  ${names[level]}")
+                assertEquals(Role.RadioButton, choice.config[SemanticsProperties.Role])
+                assertTrue(choice.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+        choose(project = false, level = 0)
+        assertEquals(command("orchestrate", "level" to 0).toString(), client.requests.last())
+        view.accept(view.host, state("{}"))
+        choose(project = true, level = 2)
+        assertEquals(command("collaborate", "level" to 2).toString(), client.requests.last())
+        // Choosing the current level again must not send a request.
+        view.accept(view.host, state("{}"))
+        val sent = client.requests.size
+        choose(project = false, level = 2)
+        assertEquals(sent, client.requests.size)
+    }
+    @Test fun agentExchangesNameBothSidesAndExpandLongAnswers() {
+        val view = VibeMemory()
+        view.host = "lab"
+        view.bind(client())
+        view.accept(view.host, VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
+            tasks = listOf(VibeTask(id = "job", kind = "work"))))
+        view.go(VibeScreen.Chat)
+        fun show(message: VibeMessage, check: (List<androidx.compose.ui.semantics.SemanticsNode>, List<String>) -> Unit) =
+            inspectVibePanel(360, 600, content = { view.Exchange(message, message.exchange!!) }) { nodes ->
+                check(nodes, nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text })
+            }
+        show(VibeMessage(1, "delegate", "Fix it", "Codex", task = "job", exchange = VibeExchange(peer = "Claude",
+            role = "ux", done = "tests pass", depends = listOf("a")))) { nodes, texts ->
+            assertTrue(texts.containsAll(listOf("Codex", "Claude", "ux", t("vibe.delegated"), "Fix it")))
+            assertTrue("${t("vibe.criteria")}  tests pass" in texts && "${t("vibe.parents")}  a" in texts)
+            assertTrue(nodes.vibeControl(t("vibe.open_task")).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertEquals(VibeScreen.Tasks, view.screen)
+        assertEquals("job", view.task)
+        view.go(VibeScreen.Chat)
+        val long = VibeMessage(2, "statement", "The whole statement", "Grok", task = "old",
+            exchange = VibeExchange(role = "core", turn = 2, excerpt = "The whole"))
+        show(long) { nodes, texts ->
+            assertTrue(texts.containsAll(listOf("Grok Build", t("vibe.reply"), "The whole")))
+            assertFalse("The whole statement" in texts || t("vibe.open_task") in texts)
+            assertTrue(nodes.vibeControl(t("common.expand")).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        show(long) { _, texts -> assertTrue("The whole statement" in texts && t("common.collapse") in texts) }
+        show(VibeMessage(3, "discuss", "Tabs?", "Codex", exchange = VibeExchange(members = listOf(
+            VibeMember("ux", "Claude"), VibeMember("core", "AGY"))))) { _, texts ->
+            assertTrue(texts.containsAll(listOf(t("vibe.discussion"), "Tabs?", "ux", "Claude", "core", "AGY")))
+        }
     }
     @Test fun firstMessageReceiptProtectsNewChoicesCompositionAndOtherPrompts() {
         val view = VibeMemory()
         view.host = "host"
         val state = VibeHostOverview(connected=true, project="p", projects=listOf(VibeProject(id="p")))
         view.accept(view.host,state)
-        view.toggleOrchestration()
+        view.chooseLevel(1)
         val key = view.key
         val initial = assertNotNull(view.initialOptions)
         assertEquals(setOf("orchestrate"), initial.keys)
@@ -1678,10 +1765,10 @@ class VibeWorkspaceTest {
         assertEquals("draft",view.drafts[key]?.text)
         assertEquals(initial,view.initialOptions)
         view.pendingDrafts[view.host] = PendingDraft("next",key,"draft",initial)
-        view.toggleOrchestration()
+        view.chooseLevel(0)
         view.accept(view.host,state.copy(ack="next"))
         assertNull(view.drafts[key])
-        assertEquals(JsonPrimitive(false),view.initialOptions?.get("orchestrate"))
+        assertEquals(JsonPrimitive(0),view.initialOptions?.get("orchestrate"))
     }
     @Test fun conflictPreservesBufferAcrossProjectsAndDoesNotPersistContent() {
         val view=VibeMemory()

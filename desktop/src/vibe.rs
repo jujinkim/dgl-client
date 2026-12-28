@@ -23,6 +23,7 @@ mod sessions;
 mod setup;
 mod tabs;
 mod tasks;
+mod team;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -45,6 +46,7 @@ enum Setup {
     ChatMenu,
     Requests,
     Models,
+    Team,
 }
 use Setup::*;
 #[derive(Clone, Default)]
@@ -285,18 +287,6 @@ impl Panel {
     fn can_send(&self) -> bool {
         let state = self.state();
         state.connected && !state.running() && !state.busy && !self.switching_page()
-    }
-    fn orchestrating(&self) -> bool {
-        if let Some(chat) = self.state().chat() {
-            return chat.orchestrate == 1;
-        }
-        self.initial_options()
-            .and_then(|v| v["orchestrate"].as_bool())
-            .unwrap_or_else(|| {
-                self.state()
-                    .selected()
-                    .is_some_and(|p| p.settings["orchestrate"] == true)
-            })
     }
     pub(super) fn attached(&mut self, scope: String, id: TabId) {
         self.terminals.retain(|_, tabs| {
@@ -757,7 +747,10 @@ impl Desktop {
             .button_base(id.clone(), cx, move |s, w, cx| click(s, w, cx))
             .track_focus(&focus)
             .when(
-                matches!(id.as_ref(), "v-switch" | "v-chat-menu" | "v-model"),
+                matches!(
+                    id.as_ref(),
+                    "v-switch" | "v-chat-menu" | "v-model" | "v-orch"
+                ),
                 |d| d.child(self.vibe.navigation.marker(id.clone())),
             )
             .when(reveal, |d| {

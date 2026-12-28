@@ -69,13 +69,13 @@ pub(super) fn composer_panel(p: theme::Palette) -> Div {
         .px(px(GUTTER))
 }
 
-pub(super) fn message(p: theme::Palette, m: &VibeMessage, body: Div) -> Div {
+pub(super) fn message(p: theme::Palette, m: &VibeMessage, logo: Option<Svg>, body: Div) -> Div {
     let who = if m.is_user_action() {
         t("vibe.you")
     } else if m.agent.is_empty() {
         t("vibe.main")
     } else {
-        &m.agent
+        team::agent_label(&m.agent)
     };
     let message = if m.is_user_action() {
         group(p).gap_1()
@@ -91,6 +91,7 @@ pub(super) fn message(p: theme::Palette, m: &VibeMessage, body: Div) -> Div {
                 } else {
                     p.accent
                 }))
+                .children(logo.filter(|_| !m.is_user_action()))
                 .child(title(format!(
                     "{who} {}",
                     if m.streaming { "…" } else { "" }
@@ -151,6 +152,16 @@ impl ChatList {
             self.scroll.scroll_to(ListOffset { item_ix, ..top });
         }
         self.rows = rows;
+    }
+}
+
+impl Panel {
+    pub(super) fn toggle_row(&mut self, chat: &str, seq: u64) {
+        if let Some(chat) = self.chats.get_mut(chat)
+            && !chat.expanded.insert(seq)
+        {
+            chat.expanded.remove(&seq);
+        }
     }
 }
 
@@ -864,6 +875,8 @@ impl Desktop {
                                 ),
                         ),
                     )
+                } else if let Some(x) = &m.exchange {
+                    item.child(self.exchange_row(key, m, x, chat.expanded.contains(&seq), cx))
                 } else if m.role == "tool" {
                     let opened = chat.expanded.contains(&seq);
                     let summary: String = m
@@ -880,13 +893,7 @@ impl Desktop {
                             format!("v-tool-{seq}").into(),
                             format!("{}  {summary}", t("vibe.tools")).into(),
                             cx,
-                            move |s, _, _| {
-                                if let Some(chat) = s.vibe.chats.get_mut(&target)
-                                    && !chat.expanded.insert(seq)
-                                {
-                                    chat.expanded.remove(&seq);
-                                }
-                            },
+                            move |s, _, _| s.vibe.toggle_row(&target, seq),
                         )
                         .w_full()
                         .h(px(30.))
@@ -922,7 +929,7 @@ impl Desktop {
                 } else {
                     let body =
                         self.markdown(&format!("v-msg-{seq}"), &m.body, &m.blocks, &m.links, cx);
-                    item.child(message(p, m, body))
+                    item.child(message(p, m, self.logo(&m.agent, 16.), body))
                 }
             }
         }
@@ -1048,26 +1055,7 @@ impl Desktop {
                 .native_tooltip(model)
                 .max_w(relative(0.48)),
             )
-            .child(
-                self.cmd(
-                    "v-orch",
-                    format!(
-                        "{} {}",
-                        t(if width < 560. {
-                            "vibe.team"
-                        } else {
-                            "vibe.orchestrate"
-                        }),
-                        on_off(v.orchestrating())
-                    ),
-                    json!({"op":"orchestrate"}),
-                    cx,
-                )
-                .native_tooltip(t("vibe.orchestrate"))
-                .when(v.orchestrating(), |d| {
-                    d.bg(rgb(p.selection)).text_color(rgb(p.accent))
-                }),
-            )
+            .child(self.team_chip(width >= 560., cx))
             .child(self.yolo_chip(cx))
             .child(
                 self.vcheckbox(

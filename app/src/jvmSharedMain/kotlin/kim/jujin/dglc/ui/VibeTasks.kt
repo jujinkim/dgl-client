@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Path
@@ -128,8 +129,9 @@ internal fun VibeTask.details(target: String) = buildList {
                     .semantics { selected = active; contentDescription = "${t("vibe.graph")} · ${job.label}" }
                     .clickable(role = Role.Button) { choose(job.id) }.padding(horizontal = 8.dp),
                     verticalArrangement = Arrangement.Center) {
-                    Row {
-                        VLabel(job.spec.id, Modifier.widthIn(max = 52.dp).padding(end = 6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AgentLogo(job.profile.str("agent"), 14.dp)
+                        VLabel(job.spec.id, Modifier.widthIn(max = 52.dp).padding(horizontal = 6.dp))
                         VStatus(job.status)
                     }
                     Text(job.spec.goal, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
@@ -178,7 +180,10 @@ internal fun VibeTask.details(target: String) = buildList {
                         .background(if (active) colors.secondaryContainer else colors.surface)
                         .semantics { selected = active }.clickable(role = Role.Button) { choose(job.id) }
                         .padding(VibeInset, 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        VStatus(job.status)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AgentLogo(job.profile.str("agent"))
+                            VStatus(job.status)
+                        }
                         Text(job.label, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
                         if (active) Text(job.summary(next[job.round to job.spec.id].orEmpty()), fontSize = 13.sp,
                             lineHeight = 18.sp, color = if (active) colors.onSurface else colors.onSurfaceVariant)

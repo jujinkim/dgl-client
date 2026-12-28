@@ -133,7 +133,8 @@ class HostTest(unittest.TestCase):
         with db:
             db.execute("INSERT INTO agent_profile VALUES(?,?,?)",
                        (key, 'Codex', store.encode(dict(active=True, login=True, models={'gpt-test': ['high', 'low']}))))
-        defaults = dict(runner.DEFAULTS, main=CODEX, orchestrate=True)
+        defaults = dict(runner.DEFAULTS, main=CODEX, roles={'review': CODEX})
+        self.assertEqual((defaults['orchestrate'], defaults['discuss']), (True, False))
         runner.mutation(db, dict(op='settings', id=store.uid(), project=key, projectRevision=0,
                                  settings=defaults), self.mux)
         profile = dict(CODEX, effort='low')
@@ -141,7 +142,8 @@ class HostTest(unittest.TestCase):
                        initial=dict(profile=profile, orchestrate=False))
         for bad in [dict(request, projectRevision=0),
                     dict(request, initial=dict(profile=dict(profile, effort='missing'))),
-                    dict(request, initial=dict(orchestrate=1)),
+                    dict(request, initial=dict(orchestrate=3)),
+                    dict(request, initial=dict(orchestrate='1')),
                     dict(request, initial=dict(autoApply=True))]:
             with self.assertRaises(Problem):
                 runner.mutation(db, bad, self.mux)
@@ -169,7 +171,7 @@ class HostTest(unittest.TestCase):
         runner.mutation(db, dict(op='settings', id=store.uid(), project=key, projectRevision=3,
                                  settings=direct), self.mux)
         plan = runner.mutation(db, dict(request, projectRevision=4, id=store.uid(),
-                                        initial=dict(orchestrate=True)), self.mux)
+                                        initial=dict(orchestrate=1)), self.mux)
         state = runner.snapshot(db, plan)
         self.assertEqual(state['tasks'][0]['kind'], 'plan')
         self.assertEqual(state['tasks'][0]['profile'], CODEX)
@@ -706,6 +708,130 @@ class HostTest(unittest.TestCase):
             change('assign', current, task=job['id'], profile=CODEX)
         change('decide', current, answer=True)
         self.assertEqual(jobs.schedule(db, key, '')[1][0], replacement['tasks'][-1]['id'])
+
+    def test_collaboration_levels_need_enough_roles(self):
+        db, key = self.db, self.register()
+        with db:
+            for profile in (CODEX, CLAUDE):
+                db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, profile['agent'], store.encode(
+                    dict(active=True, login=True, models={profile['model']: ['high']}))))
+        revision = 0
+        for roles, expected in (({}, [('main', 0)] * 3),
+                                ({'ux': CLAUDE}, [('main', 0), ('plan', 1), ('plan', 1)]),
+                                ({'ux': CLAUDE, 'core': CODEX}, [('main', 0), ('plan', 1), ('plan', 2)])):
+            settings = dict(runner.DEFAULTS, main=CODEX, roles=roles)
+            runner.mutation(db, dict(id=store.uid(), op='settings', project=key, projectRevision=revision,
+                                     settings=settings), self.mux)
+            for level, (kind, effective) in enumerate(expected):
+                scope = runner.mutation(db, dict(id=store.uid(), op='send', project=key, projectRevision=revision + 1 + level,
+                                                 text='test', initial=dict(orchestrate=level)), self.mux)
+                state = runner.snapshot(db, scope)
+                self.assertEqual((state['tasks'][0]['kind'], state['conversations'][0]['orchestrate']), (kind, level))
+                frozen = json.loads(store.one(db, 'SELECT settings FROM run WHERE id=?', state['run'])['settings'])
+                self.assertEqual(jobs.level(frozen), effective)
+                prompt = jobs.instruction(db, dict(kind='plan', run=state['run'], round=0, goal='x', path=str(self.path),
+                                                   settings=store.encode(frozen)))
+                self.assertEqual('"discuss"' in prompt, effective == 2)
+            revision += 4
+        # The next request uses the chosen level. Clients from before the levels only flip it.
+        for level, stored in ((2, 2), (0, 0), (None, 1), (None, 0), (1, 1)):
+            conversation = store.one(db, 'SELECT revision FROM conversation WHERE id=?', scope['conversation'])
+            change = dict(scope, id=store.uid(), op='orchestrate', conversationRevision=conversation['revision'])
+            for bad in (3, -1, '1', None):
+                with self.assertRaisesRegex(Problem, 'invalid'):
+                    runner.mutation(db, dict(change, level=bad), self.mux)
+            runner.mutation(db, change if level is None else dict(change, level=level), self.mux)
+            self.assertEqual(store.one(db, 'SELECT orchestrate FROM conversation WHERE id=?',
+                                       scope['conversation'])['orchestrate'], stored)
+        # The project keeps both parts, and an older client cannot clear the one it does not know.
+        old = {k: v for k, v in dict(settings, discuss=True).items()}
+        runner.mutation(db, dict(id=store.uid(), op='settings', project=key, projectRevision=revision, settings=old), self.mux)
+        del old['discuss']
+        runner.mutation(db, dict(id=store.uid(), op='settings', project=key, projectRevision=revision + 1,
+                                 settings=dict(old)), self.mux)
+        scope = runner.mutation(db, dict(id=store.uid(), op='send', project=key, projectRevision=revision + 2,
+                                         text='default'), self.mux)
+        self.assertEqual(runner.snapshot(db, scope)['conversations'][0]['orchestrate'], 2)
+
+    def test_roles_answer_each_other_before_the_main_agent_decides(self):
+        db, scope = self.db, self.start_plan()
+        key = scope['project']
+        roles = {'ux': CLAUDE, 'core': CODEX}
+        settings = dict(SETTINGS, roles=roles, discuss=True, autoPlan=True, isolate=True)
+        def respond(**answer):
+            _, (task, _) = jobs.schedule(db, key, '')
+            job = store.one(db, "SELECT t.*,r.conversation,r.settings,r.goal FROM task t JOIN run r ON t.run=r.id WHERE t.id=?", task)
+            with db:
+                db.execute("UPDATE task SET status='done' WHERE id=?", (task,))
+                jobs.finish_main(db, dict(job, path=str(self.path)), store.encode(answer))
+            return job
+        def speak():
+            _, (task, _) = jobs.schedule(db, key, '')
+            job = store.one(db, "SELECT t.*,r.goal,r.settings FROM task t JOIN run r ON t.run=r.id WHERE t.id=?", task)
+            prompt = jobs.instruction(db, job)
+            spec = json.loads(job['spec'])
+            with db:
+                db.execute("UPDATE task SET status='done',result=? WHERE id=?", (f"{spec['id']} says", task))
+            return spec['id'], prompt
+        with db:
+            db.execute('UPDATE run SET settings=?', (store.encode(settings),))
+        talk = dict(topic='Tabs or panes?', roles=['ux', 'core'])
+        for bad in (dict(talk, roles=['ux']), dict(talk, roles=['ux', 'ux']), dict(talk, roles=['ux', 'none']),
+                    dict(talk, turns=3), dict(talk, turns=True), dict(talk, topic=' '), dict(talk, extra=1), 'ux'):
+            with self.assertRaises(Problem):
+                jobs.discussion(bad, settings)
+        with self.assertRaisesRegex(Problem, 'plan'):
+            jobs.discussion(talk, dict(settings, discuss=False))
+        respond(discuss=talk)
+        state = runner.snapshot(db, scope)
+        self.assertFalse(state['approvals'])
+        started = state['events'][-1]
+        self.assertEqual((started['kind'], started['body'], started['agent']), ('discuss', 'Tabs or panes?', 'Codex'))
+        self.assertEqual(started['exchange'], dict(members=[dict(role='ux', agent='Claude'), dict(role='core', agent='Codex')]))
+        turns = [t for t in state['tasks'] if t['kind'] == 'work']
+        self.assertEqual([(t['spec']['id'], t['stage'], t['access']) for t in turns],
+                         [('ux 1', 0, 'read'), ('core 1', 0, 'read'), ('ux 2', 1, 'read'), ('core 2', 1, 'read')])
+        said = [speak() for _ in range(4)]
+        self.assertEqual([name for name, _ in said], ['ux 1', 'core 1', 'ux 2', 'core 2'])
+        for name, prompt in said[:2]:
+            self.assertNotIn(' says', prompt)
+        for name, prompt in said[2:]:
+            self.assertIn('Do not edit files', prompt)
+            heard = json.loads(prompt.split('\n')[-1])
+            self.assertEqual((heard['topic'], heard['request']), ('Tabs or panes?', 'test'))
+            self.assertEqual([s['statement'] for s in heard['statements']], ['ux 1 says', 'core 1 says'])
+        self.assertIsNone(jobs.schedule(db, key, '')[1])  # enqueue review
+        review = respond(direct=True)
+        self.assertEqual(review['kind'], 'review')
+        self.assertIn('core 2 says', jobs.instruction(db, dict(review, path=str(self.path))))
+        _, (task, _) = jobs.schedule(db, key, '')
+        main = store.one(db, "SELECT t.*,r.goal FROM task t JOIN run r ON t.run=r.id WHERE t.id=?", task)
+        self.assertEqual(main['kind'], 'main')
+        self.assertIn('ux 2 says', jobs.instruction(db, main))
+
+    def test_another_discussion_and_work_after_delegation_ask_the_user(self):
+        db, scope = self.db, self.start_plan()
+        settings = dict(SETTINGS, roles={'ux': CLAUDE, 'core': CODEX}, discuss=True, autoPlan=True)
+        run = runner.snapshot(db, scope)['run']
+        job = dict(run=run, conversation=scope['conversation'], id='a', kind='review', path=str(self.path),
+                   settings=store.encode(settings), round=0)
+        def tickets():
+            return [a['kind'] for a in runner.snapshot(db, scope)['approvals']]
+        talk = store.encode(dict(discuss=dict(topic='x', roles=['ux', 'core'], turns=1)))
+        with db:
+            jobs.finish_main(db, job, talk)
+            jobs.finish_main(db, dict(job, round=1), talk)
+            self.assertEqual(tickets(), [])
+            jobs.finish_main(db, dict(job, round=2), talk)
+            self.assertEqual(tickets(), ['limit'])
+            # Once work was delegated its changes may still wait for review.
+            task = dict(id='a', role='ux', goal='x', depends=[], paths=['src'], access='write', done='x')
+            jobs.finish_main(db, dict(job, round=3), store.encode(dict(tasks=[task])))
+            with self.assertRaisesRegex(Problem, 'plan'):
+                jobs.finish_main(db, dict(job, round=4), store.encode(dict(direct=True)))
+        with db:
+            jobs.finish_main(db, dict(job, settings=store.encode(dict(settings, autoPlan=False))), talk)
+        self.assertEqual(tickets(), ['limit', 'limit'])
 
     def test_auto_plan_requires_approval_for_each_limit_independently(self):
         scope = self.start_plan()
@@ -2107,6 +2233,14 @@ class LiveRunner(unittest.TestCase):
         self.assertEqual(self.call('decide', approval=ticket['id'], revision=0, answer=True)['error'], 'stale')
         state = self.wait(lambda s: s.get('status') == 'done')
         self.assertEqual(state['events'][-1]['body'], 'reviewed')
+        # The chat can show who asked whom, and what came back.
+        told, answered = (next(e for e in state['events'] if e['kind'] == kind) for kind in ('delegate', 'report'))
+        spec, result = next((t['spec'], t['result']) for t in state['tasks'] if t['kind'] == 'work')
+        self.assertEqual((told['agent'], told['body']), ('Codex', spec['goal']))
+        self.assertEqual(told['exchange'], dict(peer='Claude', name=spec['id'], role=spec['role'], done=spec['done'],
+                                                depends=spec['depends']))
+        self.assertEqual((answered['agent'], answered['body']), ('Claude', result))
+        self.assertEqual(answered['exchange'], dict(peer='Codex', name=spec['id'], role=spec['role']))
         self.assertEqual((self.home / 'prompts').read_text().splitlines(), ['codex', 'claude', 'codex'])
         work = state['workspaces'][0]
         patch = self.call('diff', workspace=work['id'], name='new.txt')
@@ -2114,6 +2248,31 @@ class LiveRunner(unittest.TestCase):
         self.call('apply', workspace=work['id'], digest=work['digest'], confirmed=True)
         self.assertEqual((self.path / 'new.txt').read_text(), 'from worker\n')
         self.assertTrue(Path(work['path']).is_dir())
+
+    def test_agents_discuss_a_question_and_the_main_agent_decides(self):
+        initialize(self.path)
+        self.call('register', text=str(self.path))
+        for agent in ('Codex', 'Claude'):
+            self.install(agent)
+        self.scenario('discuss')
+        self.call('settings', projectRevision=0,
+                  settings=dict(SETTINGS, roles={'ux': CLAUDE, 'core': CODEX}, discuss=True, autoPlan=True))
+        self.call('send', projectRevision=1, text='choose a layout')
+        state = self.wait(lambda s: s.get('status') in ('done', 'failed') or s['approvals'])
+        self.assertEqual((state['status'], state['approvals']), ('done', []), state['events'])
+        self.assertEqual([t['kind'] for t in state['tasks']], ['plan'] + ['work'] * 4 + ['review', 'main'])
+        self.assertEqual([(e['kind'], e['agent']) for e in state['events'] if e['kind'] in ('discuss', 'plan', 'assistant')],
+                         [('discuss', 'Codex'), ('plan', 'Codex'), ('assistant', 'Codex')])
+        said = [(e['exchange']['turn'], e['exchange']['role'], e['agent'], e['body'])
+                for e in state['events'] if e['kind'] == 'statement']
+        self.assertEqual(sorted(said), [(1, 'core', 'Codex', 'panes'), (1, 'ux', 'Claude', 'implemented, checked'),
+                                        (2, 'core', 'Codex', 'panes'), (2, 'ux', 'Claude', 'implemented, checked')])
+        self.assertEqual([turn for turn, *_ in said], [1, 1, 2, 2])
+        self.assertEqual(state['events'][-1]['body'], 'decided')
+        # Nobody edits during a discussion, and it needs no worktree.
+        self.assertFalse(self.records('writes') or state['workspaces'])
+        # The decision starts from what was said.
+        self.assertIn('"statement":"panes"', (self.home / 'codex-prompt').read_text())
 
     def test_trust_and_disabled_hooks_gate_execution(self):
         self.call('register', text=str(self.path))

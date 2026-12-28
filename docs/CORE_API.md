@@ -83,6 +83,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 - `tasks[].id`는 상세 조회·재배정·이벤트의 작업 ID입니다. `kind=work`인 작업의 `spec.id`와 `spec.depends`는 같은 `run`과 `round` 안에서만 대조합니다. `stage`는 선행 작업이 없으면 0, 있으면 가장 늦은 선행 단계에 1을 더한 값입니다. 같은 단계여도 권한이나 동시 실행 한도에 따라 시작 시각이 다를 수 있습니다.
 - `spec`은 역할·목표·경로·완료 조건과 요청한 권한을 담습니다. 작업의 `access`는 실제 실행 시 적용할 읽기·쓰기 구분입니다. `wait`는 선행 작업(`depends`), 변경 검토(`review`), 쓰기 순서(`writer`), 동시 실행 한도(`slots`), 계획 승인(`approval`), 도구 권한(`permission`) 또는 질문(`question`) 대기를 나타냅니다.
 - `progress`는 활성 대화의 상세 조회에서 코어가 계산합니다. `phase`는 번역 키, `agents`는 담당 에이전트, `detail`은 작업 수·응답 글자 수·최근 도구 등을 조합한 한 줄입니다. `started`는 마지막 사용자 요청의 Unix 시각(초)이며 모르면 null입니다. 경과 시간은 화면에서 갱신합니다. `animated`는 전송·실행 또는 중지가 진행 중일 때 참입니다. 질문·승인을 기다리는 작업은 실행 수에서 제외합니다. 종료·연결 단절·홈 요약에서는 `progress`가 null이고, 대화 기록에 진행 행을 저장하지 않습니다.
+- 에이전트끼리 주고받은 내용은 `messages[].role`이 `delegate`(작업 지시), `report`(결과 보고), `discuss`(토론 안건), `statement`(의견·답변)인 메시지입니다. `agent`는 보낸 쪽이고 `exchange`에 받는 쪽 `peer`, 작업 이름 `name`, 역할 `role`, 완료 조건 `done`, 선행 작업 `depends`, 발언 차례 `turn`(1 의견, 2 답변), 참여자 `members[]`(`role`, `agent`)를 담습니다. `excerpt`는 긴 본문의 미리보기이며 비어 있으면 본문을 그대로 표시합니다. `task`는 관련 작업 ID입니다. 다른 메시지의 `exchange`는 null입니다.
+- 토론 발언은 `kind=work`인 읽기 작업이며 `spec.turn`이 1 이상입니다. `role=plan`의 본문은 나눈 작업 수이고, 0이면 메인 에이전트가 직접 처리한다는 뜻입니다. 코어가 조회할 때 번역합니다.
 - `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
 - `messages[].role`이 `user`, `answer`, `approved`, `declined`이면 사용자 입력 또는 결정입니다. `agent`는 작업을 담당한 CLI로 유지합니다. 코어는 대화와 로그를 조회할 때만 빈 `approved`·`declined` 본문을 번역합니다. 사용자가 입력한 답변과 호스트에 저장한 이벤트는 그대로 둡니다.
 - 실행 실패는 `messages[].role=failed`로 표시합니다. 코어는 조회할 때만 실행기의 오류 코드를 번역해 `body`에 담습니다. Markdown과 파일 링크는 만들지 않습니다. `events`·`homeEvents`의 `kind=failed`, `tasks[].error`, `agents[].error`도 같은 번역을 사용합니다.
@@ -105,7 +107,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
 | `send` · `stop` | 메시지와 첫 전송용 선택값 `initial`, 권한 모드 `yolo` 또는 중지할 실행 ID |
 | `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용. `send`처럼 `yolo`를 받음 |
-| `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델 변경과 협업 전환 |
+| `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델과 협업 단계 `level`(0~2) 변경 |
+| `collaborate` | 프로젝트 기본 협업 단계 `level`(0~2). 프로젝트 설정의 `orchestrate`(1 이상)와 `discuss`(2)로 저장 |
 | `usage` | 추가 입력 없이 남은 한도를 다시 확인. 홈 요약에서도 사용할 수 있고 `busy`와 `ack`를 바꾸지 않음. 처리 중인 요청이 있으면 접수하지 않음 |
 | `model` · `picker=fallback` | 프로젝트의 대체 에이전트 목록 끝에 `profile` 추가. 이미 있으면 끝으로 이동. 최대 8개 |
 | `raiseFallback` · `removeFallback` | 대체 에이전트 목록의 0부터 시작하는 위치 `index`를 한 칸 올리거나 제거 |
@@ -114,7 +117,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `file` · `save` | 프로젝트 상대 경로 `name`, 저장 시 `revision`, `text`, `bom`, `newline` |
 | `git` · `diff` · `apply` | 원본이나 격리 작업 조회, 파일별 비교, 적용 시 `workspace`·`digest`·`confirmed` |
 
-대화 ID가 비어 있는 `send`에만 `initial`을 보낼 수 있습니다. 사용자가 직접 선택한 `profile`(문자열 `agent`, `model`, `effort`)과 `orchestrate`(불리언) 중 하나 이상을 담습니다. 두 항목 모두 기본값을 따르면 `initial`을 생략합니다.
+대화 ID가 비어 있는 `send`에만 `initial`을 보낼 수 있습니다. 사용자가 직접 선택한 `profile`(문자열 `agent`, `model`, `effort`)과 협업 단계 `orchestrate`(0~2) 중 하나 이상을 담습니다. 두 항목 모두 기본값을 따르면 `initial`을 생략합니다.
 코어가 활성 모델과 추론 수준을 확인합니다. 호스트는 프로젝트 리비전을 검사하고 대화 생성·설정·첫 실행 등록을 한 트랜잭션으로 처리합니다. 검사에 실패하면 빈 대화가 남지 않습니다.
 
 `yolo`(불리언)는 `send`와 `restart`에만 보낼 수 있습니다. `true`는 CLI의 승인 우회 모드, `false`나 생략은 자동 허용 모드입니다. 호스트는 값을 실행별로 저장하며 `revise`로 만든 실행도 이어받습니다. 클라이언트는 기기 설정 `vibeYolo`를 전송 직전에 붙입니다. 이 설정이 없으면 첫 설정을 마치지 않은 상태입니다. 선택한 모드로 실행하지 못하면 종류가 `mode`인 이벤트에 실제 모드를 기록합니다.

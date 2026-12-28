@@ -8,7 +8,7 @@ import kim.jujin.dglc.*
 import kim.jujin.dglc.core.*
 import kotlinx.serialization.json.*
 
-internal enum class VibeScreen { Home, HomeLogs, Projects, Chat, Tasks, Files, Code, Changes, Diff, Logs, Terminal, Settings, Models, Approval, Usage }
+internal enum class VibeScreen { Home, HomeLogs, Projects, Chat, Tasks, Files, Code, Changes, Diff, Logs, Terminal, Settings, Models, Approval, Usage, Team }
 
 internal class VibeBuffer(base: VibeDocument) {
     var base by mutableStateOf(base)
@@ -219,10 +219,12 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     // the project's defaults, even while another device edits those defaults.
     private val overrides = mutableStateMapOf<String, JsonObject>()
     val initialOptions get() = if (overview.conversation.isEmpty()) overrides[key] else null
-    val composerProfile get() = (chat?.profile as? JsonObject ?: initialOptions?.get("profile")
-        ?: project?.settings.getField("main")).profile()
-    val orchestrating get() = chat?.let { it.orchestrate == 1 }
-        ?: ((initialOptions?.get("orchestrate") ?: project?.settings.getField("orchestrate")) == JsonPrimitive(true))
+    val composerChoice get() = chat?.profile as? JsonObject ?: initialOptions?.get("profile")
+        ?: project?.settings.getField("main")
+    val composerProfile get() = composerChoice.profile()
+    /** The chosen collaboration level. It only takes effect once the project has roles. */
+    val level get() = chat?.orchestrate ?: (initialOptions?.get("orchestrate") as? JsonPrimitive)?.intOrNull
+        ?: collaborationLevel(project?.settings)
 
     fun previewChat(page: VibeTab): VibeConversation? {
         val state = hosts[page.host]
@@ -245,9 +247,9 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (project == null || loadingPage || overview.conversation.isNotEmpty()) return
         overrides[key] = JsonObject(initialOptions.orEmpty() + (name to value))
     }
-    fun toggleOrchestration() {
-        if (overview.conversation.isEmpty()) setInitialOption("orchestrate", JsonPrimitive(!orchestrating))
-        else submit(command("orchestrate"))
+    fun chooseLevel(level: Int, version: Long = overview.version) {
+        if (overview.conversation.isEmpty()) setInitialOption("orchestrate", JsonPrimitive(level))
+        else submit(command("orchestrate", "level" to level), version)
     }
     fun chooseProfile(profile: JsonObject) {
         if (picker == "chat" && overview.conversation.isEmpty()) {
@@ -385,7 +387,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     private fun place() = VibePlace(screen, host, overview.project, overview.conversation, active[scope])
 
     fun go(to: VibeScreen, switching: Boolean = false) {
-        if (to in listOf(VibeScreen.Projects,VibeScreen.Settings,VibeScreen.Approval,VibeScreen.Models,VibeScreen.Usage)) {
+        if (to in listOf(VibeScreen.Projects,VibeScreen.Settings,VibeScreen.Approval,VibeScreen.Models,VibeScreen.Usage,
+            VibeScreen.Team)) {
             if (to == VibeScreen.Models) modelParent = popup
             if (to == VibeScreen.Projects && popup != to) browseHost = null
             popup = to

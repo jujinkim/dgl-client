@@ -695,7 +695,6 @@ class WorkspaceTest {
         val ready = VibeHostOverview(connected = true, installed = true, project = "p", projects = listOf(VibeProject("p", settings = config)))
         view.go(VibeScreen.Chat)
         for ((category, field, label) in listOf(
-            Triple(VibeCategory.Collaboration, "orchestrate", "vibe.orchestrate"),
             Triple(VibeCategory.Collaboration, "autoPlan", "vibe.auto_plan"),
             Triple(VibeCategory.Git, "isolate", "vibe.isolate"),
             Triple(VibeCategory.Git, "autoApply", "vibe.auto_apply"),
@@ -712,7 +711,7 @@ class WorkspaceTest {
             assertNull(view.prompt)
             assertEquals(command("toggle", "field" to field).toString(), client.requests.last())
         }
-        assertEquals(4, client.requests.size)
+        assertEquals(3, client.requests.size)
         view.accept(view.host, ready)
         inspectVibePanel(320, 480, content = { view.AgentSettings({}, narrow = true) }) { nodes ->
             val toggle = nodes.vibeControl(t("vibe.isolate"))
@@ -720,7 +719,7 @@ class WorkspaceTest {
             assertTrue(toggle.config[SemanticsActions.OnClick].action!!.invoke())
             assertEquals(t("vibe.stale"), view.warning)
             assertFalse(view.overview.busy)
-            assertEquals(4, client.requests.size)
+            assertEquals(3, client.requests.size)
         }
         for (state in listOf(ready.copy(busy = true), ready.copy(connected = false), ready)) {
             view.accept(view.host, state)
@@ -735,7 +734,7 @@ class WorkspaceTest {
         inspectVibePanel(320, 480, content = { view.AgentSettings({}, narrow = true) }) { nodes ->
             assertTrue(nodes.vibeControl(t("vibe.delete")).config[SemanticsActions.OnClick].action!!.invoke())
         }
-        assertEquals(4, client.requests.size)
+        assertEquals(3, client.requests.size)
         assertNotNull(view.prompt).confirm("")
         assertEquals(command("removeRole", "role" to "review", "confirmed" to true).toString(), client.requests.last())
     }

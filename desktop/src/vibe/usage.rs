@@ -1,7 +1,7 @@
 //! Tokens and remaining quota of every agent on a host, always side by side.
 use super::activity::section;
 use super::*;
-use dgl_core::agent::{Agent, format_duration_s, format_tokens, now_ms};
+use dgl_core::agent::{format_duration_s, format_tokens, now_ms};
 
 /// Narrower cards put a token count below its label.
 const TOKEN_LINE: f32 = 296.;
@@ -34,12 +34,7 @@ pub(super) fn retry(usage: &VibeUsage) -> Option<String> {
 
 impl Desktop {
     fn usage_icon(&self, name: &str) -> Div {
-        div().flex_shrink_0().children(
-            Agent::ALL
-                .iter()
-                .find(|a| a.key().eq_ignore_ascii_case(name))
-                .map(|a| self.agent_icon(*a, 14.)),
-        )
+        div().flex_shrink_0().children(self.logo(name, 14.))
     }
 
     fn remaining_color(&self, limit: &VibeLimit) -> u32 {

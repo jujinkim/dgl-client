@@ -1,5 +1,53 @@
 //! Debug-only in-memory provider. No connection, installation or filesystem actions.
 use super::*;
+
+/// A request at level 2: a discussion, its outcome and the tasks that follow.
+fn discuss(state: &mut VibeHostOverview) {
+    let ux = json!({"agent":"Claude","model":"Sonnet","effort":"high"});
+    let project = &mut state.projects[0].settings;
+    project["roles"] = json!({"UX":ux,"Core":{"agent":"Codex","model":"gpt-5","effort":"high"},
+        "Security":{"agent":"Grok","model":"grok-code","effort":""}});
+    project["discuss"] = true.into();
+    state.conversations[0].orchestrate = 2;
+    state.approvals.clear();
+    let long = "Retrying in the background keeps the workspace calm, but people must see that input is blocked.\n\n\
+        - Show the host name and the elapsed time\n- Keep the draft and never resend it\n\n\
+        A dialog would interrupt every short network change, so I recommend one line above the composer.";
+    let members = json!({"members":[{"role":"UX","agent":"Claude"},{"role":"Core","agent":"Codex"},
+        {"role":"Security","agent":"Grok"}]});
+    let say = |name: &str, role: &str, turn: u32| json!({"name":name,"role":role,"turn":turn});
+    let time = dgl_core::agent::now_ms() as f64 / 1000. - 400.;
+    state.events = [
+        ("user", "", "Fix reconnection after sleep and test the recovery path.", Value::Null),
+        ("discuss", "Codex", "Should reconnection run silently or tell the user every time?", members),
+        ("statement", "Claude", long, say("UX 1", "UX", 1)),
+        ("statement", "Codex", "The generation check already blocks stale input. A silent retry is safe for 30 seconds.",
+            say("Core 1", "Core", 1)),
+        ("statement", "Grok", "A changed host key must always stop the retry and ask.", say("Security 1", "Security", 1)),
+        ("statement", "Claude", "I agree with **Security**: a changed key needs a dialog. Everything else fits in one line.",
+            say("UX 2", "UX", 2)),
+        ("plan", "Codex", "Tasks to hand out: 2", Value::Null),
+        ("delegate", "Codex", "Repair retry logic", json!({"peer":"AGY","name":"2","role":"Core",
+            "done":"All recovery checks pass","depends":["1"]})),
+        ("report", "AGY", "Added the generation check in `src/connection.rs`. 12 tests pass.",
+            json!({"peer":"Codex","name":"2","role":"Core"})),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (kind, agent, body, exchange))| VibeEvent {
+        seq: i as u64 + 1,
+        kind: kind.into(),
+        agent: agent.into(),
+        body: body.into(),
+        time: Some(time + i as f64 * 40.),
+        task: if exchange["peer"].is_string() { "1" } else { "" }.into(),
+        exchange: serde_json::from_value(exchange).unwrap_or_default(),
+        ..Default::default()
+    })
+    .collect();
+    state.build_messages();
+}
+
 impl Desktop {
     pub(crate) fn preview_vibe(&mut self, screen: &str, cx: &mut Context<Self>) {
         self.vibe.sample = true;
@@ -29,14 +77,18 @@ impl Desktop {
         }
         self.vibe.close_setup();
         self.vibe.here.screen = match screen {
-            "chat" | "settings" | "models" | "usage" => Chat,
+            "chat" | "settings" | "models" | "usage" | "team" | "levels" => Chat,
             "files" | "edit" | "conflict" => Files,
             "tasks" => Tasks,
             "changes" => Changes,
             _ => Home,
         };
+        if matches!(screen, "team" | "levels") {
+            discuss(&mut state);
+        }
         self.vibe.accept("Mac Studio", state, cx);
         match screen {
+            "levels" => self.vibe.open_setup(Team),
             "usage" if self.vibe.inspector() != Some(Inspector::Usage) => {
                 self.vibe.inspect(Inspector::Usage, 1240.)
             }
@@ -159,16 +211,14 @@ impl Desktop {
             "stop" => state.status = "stopped".into(),
             "send" => {
                 if state.conversation.is_empty() {
-                    let enabled = q["initial"]["orchestrate"].as_bool().unwrap_or_else(|| {
-                        state
-                            .selected()
-                            .is_some_and(|p| p.settings["orchestrate"] == true)
-                    });
+                    let level = q["initial"]["orchestrate"]
+                        .as_u64()
+                        .map_or_else(|| state.level(), |n| n as u8);
                     state.conversation = id.clone();
                     state.conversations.push(VibeConversation {
                         id: id.clone(),
                         name: text(&q["text"]).into(),
-                        orchestrate: u8::from(enabled),
+                        orchestrate: level,
                         profile: q["initial"]["profile"].clone(),
                         ..Default::default()
                     });
@@ -199,13 +249,19 @@ impl Desktop {
                 // Keep the displayed version busy until the deferred reply arrives.
                 self.vibe.hosts.get_mut(&host)?.busy = true;
             }
+            "collaborate" => {
+                let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
+                project.settings["orchestrate"] = (q["level"].as_u64()? > 0).into();
+                project.settings["discuss"] = (q["level"].as_u64()? > 1).into();
+                self.vibe.hosts.get_mut(&host)?.busy = true;
+            }
             "orchestrate" => {
                 if let Some(c) = state
                     .conversations
                     .iter_mut()
                     .find(|c| c.id == state.conversation)
                 {
-                    c.orchestrate ^= 1;
+                    c.orchestrate = q["level"].as_u64()? as u8;
                 }
             }
             "model" if text(&q["picker"]).starts_with("task:") => {

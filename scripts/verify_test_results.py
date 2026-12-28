@@ -48,6 +48,8 @@ TESTS = {
                           'navigationKeepsTheConversationAndProtectsImeComposition', 'onlyMatchingAcknowledgementClearsUnchangedDraft',
                           'firstMessageChoicesAreScopedAndSurviveFailedOrEditedDrafts',
                           'firstMessageReceiptProtectsNewChoicesCompositionAndOtherPrompts',
+                          'collaborationLevelsExplainTheirCostAndNeedRoles',
+                          'agentExchangesNameBothSidesAndExpandLongAnswers',
                           'conflictPreservesBufferAcrossProjectsAndDoesNotPersistContent'],
     'core.TerminalKeyboardVisibilityTest': ['entryDismissalAndFocusLossRequestOnceAfterAnimations',
                                            'settingsBackgroundInactiveTargetsAndDisposalCancelDelayedRequests'],

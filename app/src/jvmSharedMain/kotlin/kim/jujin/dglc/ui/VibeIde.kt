@@ -148,7 +148,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                     Changes -> ChangeList()
                     Diff -> DiffView()
                     Terminal -> TerminalPane(model,local.preferences)
-                    Projects, Settings, Models, Approval, Usage -> Unit
+                    Projects, Settings, Models, Approval, Usage, Team -> Unit
                 }
             }
             if (layout.center || left!=null || right!=null) Row(Modifier.weight(1f).fillMaxWidth()
@@ -209,9 +209,15 @@ import kim.jujin.dglc.ui.VibeScreen.*
     val categoryList = panel == Settings && narrow && category != null && !modelsOverSettings
     val dismiss = { if (categoryList) category = null else dismissPopup() }
     val size = Modifier.fillMaxWidth().heightIn(max=height*0.8f)
-    if (panel == Approval || !wide && (panel == Models || panel == Projects || panel == Usage)) {
+    @Composable fun team() {
+        val local by model.local.collectAsState()
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(VibeInset)) {
+            TeamChoices(false, local.preferences.vibeYolo == true)
+        }
+    }
+    if (panel == Approval || !wide && (panel == Models || panel == Projects || panel == Usage || panel == Team)) {
         ModalBottomSheet(onDismissRequest = ::dismissPopup,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = panel == Models)) {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = panel == Models || panel == Team)) {
             Column(if (panel == Models) Modifier.fillMaxWidth().height(height * 0.8f) else size) {
                 when (panel) {
                     Models -> ModelPicker()
@@ -223,6 +229,10 @@ import kim.jujin.dglc.ui.VibeScreen.*
                         UsagePanel(usageHost ?: host)
                     }
                     Approval -> LazyColumn { items(overview.approvals,key={it.id}) { ApprovalRequest(it) } }
+                    Team -> {
+                        Text(t("vibe.orchestrate"), Modifier.padding(horizontal = VibeInset), fontWeight = FontWeight.SemiBold)
+                        team()
+                    }
                     else -> ProjectList(model,edit)
                 }
             }
@@ -243,6 +253,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                         modelsOverSettings || panel == Models -> "vibe.choose"
                         panel == Settings -> "vibe.setup"
                         panel == Usage -> "vibe.usage"
+                        panel == Team -> "vibe.orchestrate"
                         else -> "vibe.manage_projects"
                     }),
                         Modifier.weight(1f),fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -257,6 +268,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                     }
                     Models -> ModelPicker()
                     Usage -> UsagePanel(usageHost ?: host)
+                    Team -> team()
                     else -> ProjectList(model,edit)
                 }
             }

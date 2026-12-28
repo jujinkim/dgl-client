@@ -20,7 +20,9 @@ import workspace as git
 from store import (ROOT, Problem, busy, encode, label, now, one, open_store, require, rows, save_limits, uid)
 
 IDLE = 15 * 60
-DEFAULTS = dict(main=None, roles={}, orchestrate=False, isolate=False, autoPlan=False, autoApply=False, fallback=[])
+# Collaboration is on, but only works once the project has roles.
+DEFAULTS = dict(main=None, roles={}, orchestrate=True, discuss=False, isolate=False, autoPlan=False, autoApply=False,
+                fallback=[])
 WINDOWS = dict(hours=5 * 3600, week=7 * 86400)
 PYTHON = [sys.executable, '-I', '-X', 'utf8', '-u', str(Path(__file__).resolve())]
 
@@ -251,6 +253,11 @@ def project_folders(q):
                 entries=[dict(name=name, path=str(folder / name)) for name in names[start:start+100]])
 
 
+def collaboration(level):
+    """0 is off, 1 delegates to the roles and 2 also lets them discuss. Older clients send a boolean."""
+    return type(level) in (bool, int) and 0 <= level <= 2
+
+
 def change(db, q, mux):
     op, key, cid = q['op'], q.get('project', ''), q.get('conversation', '')
     first_send = op == 'send' and not cid
@@ -263,7 +270,7 @@ def change(db, q, mux):
             require(isinstance(profile, dict) and set(profile) == {'agent', 'model', 'effort'}
                     and all(isinstance(v, str) for v in profile.values()), 'model')
         if 'orchestrate' in initial:
-            require(type(initial['orchestrate']) is bool)
+            require(collaboration(initial['orchestrate']))
     # Older clients do not send it. Their requests keep a reviewer or the user in the loop.
     yolo = q.get('yolo', False)
     require(type(yolo) is bool and ('yolo' not in q or op in ('send', 'restart')))
@@ -292,8 +299,9 @@ def change(db, q, mux):
         db.execute('UPDATE project SET revision=revision+1 WHERE id=?', (key,))
         if op == 'settings':
             settings, previous = q['settings'], json.loads(project['settings'])
-            # A client from before fallbacks existed must not clear them either.
+            # A client from before these settings existed must not clear them either.
             settings.setdefault('fallback', previous.get('fallback', []))
+            settings.setdefault('discuss', previous.get('discuss', False))
             require(set(settings) == set(DEFAULTS))
             jobs.validate_settings(db, key, settings, previous=previous)
             db.execute('UPDATE project SET settings=? WHERE id=?', (encode(settings), key))
@@ -304,7 +312,7 @@ def change(db, q, mux):
             # jobs.submit rechecks the selected CLI, model, effort and enabled roles.
             initial = q.get('initial', {})
             title = ' '.join(label(q['text'], 32768).split())[:80] if first_send else label(q['text'])
-            orchestrate = initial.get('orchestrate', json.loads(project['settings'])['orchestrate'])
+            orchestrate = int(initial.get('orchestrate', jobs.level(json.loads(project['settings']))))
             profile = encode(initial['profile']) if 'profile' in initial else None
             cid = uid()
             db.execute('INSERT INTO conversation(id,project,name,orchestrate,profile,revision) VALUES(?,?,?,?,?,?)',
@@ -344,7 +352,9 @@ def change(db, q, mux):
             jobs.validate_profile(db, key, q['profile'])
             db.execute('UPDATE conversation SET profile=? WHERE id=?', (encode(q['profile']), cid))
         elif op == 'orchestrate':
-            db.execute('UPDATE conversation SET orchestrate=1-orchestrate WHERE id=?', (cid,))
+            choice = q.get('level', not conv['orchestrate'])
+            require(collaboration(choice))
+            db.execute('UPDATE conversation SET orchestrate=? WHERE id=?', (int(choice), cid))
         elif op == 'archive':
             require(not active, 'busy')
             db.execute('UPDATE conversation SET archived=1-archived WHERE id=?', (cid,))
@@ -663,16 +673,17 @@ def snapshot(db, q):
                 t['wait'] = 'writer'
     limit = 0
     before = q.get('before') or state['seq'] + 1
-    for e in db.execute("""SELECT e.seq,e.task,e.kind,e.body,e.time,e.agent,t.profile FROM event e
+    for e in db.execute("""SELECT e.seq,e.task,e.kind,e.body,e.time,e.agent,e.exchange,t.profile FROM event e
                          LEFT JOIN task t ON t.id=e.task WHERE e.conversation=? AND e.kind!='stream'
                          AND e.seq<? ORDER BY e.seq DESC LIMIT 301""", (cid,before)):
-        limit += len(e['body'].encode())
+        limit += len(e['body'].encode()) + len((e['exchange'] or '').encode())
         if (limit > 512000 and state['events']) or len(state['events']) == 300:
             state['older'] = True
             break
         entry = dict(e)
         profile = json.loads(entry.pop('profile') or '{}')
         entry['agent'] = entry['agent'] or profile.get('agent', '')
+        entry['exchange'] = json.loads(entry['exchange'] or 'null')
         state['events'].append(entry)
     state['events'].reverse()
     return state

@@ -231,7 +231,7 @@ impl Desktop {
                 v.close_setup();
                 ("profile", q["profile"].take())
             } else {
-                ("orchestrate", Value::Bool(!v.orchestrating()))
+                ("orchestrate", q["level"].take())
             };
             let key = v.key();
             v.initial.entry(key).or_insert_with(|| json!({}))[field] = value;
@@ -637,7 +637,12 @@ impl Desktop {
                     }),
             ) {
                 let role = picker.strip_prefix("role:").map(str::to_owned);
-                let mut line = row().child(
+                let agent = match &role {
+                    Some(role) => &settings["roles"][role]["agent"],
+                    None if picker == "main" => &settings["main"]["agent"],
+                    None => &Value::Null,
+                };
+                let mut line = row().children(self.logo(text(agent), 16.)).child(
                     self.vbtn(
                         format!("v-picker-{picker}"),
                         label.clone(),
@@ -726,8 +731,10 @@ impl Desktop {
                     "vibe.collaboration"
                 }),
             ));
+            if !git {
+                options = options.child(self.team_choices(true, cx));
+            }
             for (key, label) in [
-                ("orchestrate", "vibe.orchestrate"),
                 ("isolate", "vibe.isolate"),
                 ("autoPlan", "vibe.auto_plan"),
                 ("autoApply", "vibe.auto_apply"),

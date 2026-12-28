@@ -270,8 +270,15 @@ private fun VibeMemory.tabTitle(page: VibeTab): String {
 
 // Keep the transcript readable without the active renderer's selection, copy or file actions.
 @Composable private fun PreviewMessage(message: VibeMessage) {
+    message.exchange?.let { x ->
+        ExchangeCard(message, x) { ExchangeExcerpt(x.excerpt.ifEmpty { message.body }) }
+        return
+    }
     val colors = MaterialTheme.colorScheme
-    VLabel(if (message.isUserAction) t("vibe.you") else message.agent.ifEmpty { t("vibe.main") })
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!message.isUserAction) AgentLogo(message.agent, 14.dp)
+        VLabel(if (message.isUserAction) t("vibe.you") else agentName(message.agent).ifEmpty { t("vibe.main") })
+    }
     if (message.blocks.isEmpty()) Text(message.body, fontSize = 14.sp, lineHeight = 20.sp)
     for (block in message.blocks) when (block) {
         is VibeBlock.Text -> Text(remember(block, colors) { styledSpans(block.spans, colors) }, fontSize = 14.sp, lineHeight = 20.sp)

@@ -170,11 +170,34 @@ fn moved(body: &str) -> Option<String> {
     })
 }
 
+/// A plan's approval states its size. Every other approval keeps the text of the agent.
+fn localize_approval(kind: &str, body: &mut String) {
+    if matches!(kind, "plan" | "limit")
+        && let Ok(size) = serde_json::from_str::<Value>(body)
+        && let (Some(tasks), Some(total), Some(parallel)) = (
+            size["tasks"].as_u64(),
+            size["total"].as_u64(),
+            size["parallel"].as_u64(),
+        )
+    {
+        *body = crate::tr!("vibe.plan_size", tasks, total, parallel);
+    }
+}
+
 // Only localize runner status codes and empty decision receipts on the view
 // copy. Provider output and user answers must stay verbatim, even on replay.
 fn localize_event(kind: &str, body: &mut String) {
     let text = match kind {
         "failed" => error(body),
+        // The runner counts the tasks. None means that the main agent does the work itself.
+        "plan" => {
+            match body.parse::<u32>() {
+                Ok(0) => *body = t("vibe.plan_direct").into(),
+                Ok(n) => *body = crate::tr!("vibe.plan_split", n),
+                Err(_) => (),
+            }
+            return;
+        }
         "fallback" => {
             if let Some(text) = moved(body) {
                 *body = text;
@@ -737,6 +760,9 @@ impl Client {
         }
         for task in &mut state.tasks {
             task.error = error(&task.error).into();
+        }
+        for a in &mut state.approvals {
+            localize_approval(&a.kind, &mut a.body);
         }
         for event in state.events.iter_mut().chain(&mut state.home_events) {
             localize_event(&event.kind, &mut event.body);
@@ -1373,12 +1399,7 @@ mod tests {
             "projects":[{"id":"p","revision":3,"settings":settings}]
         }))
         .unwrap();
-        for (field, next) in [
-            ("orchestrate", false),
-            ("isolate", true),
-            ("autoPlan", true),
-            ("autoApply", false),
-        ] {
+        for (field, next) in [("isolate", true), ("autoPlan", true), ("autoApply", false)] {
             let request = state
                 .prepare(&json!({"op":"toggle","field":field}))
                 .unwrap();
@@ -1388,6 +1409,28 @@ mod tests {
             assert_eq!(request["projectRevision"], 3);
             assert_eq!(request["settings"], expected);
             assert!(request.get("confirmed").is_none());
+        }
+        // The levels replace the old switch, which would leave discussions behind.
+        assert_eq!(
+            state.prepare(&json!({"op":"toggle","field":"orchestrate"})),
+            Err(Error::InvalidArgument)
+        );
+        for level in 0..=2 {
+            let request = state
+                .prepare(&json!({"op":"collaborate","level":level}))
+                .unwrap();
+            let mut expected = settings.clone();
+            expected["orchestrate"] = (level > 0).into();
+            expected["discuss"] = (level > 1).into();
+            assert_eq!(request["op"], "settings");
+            assert_eq!(request["settings"], expected);
+            assert_eq!(collaboration_level(&request["settings"]), level);
+        }
+        for level in [json!(3), json!(-1), json!(true), Value::Null] {
+            assert_eq!(
+                state.prepare(&json!({"op":"collaborate","level":level})),
+                Err(Error::InvalidArgument)
+            );
         }
         let mut remove = json!({"op":"removeRole","role":"reviewer"});
         assert_eq!(state.prepare(&remove), Err(Error::InvalidArgument));
@@ -1517,14 +1560,15 @@ mod tests {
         })).unwrap();
         let profile = json!({"agent":"Codex","model":"gpt-test","effort":"high"});
         let send = json!({"op":"send","project":"wrong","projectRevision":0,"text":"hello",
-                          "initial":{"profile":profile,"orchestrate":false}});
+                          "initial":{"profile":profile,"orchestrate":2}});
         let request = state.prepare(&send).unwrap();
         assert_eq!(request["projectRevision"], 3);
         assert_eq!(request["project"], "p");
         assert_eq!(request["initial"], send["initial"]);
         for invalid in [
             json!({}),
-            json!({"orchestrate":1}),
+            json!({"orchestrate":3}),
+            json!({"orchestrate":true}),
             json!({"autoApply":true}),
             json!({"profile":{"agent":"Codex","model":"gpt-test","effort":"unknown"}}),
         ] {
@@ -1546,11 +1590,76 @@ mod tests {
         });
         assert_eq!(state.prepare(&send), Err(Error::InvalidArgument));
         assert_eq!(state.prepare(&picker).unwrap()["op"], "profile");
+        let level = |level: Value| state.prepare(&json!({"op":"orchestrate","level":level}));
+        assert_eq!(level(json!(2)).unwrap()["level"], 2);
+        assert_eq!(level(json!(3)), Err(Error::InvalidArgument));
+        assert_eq!(level(Value::Null), Err(Error::InvalidArgument));
         assert!(
             state
                 .prepare(&json!({"op":"send","text":"follow up"}))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn agents_messages_keep_their_sender_receiver_and_a_short_preview() {
+        let long = format!("**Decision**\n\n{}", "word ".repeat(200));
+        let mut b = Board::default();
+        b.accept(
+            json!({"installed":true,"project":"p","conversation":"c","status":"waiting","run":"r",
+            "projects":[{"id":"p","settings":{"orchestrate":true,"discuss":true,"roles":{"ux":{},"core":{}}}}],
+            "conversations":[{"id":"c","orchestrate":2}],
+            "events":[
+                {"seq":1,"kind":"plan","agent":"Codex","body":"0"},
+                {"seq":2,"kind":"plan","agent":"Codex","body":"2"},
+                {"seq":3,"kind":"discuss","agent":"Codex","body":"Tabs?",
+                 "exchange":{"members":[{"role":"ux","agent":"Claude"},{"role":"core","agent":"Grok"}]}},
+                {"seq":4,"kind":"statement","agent":"Claude","task":"a","body":long,
+                 "exchange":{"name":"ux 1","role":"ux","turn":1}},
+                {"seq":5,"kind":"delegate","agent":"Codex","task":"b","body":"Fix it",
+                 "exchange":{"peer":"Claude","name":"b","role":"ux","done":"tests","depends":["a"]}},
+                {"seq":6,"kind":"report","agent":"Claude","task":"b","body":"Fixed",
+                 "exchange":{"peer":"Codex","name":"b","role":"ux"}}],
+            "approvals":[{"id":"x","kind":"limit","revision":1,"body":"{\"tasks\":4,\"total\":18,\"parallel\":3}"},
+                         {"id":"y","kind":"permission","revision":1,"body":"{\"tasks\":4}"}]}),
+            &b.scope(),
+            1,
+        )
+        .unwrap();
+        let state = &b.snapshot;
+        let shown: Vec<_> = state.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(
+            shown,
+            ["plan", "plan", "discuss", "statement", "delegate", "report"]
+        );
+        let read = |i: usize| {
+            let mut body = state.messages[i].body.clone();
+            localize_event(&state.messages[i].role, &mut body);
+            body
+        };
+        assert_eq!(read(0), t("vibe.plan_direct"));
+        assert_eq!(read(1), crate::tr!("vibe.plan_split", 2));
+        assert_eq!(read(4), "Fix it");
+        let exchange = |i: usize| state.messages[i].exchange.as_ref().unwrap();
+        assert!(state.messages[0].exchange.is_none());
+        assert_eq!(exchange(2).members[1].agent, "Grok");
+        assert_eq!(exchange(3).turn, 1);
+        assert_eq!(state.messages[3].task, "a");
+        assert!(exchange(3).excerpt.starts_with("Decision"));
+        assert!(exchange(3).excerpt.len() < long.len() / 2);
+        assert_eq!(exchange(4).depends, ["a"]);
+        assert_eq!(
+            (exchange(5).peer.as_str(), exchange(5).excerpt.as_str()),
+            ("Codex", "")
+        );
+        let ask = |i: usize| {
+            let mut body = state.approvals[i].body.clone();
+            localize_approval(&state.approvals[i].kind, &mut body);
+            body
+        };
+        assert_eq!(ask(0), crate::tr!("vibe.plan_size", 4, 18, 3));
+        assert_eq!(ask(1), "{\"tasks\":4}");
+        assert_eq!((state.level(), state.roles()), (2, 2));
     }
 
     #[test]
@@ -1573,7 +1682,7 @@ mod tests {
             q["yolo"] = "true".into();
             assert_eq!(state.prepare(&q), Err(Error::InvalidArgument));
         }
-        let toggle = json!({"op":"toggle","field":"orchestrate","yolo":true});
+        let toggle = json!({"op":"toggle","field":"isolate","yolo":true});
         assert_eq!(state.prepare(&toggle), Err(Error::InvalidArgument));
         let field = json!({"op":"toggle","field":"yolo"});
         assert_eq!(state.prepare(&field), Err(Error::InvalidArgument));

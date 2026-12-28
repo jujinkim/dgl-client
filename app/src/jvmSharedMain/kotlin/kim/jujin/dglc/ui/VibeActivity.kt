@@ -184,6 +184,8 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                         VLabel("${t("vibe.usage")}  ${timeOf(msg.time)}")
                         Text(msg.body, fontSize = 14.sp, lineHeight = 20.sp)
                     }
+                } else if (msg.exchange != null) {
+                    Exchange(msg, msg.exchange)
                 } else if (msg.role=="tool") {
                     val expanded = toolExpanded(msg.seq)
                     val summary = msg.body.lineSequence().first().take(180)
@@ -204,8 +206,9 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                         else Modifier
                     Column(Modifier.fillMaxWidth().padding(VibeInset, 4.dp).then(surface).padding(VibeInset, 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val name = if (msg.isUserAction) t("vibe.you") else msg.agent.ifEmpty { t("vibe.main") }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val name = if (msg.isUserAction) t("vibe.you") else agentName(msg.agent).ifEmpty { t("vibe.main") }
+                            if (!msg.isUserAction) AgentLogo(msg.agent)
                             Text(name + if (msg.streaming) " …" else "", Modifier.weight(1f), fontSize = 13.sp,
                                 lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
                                 color = if (msg.isUserAction) colors.onSurfaceVariant else colors.primary)
@@ -250,12 +253,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                     }
                     VAction(composerProfile.ifEmpty { t("vibe.choose") },
                         modifier = Modifier.weight(1f), maxLines = 2) { pick("chat") }
-                    val mode = t(if (orchestrating) "vibe.on" else "vibe.off")
-                    VAction("${t("vibe.team")} $mode", orchestrating,
-                        Modifier.widthIn(max = 100.dp).semantics {
-                            contentDescription = t("vibe.orchestrate")
-                            stateDescription = mode
-                        }, maxLines = 2) { toggleOrchestration() }
+                    TeamChip(narrow)
                 }
             }
         }
@@ -291,10 +289,15 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                         VAction(t("vibe.rename")) { confirm("vibe.rename", command("renameProject"), hint = t("vibe.name")) }
                     }
                     VibeCategory.ModelsRoles -> {
-                        VAction("${t("vibe.main")}  ${config.getField("main").profile()}",
-                            modifier = Modifier.fillMaxWidth(), maxLines = 2) { pick("main") }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            AgentLogo(config.getField("main").str("agent"))
+                            VAction("${t("vibe.main")}  ${config.getField("main").profile()}",
+                                modifier = Modifier.weight(1f), maxLines = 2) { pick("main") }
+                        }
                         (config.getField("roles") as? JsonObject)?.forEach { (name, value) ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+                                AgentLogo(value.str("agent"))
                                 VAction("$name · ${value.profile()}", modifier = Modifier.weight(1f), maxLines = 2) { pick("role:$name") }
                                 VAction(t("vibe.delete"), style = VActionStyle.Danger) {
                                     confirm("vibe.delete", command("removeRole", "role" to name), name)
@@ -308,7 +311,8 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                         val version = overview.version
                         val options = if (chosen == VibeCategory.Git)
                             listOf("isolate" to "vibe.isolate", "autoApply" to "vibe.auto_apply")
-                        else listOf("orchestrate" to "vibe.orchestrate", "autoPlan" to "vibe.auto_plan")
+                        else listOf("autoPlan" to "vibe.auto_plan")
+                        if (chosen == VibeCategory.Collaboration) TeamChoices(true, yolo)
                         for ((field, label) in options) {
                             val checked = config.str(field) == "true"
                             Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)

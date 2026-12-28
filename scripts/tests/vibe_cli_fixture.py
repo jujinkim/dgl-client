@@ -273,7 +273,13 @@ def prompt(query):
         send(type='system', session_id=session)
         repeat(type='stream_event', uuid='first', event=dict(delta=dict(text='working')))
     elif exe == 'codex':
-        if '"phase":"plan"' in query:
+        if scenario == 'discuss' and '"phase":"plan"' in query:
+            text = json.dumps(dict(discuss=dict(topic='Tabs or panes?', roles=['ux', 'core'])))
+        elif scenario == 'discuss' and '"phase":"review"' in query:
+            text = '{"direct":true}'
+        elif scenario == 'discuss':
+            text = 'panes' if 'You take part in a discussion' in query else 'decided'
+        elif '"phase":"plan"' in query:
             text = json.dumps(dict(tasks=[dict(id='a', goal='write', role='implementation', access='write',
                                                paths=['new.txt'], depends=[], done='file added')]))
         elif '"phase":"review"' in query:
@@ -289,6 +295,8 @@ def prompt(query):
         refuse()
     elif scenario == 'contract':
         question()
+    elif scenario == 'discuss':
+        finish()
     elif mode == 'yolo':
         write()
         finish()

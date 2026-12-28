@@ -202,6 +202,7 @@ impl Desktop {
                 },
                 Some("v-chat-menu"),
             ),
+            Team => ("vibe.orchestrate", 460., 520., Some("v-orch")),
             Models if !inside_settings => (
                 "vibe.choose",
                 600.,
@@ -223,7 +224,7 @@ impl Desktop {
         let height = height.min(if inside_settings { vh - 24. } else { vh * 0.8 });
         let pos = anchor.and_then(|id| v.navigation.anchor(id)).map(|b| {
             let x = f32::from(b.left()).clamp(8., (vw - width - 8.).max(8.));
-            let y = if panel == Models {
+            let y = if matches!(panel, Models | Team) {
                 f32::from(b.top()) - height - 4.
             } else {
                 f32::from(b.bottom()) + 4.
@@ -281,6 +282,14 @@ impl Desktop {
         let content = match panel {
             Projects => self.projects(cx),
             Models if !inside_settings => self.vibe_settings(cx),
+            Team => column().flex_1().child(
+                self.vibe
+                    .list("v-team")
+                    .p_3()
+                    .gap_2()
+                    .child(row().child(title(t("vibe.orchestrate"))))
+                    .child(self.team_choices(false, cx)),
+            ),
             Settings | Models => self.settings_categories(narrow, cx),
             Switcher => column()
                 .flex_1()

@@ -240,16 +240,10 @@ fn project_checkboxes_apply_immediately_but_role_removal_still_prompts(cx: &mut 
     click(ui, "v-nav-Settings");
     let panel = ui.debug_bounds("v-setup-panel").unwrap();
     for (category, options) in [
-        (
-            "v-category-2",
-            [
-                ("v-toggle-orchestrate", "orchestrate"),
-                ("v-toggle-autoPlan", "autoPlan"),
-            ],
-        ),
+        ("v-category-2", vec![("v-toggle-autoPlan", "autoPlan")]),
         (
             "v-category-3",
-            [
+            vec![
                 ("v-toggle-isolate", "isolate"),
                 ("v-toggle-autoApply", "autoApply"),
             ],
@@ -433,11 +427,137 @@ fn fallbacks_are_ordered_in_settings_and_a_change_of_agent_shows_in_chat(cx: &mu
 }
 
 #[gpui::test]
+fn collaboration_levels_explain_their_cost_and_need_roles(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1020.), px(720.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    let configure = |ui: &mut VisualTestContext, change: fn(&mut serde_json::Value)| {
+        view.update(ui, |s, cx| {
+            let mut state = s.vibe.state().clone();
+            state.version += 1;
+            let project = state.project.clone();
+            let found = state.projects.iter_mut().find(|p| p.id == project);
+            change(&mut found.unwrap().settings);
+            s.vibe.accept("Mac Studio", state, cx);
+        });
+        redraw(ui);
+    };
+    let saved = |ui: &mut VisualTestContext| {
+        view.read_with(ui, |s, _| {
+            assert!(s.vibe.prompt.is_none());
+            super::collaboration_level(&s.vibe.state().selected().unwrap().settings)
+        })
+    };
+    // Bounds outlive the element that they belong to, so check what is absent first.
+    configure(ui, |settings| {
+        settings["orchestrate"] = false.into();
+        settings["roles"] = serde_json::json!({});
+    });
+    click(ui, "v-nav-Settings");
+    click(ui, "v-category-2");
+    assert_eq!(saved(ui), 0);
+    assert!(ui.debug_bounds("v-team-note").is_none());
+    click(ui, "v-level-1");
+    assert_eq!(saved(ui), 1);
+    // The level stays chosen, but the note says that it does nothing yet.
+    assert!(ui.debug_bounds("v-team-note").is_some());
+    assert!(ui.debug_bounds("v-team-members").is_none());
+    click(ui, "v-team-roles");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.setup, Some(super::Settings));
+        assert_eq!(s.vibe.category, Some(1));
+    });
+    configure(ui, |settings| {
+        settings["roles"] = serde_json::json!({"UX":{"agent":"Claude"},"Core":{"agent":"Codex"}});
+    });
+    click(ui, "v-category-2");
+    assert!(ui.debug_bounds("v-team-members").is_some());
+    for (id, level) in [("v-level-2", 2), ("v-level-0", 0), ("v-level-1", 1)] {
+        click(ui, id);
+        assert_eq!(saved(ui), level);
+    }
+}
+
+#[gpui::test]
+fn compact_windows_keep_the_levels_and_exchanges_inside_their_panel(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    for (width, height) in [(1240., 800.), (640., 480.), (400., 300.)] {
+        ui.simulate_resize(size(px(width), px(height)));
+        view.update(ui, |s, cx| s.preview_vibe("levels", cx));
+        redraw(ui);
+        let panel = ui.debug_bounds("v-setup-panel").unwrap();
+        assert!(
+            panel.left() >= px(0.) && panel.right() <= px(width),
+            "{width}"
+        );
+        assert!(
+            panel.top() >= px(0.) && panel.bottom() <= px(height),
+            "{width}"
+        );
+        // Whatever doesn't fit below scrolls, but nothing may be cut off at the side.
+        for id in [
+            "v-chat-level-0",
+            "v-chat-level-2",
+            "v-team-note",
+            "v-team-members",
+        ] {
+            let item = ui.debug_bounds(id).unwrap();
+            assert!(
+                item.left() >= panel.left() && item.right() <= panel.right(),
+                "{id} at {width}: {item:?} in {panel:?}"
+            );
+        }
+        ui.simulate_keystrokes("escape");
+        redraw(ui);
+        view.read_with(ui, |s, _| assert!(s.vibe.setup.is_none(), "{width}"));
+        let card = ui.debug_bounds("v-exchange-card-9").unwrap();
+        assert!(
+            card.left() >= px(0.) && card.right() <= px(width),
+            "{width}: {card:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn agents_exchanges_show_as_cards_that_expand_and_open_their_task(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(1800.)));
+    view.update(ui, |s, cx| s.preview_vibe("team", cx));
+    redraw(ui);
+    for card in [
+        "v-exchange-card-2",
+        "v-exchange-card-3",
+        "v-exchange-card-6",
+        "v-exchange-card-8",
+        "v-exchange-card-9",
+    ] {
+        assert!(ui.debug_bounds(card).is_some(), "{card}");
+    }
+    // Answers are indented below the topic.
+    let left = |ui: &mut VisualTestContext, id| ui.debug_bounds(id).unwrap().left();
+    assert!(left(ui, "v-exchange-card-3") > left(ui, "v-exchange-card-2"));
+    // Only a long statement needs to be expanded.
+    assert!(ui.debug_bounds("v-exchange-4").is_none());
+    let height =
+        |ui: &mut VisualTestContext| ui.debug_bounds("v-exchange-card-3").unwrap().size.height;
+    let short = height(ui);
+    click(ui, "v-exchange-3");
+    assert!(height(ui) > short);
+    click(ui, "v-exchange-3");
+    assert_eq!(height(ui), short);
+    click(ui, "v-exchange-task-9");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.here.screen, super::Tasks);
+        assert_eq!(s.vibe.task(), "1");
+    });
+}
+
+#[gpui::test]
 fn project_toggle_rejects_duplicate_and_stale_requests(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     view.update(ui, |s, cx| s.preview_vibe("settings", cx));
     redraw(ui);
-    let toggle = serde_json::json!({"op":"toggle","field":"orchestrate"});
+    let toggle = serde_json::json!({"op":"collaborate","level":0});
     let version = view.update(ui, |s, cx| {
         let version = s.vibe.state().version;
         assert!(s.dispatch(version, toggle.clone(), cx).is_some());
@@ -1861,18 +1981,23 @@ fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContex
     let (key, version) = view.update(ui, |s, cx| {
         let v = &s.vibe;
         assert!(v.state().conversation.is_empty());
-        assert!(v.orchestrating());
+        assert_eq!(v.level(), 1);
         v.drafts[&v.key()].update(cx, |i, cx| i.set_content("첫 요청", cx));
         (v.key(), v.state().version)
     });
     click(ui, "v-model");
     click(ui, "v-model-Codex-gpt-5-low");
     click(ui, "v-orch");
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.setup, Some(super::Team)));
+    click(ui, "v-chat-level-2");
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
     view.read_with(ui, |s, _| {
         let v = &s.vibe;
+        assert!(v.setup.is_none());
         assert_eq!(v.state().version, version);
         assert_eq!(v.composer_profile()["effort"], "low");
-        assert!(!v.orchestrating());
+        assert_eq!(v.level(), 2);
         assert_eq!(v.state().profile()["effort"], "high");
         assert_eq!(v.state().selected().unwrap().settings["orchestrate"], true);
     });
@@ -1881,7 +2006,7 @@ fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContex
     view.read_with(ui, |s, _| {
         assert_eq!(s.vibe.state().project, "1");
         assert!(s.vibe.initial_options().is_none());
-        assert!(s.vibe.orchestrating());
+        assert_eq!(s.vibe.level(), 1);
     });
     click(ui, "v-back");
     click(ui, "v-back");
@@ -1890,23 +2015,26 @@ fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContex
         assert_eq!(v.key(), key);
         assert_eq!(v.drafts[&key].read(cx).content.as_ref(), "첫 요청");
         assert_eq!(v.composer_profile()["effort"], "low");
-        assert!(!v.orchestrating());
+        assert_eq!(v.level(), 2);
     });
     click(ui, "v-send");
     view.read_with(ui, |s, cx| {
         let v = &s.vibe;
         assert_eq!(v.state().chat().unwrap().profile["effort"], "low");
-        assert!(!v.orchestrating());
+        assert_eq!(v.state().chat().unwrap().orchestrate, 2);
         assert!(v.drafts[&key].read(cx).content.is_empty());
         assert!(!v.initial.contains_key(&key));
     });
     click(ui, "v-orch");
+    click(ui, "v-chat-level-0");
     view.read_with(ui, |s, _| {
-        assert_eq!(s.vibe.state().chat().unwrap().orchestrate, 1)
+        assert_eq!(s.vibe.state().chat().unwrap().orchestrate, 0)
     });
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
     click(ui, "v-new");
     view.read_with(ui, |s, _| {
-        assert!(s.vibe.orchestrating());
+        assert_eq!(s.vibe.level(), 1);
         assert_eq!(s.vibe.composer_profile()["effort"], "high");
     });
 }

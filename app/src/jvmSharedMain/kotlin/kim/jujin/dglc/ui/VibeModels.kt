@@ -137,6 +137,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val access: String = "",
     val target: String = "",
     val done: String = "",
+    val turn: Int = 0,
 )
 
 @Serializable internal data class VibeTask(
@@ -171,6 +172,20 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val truncated: Boolean = false,
 )
 
+@Serializable internal data class VibeMember(val role: String = "", val agent: String = "")
+
+/** What agents tell each other. The message's agent is the sender. */
+@Serializable internal data class VibeExchange(
+    val peer: String = "",
+    val name: String = "",
+    val role: String = "",
+    val done: String = "",
+    val depends: List<String> = emptyList(),
+    val turn: Int = 0,
+    val members: List<VibeMember> = emptyList(),
+    val excerpt: String = "",
+)
+
 @Serializable internal data class VibeMessage(
     val seq: Long = 0,
     val role: String = "",
@@ -180,6 +195,8 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val streaming: Boolean = false,
     val blocks: List<VibeBlock> = emptyList(),
     val links: List<String> = emptyList(),
+    val task: String = "",
+    val exchange: VibeExchange? = null,
 ) {
     val isUserAction: Boolean get() = when (role) {
         "user", "answer", "approved", "declined" -> true

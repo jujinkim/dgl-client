@@ -486,7 +486,11 @@ class Protocol:
             except (OSError, subprocess.SubprocessError):
                 if self.proc.poll() is None:
                     if os.name != 'nt':
-                        os.killpg(self.proc.pid, signal.SIGKILL)
+                        try:
+                            os.killpg(self.proc.pid, signal.SIGKILL)
+                        except OSError:
+                            # macOS refuses a group that is just exiting. Keep the original failure.
+                            pass
                     self.proc.kill()
                     self.proc.wait()
         self.proc.stdin.close()

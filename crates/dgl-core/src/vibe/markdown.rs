@@ -48,6 +48,29 @@ pub struct VibeSpan {
     pub code: bool,
 }
 
+/// The start of a long report as plain text. Empty if the whole text is short enough to show.
+pub(super) fn excerpt(blocks: &[VibeBlock]) -> String {
+    const LIMIT: usize = 220;
+    let short = blocks.len() <= 4 && blocks.iter().all(|b| matches!(b, VibeBlock::Text { .. }));
+    let text = blocks
+        .iter()
+        .filter_map(|b| match b {
+            VibeBlock::Text { spans } => Some(spans.iter().map(|s| s.text.as_str()).collect()),
+            VibeBlock::Code { text, .. } => Some(text.clone()),
+            VibeBlock::Table { .. } => None,
+        })
+        .collect::<Vec<String>>()
+        .join(" ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut start: String = text.chars().take(LIMIT).collect();
+    if start.len() < text.len() {
+        start.push('…');
+    } else if short {
+        return String::new();
+    }
+    start
+}
+
 #[derive(Default)]
 struct Line {
     spans: Vec<VibeSpan>,

@@ -85,7 +85,9 @@ def open_store():
         db.execute('BEGIN IMMEDIATE')
         for table, column, definition in (('conversation','profile','TEXT'), ('event','time','REAL'),
                                           # Set once a usage limit moved a task to another agent.
-                                          ('event','agent','TEXT'), ('task','origin','TEXT')):
+                                          ('event','agent','TEXT'), ('task','origin','TEXT'),
+                                          # Who takes part in an instruction, report or discussion.
+                                          ('event','exchange','TEXT')):
             if column not in {r[1] for r in db.execute('PRAGMA table_info(' + table + ')')}:
                 db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
         db.execute('CREATE INDEX IF NOT EXISTS event_conversation ON event(conversation, seq)')
@@ -106,9 +108,9 @@ def rows(db, sql, *args):
     return [dict(row) for row in db.execute(sql, args)]
 
 
-def event(db, conversation, task, kind, body):
-    db.execute('INSERT INTO event(conversation, task, kind, body, time) VALUES(?,?,?,?,?)',
-               (conversation, task, kind, body[:131072], now()))
+def event(db, conversation, task, kind, body, agent=None, exchange=None):
+    db.execute('INSERT INTO event(conversation, task, kind, body, time, agent, exchange) VALUES(?,?,?,?,?,?,?)',
+               (conversation, task, kind, body[:131072], now(), agent, encode(exchange) if exchange else None))
 
 
 def approval(db, run, task, kind, body):

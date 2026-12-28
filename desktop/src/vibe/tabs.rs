@@ -864,9 +864,13 @@ impl Desktop {
                 ),
             });
         }
-        activity::message(p, m, body)
-            .flex_shrink_0()
-            .debug_selector(|| format!("v-preview-message-{tab}-{}", m.seq))
+        match &m.exchange {
+            Some(x) if x.excerpt.is_empty() => self.exchange(m, x, body),
+            Some(x) => self.exchange(m, x, div().text_size(px(14.)).child(x.excerpt.clone())),
+            None => activity::message(p, m, self.logo(&m.agent, 16.), body),
+        }
+        .flex_shrink_0()
+        .debug_selector(|| format!("v-preview-message-{tab}-{}", m.seq))
     }
 
     fn chat_preview(
