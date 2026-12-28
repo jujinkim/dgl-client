@@ -164,6 +164,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val cwd: String = "",
     val result: String = "",
     val wait: String = "",
+    val crew: Int = 0,
     val links: List<String> = emptyList(),
     val blocks: List<VibeBlock> = emptyList(),
 )

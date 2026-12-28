@@ -90,6 +90,8 @@ def open_store():
         for table, column, definition in (('conversation','profile','TEXT'), ('event','time','REAL'),
                                           # Set once a task moved to a fallback agent.
                                           ('event','agent','TEXT'), ('task','origin','TEXT'),
+                                          # Agents that the CLI itself runs inside this task right now.
+                                          ('task','crew','INTEGER DEFAULT 0'),
                                           # Who takes part in an instruction, report or discussion.
                                           ('event','exchange','TEXT'),
                                           # Known wherever the agent is. Otherwise both follow the task.

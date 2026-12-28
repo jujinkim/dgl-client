@@ -51,6 +51,15 @@ CODEX_LIMITS = ('usageLimitExceeded', 'rateLimitExceeded', 'apiKeySpendLimitExce
 # How Codex and ACP agents report the end of a tool.
 TOOL_ENDS = dict(completed='done', failed='failed', declined='declined', interrupted='stopped')
 CLAUDE_LIMITS = ('rate_limit', 'billing_error')
+# Claude's tools that start agents of its own, and the ones that would leave the project folder or outlive a turn.
+CLAUDE_AGENTS = ('Agent', 'Task', 'Workflow')
+CLAUDE_NEVER = ('TeamCreate', 'EnterWorktree')
+# Background work that belongs to the request. A dev server or a watcher may go on for as long as it likes.
+CLAUDE_CREW = ('local_agent', 'local_workflow', 'remote_agent')
+CLAUDE_ENDS = dict(completed='done', failed='failed', stopped='stopped')
+# Codex does not wake the main agent when an agent ends after its answer.
+CODEX_REST = ('All agents you started have ended. Read what they report, check what changed and give the final answer. '
+              'Do not start new agents for it.')
 # ACP has no code for it. Matched only against the error object of a refused prompt.
 ACP_LIMIT = re.compile(r'RESOURCE_EXHAUSTED|QuotaExhausted|quota (?:limit )?(?:reached|exhausted|exceeded)|'
                        r'usage[ _]limit|rate[ _-]limit(?:ed|[ _]exceeded|[ _]reached)|rate_limited', re.I)
@@ -387,17 +396,23 @@ class Session(ABC):
     enforces_readonly = False
     # Every model family has its own allowance. The other accounts have one.
     quota_per_model = False
+    # Can run agents of its own inside one task. This client neither counts them as tasks nor isolates them.
+    parallel = False
     # Hooks that wait for the first prompt cannot be checked without one. The error if they did not run.
     late_hook = ''
 
     def __init__(self, cwd, profile=None, session='', readonly=False, tick=lambda: None, mode=None,
-                 meter=None, idle=False, fork=False):
+                 meter=None, idle=False, fork=False, native=False):
         self.cwd = str(cwd)
         self.profile = profile or {}
         self.session = session
         self.readonly = readonly
         # Continue in a copy that is not saved. The session itself may be working at this moment.
         self.fork = fork
+        # Everyone else is kept from it. Tasks that each start more agents would multiply without a limit.
+        self.native = native and self.parallel and not readonly and not fork
+        # The CLI's own agents that work at this moment.
+        self.crew = set()
         # A reviewer or a bypass could widen a read-only task, so it gets neither.
         self.mode = None if readonly else mode
         # What the CLI accepted: the requested mode, 'auto', 'edits' or 'limited'.
@@ -433,6 +448,10 @@ class Session(ABC):
     @abstractmethod
     def arguments(self):
         """The command line of the CLI, without any prompt, account or token."""
+
+    def environment(self):
+        """What the CLI only takes from its environment."""
+        return {}
 
     @abstractmethod
     def open(self, routes):
@@ -490,7 +509,7 @@ class Session(ABC):
         require(not self.proof.parent.is_symlink(), 'storage')
         with self.proof.open('x') as f:
             f.write(self.challenge())
-        env = dict(os.environ, DGL_VIBE_CHALLENGE=self.proof.name, DISABLE_AUTOUPDATER='1')
+        env = dict(os.environ, DGL_VIBE_CHALLENGE=self.proof.name, DISABLE_AUTOUPDATER='1', **self.environment())
         for key in ('TMUX', 'TMUX_PANE', 'CLAUDECODE'):
             env.pop(key, None)
         try:
@@ -711,6 +730,13 @@ class Session(ABC):
             self.first('end', key, state)
             self.events('end', state, key)
 
+    def staff(self, key, working):
+        """One of the CLI's own agents started or ended."""
+        before = len(self.crew)
+        (self.crew.add if working else self.crew.discard)(key)
+        if len(self.crew) != before:
+            self.events('crew', len(self.crew))
+
     def ask(self, kind, details):
         require(self.answer is not None, 'inactive')
         if self.readonly and kind == 'permission':
@@ -727,6 +753,7 @@ class ClaudeSession(Session):
     steerable = True
     forkable = True
     enforces_readonly = True
+    parallel = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -734,6 +761,14 @@ class ClaudeSession(Session):
         self.usage = {}
         self.current = ''
         self.refused = False
+        # Only for agents of its own. The tool call of each one, and those that go on after that call.
+        self.calls = {}
+        self.background = set()
+        self.unnamed = set()
+        self.state = ''
+        self.speaking = False
+        self.reported = False
+        self.ledger = None
 
     def arguments(self):
         if self.idle:
@@ -747,7 +782,10 @@ class ClaudeSession(Session):
                 '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
                 # Repeats each message at the moment the model takes it in.
                 '--replay-user-messages',
-                '--disallowedTools', 'Agent,Task,TeamCreate,EnterWorktree']
+                '--disallowedTools', ','.join(self.denied())]
+        if self.native:
+            # Claude plans its own workflows then, at the effort of the profile.
+            args += ['--settings', '{"ultracode":true}']
         if self.readonly:
             args += ['--strict-mcp-config', '--tools', 'Read,Grep,Glob']
         if self.session:
@@ -759,6 +797,14 @@ class ClaudeSession(Session):
             if self.profile.get('effort'):
                 args += ['--effort', self.profile['effort']]
         return args
+
+    def denied(self):
+        return CLAUDE_NEVER if self.native else CLAUDE_AGENTS + CLAUDE_NEVER
+
+    def environment(self):
+        # "idle" then means that no agent or workflow is left either. The default can be changed on the host.
+        return (dict(CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS='1', CLAUDE_CODE_BG_TASKS_REPORT_RUNNING='1') if self.native
+                else dict(CLAUDE_CODE_DISABLE_WORKFLOWS='1'))
 
     def claude_mode(self):
         # Claude exits instead of bypassing permissions as root.
@@ -783,6 +829,11 @@ class ClaudeSession(Session):
         reply = self.control('init', subtype='initialize', hooks={})
         require(reply.get('subtype') == 'success', 'protocol')
         self.start_meter()
+        if self.native and self.meter:
+            # The totals of a resumed session go on, so only the difference belongs to this task.
+            reading = self.control('ledger', subtype='get_usage', skip_behaviors=True)
+            if reading.get('subtype') == 'success':
+                self.ledger = self.model_tokens((reading['response'].get('session') or {}).get('model_usage'))
         data = reply['response']
         current = data.get('current_permission_mode', 'manual')
         if self.mode is None:
@@ -799,6 +850,7 @@ class ClaudeSession(Session):
         return {x['value']: x.get('supportedEffortLevels', []) for x in data['models']}
 
     def submit(self, prompt):
+        self.state = ''
         self.send(type='user', message=dict(role='user', content=prompt))
 
     def steer(self, seq, text):
@@ -839,7 +891,21 @@ class ClaudeSession(Session):
             self.current = message.get('id')
         elif event.get('type') == 'message_delta' and self.current in self.usage:
             self.usage[self.current]['output'] = observer.count((event.get('usage') or {}).get('output_tokens')) or 0
-            self.count({key: sum(item[key] for item in self.usage.values()) for key in ('input', 'cached', 'output')})
+            spent = {key: sum(item[key] for item in self.usage.values()) for key in ('input', 'cached', 'output')}
+            # The stream only has the main agent. A result may already have counted the others.
+            self.count({key: max(value, self.spent.get(key, 0)) for key, value in spent.items()} if self.native else spent)
+
+    @staticmethod
+    def model_tokens(usage):
+        """The running total of every model, its own agents included."""
+        total = dict(input=0, cached=0, output=0)
+        for item in usage.values() if isinstance(usage, dict) else ():
+            values = [observer.count(item.get(key)) or 0 if isinstance(item, dict) else 0 for key in
+                      ('inputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'outputTokens')]
+            total['input'] += sum(values[:3])
+            total['cached'] += values[1]
+            total['output'] += values[3]
+        return total
 
     def check_limit(self, m):
         """A refused request can still be retried or covered by extra usage. Only a failed result is final."""
@@ -857,6 +923,11 @@ class ClaudeSession(Session):
         kind = m['type']
         if m.get('error') == 'authentication_failed':
             raise Problem('login')
+        if self.native and kind != 'control_request' and (m.get('parent_tool_use_id') or m.get('agent_id')):
+            # What an agent of its own says and does. The call that started it stands for all of that.
+            if self.events and kind == 'user':
+                self.returned(m)
+            return
         self.check_limit(m)
         if 'session_id' in m:
             session = identifier(m['session_id'])
@@ -870,23 +941,104 @@ class ClaudeSession(Session):
             self.approve(m)
         elif self.events is None:
             return
+        elif kind == 'system':
+            if self.native:
+                self.follow(m)
         elif kind == 'stream_event':
+            self.speak()
             if self.meter:
                 self.count_tokens(m['event'])
             delta = m['event'].get('delta', {})
             if 'text' in delta:
                 self.delta(delta['text'])
         elif kind == 'assistant':
+            self.speak()
             for item in m['message']['content']:
                 if item.get('type') == 'tool_use':
-                    self.tool(item['id'], item['name'])
+                    self.call(item)
         elif kind == 'user':
-            content = (m.get('message') or {}).get('content')
-            for item in content if isinstance(content, list) else ():
-                if isinstance(item, dict) and item.get('type') == 'tool_result':
-                    self.end_tool(item.get('tool_use_id'), 'failed' if item.get('is_error') is True else 'done')
+            self.returned(m)
         elif kind == 'result':
             self.finish(m)
+
+    def speak(self):
+        """The main agent is in a turn, so its result is still to come."""
+        if self.native:
+            self.speaking, self.done, self.deadline = True, False, None
+
+    def call(self, item):
+        name, values = item['name'], item.get('input')
+        if self.native and name in CLAUDE_AGENTS:
+            values = values if isinstance(values, dict) else {}
+            title = values.get('description') if name != 'Workflow' else values.get('name')
+            if name == 'Workflow' and not nonempty(title):
+                self.unnamed.add(item['id'])  # Its script names it. The start of the task tells.
+                return
+            name = f'{name}: {title}' if nonempty(title) else name
+        self.tool(item['id'], name)
+
+    def returned(self, m):
+        """Tools gave their results. The call of an agent in the background only confirms the start."""
+        content = (m.get('message') or {}).get('content')
+        for item in content if isinstance(content, list) else ():
+            if not isinstance(item, dict) or item.get('type') != 'tool_result':
+                continue
+            key, failed = item.get('tool_use_id'), item.get('is_error') is True
+            tasks = [task for task, call in self.calls.items() if call == key]
+            if not failed and self.background.intersection(tasks):
+                continue
+            for task in tasks:
+                self.staff(task, False)
+            if key in self.unnamed and ('tool', key) not in self.seen:
+                self.tool(key, 'Workflow')
+            self.end_tool(key, 'failed' if failed else 'done')
+
+    def follow(self, m):
+        """Claude's own agents and workflows. Its session is only idle once none of them is left."""
+        kind, task = m.get('subtype'), m.get('task_id')
+        if kind == 'session_state_changed':
+            self.state = m.get('state') or ''
+            if self.state == 'running':
+                self.deadline = None
+            elif self.state == 'idle':
+                # Not every agent below another one reports its end.
+                for key in self.crew - self.background:
+                    self.staff(key, False)
+            self.conclude()
+        elif kind == 'background_tasks_changed':
+            # The whole list each time, so it also corrects what went missing.
+            live = {t['task_id'] for t in m['tasks'] if t.get('task_type') in CLAUDE_CREW and not t.get('ambient')}
+            for gone in self.background - live:
+                self.staff(gone, False)
+            for key in live:
+                self.staff(key, True)
+            self.background = live
+            self.conclude()
+        elif kind == 'task_started' and m.get('task_type') in CLAUDE_CREW and not m.get('ambient'):
+            call = m.get('tool_use_id')
+            self.calls[identifier(task)] = call
+            if m.get('is_backgrounded') is not False:
+                self.background.add(task)
+            if m.get('task_type') == 'local_workflow' and nonempty(call) and ('tool', call) not in self.seen:
+                title = m.get('workflow_name') or m.get('description')
+                self.tool(call, f'Workflow: {title}' if nonempty(title) else 'Workflow')
+            self.staff(task, True)
+        elif kind == 'task_updated' and task in self.calls and (m.get('patch') or {}).get('is_backgrounded') is True:
+            self.background.add(task)
+        elif kind == 'task_notification' and task in self.calls:
+            self.reported = self.reported or task in self.background
+            self.background.discard(task)
+            self.staff(task, False)
+            self.end_tool(self.calls[task], CLAUDE_ENDS.get(m.get('status')))
+
+    def conclude(self):
+        """The first result only ends the first turn. Every agent that reports later starts another one."""
+        if self.speaking or not self.answers or self.state != 'idle' or self.background:
+            return
+        if self.reported or self.outbox:
+            # The report was read in the last turn or starts one at once. A lost one must not hold the answer back.
+            self.deadline = time.monotonic() + (30 if self.outbox else 10)
+        self.done = not self.reported and not self.outbox
 
     def approve(self, m):
         req = m['request']
@@ -905,8 +1057,9 @@ class ClaudeSession(Session):
                 replies = {q['question']: self.ask('question', q) for q in items}
                 allowed = all(replies.values())
                 values = dict(values, answers=replies)
-            elif nonempty(tool) and values and tool not in ('Agent', 'Task', 'TeamCreate', 'EnterWorktree'):
-                allowed = self.ask('permission', dict(tool=tool, input=values))
+            elif nonempty(tool) and values and tool not in self.denied():
+                # Whoever chose this mode wants agents. What these do is asked like everything else.
+                allowed = tool in CLAUDE_AGENTS or self.ask('permission', dict(tool=tool, input=values))
         if not allowed:
             self.end_tool(req.get('tool_use_id'), 'declined')
         result = dict(behavior='allow', updatedInput=values) if allowed else dict(behavior='deny', message='Declined')
@@ -914,15 +1067,27 @@ class ClaudeSession(Session):
 
     def finish(self, m):
         usage = m.get('usage')
+        if self.native:
+            if self.ledger and m.get('modelUsage'):
+                total = self.model_tokens(m['modelUsage'])
+                self.count({key: max(0, total[key] - self.ledger[key]) for key in total})
         # Another result covers only its own turn. The stream above has counted both.
-        if self.meter and isinstance(usage, dict) and not self.answers:
+        elif self.meter and isinstance(usage, dict) and not self.answers:
             spent = tokens(usage, 'input_tokens', 'cache_read_input_tokens', 'output_tokens')
             spent['input'] += spent['cached'] + (observer.count(usage.get('cache_creation_input_tokens')) or 0)
             self.count(spent)
         require(not m.get('is_error') and m.get('subtype') == 'success', 'provider')
-        self.text = m.get('result') or self.text
-        if nonempty(self.text):
-            self.answers.append(self.text)
+        if self.native and m.get('num_turns') == 0 and not m.get('result'):
+            return  # One of several reports that the same turn answers. Its own result follows.
+        if m.get('result') or not self.native or not self.answers:
+            self.text = m.get('result') or self.text
+            if nonempty(self.text):
+                self.answers.append(self.text)
+        # Without any word about its state nothing else could end the task.
+        if self.native and self.state:
+            self.speaking = self.reported = False
+            self.conclude()
+            return
         # A message that came as the turn ended gets a turn of its own.
         self.done = not self.outbox
         if self.outbox:
@@ -1000,6 +1165,7 @@ class CodexSession(RpcSession):
     steerable = True
     forkable = True
     enforces_readonly = True
+    parallel = True
     late_hook = 'codex_session'
     requests = CODEX_REQUESTS
     resume_method = 'thread/resume'
@@ -1011,10 +1177,24 @@ class CodexSession(RpcSession):
         # Commands and file changes of this turn, to compare with what an approval names.
         self.items = {}
         self.buckets = {}
-        self.spent_before = None
+        self.effort = self.profile.get('effort') or None
+        # Tokens by thread, before this task and in it. Every agent that Codex starts itself has a thread of its own.
+        self.before = {}
+        self.threads = {}
+        # How the last turn of each of these agents ended.
+        self.ended = {}
+        # The main agent has answered and waits for the last of them. Its earlier turns can still get their reports.
+        self.resting = False
+        self.rests = 0
+        self.rest_until = 0
+        self.past = set()
 
     def arguments(self):
-        return ['app-server', '--disable', 'multi_agent', '-c', 'features.multi_agent_v2=false']
+        if self.native:
+            return ['app-server', '-c', 'agents.enabled=true']
+        # The catalog of a model turns its agents on, whatever the features say. Only the last key turns them off, also
+        # for a thread that had them. In the user's own configuration the second one would win over it.
+        return ['app-server', '--disable', 'multi_agent', '-c', 'features.multi_agent_v2=false', '-c', 'agents.enabled=false']
 
     def hello(self):
         self.rpc('initialize', clientInfo=dict(name='dgl', title='DGL', version='1'),
@@ -1038,21 +1218,32 @@ class CodexSession(RpcSession):
                         'codex_hooks')
                 enabled.add(route)
         require(routes and enabled == routes, 'codex_hooks')
-        models, cursor = {}, None
+        models, details, cursor = {}, {}, None
         for _ in range(32):
             page = self.rpc('model/list', **({'cursor': cursor} if cursor else {}))
             models.update({x['model']: [e['reasoningEffort'] for e in x['supportedReasoningEfforts']]
                            for x in page['data'] if not x.get('hidden')})
+            details.update({x['model']: x for x in page['data']})
             cursor = page.get('nextCursor')
             if not cursor:
                 break
         options = dict(cwd=self.cwd)
         if self.profile:
             matching(self.profile, models)
-            options.update(model=self.profile['model'])
+            model = details[self.profile['model']]
+            options.update(model=model['model'])
+            if self.native and model.get('multiAgentVersion') in ('v2', 'v3'):
+                # A thread remembers that its agents were off, and a resumed one would stay that way.
+                options.update(config={'features.multi_agent_v2': True})
+            if self.native and 'ultra' in models[model['model']]:
+                # The model decides itself when to start agents then. The others only follow the prompt.
+                self.effort = 'ultra'
         thread = self.thread(options)
         session = identifier(thread['thread']['id'])
         require(not self.session or self.fork or self.session == session, 'resume')
+        if self.profile and not self.effort and thread.get('reasoningEffort') == 'ultra':
+            # Left over from a request with agents.
+            self.effort = model.get('defaultReasoningEffort')
         self.session = session
         return models
 
@@ -1085,11 +1276,13 @@ class CodexSession(RpcSession):
         code = super().refusal(method, error)
         return 'login' if method == 'account/read' else code
 
-    def submit(self, prompt):
+    def begin(self, prompt):
         result = self.rpc('turn/start', threadId=self.session,
-                          input=[dict(type='text', text=prompt, text_elements=[])],
-                          effort=self.profile.get('effort') or None)
+                          input=[dict(type='text', text=prompt, text_elements=[])], effort=self.effort)
         self.turn = identifier(result['turn']['id'])
+
+    def submit(self, prompt):
+        self.begin(prompt)
         # Drain startup notices (including MCP) while waiting for the
         # hook. The first turn item or request must already have proof.
         self.hook_deadline = time.monotonic() + 25
@@ -1123,8 +1316,15 @@ class CodexSession(RpcSession):
         require(self.turn and p.get('threadId') == self.session and turn == self.turn, 'protocol')
         self.check_turn_hook(required=True)
 
+    def foreign(self, p):
+        """From an agent that Codex started itself. This process serves no other thread."""
+        return p.get('threadId') != self.session and nonempty(p.get('threadId'))
+
     def request(self, method, p):
-        self.check_scope(p)
+        if self.foreign(p):
+            self.check_turn_hook(required=True)
+        else:
+            self.check_scope(p)
         key = identifier(p['itemId'])
         if method == 'item/tool/requestUserInput':
             items = questions(p['questions'], 'id')
@@ -1168,9 +1368,53 @@ class CodexSession(RpcSession):
         if method in ('thread/tokenUsage/updated', 'account/rateLimits/updated'):
             if self.meter:
                 self.read_meter(method, p)
+        elif self.foreign(p):
+            self.follow(method, p)
+        elif method == 'turn/started' and self.resting:
+            # An agent that reports can wake the main agent before this client does.
+            self.past.add(self.turn)
+            self.turn, self.resting, self.steerable = identifier(p['turn']['id']), False, True
+        elif p.get('turnId') in self.past:
+            return
         elif method in ('item/agentMessage/delta', 'item/started', 'item/completed', 'turn/completed', 'error'):
             self.check_scope(p, method == 'turn/completed')
             self.event(method, p)
+
+    def follow(self, method, p):
+        """Codex's own agents. Their words and tools stay with them, except for what an approval needs."""
+        thread = p['threadId']
+        if method == 'item/started' and p['item'].get('type') in ('fileChange', 'commandExecution'):
+            self.items[identifier(p['item']['id'])] = p['item']
+        elif method == 'turn/started':
+            self.ended.pop(thread, None)
+            self.staff(thread, True)
+        elif method in ('turn/completed', 'thread/closed'):
+            self.dismiss(thread, TOOL_ENDS.get((p.get('turn') or {}).get('status')))
+
+    def recruit(self, thread, title):
+        """The main agent started this one. Its first turn can already be over."""
+        self.tool('agent:' + identifier(thread), f'Agent: {title}' if nonempty(title) else 'Agent')
+        if thread in self.ended:
+            self.end_tool('agent:' + thread, self.ended[thread])
+        else:
+            self.staff(thread, True)
+
+    def dismiss(self, thread, state):
+        self.ended[thread] = state
+        self.end_tool('agent:' + thread, state)
+        self.staff(thread, False)
+        # Codex hands its report to the main agent only after this.
+        self.rest_until = time.monotonic() + 1
+
+    def forward(self):
+        """The answer came before the last agent had ended. The main agent still has to see what that one did."""
+        if self.resting and not self.crew and time.monotonic() >= self.rest_until:
+            self.resting = False
+            self.rests += 1
+            self.past.add(self.turn)
+            self.begin(CODEX_REST)
+            self.steerable = True
+        super().forward()
 
     def read_meter(self, method, p):
         try:
@@ -1182,14 +1426,16 @@ class CodexSession(RpcSession):
                 limits = codex_quota(self.buckets)
                 if limits:
                     self.meter('limits', limits)
-            elif p['threadId'] == self.session and p['turnId'] == self.turn:
+            else:
                 # The thread's running total includes every earlier turn.
                 fields = 'inputTokens', 'cachedInputTokens', 'outputTokens'
                 total, last = (tokens(p['tokenUsage'][key], *fields) for key in ('total', 'last'))
-                if self.spent_before is None:
-                    self.spent_before = {key: total[key] - last[key] for key in total}
-                self.count({key: max(0, total[key] - self.spent_before[key]) for key in total})
-        except (KeyError, TypeError, AttributeError):
+                thread = identifier(p['threadId'])
+                if self.foreign(p) or p['turnId'] == self.turn:
+                    before = self.before.setdefault(thread, {key: total[key] - last[key] for key in total})
+                    self.threads[thread] = {key: max(0, total[key] - before[key]) for key in total}
+                    self.count({key: sum(item[key] for item in self.threads.values()) for key in total})
+        except (KeyError, TypeError, AttributeError, Problem):
             pass
 
     def limited(self, info):
@@ -1203,7 +1449,14 @@ class CodexSession(RpcSession):
             self.delta(p['delta'])
         elif method == 'item/started':
             item = p['item']
-            if item['type'] not in ('agentMessage', 'userMessage', 'reasoning'):
+            if item['type'] == 'subAgentActivity':
+                if item['kind'] == 'started':
+                    self.recruit(item['agentThreadId'], (item.get('agentPath') or '').rsplit('/', 1)[-1])
+                elif item['kind'] == 'interrupted':
+                    self.dismiss(identifier(item['agentThreadId']), 'stopped')
+            elif item['type'] == 'collabAgentToolCall':
+                self.tool(identifier(item['id']), item.get('tool') or item['type'])
+            elif item['type'] not in ('agentMessage', 'userMessage', 'reasoning'):
                 key = identifier(item['id'])
                 if item['type'] in ('fileChange', 'commandExecution'):
                     require(key not in self.items or self.items[key] == item, 'protocol')
@@ -1215,6 +1468,9 @@ class CodexSession(RpcSession):
                 if p['item'].get('phase') == 'final_answer' and nonempty(self.text) and self.answers[-1:] != [self.text]:
                     self.answers.append(self.text)
         elif method == 'item/completed':
+            if p['item']['type'] == 'collabAgentToolCall' and p['item'].get('tool') == 'spawnAgent':
+                for thread in p['item'].get('receiverThreadIds') or []:
+                    self.recruit(thread, ' '.join((p['item'].get('prompt') or '').split())[:80])
             # Web searches and other items without a status only tell that they are over.
             self.end_tool(p['item'].get('id'), TOOL_ENDS.get(p['item'].get('status'), 'done'))
         elif method == 'error':
@@ -1229,6 +1485,10 @@ class CodexSession(RpcSession):
             require(turn['status'] == 'completed' or not self.limited((turn.get('error') or {}).get('codexErrorInfo')),
                     'usage_limit')
             require(turn['status'] == 'completed', 'provider')
+            if self.crew and self.rests < 3:
+                # Ending now would stop them halfway through a file. New messages wait for the next turn.
+                self.resting, self.steerable = True, False
+                return
             self.done = True
             if self.outbox:
                 self.deadline = time.monotonic() + 10

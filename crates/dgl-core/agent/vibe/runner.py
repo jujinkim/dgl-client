@@ -21,8 +21,8 @@ from store import (ROOT, Problem, busy, encode, label, now, one, open_store, req
 
 IDLE = 15 * 60
 # Collaboration is on, but only works once the project has roles.
-DEFAULTS = dict(main=None, roles={}, orchestrate=True, discuss=False, isolate=False, autoPlan=False, autoApply=False,
-                fallback=[])
+DEFAULTS = dict(main=None, roles={}, orchestrate=True, discuss=False, native=False, isolate=False, autoPlan=False,
+                autoApply=False, fallback=[])
 WINDOWS = dict(hours=5 * 3600, week=7 * 86400)
 PYTHON = [sys.executable, '-I', '-X', 'utf8', '-u', str(Path(__file__).resolve())]
 
@@ -256,8 +256,9 @@ def project_folders(q):
 
 
 def collaboration(level):
-    """0 is off, 1 delegates to the roles and 2 also lets them discuss. Older clients send a boolean."""
-    return type(level) in (bool, int) and 0 <= level <= 2
+    """0 is off, 1 delegates to the roles, 2 also lets them discuss and 3 leaves it to the CLI's own agents.
+    Older clients send a boolean."""
+    return type(level) in (bool, int) and 0 <= level <= 3
 
 
 def change(db, q, mux):
@@ -307,6 +308,7 @@ def change(db, q, mux):
             # A client from before these settings existed must not clear them either.
             settings.setdefault('fallback', previous.get('fallback', []))
             settings.setdefault('discuss', previous.get('discuss', False))
+            settings.setdefault('native', previous.get('native', False))
             require(set(settings) == set(DEFAULTS))
             jobs.validate_settings(db, key, settings, previous)
             db.execute('UPDATE project SET settings=? WHERE id=?', (encode(settings), key))
@@ -649,6 +651,7 @@ def snapshot(db, q):
     # A suffix can start halfway through a code block. Send the complete main
     # stream and selected result, and defer other large reports until selected.
     state['tasks'] = rows(db, """SELECT id,coalesce(round,0) AS round,kind,spec,profile,origin,status,error,files,cwd,
+                            CASE WHEN status='running' THEN coalesce(crew,0) ELSE 0 END AS crew,
                             CASE WHEN id=? OR (kind IN ('main','propose') AND status='running') OR length(result)<=8192
                                  THEN result ELSE '' END AS result
                             FROM task WHERE run=? ORDER BY rowid""", q.get('task', q.get('resultTask')), run['id'])

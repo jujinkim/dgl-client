@@ -9,9 +9,9 @@ fn require(ok: bool) -> Result<()> {
         Err(Error::InvalidArgument)
     }
 }
-/// 0 is off, 1 delegates to the roles and 2 also lets them discuss.
+/// 0 is off, 1 delegates to the roles, 2 also lets them discuss and 3 leaves it to the CLI's own agents.
 fn level(v: &Value) -> Result<u64> {
-    v.as_u64().filter(|n| *n <= 2).ok_or(Error::InvalidArgument)
+    v.as_u64().filter(|n| *n <= 3).ok_or(Error::InvalidArgument)
 }
 fn string(v: &Value) -> Result<&str> {
     v.as_str().ok_or(Error::InvalidArgument)
@@ -272,8 +272,9 @@ impl VibeHostOverview {
                     }
                     "collaborate" => {
                         let level = level(&input["level"])?;
-                        config["orchestrate"] = (level > 0).into();
-                        config["discuss"] = (level > 1).into();
+                        config["orchestrate"] = matches!(level, 1 | 2).into();
+                        config["discuss"] = (level == 2).into();
+                        config["native"] = (level == 3).into();
                     }
                     "removeRole" => {
                         config["roles"]

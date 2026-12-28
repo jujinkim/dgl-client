@@ -1864,10 +1864,10 @@ class VibeWorkspaceTest {
         val view = VibeMemory()
         view.host = client.host.id
         view.bind(client)
-        fun state(roles: String, chat: String = "c") = VibeHostOverview(connected = true, installed = true, project = "p",
-            conversation = chat, conversations = listOf(VibeConversation(id = "c", orchestrate = 2)),
+        fun state(roles: String, level: Int = 2, main: String = "Codex") = VibeHostOverview(connected = true, installed = true,
+            project = "p", conversation = "c", conversations = listOf(VibeConversation(id = "c", orchestrate = level)),
             projects = listOf(VibeProject("p", settings = vibeJson.parseToJsonElement(
-                """{"main":{"agent":"Codex"},"orchestrate":true,"discuss":false,"roles":$roles}"""))))
+                """{"main":{"agent":"$main"},"orchestrate":true,"discuss":false,"roles":$roles}"""))))
         fun texts(yolo: Boolean = false, project: Boolean = false): List<String> {
             val found = mutableListOf<String>()
             inspectVibePanel(320, 900, content = { view.TeamChoices(project, yolo) }) { nodes ->
@@ -1895,7 +1895,22 @@ class VibeWorkspaceTest {
             assertTrue(t("vibe.team_auto") in it)
             assertFalse(t("vibe.team_cost_talk") in it)
         }
-        val names = listOf(t("vibe.level_0"), t("vibe.level_1"), t("vibe.level_2"))
+        // The CLI's own agents need no roles, but a main agent that has them.
+        val native = "3  ${t("vibe.level_3")}"
+        assertTrue(native in texts())
+        view.accept(view.host, state("{}", main = "Grok"))
+        assertFalse(native in texts())
+        view.accept(view.host, state("{}", level = 3, main = "Grok"))
+        texts().let { assertTrue(native in it && t("vibe.team_native_missing") in it && t("vibe.team_native") !in it) }
+        view.accept(view.host, state("""{"ux":{"agent":"Claude"}}""", level = 3, main = "Claude"))
+        texts().let {
+            assertTrue(t("vibe.team_native") in it && t("vibe.team_native_cost") in it)
+            assertFalse(listOf("vibe.team_cost", "vibe.team_single", "vibe.team_ask").any { key -> t(key) in it } || "ux" in it)
+        }
+        assertEquals(listOf(3, 0, 2), listOf("\"native\":true", "\"native\":false", "\"orchestrate\":true,\"discuss\":true,\"native\":true")
+            .map { collaborationLevel(vibeJson.parseToJsonElement("{$it}")) })
+        view.accept(view.host, state("{}"))
+        val names = listOf(t("vibe.level_0"), t("vibe.level_1"), t("vibe.level_2"), t("vibe.level_3"))
         fun choose(project: Boolean, level: Int) =
             inspectVibePanel(320, 900, content = { view.TeamChoices(project, false) }) { nodes ->
                 val choice = nodes.vibeControl("$level  ${names[level]}")
@@ -1907,6 +1922,9 @@ class VibeWorkspaceTest {
         view.accept(view.host, state("{}"))
         choose(project = true, level = 2)
         assertEquals(command("collaborate", "level" to 2).toString(), client.requests.last())
+        view.accept(view.host, state("{}"))
+        choose(project = true, level = 3)
+        assertEquals(command("collaborate", "level" to 3).toString(), client.requests.last())
         // Choosing the current level again must not send a request.
         view.accept(view.host, state("{}"))
         val sent = client.requests.size

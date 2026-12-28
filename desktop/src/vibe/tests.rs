@@ -551,11 +551,21 @@ fn collaboration_levels_explain_their_cost_and_need_roles(cx: &mut TestAppContex
     configure(ui, |settings| {
         settings["orchestrate"] = false.into();
         settings["roles"] = serde_json::json!({});
+        settings["main"]["agent"] = "Grok".into();
     });
     click(ui, "v-nav-Settings");
     click(ui, "v-category-2");
     assert_eq!(saved(ui), 0);
     assert!(ui.debug_bounds("v-team-note").is_none());
+    // Only a main agent with agents of its own offers the last level, which needs no roles.
+    assert!(ui.debug_bounds("v-level-2").is_some());
+    assert!(ui.debug_bounds("v-level-3").is_none());
+    configure(ui, |settings| settings["main"]["agent"] = "Claude".into());
+    click(ui, "v-level-3");
+    assert_eq!(saved(ui), 3);
+    assert!(ui.debug_bounds("v-team-note").is_some());
+    assert!(ui.debug_bounds("v-team-roles").is_none());
+    assert!(ui.debug_bounds("v-team-members").is_none());
     click(ui, "v-level-1");
     assert_eq!(saved(ui), 1);
     // The level stays chosen, but the note says that it does nothing yet.
@@ -597,6 +607,7 @@ fn compact_windows_keep_the_levels_and_exchanges_inside_their_panel(cx: &mut Tes
         for id in [
             "v-chat-level-0",
             "v-chat-level-2",
+            "v-chat-level-3",
             "v-team-note",
             "v-team-members",
         ] {

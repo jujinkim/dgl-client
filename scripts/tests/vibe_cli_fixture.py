@@ -18,6 +18,7 @@ scope = dict(threadId=session, turnId='turn')
 acp = exe in ('agy', 'grok')
 copied = False  # Whether this process works in a copy of the session.
 final = 'implemented, checked'
+native = False  # Whether this CLI may start agents of its own.
 
 
 def send(**data):
@@ -94,6 +95,15 @@ if exe == 'claude':
     # Claude 2.1.358 denies approvals and drops AskUserQuestion unless a prompt tool is named.
     assert args[args.index('--permission-prompt-tool') + 1] == 'stdio'
     assert '--replay-user-messages' in args
+    denied = set(args[args.index('--disallowedTools') + 1].split(','))
+    native = '--settings' in args
+    if native:
+        assert json.loads(args[args.index('--settings') + 1]) == dict(ultracode=True) and mode != 'read'
+        assert denied == {'TeamCreate', 'EnterWorktree'}
+        assert os.environ['CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS'] == os.environ['CLAUDE_CODE_BG_TASKS_REPORT_RUNNING'] == '1'
+    else:
+        assert denied == {'Agent', 'Task', 'Workflow', 'TeamCreate', 'EnterWorktree'}
+        assert os.environ['CLAUDE_CODE_DISABLE_WORKFLOWS'] == '1'
     if '--resume' in args:
         assert args[args.index('--resume') + 1] == session
     if '--fork-session' in args:
@@ -102,7 +112,9 @@ if exe == 'claude':
     if '--model' in args:
         assert args[args.index('--model') + 1] == 'sonnet'
 elif exe == 'codex':
-    assert args[0] == 'app-server' and 'multi_agent' in args
+    assert args[0] == 'app-server'
+    native = 'agents.enabled=true' in args
+    assert native or 'agents.enabled=false' in args
 elif exe == 'agy':
     assert args in (['acp', '--sandbox'], ['acp', '--dangerously-skip-permissions'])
     if '--sandbox' not in args:
@@ -182,7 +194,7 @@ def finish():
     if exe == 'claude':
         send(type='result', subtype='success', result=final, session_id=session)
     elif exe == 'codex':
-        send(method='turn/completed', params=dict(threadId=session, turn=dict(id='turn', status='completed')))
+        send(method='turn/completed', params=dict(threadId=session, turn=dict(id=scope['turnId'], status='completed')))
     else:
         send(id=prompt_id, result=dict(stopReason='end_turn'))
 
@@ -294,6 +306,52 @@ def hold():
         time.sleep(.05)
 
 
+def crew(query):
+    """An agent of the CLI's own that still works after the main agent has answered."""
+    if exe == 'claude':
+        def state(value):
+            send(type='system', subtype='session_state_changed', state=value, session_id=session)
+
+        def tasks(*items):
+            send(type='system', subtype='background_tasks_changed', tasks=list(items), session_id=session)
+
+        state('running')
+        send(type='assistant', message=dict(content=[dict(type='tool_use', id='agent', name='Agent',
+             input=dict(description='Check docs', prompt='long'))]), session_id=session)
+        send(type='system', subtype='task_started', task_id='t1', tool_use_id='agent', task_type='local_agent', session_id=session)
+        tasks(dict(task_id='t1', task_type='local_agent'))
+        send(type='user', message=dict(content=[dict(type='tool_result', tool_use_id='agent')]), session_id=session)
+        say('one agent started')
+        send(type='result', subtype='success', result=final, num_turns=2, session_id=session)
+        hold()
+        send(type='assistant', parent_tool_use_id='agent', message=dict(content=[dict(type='tool_use', id='inner', name='Write')]))
+        write()
+        tasks()
+        send(type='system', subtype='task_notification', task_id='t1', tool_use_id='agent', status='completed', session_id=session)
+        send(type='assistant', message=dict(content=[]), session_id=session)
+        usage = dict(sonnet=dict(inputTokens=300, cacheReadInputTokens=600, cacheCreationInputTokens=100, outputTokens=70))
+        send(type='result', subtype='success', result='agent checked', num_turns=1, modelUsage=usage, session_id=session)
+        return state('idle')
+    if query.startswith('All agents you started have ended'):
+        # The report on the turn before can come this late.
+        send(method='item/completed', params=dict(threadId=session, turnId='turn', item=dict(
+            id='subagent-completed-1', type='subAgentActivity', kind='completed', agentThreadId='child', agentPath='/root/docs')))
+        say('agent checked')
+        return finish()
+    child = dict(threadId='child', turnId='child-turn')
+    send(method='item/started', params=dict(scope, item=dict(id='spawn', type='subAgentActivity', kind='started',
+         agentThreadId='child', agentPath='/root/docs')))
+    send(method='turn/started', params=dict(threadId='child', turn=dict(id='child-turn')))
+    say('one agent started')
+    finish()
+    hold()
+    send(method='item/agentMessage/delta', params=dict(child, delta='not for the chat'))
+    write()
+    usage = dict(inputTokens=1000, cachedInputTokens=600, outputTokens=70)
+    send(method='thread/tokenUsage/updated', params=dict(child, tokenUsage=dict(last=usage, total=usage)))
+    send(method='turn/completed', params=dict(threadId='child', turn=dict(id='child-turn', status='completed')))
+
+
 def added(text):
     """A message during the turn, as Codex 0.180 and Claude 2.1.358 take it."""
     log('added', exe + ' ' + text.replace('\n', ' '))
@@ -327,6 +385,8 @@ def prompt(query):
             return permission()
         say('the plan')
         return finish()
+    if native and scenario == 'crew':
+        return crew(query)
     if scenario in ('steer', 'late') and 'more words' not in query:
         if acp:
             chunk('working')
@@ -471,7 +531,9 @@ for line in sys.stdin:
             result = dict(data=[dict(model='hidden', hidden=True)], nextCursor='next')
         else:
             assert params['cursor'] == 'next'
-            result = dict(data=[dict(model='gpt-test', supportedReasoningEfforts=[dict(reasoningEffort='high')])])
+            efforts = ['high', 'ultra'] if scenario == 'crew' else ['high']
+            result = dict(data=[dict(model='gpt-test', multiAgentVersion='v2',
+                                     supportedReasoningEfforts=[dict(reasoningEffort=e) for e in efforts])])
     elif method in ('thread/start', 'thread/resume', 'thread/fork'):
         access = params['sandbox'], params['approvalPolicy'], params['approvalsReviewer']
         mode = {('read-only', 'on-request', 'user'): 'read', ('workspace-write', 'on-request', 'user'): 'ask',
@@ -481,6 +543,7 @@ for line in sys.stdin:
             continue
         if method != 'thread/start':
             assert params['threadId'] == session
+        assert params.get('config') == ({'features.multi_agent_v2': True} if native else None)
         if method == 'thread/fork':
             assert mode == 'read' and params['ephemeral'] and params['excludeTurns'] and params['model'] == 'gpt-test'
             if scenario == 'no-copy':
@@ -497,12 +560,15 @@ for line in sys.stdin:
         result = dict(thread=dict(id=session), sandbox=dict(type=kinds[access[0]]),
                       approvalPolicy=access[1], approvalsReviewer=access[2])
     elif method == 'turn/start':
-        assert params['threadId'] == session and params['effort'] == 'high'
-        send(id=ident, result=dict(turn=dict(id='turn')))
+        assert params['threadId'] == session
+        assert params['effort'] == ('ultra' if native and scenario == 'crew' else 'high')
+        again = params['input'][0]['text'].startswith('All agents you started have ended')
+        scope['turnId'] = 'again' if again else 'turn'
+        send(id=ident, result=dict(turn=dict(id=scope['turnId'])))
         # Codex 0.180 queues SessionStart on thread/start and thread/resume.
         # It runs on the first turn, before the first model request.
-        send(method='turn/started', params=dict(threadId=session, turn=dict(id='turn')))
-        if scenario != 'silent-start':
+        send(method='turn/started', params=dict(threadId=session, turn=dict(id=scope['turnId'])))
+        if scenario != 'silent-start' and not again:
             session_start()
         prompt(params['input'][0]['text'])
         continue

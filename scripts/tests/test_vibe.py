@@ -142,7 +142,7 @@ class HostTest(unittest.TestCase):
                        initial=dict(profile=profile, orchestrate=False))
         for bad in [dict(request, projectRevision=0),
                     dict(request, initial=dict(profile=dict(profile, effort='missing'))),
-                    dict(request, initial=dict(orchestrate=3)),
+                    dict(request, initial=dict(orchestrate=4)),
                     dict(request, initial=dict(orchestrate='1')),
                     dict(request, initial=dict(autoApply=True))]:
             with self.assertRaises(Problem):
@@ -719,9 +719,10 @@ class HostTest(unittest.TestCase):
                 db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, profile['agent'], store.encode(
                     dict(active=True, login=True, models={profile['model']: ['high']}))))
         revision = 0
-        for roles, expected in (({}, [('main', 0)] * 3),
-                                ({'ux': CLAUDE}, [('main', 0), ('plan', 1), ('plan', 1)]),
-                                ({'ux': CLAUDE, 'core': CODEX}, [('main', 0), ('plan', 1), ('plan', 2)])):
+        # The last level is up to the main agent alone.
+        for roles, expected in (({}, [('main', 0)] * 3 + [('main', 3)]),
+                                ({'ux': CLAUDE}, [('main', 0), ('plan', 1), ('plan', 1), ('main', 3)]),
+                                ({'ux': CLAUDE, 'core': CODEX}, [('main', 0), ('plan', 1), ('plan', 2), ('main', 3)])):
             settings = dict(runner.DEFAULTS, main=CODEX, roles=roles)
             runner.mutation(db, dict(id=store.uid(), op='settings', project=key, projectRevision=revision,
                                      settings=settings), self.mux)
@@ -735,12 +736,12 @@ class HostTest(unittest.TestCase):
                 prompt = jobs.instruction(db, dict(kind='plan', run=state['run'], round=0, goal='x', path=str(self.path), spec='{}',
                                                    conversation=scope['conversation'], settings=store.encode(frozen)))
                 self.assertEqual('"discuss"' in prompt, effective == 2)
-            revision += 4
+            revision += 5
         # The next request uses the chosen level. Clients from before the levels only flip it.
-        for level, stored in ((2, 2), (0, 0), (None, 1), (None, 0), (1, 1)):
+        for level, stored in ((2, 2), (0, 0), (None, 1), (None, 0), (3, 3), (1, 1)):
             conversation = store.one(db, 'SELECT revision FROM conversation WHERE id=?', scope['conversation'])
             change = dict(scope, id=store.uid(), op='orchestrate', conversationRevision=conversation['revision'])
-            for bad in (3, -1, '1', None):
+            for bad in (4, -1, '1', None):
                 with self.assertRaisesRegex(Problem, 'invalid'):
                     runner.mutation(db, dict(change, level=bad), self.mux)
             runner.mutation(db, change if level is None else dict(change, level=level), self.mux)
@@ -755,6 +756,11 @@ class HostTest(unittest.TestCase):
         scope = runner.mutation(db, dict(id=store.uid(), op='send', project=key, projectRevision=revision + 2,
                                          text='default'), self.mux)
         self.assertEqual(runner.snapshot(db, scope)['conversations'][0]['orchestrate'], 2)
+        native = dict(settings, orchestrate=False, discuss=False, native=True)
+        runner.mutation(db, dict(id=store.uid(), op='settings', project=key, projectRevision=revision + 3, settings=native), self.mux)
+        scope = runner.mutation(db, dict(id=store.uid(), op='send', project=key, projectRevision=revision + 4,
+                                         text='default'), self.mux)
+        self.assertEqual(runner.snapshot(db, scope)['conversations'][0]['orchestrate'], 3)
 
     def test_roles_answer_each_other_before_the_main_agent_decides(self):
         db, scope = self.db, self.start_plan()
@@ -1256,14 +1262,179 @@ class HostTest(unittest.TestCase):
                 self.assertIs(type(client), kind)
                 self.assertEqual(client.agent, agent)
         promised = {trait: {agent for agent in adapters.AGENTS if getattr(adapters.traits(agent), trait)}
-                    for trait in ('steerable', 'forkable', 'enforces_readonly', 'quota_per_model')}
+                    for trait in ('steerable', 'forkable', 'enforces_readonly', 'parallel', 'quota_per_model')}
         both = {'Codex', 'Claude'}
-        self.assertEqual(promised, dict(steerable=both, forkable=both, enforces_readonly=both, quota_per_model={'Agy'}))
+        self.assertEqual(promised, dict(steerable=both, forkable=both, enforces_readonly=both, parallel=both,
+                                        quota_per_model={'Agy'}))
         with self.assertRaisesRegex(Problem, 'invalid'):
             adapters.Protocol('Other', self.path)
         unknown = adapters.traits('Other')
         self.assertFalse(any(getattr(unknown, trait) for trait in promised))
         self.assertFalse(jobs.readonly('work', dict(access='read'), dict(agent='Other')))
+
+    def test_only_the_main_agent_of_the_native_level_may_start_agents(self):
+        def client(agent, **args):
+            return adapters.Protocol(agent, self.path, **args)
+
+        for args in ({}, dict(native=True, readonly=True), dict(native=True, fork=True)):
+            codex, claude = client('Codex', **args), client('Claude', **args)
+            self.assertFalse(codex.native or claude.native)
+            self.assertEqual(codex.arguments()[-2:], ['-c', 'agents.enabled=false'])
+            line = claude.arguments()
+            self.assertEqual(set(line[line.index('--disallowedTools') + 1].split(',')),
+                             {'Agent', 'Task', 'Workflow', 'TeamCreate', 'EnterWorktree'})
+            self.assertEqual(claude.environment(), dict(CLAUDE_CODE_DISABLE_WORKFLOWS='1'))
+            self.assertNotIn('ultracode', ' '.join(line))
+        self.assertIn('agents.enabled=true', client('Codex', native=True).arguments())
+        claude = client('Claude', native=True)
+        self.assertIn('{"ultracode":true}', claude.arguments())
+        for agent in ('Agy', 'Grok'):
+            self.assertFalse(client(agent, native=True).native)
+            self.assertEqual(client(agent, native=True).arguments(), client(agent).arguments())
+        # Choosing the level is the consent to agents, but not to what they do or to a place outside the folder.
+        cards = []
+        claude.session, claude.events = 'session', lambda *_: None
+        claude.answer = lambda kind, detail: cards.append(detail['tool'])
+        with patch.object(claude, 'send') as send:
+            for tool, behavior in (('Agent', 'allow'), ('Workflow', 'allow'), ('TeamCreate', 'deny'), ('EnterWorktree', 'deny'),
+                                   ('Write', 'deny')):
+                claude.handle(dict(type='control_request', request_id='id-' + tool, request=dict(
+                    subtype='can_use_tool', tool_name=tool, agent_id='inner', input=dict(command='x' * 70000))))
+                self.assertEqual(send.call_args.kwargs['response']['response']['behavior'], behavior, tool)
+        self.assertEqual(cards, ['Write'])
+
+    def native(self, agent, *messages, **args):
+        """A session at the native level that has read these messages, with everything it told the task."""
+        client, told = adapters.Protocol(agent, self.path, session='thread', native=True, **args), []
+        client.events, client.turn = lambda kind, value, key=None: told.append((kind, value)), 'turn'
+        for message in messages:
+            client.handle(message)
+        return client, told
+
+    def test_claude_ends_only_after_its_last_agent_has_reported(self):
+        def system(subtype, **values):
+            return dict(type='system', subtype=subtype, **values)
+
+        def state(value):
+            return system('session_state_changed', state=value)
+
+        def result(text, **values):
+            return dict(dict(type='result', subtype='success', result=text, num_turns=1), **values)
+
+        def call(key, name, **values):
+            return dict(type='assistant', message=dict(content=[dict(type='tool_use', id=key, name=name, input=values)]))
+
+        spoken = dict(type='assistant', message=dict(content=[]))
+        returned = dict(type='user', message=dict(content=[dict(type='tool_result', tool_use_id='call')]))
+        started = system('task_started', task_id='t', tool_use_id='call', task_type='local_agent', is_backgrounded=True)
+        reported = system('task_notification', task_id='t', tool_use_id='call', status='completed')
+        inner = dict(type='assistant', parent_tool_use_id='call', message=dict(content=[
+            dict(type='tool_use', id='inner', name='Bash', input={})]))
+        begin = [state('running'), call('call', 'Agent', description='Docs'), started, returned, inner, result('started')]
+        client, told = self.native('Claude', *begin)
+        self.assertFalse(client.done)
+        self.assertEqual(told, [('tool', 'Agent: Docs'), ('crew', 1)])
+        for message in (reported, spoken, result('checked')):
+            client.handle(message)
+            self.assertFalse(client.done)
+        self.assertEqual(told[2:], [('crew', 0), ('end', 'done')])
+        client.handle(state('idle'))
+        self.assertTrue(client.done)
+        self.assertEqual(client.answers, ['started', 'checked'])
+        # The result can also be the last word, and one of several reports has a result without any.
+        client, _ = self.native('Claude', *begin, reported, result('', num_turns=0), spoken, state('idle'))
+        self.assertFalse(client.done)
+        client.handle(result('checked'))
+        self.assertTrue(client.done)
+        self.assertEqual(client.answers, ['started', 'checked'])
+        # A report whose turn never comes holds the answer back only for a moment.
+        client, _ = self.native('Claude', *begin, reported, state('idle'))
+        self.assertFalse(client.done)
+        self.assertLess(client.deadline - time.monotonic(), 11)
+        client.handle(state('running'))
+        self.assertIsNone(client.deadline)
+        # Work that only the full list knows holds the end back too. A dev server does not.
+        for kind, done in (('local_workflow', False), ('local_bash', True)):
+            client, _ = self.native('Claude', state('running'), system('background_tasks_changed', tasks=[
+                dict(task_id='w', task_type=kind)]), spoken, result('ok'), state('idle'))
+            self.assertIs(client.done, done, kind)
+        # Without any agent, and with a CLI that says nothing about its state, the first result is the end.
+        self.assertTrue(self.native('Claude', state('running'), spoken, result('ok'), state('idle'))[0].done)
+        self.assertTrue(self.native('Claude', spoken, result('ok'))[0].done)
+        # A workflow is named by its script, and a failed start names itself.
+        told = self.native('Claude', call('call', 'Workflow', script='x'), system(
+            'task_started', task_id='t', tool_use_id='call', task_type='local_workflow', workflow_name='audit'))[1]
+        self.assertEqual(told, [('tool', 'Workflow: audit'), ('crew', 1)])
+        failed = dict(type='user', message=dict(content=[dict(type='tool_result', tool_use_id='call', is_error=True)]))
+        told = self.native('Claude', call('call', 'Workflow', script='x'), failed)[1]
+        self.assertEqual(told, [('tool', 'Workflow'), ('end', 'failed')])
+
+    def test_codex_agents_never_break_a_turn_and_their_work_is_checked(self):
+        scope, child = dict(threadId='thread', turnId='turn'), dict(threadId='child', turnId='other')
+
+        def item(event, where, **values):
+            return dict(method='item/' + event, params=dict(where, item=values))
+
+        def turn(event, thread, key, **values):
+            return dict(method='turn/' + event, params=dict(threadId=thread, turn=dict(values, id=key)))
+
+        spawn = item('started', scope, id='s', type='subAgentActivity', kind='started', agentThreadId='child', agentPath='/root/docs')
+        begin = [spawn, turn('started', 'child', 'other'), dict(method='item/agentMessage/delta', params=dict(child, delta='inner')),
+                 item('completed', scope, type='agentMessage', phase='final_answer', text='started')]
+        over, ended = turn('completed', 'thread', 'turn', status='completed'), turn('completed', 'child', 'other', status='completed')
+        client, told = self.native('Codex', *begin, ended, over)
+        self.assertTrue(client.done)
+        self.assertEqual((client.answers, told), (['started'], [('tool', 'Agent: docs'), ('crew', 1), ('end', 'done'), ('crew', 0)]))
+        # An agent can end before Codex says that it was started.
+        told = self.native('Codex', turn('started', 'child', 'other'), ended, spawn)[1]
+        self.assertEqual(told, [('crew', 1), ('crew', 0), ('tool', 'Agent: docs'), ('end', 'done')])
+        # What it wants to run is asked like everything else, and a wrong turn of the main agent is still an error.
+        cards = []
+        client, _ = self.native('Codex', *begin, item('started', child, id='file', type='fileChange', changes=[dict(path='a')]))
+        client.answer = lambda kind, detail: cards.append(detail['changes']) is None
+        with patch.object(client, 'send') as send:
+            client.handle(dict(id=1, method='item/fileChange/requestApproval', params=dict(child, itemId='file')))
+            send.assert_called_with(id=1, result=dict(decision='accept'))
+        self.assertEqual(cards, [[dict(path='a')]])
+        with self.assertRaisesRegex(Problem, 'protocol'):
+            client.handle(item('started', dict(scope, turnId='old'), id='x', type='webSearch'))
+        # The answer came first. The main agent goes on once the last agent has ended.
+        client.handle(over)
+        self.assertFalse(client.done)
+        self.assertFalse(client.steerable)
+        with patch.object(client, 'rpc', return_value=dict(turn=dict(id='next'))) as rpc:
+            client.forward()
+            client.handle(ended)
+            client.forward()
+            rpc.assert_not_called()
+            client.rest_until = 0
+            client.forward()
+            self.assertEqual(rpc.call_args.args, ('turn/start',))
+            client.forward()
+            rpc.assert_called_once()
+        self.assertTrue(client.steerable)
+        # Its report on the turn before can be late.
+        client.handle(item('completed', scope, id='subagent-completed-other', type='subAgentActivity', kind='completed'))
+        client.handle(item('completed', dict(scope, turnId='next'), type='agentMessage', phase='final_answer', text='checked'))
+        client.handle(turn('completed', 'thread', 'next', status='completed'))
+        self.assertTrue(client.done)
+        self.assertEqual(client.answers, ['started', 'checked'])
+        # Codex can also wake the main agent by itself.
+        client, _ = self.native('Codex', *begin, over, turn('started', 'thread', 'woken'), ended)
+        self.assertEqual((client.turn, client.resting, client.steerable), ('woken', False, True))
+        # Every thread counts from where it stood before.
+        spent = []
+        client, _ = self.native('Codex', meter=lambda kind, value: spent.append(value))
+        for where, total, last in ((scope, 5100, 100), (child, 40, 40), (scope, 5150, 50), (child, 90, 50)):
+            usage = [dict(inputTokens=n, cachedInputTokens=0, outputTokens=0) for n in (total, last)]
+            client.handle(dict(method='thread/tokenUsage/updated', params=dict(where, tokenUsage=dict(total=usage[0], last=usage[1]))))
+        self.assertEqual([value['input'] for value in spent], [100, 140, 190, 240])
+        # Older versions report calls instead.
+        told = self.native('Codex', item('started', scope, id='c', type='collabAgentToolCall', tool='spawnAgent', status='inProgress'),
+                           item('completed', scope, id='c', type='collabAgentToolCall', tool='spawnAgent', status='completed',
+                                receiverThreadIds=['child'], prompt='Check the docs'), ended)[1]
+        self.assertEqual(told, [('tool', 'spawnAgent'), ('tool', 'Agent: Check the docs'), ('crew', 1), ('end', 'done'),
+                                ('end', 'done'), ('crew', 0)])
 
     def test_root_and_read_only_tasks_never_request_a_bypass(self):
         def client(readonly=False, mode='yolo'):
@@ -1450,7 +1621,7 @@ class HostTest(unittest.TestCase):
             codex.handle(dict(id=7, method='item/commandExecution/requestApproval', params=dict(scope, command='write')))
             send.assert_called_with(id=7, result=dict(decision='decline'))
         with patch.object(claude, 'send') as send:
-            for tool in ('Agent', 'Task', 'TeamCreate', 'EnterWorktree', ''):
+            for tool in ('Agent', 'Task', 'Workflow', 'TeamCreate', 'EnterWorktree', ''):
                 claude.handle(dict(type='control_request', request_id='id-' + tool, request=dict(
                     subtype='can_use_tool', tool_name=tool, input=dict(command='write'))))
                 self.assertEqual(send.call_args.kwargs['response']['response']['behavior'], 'deny')
@@ -3312,6 +3483,41 @@ class LiveRunner(unittest.TestCase):
         self.assertEqual([w['status'] for w in state['workspaces']], ['applied'])
         self.assertEqual((self.path / 'new.txt').read_text(), 'from worker\n')
         self.assertFalse(any(a['active'] for a in state['agents'] if a['agent'] == 'Grok'))
+
+    def test_the_native_level_waits_for_the_agents_of_the_cli_and_shows_them(self):
+        initialize(self.path)
+        self.call('register', text=str(self.path))
+        for agent in ('Codex', 'Claude'):
+            self.install(agent)
+        self.scenario('crew')
+        self.call('probe', agent='Codex')
+        self.call('settings', projectRevision=0, settings=dict(SETTINGS, orchestrate=False, native=True, roles={}))
+        for number, profile in enumerate((CODEX, dict(CLAUDE, effort='high')), 1):
+            with self.subTest(agent=profile['agent']):
+                (self.home / 'go').unlink(missing_ok=True)
+                self.cid = ''
+                self.call('send', projectRevision=number, text='build it', initial=dict(profile=profile), yolo=True)
+                state = self.wait(lambda s: s['tasks'] and s['tasks'][0]['crew'] == 1 and s['tasks'][0]['result'])
+                self.assertEqual((state['status'], state['conversations'][0]['orchestrate']), ('running', 3))
+                self.assertIn('Work in parallel with your own agents', (self.home / f'{profile["agent"].lower()}-prompt').read_text())
+                (self.home / 'go').touch()
+                state = self.wait(lambda s: s['status'] == 'done')
+                task, = state['tasks']
+                self.assertEqual((task['crew'], task['files']), (0, ['new.txt']))
+                self.assertIn('agent checked', ''.join(e['body'] for e in state['events'] if e['kind'] == 'assistant'))
+                self.assertNotIn('not for the chat', task['result'])
+                name = 'docs' if profile['agent'] == 'Codex' else 'Check docs'
+                self.assertEqual([(e['body'], e['state']) for e in state['events'] if e['kind'] == 'tool'], [('Agent: ' + name, 'done')])
+                with closing(sqlite3.connect(self.home / '.local/share/dgl-vibe/v1/vibe.sqlite')) as db:
+                    self.assertEqual(db.execute('SELECT input,cached,output FROM spend WHERE task=?', (task['id'],)).fetchone(),
+                                     (1000, 600, 70))
+        # The same chat without the level keeps the CLI from it again.
+        self.scenario('')
+        chat = next(c for c in state['conversations'] if c['id'] == self.cid)
+        self.call('orchestrate', conversationRevision=chat['revision'], level=0)
+        self.call('send', conversationRevision=chat['revision'] + 1, text='alone', yolo=True)
+        state = self.wait(lambda s: s['status'] == 'done')
+        self.assertNotIn('your own agents', (self.home / 'claude-prompt').read_text())
 
     def test_every_agent_reports_tokens_and_quota_without_extra_prompts(self):
         self.call('register', text=str(self.path))

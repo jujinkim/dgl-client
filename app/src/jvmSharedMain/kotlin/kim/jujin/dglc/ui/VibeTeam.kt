@@ -17,13 +17,16 @@ import kotlinx.serialization.json.*
 
 /** Levels in the order of their number, each with its name and explanation. */
 private val levels = listOf("vibe.level_0" to "vibe.level_0_hint", "vibe.level_1" to "vibe.level_1_hint",
-    "vibe.level_2" to "vibe.level_2_hint")
+    "vibe.level_2" to "vibe.level_2_hint", "vibe.level_3" to "vibe.level_3_hint")
 
 internal fun collaborationLevel(settings: JsonElement?) = when {
-    settings.str("orchestrate") != "true" -> 0
+    settings.str("orchestrate") != "true" -> if (settings.str("native") == "true") 3 else 0
     settings.str("discuss") != "true" -> 1
     else -> 2
 }
+
+/** Whether this CLI can work with agents of its own inside one request. */
+private fun nativeAgents(profile: JsonElement?) = profile.str("agent") in setOf("Claude", "Codex")
 
 /** Without roles the main agent works alone, and a discussion needs two of them. */
 private fun roles(settings: JsonElement?) = (settings.getField("roles") as? JsonObject).orEmpty()
@@ -41,17 +44,19 @@ private fun roles(settings: JsonElement?) = (settings.getField("roles") as? Json
 }
 
 @Composable internal fun VibeMemory.TeamChip(narrow: Boolean) {
-    val name = t(levels[level.coerceIn(0, 2)].first)
+    val name = t(levels[level.coerceIn(0, 3)].first)
     val available = minOf(roles(project?.settings).size, 2)
+    val native = level == 3
+    val active = if (native) nativeAgents(composerChoice) else minOf(level, available) > 0
     val mode = when {
         level == 0 -> name
-        available == 0 -> t("vibe.no_roles")
+        available == 0 && !native -> t("vibe.no_roles")
         narrow -> "$level"
         else -> "$level · $name"
     }
-    VAction("${t("vibe.team")} $mode", minOf(level, available) > 0, Modifier.widthIn(max = 148.dp).semantics {
+    VAction("${t("vibe.team")} $mode", active, Modifier.widthIn(max = 148.dp).semantics {
         contentDescription = t("vibe.orchestrate")
-        stateDescription = if (level > 0 && available == 0) "$name · $mode" else name
+        stateDescription = if (level > 0 && available == 0 && !native) "$name · $mode" else name
     }, maxLines = 2) { go(VibeScreen.Team) }
 }
 
@@ -59,11 +64,13 @@ private fun roles(settings: JsonElement?) = (settings.getField("roles") as? Json
 @Composable internal fun VibeMemory.TeamChoices(forProject: Boolean, yolo: Boolean) {
     val config = project?.settings
     val current = if (forProject) collaborationLevel(config) else level
+    val main = if (forProject) config.getField("main") else composerChoice
     val version = overview.version
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         levels.forEachIndexed { index, (name, hint) ->
             val chosen = index == current
+            if (index == 3 && !chosen && !nativeAgents(main)) return@forEachIndexed
             Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
                 .background(if (chosen) colors.secondaryContainer else colors.surfaceContainer)
                 .border(1.dp, if (chosen) colors.primary else colors.outlineVariant)
@@ -79,14 +86,16 @@ private fun roles(settings: JsonElement?) = (settings.getField("roles") as? Json
                 }
             }
         }
-        if (current > 0) TeamNote(current, config, yolo, forProject)
+        if (current > 0) TeamNote(current, config, main, yolo)
     }
 }
 
 /** Say what a level costs and whose limits it uses where it is chosen. */
-@Composable private fun VibeMemory.TeamNote(level: Int, config: JsonElement?, yolo: Boolean, forProject: Boolean) {
+@Composable private fun VibeMemory.TeamNote(level: Int, config: JsonElement?, main: JsonElement?, yolo: Boolean) {
     val roles = roles(config)
+    val native = level == 3
     val warning = when {
+        native -> null
         roles.isEmpty() -> "vibe.team_empty"
         level > 1 && roles.size < 2 -> "vibe.team_single"
         else -> null
@@ -98,12 +107,16 @@ private fun roles(settings: JsonElement?) = (settings.getField("roles") as? Json
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 @Composable fun line(key: String) = Text(t(key), fontSize = 13.sp, lineHeight = 18.sp)
                 if (warning != null) line(warning)
-                if (roles.isNotEmpty()) {
+                if (native && nativeAgents(main)) {
+                    line("vibe.team_native")
+                    line("vibe.team_native_cost")
+                } else if (native) {
+                    line("vibe.team_native_missing")
+                } else if (roles.isNotEmpty()) {
                     line("vibe.team_cost")
                     if (level > 1 && roles.size > 1) line("vibe.team_cost_talk")
                     line(if (yolo || config.str("autoPlan") == "true") "vibe.team_auto" else "vibe.team_ask")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val main = if (forProject) config.getField("main") else composerChoice
                         Member(t("vibe.main"), main.str("agent"))
                         roles.forEach { (role, profile) -> Member(role, profile.str("agent")) }
                     }

@@ -98,7 +98,9 @@ impl VibeHostOverview {
                 "plan" => "vibe.planning",
                 "propose" if task.result.is_empty() => "vibe.proposing",
                 "review" => "vibe.reviewing",
-                "main" | "propose" if !task.result.is_empty() => "vibe.responding",
+                "main" | "propose" if !task.result.is_empty() && task.crew == 0 => {
+                    "vibe.responding"
+                }
                 "work" if task.spec.turn > 0 => "vibe.discussing",
                 _ => "vibe.working",
             };
@@ -140,6 +142,11 @@ impl VibeHostOverview {
             }
         }
 
+        let crew: u32 = active.iter().map(|task| task.crew).sum();
+        if crew > 0 && self.status == "running" {
+            detail.push(crate::tr!("vibe.crew", crew));
+        }
+
         // This is the latest start. Its row in the chat says whether it has ended.
         // Never copy earlier runs, tool output or approval payloads here.
         if self.status == "running" && !active.is_empty() {
@@ -154,7 +161,7 @@ impl VibeHostOverview {
                     Some((event, *task))
                 });
             if let [task] = active.as_slice() {
-                if task.writes_reply() && !task.result.is_empty() {
+                if task.writes_reply() && !task.result.is_empty() && task.crew == 0 {
                     detail.push(crate::tr!(
                         "vibe.response_chars",
                         task.result.chars().count()
@@ -291,6 +298,14 @@ mod tests {
         assert!(p.detail.contains("Read src/lib.rs"));
         assert!(p.detail.contains(&crate::tr!("vibe.response_chars", 3)));
         assert!(!p.detail.contains("extra"));
+        // The CLI's own agents go on after the main agent has said something.
+        s.tasks[0].crew = 2;
+        s.update_progress("");
+        let busy = s.progress.clone().unwrap();
+        assert_eq!(busy.phase, "vibe.working");
+        assert!(busy.detail.contains(&crate::tr!("vibe.crew", 2)));
+        assert!(!busy.detail.contains(&crate::tr!("vibe.response_chars", 3)));
+        s.tasks[0].crew = 0;
         s.tasks[0].kind = "propose".into();
         s.update_progress("");
         assert_eq!(s.progress.as_ref().unwrap(), &p);

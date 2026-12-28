@@ -4,10 +4,11 @@ use super::*;
 use dgl_core::agent::Agent;
 
 /// Levels in the order of their number, each with its name and explanation.
-const LEVELS: [(&str, &str); 3] = [
+const LEVELS: [(&str, &str); 4] = [
     ("vibe.level_0", "vibe.level_0_hint"),
     ("vibe.level_1", "vibe.level_1_hint"),
     ("vibe.level_2", "vibe.level_2_hint"),
+    ("vibe.level_3", "vibe.level_3_hint"),
 ];
 
 pub(super) fn agent_label(name: &str) -> &str {
@@ -37,11 +38,17 @@ impl Desktop {
 
     pub(super) fn team_chip(&self, wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
-        let (level, roles) = (self.vibe.level(), self.vibe.state().roles());
-        let name = t(LEVELS[level.min(2) as usize].0);
+        let (level, roles) = (self.vibe.level().min(3), self.vibe.state().roles());
+        let name = t(LEVELS[level as usize].0);
+        // The last level needs no roles, but a main agent that has agents of its own.
+        let active = if level == 3 {
+            native_agents(self.vibe.composer_profile())
+        } else {
+            level.min(roles) > 0
+        };
         let label = if level == 0 {
             format!("{} {name}", t("vibe.team"))
-        } else if roles == 0 {
+        } else if roles == 0 && level < 3 {
             format!("{} · {}", t("vibe.team"), t("vibe.no_roles"))
         } else if wide {
             format!("{} {level} · {name}", t("vibe.team"))
@@ -51,9 +58,7 @@ impl Desktop {
         self.vbtn("v-orch", label, cx, |s, _, _| s.vibe.open_setup(Team))
             .child(UiIcon::ChevronDown.render(p.muted))
             .native_tooltip(t("vibe.orchestrate"))
-            .when(level.min(roles) > 0, |d| {
-                d.bg(rgb(p.selection)).text_color(rgb(p.accent))
-            })
+            .when(active, |d| d.bg(rgb(p.selection)).text_color(rgb(p.accent)))
     }
 
     /// The project's default in settings, or the open chat's own level above the composer.
@@ -80,6 +85,9 @@ impl Desktop {
         let mut out = column().flex_shrink_0().gap_1();
         for (n, (name, hint)) in LEVELS.into_iter().enumerate() {
             let selected = n == level as usize;
+            if n == 3 && !selected && !native_agents(main) {
+                continue;
+            }
             let choose = self.cmd_action(json!({"op":op,"level":n}));
             let mut spoken = format!("{n}  {}  {}", t(name), t(hint));
             if selected {
@@ -146,14 +154,20 @@ impl Desktop {
         let p = self.palette;
         let roles = state.roles();
         let settings = state.selected().map_or(&Value::Null, |p| &p.settings);
+        let native = level == 3;
         let mut lines = Vec::new();
         match roles {
+            _ if native => (),
             0 => lines.push("vibe.team_empty"),
             1 if level > 1 => lines.push("vibe.team_single"),
             _ => (),
         }
         let missing = !lines.is_empty();
-        if roles > 0 {
+        if native && native_agents(main) {
+            lines.extend(["vibe.team_native", "vibe.team_native_cost"]);
+        } else if native {
+            lines.push("vibe.team_native_missing");
+        } else if roles > 0 {
             lines.push("vibe.team_cost");
             if level.min(roles) > 1 {
                 lines.push("vibe.team_cost_talk");
@@ -169,7 +183,7 @@ impl Desktop {
             .gap_1()
             .text_size(px(12.))
             .children(lines.into_iter().map(|key| div().child(t(key))));
-        if roles > 0 {
+        if roles > 0 && !native {
             let member = |role: &str, profile: &Value| {
                 row()
                     .gap_1()

@@ -1456,18 +1456,19 @@ mod tests {
             state.prepare(&json!({"op":"toggle","field":"orchestrate"})),
             Err(Error::InvalidArgument)
         );
-        for level in 0..=2 {
+        for level in 0..=3 {
             let request = state
                 .prepare(&json!({"op":"collaborate","level":level}))
                 .unwrap();
             let mut expected = settings.clone();
-            expected["orchestrate"] = (level > 0).into();
-            expected["discuss"] = (level > 1).into();
+            expected["orchestrate"] = (level == 1 || level == 2).into();
+            expected["discuss"] = (level == 2).into();
+            expected["native"] = (level == 3).into();
             assert_eq!(request["op"], "settings");
             assert_eq!(request["settings"], expected);
             assert_eq!(collaboration_level(&request["settings"]), level);
         }
-        for level in [json!(3), json!(-1), json!(true), Value::Null] {
+        for level in [json!(4), json!(-1), json!(true), Value::Null] {
             assert_eq!(
                 state.prepare(&json!({"op":"collaborate","level":level})),
                 Err(Error::InvalidArgument)
@@ -1611,7 +1612,7 @@ mod tests {
         assert_eq!(request["initial"], send["initial"]);
         for invalid in [
             json!({}),
-            json!({"orchestrate":3}),
+            json!({"orchestrate":4}),
             json!({"orchestrate":true}),
             json!({"autoApply":true}),
             json!({"profile":{"agent":"Codex","model":"gpt-test","effort":"unknown"}}),
@@ -1635,8 +1636,8 @@ mod tests {
         assert_eq!(state.prepare(&send), Err(Error::InvalidArgument));
         assert_eq!(state.prepare(&picker).unwrap()["op"], "profile");
         let level = |level: Value| state.prepare(&json!({"op":"orchestrate","level":level}));
-        assert_eq!(level(json!(2)).unwrap()["level"], 2);
-        assert_eq!(level(json!(3)), Err(Error::InvalidArgument));
+        assert_eq!(level(json!(3)).unwrap()["level"], 3);
+        assert_eq!(level(json!(4)), Err(Error::InvalidArgument));
         assert_eq!(level(Value::Null), Err(Error::InvalidArgument));
         assert!(
             state

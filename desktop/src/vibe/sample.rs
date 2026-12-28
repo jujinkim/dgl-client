@@ -324,8 +324,10 @@ impl Desktop {
             }
             "collaborate" => {
                 let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
-                project.settings["orchestrate"] = (q["level"].as_u64()? > 0).into();
-                project.settings["discuss"] = (q["level"].as_u64()? > 1).into();
+                let level = q["level"].as_u64()?;
+                project.settings["orchestrate"] = matches!(level, 1 | 2).into();
+                project.settings["discuss"] = (level == 2).into();
+                project.settings["native"] = (level == 3).into();
                 self.vibe.hosts.get_mut(&host)?.busy = true;
             }
             "orchestrate" => {

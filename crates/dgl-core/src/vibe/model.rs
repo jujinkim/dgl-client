@@ -90,7 +90,7 @@ impl VibeAgent {
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
     access:String, target:String, done:String, turn:u32 });
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, origin:Value, access:String, status:String, error:String,
-    files:Vec<String>, cwd:String, result:String, wait:String, blocks:Vec<VibeBlock>, links:Vec<String> });
+    files:Vec<String>, cwd:String, result:String, wait:String, crew:u32, blocks:Vec<VibeBlock>, links:Vec<String> });
 impl VibeTask {
     /// Its words go straight to the chat. The other steps of the main agent only write JSON.
     pub fn writes_reply(&self) -> bool {
@@ -206,8 +206,14 @@ record!(VibeReviewComment {
     body: String
 });
 
+/// Whether this CLI can work with agents of its own inside one request.
+pub fn native_agents(profile: &Value) -> bool {
+    matches!(profile["agent"].as_str(), Some("Claude" | "Codex"))
+}
+
 pub fn collaboration_level(settings: &Value) -> u8 {
     match (settings["orchestrate"] == true, settings["discuss"] == true) {
+        (false, _) if settings["native"] == true => 3,
         (false, _) => 0,
         (_, false) => 1,
         _ => 2,
