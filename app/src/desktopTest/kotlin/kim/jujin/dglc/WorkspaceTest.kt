@@ -15,6 +15,35 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class WorkspaceTest {
+    @Test fun emptyManualWorkspaceKeepsModeAndSettingsInTheDesktopCorners() = runBlocking {
+        withModel { model, created ->
+            val host = HostProfile("lab", "Lab", "example.test", username = "me")
+            for ((width, height) in listOf(320 to 640, 844 to 390, 840 to 600, 1200 to 800)) {
+                model.modify { it.copy(hosts = listOf(host), preferences = it.preferences.copy(vibeMode = false)) }
+                inspectVibePanel(width, height, content = { App(model) }) { nodes ->
+                    fun named(text: String) = nodes.filter {
+                        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(text) == true
+                    }
+                    val mode = named(t("vibe.switch_vibe")).single()
+                    val settings = named(t("common.settings")).single()
+                    assertEquals(0f, mode.boundsInRoot.left)
+                    assertEquals(width.toFloat(), settings.boundsInRoot.right)
+                    assertEquals(mode.boundsInRoot.top, settings.boundsInRoot.top)
+                    assertTrue(named(tr("common.label_state", host.alias, t("common.expand"))).isNotEmpty())
+                    if (height >= 440 && width >= 840) {
+                        assertEquals(0f, named(t("workspace.hide_explorer")).single().boundsInRoot.left)
+                        assertTrue(named(t("workspace.open_sftp")).single().config.contains(SemanticsProperties.Disabled))
+                    } else {
+                        assertTrue(named(t("mobile.manage_tmux")).single().config.contains(SemanticsProperties.Disabled))
+                    }
+                    assertTrue(mode.config[SemanticsActions.OnClick].action!!.invoke())
+                    assertTrue(model.local.value.preferences.vibeMode)
+                    assertTrue(created.isEmpty())
+                }
+            }
+        }
+    }
+
     @Test fun imeProjectionKeepsEveryGroupAndLogicalTerminalSize() {
         val state = WorkspaceState(WorkspaceNode.Leaf("first"))
             .split("first", SplitAxis.Vertical, 1000f, 600f, newId = "second")

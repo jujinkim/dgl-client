@@ -88,6 +88,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
         if (agentStatus?.let { it !== selected || it !in connections } == true) agentStatus = null
     }
     val mobileTabState = rememberLazyListState()
+    val hostListState = rememberLazyListState()
     val captureFocus = rememberAppFocusCapture()
     var restoreNotificationFocus by remember { mutableStateOf<() -> Unit>({}) }
     var availableBounds by remember { mutableStateOf(Rect.Zero) }
@@ -103,6 +104,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     }
 
     var explorer by remember { mutableStateOf(false) }
+    var wideExplorer by remember { mutableStateOf(true) }
     var deletion by remember { mutableStateOf<HostProfile?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     SideEffect { model.hostEditing = adding || edit != null || deletion != null }
@@ -160,44 +162,58 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
           val imeOcclusion = imeInsets.exclude(safeInsets).only(WindowInsetsSides.Bottom)
           CompositionLocalProvider(LocalTerminalOcclusion provides imeOcclusion) {
           BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(safeInsets)) {
-            val workspaceMode = maxWidth >= 840.dp
+            val width = maxWidth
+            val compact = maxHeight < 420.dp
+            val workspaceMode = wideWorkspace(width.value.toInt(), maxHeight.value.toInt())
             val mobileLayout = !workspaceMode
             val vibe = local.preferences.vibeMode
             val shell = vibe && model.vibe.terminalInputAllowed && selected != null &&
                 selected === model.vibe.currentTerminal(connections)
             val toggleMode = {
-                if (!vibe && !model.vibe.tabs.wide) model.vibe.go(VibeScreen.Home)
                 model.modify { it.copy(preferences = it.preferences.copy(vibeMode = !it.preferences.vibeMode)) }
-                explorer = false
             }
-            val modeLabel = if (local.preferences.vibeMode) t("vibe.manual") else t("vibe.title")
+            VibeBack(mobileLayout && !vibe && explorer && selected != null && !appModal) { explorer = false }
             WorkspaceInputBlock(model, remember { Any() }, vibe && !shell)
             if (vibe && !shell) SideEffect { model.visibleConnections = emptySet(); model.visibleConnection = null }
             LaunchedEffect(workspaceMode) { if (workspaceMode) { explorer = false; notifications = null } }
             if (!workspaceMode && !vibe) {
-                val visible = if (!vibe && !explorer && inputBlocks.isEmpty() && selectedFiles == null) setOfNotNull(selected) else emptySet()
+                val visible = if (!explorer && inputBlocks.isEmpty() && selectedFiles == null) setOfNotNull(selected) else emptySet()
                 SideEffect { model.visibleConnections = visible }
             }
             Column(Modifier.fillMaxSize().windowInsetsPadding(imeInsets)
                 .onGloballyPositioned { availableBounds = it.boundsInWindow() }) {
+                val client = selected
+                val showingHosts = explorer || client == null
+                fun terminal(openTmux: Boolean = false) {
+                    if (client == null || model.selected.value !== client) return
+                    selectedFiles?.let(model::showTerminal)
+                    explorer = false
+                    if (openTmux) tmuxNavigationClient = client
+                }
+                fun openFiles() {
+                    if (client == null || model.selected.value !== client || files == null) return
+                    explorer = false
+                    if (selectedFiles == null) model.showFiles(client)
+                }
+                val navigation: @Composable () -> Unit = {
+                    ManualNavigation(width, compact, client != null, files != null, showingHosts, selectedFiles != null,
+                        hosts = { explorer = true }, terminal = { terminal() }, tmux = { terminal(true) }, files = ::openFiles)
+                }
                 val header: @Composable () -> Unit = {
-                    if (mobileLayout && !vibe) MobileHeader(selected?.host?.alias, explorer || selected == null, { explorer = !explorer },
-                        { selected?.let { explorer = false; tmuxNavigationClient = it } }, menu = {
-                            key(selected) {
-                                val client = selected
+                    if (!vibe) ManualHeader(width, client?.host?.alias,
+                        if (workspaceMode && client != null) workspaceTabTitle(client) else null,
+                        toggleMode, { settings = SettingsLaunch(null) }, { explorer = !explorer }) {
+                        if (mobileLayout) {
+                            if (client != null) key(client) {
                                 val actions = buildList<Pair<String, () -> Unit>> {
-                                    add(modeLabel to toggleMode)
-                                    if (client != null) {
-                                        add(t(if (local.preferences.mobilePaneToolbarVisible) "input.collapse_pane_tools" else "input.expand_pane_tools") to {
-                                            model.modify { it.copy(preferences = it.preferences.copy(mobilePaneToolbarVisible = !it.preferences.mobilePaneToolbarVisible)) }
-                                        })
-                                        addAll(hostConnectionActions(client, model))
-                                    }
-                                    add(t("common.settings") to { settings = SettingsLaunch(null) })
+                                    add(t("mobile.manage_tmux") to { terminal(true) })
+                                    add(t(if (local.preferences.mobilePaneToolbarVisible) "input.collapse_pane_tools" else "input.expand_pane_tools") to {
+                                        model.modify { it.copy(preferences = it.preferences.copy(mobilePaneToolbarVisible = !it.preferences.mobilePaneToolbarVisible)) }
+                                    })
+                                    addAll(hostConnectionActions(client, model))
                                 }
-                                MobileHeaderMenu(client?.let { tr("mobile.connection_menu", it.host.alias) } ?: t("common.more_options"), actions)
+                                MobileHeaderMenu(tr("mobile.connection_menu", client.host.alias), actions)
                             }
-                        }, notification = {
                             for (list in listOf(NotificationList.Session, NotificationList.General)) {
                                 MobileNotificationButton(list, unread(list), {
                                     restoreNotificationFocus = captureFocus()
@@ -207,17 +223,28 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                                     if (notifications == list) MobileNotifications(list, model, availableBounds, anchor, restoreNotificationFocus) { notifications = null }
                                 }
                             }
-                        }, hostActions = {
-                            val client = selected
-                            if (client != null && local.preferences.agentStatus.statusBar) key(client) {
-                                AgentStatusChip(client, local.preferences.agentStatus) { agentStatus = client }
+                        }
+                    }
+                    if (mobileLayout && !vibe && connections.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) {
+                                MobileConnectionTabs(connections, client, mobileTabState,
+                                    { model.selectConnection(it); explorer = false },
+                                    { closeFiles(model.filesKey(it)) { model.removeConnection(it) } })
                             }
-                            if (files != null && client != null) OpenFilesButton(model, client, selectedFiles != null)
-                        })
+                            if (client != null && local.preferences.agentStatus.statusBar) key(client) {
+                                Box(Modifier.widthIn(max = width * 0.35f)) {
+                                    AgentStatusChip(client, local.preferences.agentStatus) { agentStatus = client }
+                                }
+                            }
+                        }
+                        HorizontalDivider()
+                    }
                     val maintenanceError by model.backgroundConnectionError.collectAsState()
                     maintenanceError?.let { Text(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
-                if (!mobileLayout || vibe || explorer || selected == null || selectedFiles != null) header()
+                if (!mobileLayout || vibe || showingHosts || selectedFiles != null) header()
                 if (vibe) Box(Modifier.weight(1f)) {
                     // Even the internal TextField/scroll savers must stay out of Android's saved state.
                     CompositionLocalProvider(androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides null) {
@@ -227,17 +254,15 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                 } else Box(Modifier.weight(1f)) {
                     val wide = workspaceMode
                     Row(Modifier.fillMaxSize()) {
-                        if (wide || selected == null || explorer) {
+                        if (wide) ManualRail(wideExplorer, selectedFiles != null, client != null && files != null,
+                            { wideExplorer = !wideExplorer }, { if (selectedFiles != null) terminal() else openFiles() })
+                        val showExplorer = if (wide) wideExplorer else showingHosts
+                        if (showExplorer) {
                             Column(if (wide) Modifier.width(272.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
-                                if (wide) {
-                                    WorkspaceSectionHeader(t("common.hosts"), leading = { MobileAppIcon(); Spacer(Modifier.width(8.dp)) }) {
-                                        BorderedButton({ model.hostEditing = true; adding = true }) { Text(t("host.add_short")) }
-                                    }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                } else Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(t("common.hosts"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                WorkspaceSectionHeader(t("common.hosts"), leading = { MobileAppIcon(); Spacer(Modifier.width(8.dp)) }) {
                                     BorderedButton({ model.hostEditing = true; adding = true }) { Text(t("host.add_short")) }
                                 }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 // A host opens only with a stored credential; otherwise its editor asks for one.
                                 fun withCredential(host: HostProfile, action: () -> Unit) {
                                     try {
@@ -248,34 +273,33 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                                         } else action()
                                     } catch (_: Exception) { error = t("app.secure_storage_open_failed") }
                                 }
-                                // Wide: one list where each host row carries its own collapsible session tree.
-                                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                // Keep the same session tree in the phone Hosts section and the tablet explorer.
+                                LazyColumn(Modifier.weight(1f), state = hostListState) {
                                     if (local.hosts.isEmpty()) item { Text(t("host.empty_state"), Modifier.padding(12.dp)) }
                                     items(local.hosts.sortedWith(compareByDescending<HostProfile> { it.favorite }.thenByDescending { it.lastConnected }), key = { it.id }) { host ->
-                                        val hostExpanded = wide && host.id in expandedHosts
-                                        val activeHost = wide && selected?.host?.id == host.id
+                                        val hostExpanded = host.id in expandedHosts
+                                        val activeHost = client?.host?.id == host.id
                                         Column(Modifier.fillMaxWidth()) {
-                                            // A collapsed host stands in for the current tab's session row.
-                                            Column(Modifier.fillMaxWidth()
-                                                .then(if (activeHost) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
-                                                .currentFrame(activeHost && !hostExpanded).padding(12.dp)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    if (wide) IconButton({ if (hostExpanded) model.collapseHost(host.id) else withCredential(host) { model.expandHost(host) } },
-                                                        Modifier.size(40.dp).semantics { contentDescription = tr("common.label_state", host.alias, if (hostExpanded) t("common.collapse") else t("common.expand")) }) {
-                                                        UiGlyph(if (hostExpanded) UiIcons.chevronDown else UiIcons.chevronRight)
+                                            ManualHostRow(host, hostExpanded, activeHost, toggle = {
+                                                if (hostExpanded) model.collapseHost(host.id)
+                                                else withCredential(host) { model.expandHost(host) }
+                                            }, connect = { withCredential(host) { model.open(host); explorer = false } },
+                                                actions = listOf(
+                                                    t("common.edit") to { model.hostEditing = true; edit = host },
+                                                    t("agent.integration") to {
+                                                        val source = connections.lastOrNull { it.host.id == host.id }
+                                                        if (source != null) agentDetails = source to null
+                                                        else error = t("workspace.connect_host_first")
+                                                    },
+                                                    t("workspace.delete_ellipsis") to { model.hostEditing = true; deletion = host },
+                                                ))
+                                            if (hostExpanded) HostSessionTree(host, hostTreeSource(host.id, connections, client, hostProbes),
+                                                local.preferences, model, opened = { opened ->
+                                                    if (!wide) {
+                                                        model.showTerminal(model.filesKey(opened))
+                                                        explorer = false
                                                     }
-                                                    if (host.favorite) Icon(UiIcons.star, t("host.favorite"), Modifier.size(20.dp))
-                                                    Text(host.alias, style = MaterialTheme.typography.titleMedium)
-                                                }
-                                                Text("${host.username}@${host.hostname}:${host.port}", style = MaterialTheme.typography.bodySmall)
-                                                if (host.lastConnected != 0L) Text(t("host.last_connected") + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(host.lastConnected)), style = MaterialTheme.typography.labelSmall)
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    BorderedButton({ withCredential(host) { model.open(host); explorer = false } }) { Text(t("common.connect")) }
-                                                    Spacer(Modifier.weight(1f))
-                                                    TreeMenu(tr("common.menu_for", host.alias), listOf(t("common.edit") to { model.hostEditing = true; edit = host }, t("agent.integration") to { connections.lastOrNull { it.host.id == host.id }?.let { agentDetails = it to null } ?: run { error = t("workspace.connect_host_first") } }, t("workspace.delete_ellipsis") to { model.hostEditing = true; deletion = host }))
-                                                }
-                                            }
-                                            if (hostExpanded) HostSessionTree(host, hostTreeSource(host.id, connections, selected, hostProbes), local.preferences, model) { client, pane -> agentDetails = client to pane }
+                                                }) { source, pane -> agentDetails = source to pane }
                                             HorizontalDivider()
                                         }
                                     }
@@ -290,21 +314,15 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                             }
                             if (wide) VerticalDivider(color = MaterialTheme.colorScheme.outline)
                         }
-                        if (wide || (selected != null && !explorer)) {
+                        if (wide || !showingHosts) {
                             Box(Modifier.weight(1f).fillMaxHeight()) {
                                 if (workspaceMode) WorkspaceContent(model, local.preferences, { client, pane -> agentDetails = client to pane },
                                     openShortcutSettings = { settings = SettingsLaunch(SettingsCategory.Shortcuts) })
-                                else if (selected != null) key(selected) {
-                                    val client = selected!!
-                                    val mobileTabs: @Composable () -> Unit = { MobileConnectionTabs(connections, selected, mobileTabState,
-                                        { model.selectConnection(it); explorer = false }, { closeFiles(model.filesKey(it)) { model.removeConnection(it) } }) }
-                                    // The tab strip stays below the browser so other tabs remain one tap away.
+                                else if (client != null) key(client) {
                                     val browser = selectedFiles
-                                    if (browser != null) Column(Modifier.fillMaxSize()) {
-                                        Box(Modifier.weight(1f).fillMaxWidth()) { TabFilePanel(model, browser, back = true) }
-                                        mobileTabs()
-                                    } else ConnectionScreen(client, local.preferences, model, { agentDetails = client to it },
-                                        mobileHeader = header, mobileTabs = mobileTabs,
+                                    if (browser != null) TabFilePanel(model, browser, back = true)
+                                    else ConnectionScreen(client, local.preferences, model, { agentDetails = client to it },
+                                        mobileHeader = header, mobileNavigation = navigation,
                                         openNavigation = tmuxNavigationClient === client, onNavigationOpened = { tmuxNavigationClient = null },
                                         openShortcutSettings = { settings = SettingsLaunch(SettingsCategory.Shortcuts) }) {
                                         model.selected.value === client && (wide || !explorer) &&
@@ -321,8 +339,9 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                         }
                     }
                 }
+                if (mobileLayout && !vibe && (showingHosts || selectedFiles != null) &&
+                    imeOcclusion.getBottom(LocalDensity.current) == 0) navigation()
                 if (workspaceMode && !vibe) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BorderedButton(toggleMode) { Text(modeLabel) }
                     val status = selected?.status?.collectAsState()?.value
                     selected?.let { InfoBadge(displayTreeText(it.host.alias), Modifier.widthIn(max = 120.dp)) }
                     Spacer(Modifier.width(8.dp))
@@ -334,17 +353,14 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                     selected?.takeIf { local.preferences.agentStatus.statusBar }?.let { client -> key(client) {
                         AgentStatusChip(client, local.preferences.agentStatus, wide = true) { agentStatus = client }
                     } }
-                    selected?.let { client ->
-                        if (files != null) OpenFilesButton(model, client, selectedFiles != null)
-                        HostConnectionMenu(client, model)
-                    }
+                    client?.let { HostConnectionMenu(it, model) }
                     for (list in listOf(NotificationList.Session, NotificationList.General)) {
                         MobileNotificationButton(list, unread(list), { notifications = list }) { }
                     }
-                    BorderedButton({ settings = SettingsLaunch(null) }) { Text(t("common.settings")) }
                 }
             }
-        if (selectedFiles != null || selected == null || explorer || settings != null || notifications != null || agentStatus != null || agentDetails != null) SideEffect { model.visibleConnection = null }
+        if ((!vibe && (selectedFiles != null || explorer)) || selected == null || settings != null || notifications != null ||
+            agentStatus != null || agentDetails != null) SideEffect { model.visibleConnection = null }
         agentDetails?.let { (client, pane) -> AgentDetails(client, model, pane) { agentDetails = null } }
         if (!mobileLayout) when (notifications) {
             NotificationList.Session -> AgentNotifications(model) { notifications = null }
@@ -380,7 +396,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun ConnectionScreen(client: ClientConnection, preferences: Preferences, model: AppModel, showAgents: (String) -> Unit, workspace: Boolean = false, sharedFocus: TerminalFocus? = null,
-    mobileHeader: @Composable () -> Unit = {}, mobileTabs: @Composable () -> Unit = {},
+    mobileHeader: @Composable () -> Unit = {}, mobileNavigation: @Composable () -> Unit = {},
     openNavigation: Boolean = false, onNavigationOpened: () -> Unit = {}, openShortcutSettings: () -> Unit = {}, inputAllowed: () -> Boolean) {
     // A workspace group on a wide screen, otherwise the narrow Android layout.
     val mobileLayout = !workspace
@@ -501,7 +517,7 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
             TimedSnackbar(client.inputNotice, Modifier.align(Alignment.BottomCenter))
         }
     }
-    if (mobileLayout) MobileTerminalLayout(header, terminal, mobileTabs) {
+    if (mobileLayout) MobileTerminalLayout(header, terminal, mobileNavigation) {
         TerminalShortcutBar(client, preferences, terminalBaseAllowed, terminalFocus, mobileLayout, composer::open,
             mobileShortcutBarTwoRows = preferences.mobileShortcutBarTwoRows, keyboardAlwaysVisible = preferences.androidKeyboardAlwaysVisible,
             inputGate = model, openShortcutSettings = openShortcutSettings)
@@ -534,15 +550,6 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
     }
     deletion?.let { (target, action) -> ConfirmDialog(tr("common.delete_named", target), t("workspace.delete_remote_confirm"), { action(); deletion = null }, { deletion = null }) }
     notice?.let { message -> AlertDialog(onDismissRequest = { client.notice.value = null }, text = { Text(message) }, confirmButton = { BorderedButton({ client.notice.value = null }) { Text(t("common.close")) } }) }
-}
-
-/** Switches the selected tab between its terminal and its SFTP browser. */
-@Composable private fun OpenFilesButton(model: AppModel, client: ClientConnection, shown: Boolean) {
-    BorderedButton({ if (shown) model.showTerminal(model.filesKey(client)) else model.showFiles(client) },
-        modifier = Modifier.semantics { selected = shown }.then(if (shown) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier),
-        contentPadding = PaddingValues(horizontal = 8.dp)) {
-        Text("SFTP", style = MaterialTheme.typography.labelMedium)
-    }
 }
 
 @Composable private fun hostConnectionActions(client: ClientConnection, model: AppModel): List<Pair<String, () -> Unit>> {

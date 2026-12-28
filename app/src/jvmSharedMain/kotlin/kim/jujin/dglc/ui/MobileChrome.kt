@@ -22,11 +22,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -49,7 +46,7 @@ internal fun mobileTerminalHeight(height: Int, bottom: Int, header: Int, termina
 }
 
 @Composable internal fun MobileTerminalLayout(header: @Composable () -> Unit, terminal: @Composable () -> Unit,
-    tabs: @Composable () -> Unit, tools: @Composable () -> Unit) {
+    navigation: @Composable () -> Unit, tools: @Composable () -> Unit) {
     val scroll = rememberScrollState()
     val ime = LocalTerminalOcclusion.current
     val occlusion = remember {
@@ -63,7 +60,7 @@ internal fun mobileTerminalHeight(height: Int, bottom: Int, header: Int, termina
         Box(Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalTerminalOcclusion provides occlusion) { terminal() }
         }
-        Box { tabs() }
+        Box { navigation() }
         Box { tools() }
     }) { children, constraints ->
         val width = constraints.maxWidth
@@ -71,56 +68,47 @@ internal fun mobileTerminalHeight(height: Int, bottom: Int, header: Int, termina
         val row = Constraints.fixedWidth(width)
         val bar = children[3].measure(row)
         val strip = children[2].measure(row)
-        val bottom = bar.height + strip.height
         val minimum = 48.dp.roundToPx()
+        val keyboard = ime.getBottom(this)
+        // The keyboard takes the place of section navigation. Keep shortcut keys
+        // against the IME and account for the reclaimed space in pan mode.
+        val full = height + keyboard
+        val reserved = if (full >= bar.height + strip.height + minimum) strip.height else 0
+        val sections = (reserved - keyboard).coerceAtLeast(0)
+        val bottom = bar.height + sections
         val top = children[0].measure(row.copy(maxHeight = mobileHeaderLimit(height, bottom, minimum)))
         // Scroll range is updated during measurement. Account for the header space reclaimed
         // by scrolling so that IME animation cannot resize the remote grid in pan mode.
         val fullHeader = top.height + scroll.maxValue
         val visible = (height - bottom - top.height).coerceAtLeast(0)
-        val logical = mobileTerminalHeight(height + ime.getBottom(this), bottom, fullHeader, minimum)
-        occlusion.hidden = logical - visible
+        val logical = mobileTerminalHeight(full, bar.height + reserved, fullHeader, minimum)
+        occlusion.hidden = (logical - visible).coerceAtLeast(0)
         val screen = children[1].measure(Constraints.fixed(width, visible))
         layout(width, height) {
             top.place(0, 0)
             screen.place(0, top.height)
-            strip.place(0, height - bottom)
-            bar.place(0, height - bar.height)
+            bar.place(0, height - bottom)
+            if (sections > 0) strip.place(0, height - sections)
         }
     }
 }
 
-@Composable internal fun MobileHeader(hostName: String?, showingHosts: Boolean, toggleHosts: () -> Unit, openTmux: () -> Unit,
-    menu: @Composable () -> Unit, notification: @Composable () -> Unit, hostActions: @Composable RowScope.() -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().background(colors.surface)) {
-        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            MobileAppIcon()
-            Spacer(Modifier.width(4.dp))
-            IconButton(toggleHosts, enabled = hostName != null, modifier = Modifier.size(48.dp)
-                .semantics { contentDescription = t(if (showingHosts) "common.terminal" else "common.hosts") }) {
-                Icon(if (showingHosts) UiIcons.terminal else UiIcons.hosts, null, Modifier.size(20.dp))
-            }
-            Spacer(Modifier.weight(1f))
-            menu()
-            notification()
+@Composable internal fun ManualHeader(
+    width: Dp, host: String?, session: String?, toggleMode: () -> Unit, settings: () -> Unit,
+    toggleHosts: () -> Unit, actions: @Composable () -> Unit,
+) {
+    WorkspaceToolbar(width, vibe = false, toggleMode, settings) {
+        val alias = host?.let(::displayTreeText)
+        val title = listOfNotNull(alias, session).filter { it.isNotBlank() }.joinToString(" · ")
+        Row(Modifier.weight(1f).height(VibeTarget)
+            .semantics { contentDescription = tr("mobile.current_host", alias ?: "—") }
+            .then(if (host != null && session == null) Modifier.clickable(role = Role.Button, onClick = toggleHosts) else Modifier)
+            .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title.ifEmpty { if (width < 560.dp) "DGL" else t("common.hosts") }, Modifier.weight(1f, fill = false),
+                fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (host != null && session == null && width >= 344.dp) Icon(UiIcons.chevronDown, null, Modifier.size(18.dp))
         }
-        Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(buildAnnotatedString {
-                    withStyle(SpanStyle(color = colors.onSurfaceVariant, fontSize = 12.sp)) { append(tr("mobile.current_host", "")) }
-                    withStyle(SpanStyle(fontWeight = FontWeight.Medium)) { append(hostName?.let(::displayTreeText) ?: "—") }
-                }, Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                hostActions()
-            }
-            BorderedButton(openTmux, enabled = hostName != null, modifier = Modifier
-                .semantics { contentDescription = t("mobile.manage_tmux") }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text("tmux", style = MaterialTheme.typography.labelMedium, modifier = Modifier.clearAndSetSemantics {})
-                Spacer(Modifier.width(4.dp))
-                Icon(UiIcons.chevronDown, null, Modifier.size(14.dp))
-            }
-        }
-        HorizontalDivider()
+        actions()
     }
 }
 
@@ -173,12 +161,13 @@ internal fun mobileTerminalHeight(height: Int, bottom: Int, header: Int, termina
             val title = "${displayTreeText(client.host.alias)} · ${workspaceTabTitle(client, sessionOnly = true)}"
             val active = client === selected
             Row(Modifier.widthIn(min = 112.dp, max = 240.dp).width(IntrinsicSize.Max).fillMaxHeight()
-                .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+                .background(if (active) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant)
+                .activeTab(active, MaterialTheme.colorScheme.primary)
                 .selectable(active, role = Role.Tab, onClick = { select(client) })
                 .semantics { contentDescription = title }.padding(start = 8.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f).clearAndSetSemantics {}, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 model?.let { filesTabBadge(it, client) }?.let { InfoBadge(it, Modifier.padding(start = 4.dp)) }
                 Box(Modifier.size(30.dp).clickable(role = Role.Button, onClick = { close(client) })
                     .semantics { contentDescription = tr("common.close_named", title) }, contentAlignment = Alignment.Center) {

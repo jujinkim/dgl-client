@@ -57,12 +57,13 @@ internal enum class VActionStyle { Flat, Primary, Danger }
     }
 }
 
-@Composable internal fun VIcon(icon: ImageVector, description: String, selected: Boolean = false, click: () -> Unit) {
+@Composable internal fun VIcon(icon: ImageVector, description: String, selected: Boolean = false,
+                              enabled: Boolean = true, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     IconButton(click, Modifier.size(VibeTarget)
         .background(if (selected) colors.secondaryContainer else Color.Transparent)
-        .semantics { if (selected) this.selected = true }) {
-        Icon(icon, description, Modifier.size(20.dp), tint = if (selected) colors.primary else colors.onSurface)
+        .semantics { if (selected) this.selected = true }, enabled = enabled) {
+        Icon(icon, description, Modifier.size(20.dp), tint = if (selected) colors.primary else LocalContentColor.current)
     }
 }
 

@@ -128,7 +128,7 @@ class AndroidMobileInputTest {
                 eventually { first.surface != null }
                 val renderer = first.surface as kim.jujin.dglc.ui.AndroidTerminal
                 stage = "enable in settings"
-                openConnectionMenu(); click("설정"); awaitNode("닫기"); click("키보드·입력")
+                click("설정"); awaitNode("닫기"); click("키보드·입력")
                 scrollTo("키보드 항상 보이기"); click("키보드 항상 보이기")
                 scrollTo("리사이즈")
                 for (label in listOf("자동", "위로 이동", "리사이즈")) {
@@ -278,23 +278,25 @@ class AndroidMobileInputTest {
                 val density = instrumentation.targetContext.resources.displayMetrics.density
                 val tabs = bounds(awaitNode("열린 연결 탭")); val tools = bounds(awaitNode("터미널 입력 도구"))
                 assertTrue(kotlin.math.abs(tabs.height() - 36 * density) <= 2)
-                assertEquals(tabs.bottom, tools.top)
                 scenario.onActivity {
                     val xy = IntArray(2); renderer.view.getLocationOnScreen(xy)
-                    assertEquals(xy[1] + renderer.view.height, tabs.top)
+                    assertTrue(tabs.bottom <= xy[1])
+                    assertEquals(xy[1] + renderer.view.height, tools.top)
                 }
                 assertNull(node("서버 선택"))
                 val menuLabel = "현재 호스트 ${first.host.alias} 연결 메뉴"
-                val topRow = listOf("DaGaLi", "호스트", menuLabel, "세션 알림 0", "일반 알림 0").map { bounds(awaitNode(it)) }
+                val topRow = listOf("바이브 모드로 전환", "현재 호스트: ${first.host.alias}", menuLabel, "세션 알림 0", "일반 알림 0", "설정")
+                    .map { bounds(awaitNode(it)) }
                 topRow.zipWithNext().forEach { (a, b) -> assertTrue(a.right <= b.left) }
-                val currentHost = bounds(awaitNode("현재 호스트: ${first.host.alias}"))
-                val tmux = bounds(awaitNode("tmux 관리"))
-                assertTrue(currentHost.right <= tmux.left)
-                assertTrue(topRow.maxOf { it.bottom } <= tmux.top)
-                assertEquals(tabs.right, tmux.right)
-                assertNull(node("설정"))
-                click(menuLabel); awaitNode("설정")
+                assertTrue(topRow.maxOf { it.bottom } <= tabs.top)
+                val sections = listOf("호스트", "터미널", "SFTP", "tmux 관리").map { bounds(awaitNode(it)) }
+                sections.zipWithNext().forEach { (a, b) -> assertTrue(a.right <= b.left) }
+                assertTrue(sections.all { it.top >= tools.bottom })
+                assertEquals(tools.right, sections.last().right)
+                click(menuLabel); awaitNode("연결 종료")
                 assertTrue(app.inputBlocked())
+                instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                withTimeout(5000) { while (app.inputBlocked()) delay(20) }
                 click("설정"); awaitNode("닫기")
                 assertTrue(app.inputBlocked())
                 click("닫기")
@@ -390,7 +392,7 @@ class AndroidMobileInputTest {
                 assertTrue(generateSequence(awaitNode("tmux 관리")) { it.parent }.any { !it.isEnabled })
                 awaitNode("현재 호스트: —")
                 assertTrue(generateSequence(awaitNode("터미널")) { it.parent }.any { !it.isEnabled })
-                click("기타 메뉴"); awaitNode("설정")
+                awaitNode("설정")
                 assertNull(node("재접속")); assertNull(node("연결 종료"))
                 click("설정"); awaitNode("닫기"); click("닫기")
             } catch (failure: Throwable) {
@@ -1198,7 +1200,7 @@ class AndroidMobileInputTest {
                 }
                 withTimeout(5000) { while (client.surface == null) delay(20) }
                 stage = "open settings"
-                openConnectionMenu(); click("설정"); awaitNode("닫기")
+                click("설정"); awaitNode("닫기")
                 stage = "find entry"
                 reveal("내보내기 및 동기화")
                 val entry = bounds(awaitNode("내보내기 및 동기화"))
@@ -1265,7 +1267,7 @@ class AndroidMobileInputTest {
                 withTimeout(5000) { while (client.surface == null) delay(20) }
                 val renderer = client.surface as kim.jujin.dglc.ui.AndroidTerminal
                 stage = "open settings"
-                openConnectionMenu(); click("설정"); awaitNode("닫기")
+                click("설정"); awaitNode("닫기")
                 stage = "scroll to About app"
                 // About is the last row. Scroll the list to its end so the row is fully visible; a clipped row
                 // would be scrolled into view by focus restore and its recorded bounds would no longer match.

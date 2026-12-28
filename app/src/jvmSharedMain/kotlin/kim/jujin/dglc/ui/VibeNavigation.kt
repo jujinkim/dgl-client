@@ -9,7 +9,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -34,27 +33,6 @@ private val usage = Destination(Usage, "vibe.usage", UiIcons.usage)
 private val logs = Destination(Logs, "vibe.logs", UiIcons.history)
 private val primary = listOf(chatTool, files, changesTool, terminal)
 internal val phoneLabels get() = primary.map { it.label } + "common.more"
-
-@Composable private fun NavItem(
-    label: String, icon: ImageVector, active: Boolean, showLabel: Boolean, modifier: Modifier,
-    menu: Boolean = false, click: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val foreground = if (active) colors.primary else colors.onSurface
-    Column(modifier.heightIn(min = VibeTarget)
-        .background(if (active) colors.secondaryContainer else Color.Transparent)
-        .semantics {
-            if (!menu) selected = active
-            if (!showLabel) contentDescription = label
-        }
-        .clickable(role = if (menu) Role.Button else Role.Tab, onClick = click),
-        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, null, Modifier.size(20.dp), tint = foreground)
-        if (showLabel) Text(label, color = foreground, fontSize = 12.sp, lineHeight = 16.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
 
 @Composable internal fun VibeMemory.Navigation(width: Dp, compact: Boolean, manual: () -> Unit) {
     val medium = width >= 600.dp

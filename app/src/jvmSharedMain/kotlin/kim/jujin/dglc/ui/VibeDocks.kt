@@ -32,7 +32,7 @@ internal class VibeDocks {
                windowHeight: Int = height, terminalInput: Boolean = false): VibeLayout {
         // Use the window before IME insets so a phone in landscape stays on its
         // current page and a keyboard cannot turn a tablet into a phone.
-        if (width < 840 || windowHeight < 440) return VibeLayout(false, true, null, null, null,
+        if (!wideWorkspace(width, windowHeight)) return VibeLayout(false, true, null, null, null,
             !keyboard && height >= 240 && screen != HomeLogs)
         val project = screen !in listOf(Home, HomeLogs)
         val editing = screen == Code || screen == Diff

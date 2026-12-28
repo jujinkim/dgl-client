@@ -68,7 +68,7 @@ private data class EditorTool(
         val slots = (maxWidth / VibeTarget).toInt()
         val visible = if (slots >= tools.size) tools.size else (slots - 1).coerceAtLeast(0)
         Row {
-            for (tool in tools.take(visible)) VIcon(tool.icon, tool.label, tool.active, tool.click)
+            for (tool in tools.take(visible)) VIcon(tool.icon, tool.label, tool.active, click = tool.click)
             if (visible < tools.size) Box {
                 var menu by remember(buffer, visible) { mutableStateOf(false) }
                 VIcon(UiIcons.more, t("common.more"), menu) { menu = true }

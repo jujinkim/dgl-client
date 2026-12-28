@@ -98,6 +98,7 @@ import kim.jujin.dglc.core.*
  * read-only until refreshed, and still open their session as a tab.
  */
 @Composable internal fun HostSessionTree(host: HostProfile, source: HostTreeSource?, preferences: Preferences, model: AppModel,
+    opened: (ClientConnection) -> Unit = {},
     showAgents: (ClientConnection, String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(start = 12.dp).background(MaterialTheme.colorScheme.surfaceContainer)) {
         val presets = model.local.collectAsState().value.sessionPresets[host.id].orEmpty()
@@ -148,7 +149,10 @@ import kim.jujin.dglc.core.*
         treeRemote.hierarchyRows(preferences.showAllHierarchy).forEach { row -> key(row.key) {
             HierarchyEntry(row, 0, client, remote, session, pane, expanded, enabled, notices,
                 { showAgents(client, it) }, { prompt = it }, { title, action -> deletion = title to action },
-                { s, w, p -> if (live) model.openSession(client, s, w, p, generation) else model.openHostSession(host, s, w, p) },
+                { s, w, p ->
+                    val target = if (live) model.openSession(client, s, w, p, generation) else model.openHostSession(host, s, w, p)
+                    target?.let(opened)
+                },
                 selectable = enabled || !live, currentSession = session.takeIf { live && selectedClient === client })
         } }
         PresetRows(model, host, client.takeIf { live }, treeRemote, presets, enabled = status.phase != Phase.Shell)
@@ -173,7 +177,7 @@ private data class TabDrag(val tab: String, val position: Offset)
     fun focus(client: ClientConnection) = focuses.getOrPut(client) { TerminalFocus() }
     LaunchedEffect(activeClient) { withFrameNanos { }; activeClient?.let { focus(it).request() } }
     Column(Modifier.fillMaxSize()) {
-        WorkspaceGroups(workspace, model::changeWorkspace, "workspace.terminal_group", visibleGroups = { ids ->
+        WorkspaceGroups(workspace, model::changeWorkspace, "workspace.terminal_group", underlineTabs = true, visibleGroups = { ids ->
             // A tab showing its SFTP browser hides its terminal like a tab in the background.
             val shown = ids.mapNotNull { model.tabClient(workspace.groups[it]?.selected) }
                 .filter { model.filesKey(it) !in filesShown }.toSet()
