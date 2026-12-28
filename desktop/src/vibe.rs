@@ -1,6 +1,10 @@
 //! Project workspace. Only the selected host has a live detail subscription.
 //! Inputs and document buffers are keyed by host/project/chat, never by tab index.
 use super::*;
+use crate::shell::{
+    COMPACT_TOOLBAR_HEIGHT, CONTROL_HEIGHT, EDGE, GUTTER, INSET, RAIL, STATUS_HEIGHT,
+    TOOLBAR_HEIGHT, column, fit, mode_target, rail, row, separator, title, toolbar,
+};
 use dgl_core::vibe::{profile_label as profile, *};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -8,7 +12,7 @@ mod activity;
 mod agents;
 mod code;
 mod docks;
-use docks::{Docks, Explorer, Inspector, RAIL};
+use docks::{Docks, Explorer, Inspector};
 mod folders;
 mod logs;
 mod markdown;
@@ -156,61 +160,31 @@ pub(super) struct Panel {
     #[cfg(debug_assertions)]
     sample_request: Value,
 }
-const TOOLBAR_HEIGHT: f32 = 38.;
-const CONTROL_HEIGHT: f32 = 28.;
-const GUTTER: f32 = 12.;
-const STATUS_HEIGHT: f32 = 26.;
 // The tray has a tab strip, a toolbar and at least one complete home log row.
 const MIN_TRAY_HEIGHT: f32 = TOOLBAR_HEIGHT * 2. + 44.;
 
-fn column() -> Div {
-    div().flex().flex_col().min_h_0().min_w_0()
-}
-fn row() -> Div {
-    div()
-        .flex()
-        .items_center()
-        .min_w_0()
-        .flex_shrink_0()
-        .gap(px(4.))
-}
-fn toolbar(p: theme::Palette) -> Div {
-    row()
-        .w_full()
-        .h(px(TOOLBAR_HEIGHT))
-        .px(px(GUTTER))
-        .bg(rgb(p.panel))
-        .border_b_1()
-        .border_color(rgb(p.line))
-}
-fn separator(p: theme::Palette) -> Div {
-    div()
-        .flex_shrink_0()
-        .mx_1()
-        .w(px(1.))
-        .h(px(18.))
-        .bg(rgb(p.line))
-}
 fn group(p: theme::Palette) -> Div {
     column()
         .flex_shrink_0()
         .bg(rgb(p.panel))
         .gap_2()
+        .rounded_sm()
         .p(px(GUTTER))
-}
-fn title(label: impl Into<SharedString>) -> Div {
-    div()
-        .min_w_0()
-        .flex_1()
-        .truncate()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label.into())
 }
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 fn on_off(checked: bool) -> &'static str {
     t(if checked { "vibe.on" } else { "vibe.off" })
+}
+/// The state a checkbox spells out beside its name.
+fn checked_state(p: theme::Palette, checked: bool) -> Div {
+    div()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_size(px(12.))
+        .text_color(rgb(if checked { p.accent } else { p.muted }))
+        .child(on_off(checked))
 }
 fn cli_status(agent: &VibeAgent) -> &str {
     if agent.active && matches!(agent.agent.as_str(), "Codex" | "Agy") {
@@ -745,6 +719,7 @@ impl Desktop {
         self.vbutton(id, spoken, cx, f)
             .justify_center()
             .px(px(9.))
+            .rounded_sm()
             .child(div().min_w_0().truncate().child(label))
     }
 
@@ -773,8 +748,17 @@ impl Desktop {
         let button = self
             .vbutton(id.into(), label.clone().into(), cx, action)
             .px_0()
+            .rounded_sm()
             .w(px(CONTROL_HEIGHT));
         self.icon_labelled(button, icon, label)
+    }
+
+    /// Leads back to the manual workspace, at the coordinates of the button that led here.
+    fn manual_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (icon, description) = mode_target(false);
+        self.vicon("vibe-toggle", icon, description, cx, |s, w, cx| {
+            s.set_vibe(false, w, cx)
+        })
     }
 
     fn vcheckbox(
@@ -791,7 +775,8 @@ impl Desktop {
             cx,
             action,
         )
-        .gap_1()
+        .gap(px(6.))
+        .rounded_sm()
         .child(if checked {
             UiIcon::CheckboxChecked.render(self.palette.accent)
         } else {
@@ -1138,14 +1123,9 @@ impl Desktop {
             text(&state.git["branch"])
         };
         let mut bar = toolbar(p)
-            .px_2()
-            .child(self.vicon(
-                "vibe-toggle",
-                UiIcon::Terminal,
-                t("vibe.manual"),
-                cx,
-                |s, w, cx| s.set_vibe(false, w, cx),
-            ))
+            .debug_selector(|| "app-toolbar".into())
+            .px(px(EDGE))
+            .child(self.manual_button(cx))
             .when(width >= 560., |d| {
                 d.child(div().font_weight(FontWeight::BOLD).child("DGL"))
             })
@@ -1411,7 +1391,7 @@ impl Desktop {
                 .when(f.hooks.is_some(), |d| {
                     d.h(px((height - 24.).clamp(0., 600.))).max_h_full()
                 })
-                .p_3()
+                .p(px(if f.hooks.is_some() { 12. } else { GUTTER }))
                 .gap_2()
                 .rounded_md()
                 .bg(rgb(p.panel))
@@ -1465,12 +1445,12 @@ impl Desktop {
                                     |s, _, cx| s.pick_project_folder(cx),
                                 )),
                         )
-                        .child(self.vbtn(
+                        .child(fit(self.vbtn(
                             "v-session-open",
                             t("vibe.import_session"),
                             cx,
                             |s, _, cx| s.pick_session(cx),
-                        ));
+                        )));
                 } else if !f.hint.is_empty() {
                     prompt = prompt.child(f.input.clone());
                 }
@@ -1509,10 +1489,12 @@ impl Desktop {
         let offline = screen != Home && !state.connected && !self.vibe.here.host.is_empty();
         if offline {
             content = content.child(
-                self.vbtn("v-offline", t("vibe.offline"), cx, |s, _, _| {
-                    s.vibe.open_setup(Projects)
-                })
-                .text_color(rgb(p.caution)),
+                fit(self
+                    .vbtn("v-offline", t("vibe.offline"), cx, |s, _, _| {
+                        s.vibe.open_setup(Projects)
+                    })
+                    .text_color(rgb(p.caution)))
+                .px(px(INSET)),
             );
         }
         if screen != Home
@@ -1522,14 +1504,15 @@ impl Desktop {
             content = content.child(
                 div()
                     .text_color(rgb(p.danger))
-                    .px_2()
+                    .px(px(GUTTER))
+                    .py_1()
                     .child(state.error.clone()),
             );
         }
         if !status.is_empty() || state.busy {
             content = content.child(
                 row()
-                    .px_1()
+                    .px(px(GUTTER))
                     .h(px(STATUS_HEIGHT))
                     .text_size(px(12.))
                     .bg(rgb(p.session_header))
@@ -1744,7 +1727,7 @@ impl Desktop {
             t(label).to_owned()
         };
         toolbar(self.palette)
-            .pr_1()
+            .pr(px(EDGE))
             .gap(px(2.))
             .child(title(heading))
             .when(i == 0 && self.vibe.explorer() == Explorer::Files, |d| {

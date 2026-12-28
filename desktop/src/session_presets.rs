@@ -323,7 +323,7 @@ impl Desktop {
             .settings
             .preset_host
             .as_deref()
-            .or_else(|| self.active_tab().map(|t| t.host.id.as_str()));
+            .or_else(|| self.active_source().map(|(host, _)| host.id.as_str()));
         let host = hosts
             .iter()
             .find(|h| Some(h.id.as_str()) == selected)

@@ -305,12 +305,6 @@ impl Desktop {
         let mut closed = false;
         let mut save_hosts = false;
         for (id, host, session) in missing {
-            // Closing a tab cancels its file jobs. Let them finish first.
-            if self.tab_files(id).is_some_and(|files| {
-                self.running_transfers(files) > 0 || self.files[&files].editing()
-            }) {
-                continue;
-            }
             if host.id == local_host::ID && self.recent_local.session.as_ref() == Some(&session) {
                 self.recent_local = Default::default();
                 self.recent_save.local = false;
@@ -338,19 +332,30 @@ impl Desktop {
             self.save();
         }
         if self.workspace.selected() != selected && self.dialog.is_none() {
-            self.focus_active_terminal(cx);
+            self.focus_active_tab(cx);
         }
         closed
     }
-    /// Focuses the active tab's terminal, or its SFTP browser while that is shown.
-    pub(super) fn focus_active_terminal(&self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_tab() {
-            let focus = match self.shown_files(tab.id) {
-                Some(files) => self.files[&files].files_focus(cx),
-                None => tab.terminal.focus_handle(cx),
-            };
+    /// What the active tab types into: its terminal or SFTP browser, else the window itself.
+    pub(super) fn active_focus(&self, cx: &App) -> FocusHandle {
+        match (self.active_files(), self.active_tab()) {
+            (Some(files), _) => self.files[&files].files_focus(cx),
+            (_, Some(tab)) => tab.terminal.focus_handle(cx),
+            _ => self.focus.clone(),
+        }
+    }
+    /// Focuses the active tab's terminal or SFTP browser.
+    pub(super) fn focus_active_tab(&self, cx: &mut Context<Self>) {
+        if self.workspace.selected().is_some() {
+            let focus = self.active_focus(cx);
             for handle in cx.windows() {
-                let _ = cx.update_window(handle, |_, w, _| w.focus(&focus));
+                let focus = focus.clone();
+                if cx.update_window(handle, |_, w, _| w.focus(&focus)).is_err() {
+                    // A click already updates its window, which takes the focus afterwards.
+                    cx.defer(move |cx| {
+                        let _ = cx.update_window(handle, |_, w, _| w.focus(&focus));
+                    });
+                }
             }
         }
     }
@@ -373,6 +378,16 @@ impl Desktop {
             if let Some(host) = self.local.hosts.iter().find(|h| h.id == tab.host.id) {
                 tab.host.alias = host.alias.clone();
                 tab.host.favorite = host.favorite;
+            }
+        }
+        for browser in self.files.values_mut() {
+            if let Some(host) = self
+                .local
+                .hosts
+                .iter()
+                .find(|h| h.id == browser.source().0.id)
+            {
+                browser.rename_host(&host.alias);
             }
         }
     }
@@ -400,15 +415,16 @@ impl Desktop {
         let Some(group) = self.workspace.group_for(id) else {
             return false;
         };
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            let history = self.last_host_tab.entry(tab.host.id.clone()).or_default();
+            if history.last() != Some(&id) {
+                history.retain(|t| *t != id);
+                history.push(id);
+                // Apply this tab's current resume target on the next UI tick.
+                tab.last_sequence = 0;
+            }
+        } else if self.tab_files(id).is_none() {
             return false;
-        };
-        let history = self.last_host_tab.entry(tab.host.id.clone()).or_default();
-        if history.last() != Some(&id) {
-            history.retain(|t| *t != id);
-            history.push(id);
-            // Apply this tab's current resume target on the next UI tick.
-            tab.last_sequence = 0;
         }
         self.workspace.select(group, id);
         crate::cadence::wake();
@@ -426,7 +442,7 @@ impl Desktop {
         self.install_tab(host, connection, session_check, cx)
     }
 
-    fn install_tab(
+    pub(super) fn install_tab(
         &mut self,
         host: HostProfile,
         connection: Arc<Connection>,
@@ -451,7 +467,6 @@ impl Desktop {
             check_request: None,
             created_session: None,
             preset: None,
-            files_shown: false,
             refresh: None,
             last_sequence: 0,
             network_issue: false,

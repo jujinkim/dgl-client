@@ -14,7 +14,7 @@ pub(super) struct Editor {
 #[derive(Clone, Copy)]
 pub(crate) enum EditorClose {
     Document(FileId),
-    Browser(TabId, bool),
+    Browser(TabId),
     Quit,
 }
 
@@ -83,12 +83,8 @@ impl Desktop {
                             saving: false,
                             error: None,
                         });
-                        let owner = tab.tab;
-                        if Some(owner) == s.workspace.selected()
-                            && s.shown_files(owner) == Some(id)
-                            && s.dialog.is_none()
-                        {
-                            s.focus_active_terminal(cx);
+                        if s.active_files() == Some(id) && s.dialog.is_none() {
+                            s.focus_active_tab(cx);
                         }
                     }
                     Err(error) => tab.error = Some(error),
@@ -170,7 +166,7 @@ impl Desktop {
             let Some(editor) = &tab.editor else { continue };
             match target {
                 EditorClose::Document(file) if file != id => continue,
-                EditorClose::Browser(owner, _) if owner != tab.tab => continue,
+                EditorClose::Browser(owner) if owner != tab.tab => continue,
                 _ => {}
             }
             if editor.saving {
@@ -199,13 +195,13 @@ impl Desktop {
                     tab.editor = None;
                     self.modal.restore_to(tab.focus.clone());
                 }
-                self.focus_active_terminal(cx);
+                self.focus_active_tab(cx);
             }
-            EditorClose::Browser(tab, close_tab) => {
+            EditorClose::Browser(tab) => {
                 if let Some(id) = self.tab_files(tab) {
                     self.files.get_mut(&id).unwrap().editor = None;
                 }
-                self.request_close(tab, close_tab, cx);
+                self.request_close(tab, cx);
             }
         }
         cx.notify();

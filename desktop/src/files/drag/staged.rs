@@ -135,12 +135,12 @@ impl Outgoing {
 #[cfg(not(target_os = "macos"))]
 impl Desktop {
     pub(crate) fn drive_file_drag(&mut self, w: &mut Window, _cx: &mut Context<Self>) {
-        // Browsers shown in place of their tab's terminal; only these take part in drags.
+        // Only browsers on screen take part in drags.
         let shown: Vec<_> = self
             .workspace
             .visible_tabs()
             .into_iter()
-            .filter_map(|tab| self.shown_files(tab))
+            .filter_map(|tab| self.tab_files(tab))
             .collect();
         #[cfg(windows)]
         {

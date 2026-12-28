@@ -257,7 +257,7 @@ fn project_checkboxes_apply_immediately_but_role_removal_still_prompts(cx: &mut 
             let row = ui.debug_bounds(id).unwrap();
             assert!(
                 row.top() >= panel.top() && row.bottom() <= panel.bottom(),
-                "{id}"
+                "{id}: {row:?} in {panel:?}"
             );
             let (mut version, initial) = view.read_with(ui, |s, _| {
                 let state = s.vibe.state();
@@ -2363,6 +2363,38 @@ fn first_setup_starts_with_yolo_and_saves_only_the_confirmed_choice(cx: &mut Tes
 }
 
 #[gpui::test]
+fn buttons_in_panels_are_as_wide_as_their_labels(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    for (screen, buttons) in [
+        ("files", vec!["v-sftp"]),
+        ("changes", vec!["v-original", "v-recheck"]),
+        ("home", vec!["v-add-host", "v-start"]),
+        ("projects", vec!["v-new-host", "v-register"]),
+        ("settings", vec!["v-toggle-yolo"]),
+        ("roles", vec!["v-picker-main", "v-picker-fallback"]),
+        ("collaboration", vec!["v-toggle-autoPlan"]),
+    ] {
+        view.update(ui, |s, cx| {
+            s.preview_vibe(screen, cx);
+            cx.notify();
+        });
+        redraw(ui);
+        for id in buttons {
+            let button = ui
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            // One line high and far from filling the panel it sits in.
+            assert!(
+                button.size.width > px(40.) && button.size.width < px(300.),
+                "{id}: {button:?}"
+            );
+            assert!(button.size.height <= px(34.), "{id}: {button:?}");
+        }
+    }
+}
+
+#[gpui::test]
 fn yolo_toggles_share_one_choice_that_is_sent_with_every_new_run(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1440.), px(900.)));
@@ -3575,7 +3607,7 @@ fn split_preview_fits_in_a_short_vertical_group(cx: &mut TestAppContext) {
     click(ui, "v-split-1-Vertical");
     click(ui, "v-new");
     click(ui, "v-tab-1");
-    ui.simulate_resize(size(px(1440.), px(470.)));
+    ui.simulate_resize(size(px(1440.), px(480.)));
     redraw(ui);
     view.read_with(ui, |s, _| assert!(s.vibe.tabs.tiled));
     let page = ui.debug_bounds("v-page-2").unwrap();

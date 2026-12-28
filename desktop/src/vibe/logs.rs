@@ -658,7 +658,8 @@ impl Desktop {
                             "v-logs-empty".into()
                         }
                     })
-                    .p_2()
+                    .px(px(GUTTER))
+                    .py_2()
                     .text_color(rgb(p.muted))
                     .child(t("vibe.logs_empty")),
             );
@@ -732,6 +733,7 @@ impl Desktop {
                                 )
                                 .h_full()
                                 .text_size(px(12.))
+                                .pl(px(GUTTER))
                                 .py_0()
                                 .flex_1()
                                 .min_w_0()

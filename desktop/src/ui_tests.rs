@@ -113,6 +113,71 @@ fn vibe_toggle_keeps_terminal_identity_and_device_preference(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn mode_button_keeps_its_place_at_the_top_left_in_every_mode(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    for (width, height) in [(1440., 900.), (400., 300.)] {
+        ui.simulate_resize(gpui::size(px(width), px(height)));
+        let mut places = vec![];
+        // The first-use question, the Vibe workspace, then a terminal and a split one.
+        for (vibe, yolo) in [(false, None), (true, None), (true, Some(true))] {
+            view.update(ui, |s, cx| {
+                s.local.preferences.vibe_yolo = yolo;
+                s.local.preferences.vibe_mode = vibe;
+                cx.notify();
+            });
+            redraw(ui);
+            places.push(ui.debug_bounds("vibe-toggle").unwrap());
+        }
+        view.update(ui, |s, cx| {
+            s.local.preferences.vibe_mode = false;
+            cx.notify();
+        });
+        add_terminal(&view, ui);
+        redraw(ui);
+        places.push(ui.debug_bounds("vibe-toggle").unwrap());
+        view.update(ui, |s, cx| {
+            let group = s.workspace.active;
+            let split = super::workspace::Axis::Horizontal;
+            assert!(s.workspace.split(group, split, 1440., 900.));
+            cx.notify();
+        });
+        redraw(ui);
+        places.push(ui.debug_bounds("vibe-toggle").unwrap());
+        let first = places[0];
+        assert_eq!(first.size, gpui::size(px(30.), px(30.)), "an icon button");
+        assert!(first.left() <= px(8.) && first.top() <= px(8.), "{first:?}");
+        assert!(places.iter().all(|place| *place == first), "{places:?}");
+    }
+}
+
+#[gpui::test]
+fn explorer_folds_into_its_rail_and_gives_its_width_to_the_terminals(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(gpui::size(px(1200.), px(800.)));
+    add_terminal(&view, ui);
+    redraw(ui);
+    let left = |ui: &mut VisualTestContext| ui.debug_bounds("terminal").unwrap().left();
+    let explorer = ui.debug_bounds("session-sidebar").unwrap();
+    let rail = ui.debug_bounds("manual-rail").unwrap();
+    assert_eq!((rail.left(), rail.right()), (px(0.), explorer.left()));
+    assert_eq!(left(ui), explorer.right());
+    click_id(ui, "hide-explorer");
+    assert_eq!(left(ui), rail.right());
+    click_id(ui, "nav-explorer");
+    assert_eq!(left(ui), explorer.right());
+    // This computer's files need no SFTP.
+    view.update(ui, |s, cx| {
+        s.tabs[0].host.id = super::local_host::ID.into();
+        cx.notify();
+    });
+    click_id(ui, "nav-sftp");
+    view.read_with(ui, |s, _| {
+        assert!(s.files.is_empty());
+        assert_eq!(s.tabs.len(), 1);
+    });
+}
+
+#[gpui::test]
 fn app_title_tracks_selected_tab_group_remote_metadata_and_last_close(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     redraw(ui);
@@ -1260,19 +1325,23 @@ fn status_actions_stay_at_right_with_long_status_badges_themes_and_splits(cx: &m
                     let actions = cx.debug_bounds("status-actions").unwrap();
                     let notifications = cx.debug_bounds("agent-notifications").unwrap();
                     let settings = cx.debug_bounds("settings").unwrap();
-                    assert_eq!(bar.size.height, px(26.));
+                    assert_eq!(bar.size.height, px(28.));
                     assert_eq!(bar.size.width, px(width));
                     assert_eq!(bar.bottom(), px(600.));
-                    assert_eq!(actions.right(), bar.right() - px(12.));
+                    assert_eq!(actions.right(), bar.right() - px(16.));
                     assert!(status.right() <= actions.left());
-                    assert!(notifications.right() <= settings.left());
-                    for button in [notifications, settings] {
-                        assert!(button.size.width >= px(28.));
-                        assert!(button.top() >= bar.top() && button.bottom() <= bar.bottom());
-                        assert!(
-                            button.top() >= cx.debug_bounds("session-sidebar").unwrap().bottom()
-                        );
-                    }
+                    assert!(notifications.size.width >= px(28.));
+                    assert!(
+                        notifications.top() >= bar.top() && notifications.bottom() <= bar.bottom()
+                    );
+                    assert!(
+                        notifications.top() >= cx.debug_bounds("session-sidebar").unwrap().bottom()
+                    );
+                    // Settings stay at the right end of the app's toolbar, as in Vibe.
+                    let toolbar = cx.debug_bounds("app-toolbar").unwrap();
+                    assert_eq!((toolbar.top(), toolbar.size.width), (px(0.), px(width)));
+                    assert_eq!(settings.right(), toolbar.right() - px(7.));
+                    assert!(toolbar.contains(&settings.center()));
                     let icon = cx.debug_bounds("notification-icon").unwrap();
                     if unread > 0 {
                         assert!(icon.center().x < notifications.center().x);
@@ -1922,7 +1991,6 @@ fn add_terminal_at_port(
             check_request: None,
             created_session: None,
             preset: None,
-            files_shown: false,
         });
         cx.notify();
         terminal
@@ -2222,7 +2290,7 @@ fn shortcut_buttons_are_spaced_and_send_modified_keys_to_selected_terminal(
             ("key-Shift+←", b"\x1b[1;2D".as_slice()),
         ] {
             let bounds = cx.debug_bounds(selector).unwrap();
-            assert_eq!(bounds.size.height, px(32.));
+            assert_eq!(bounds.size.height, px(30.));
             if let Some(right) = previous_right {
                 assert!(bounds.left() > right);
             }
@@ -2565,13 +2633,15 @@ fn split_emoji_buttons_stay_at_right_of_overflowing_tab_bar(cx: &mut TestAppCont
     let header = cx.debug_bounds("group-header-1").unwrap();
     let title = cx.debug_bounds("tab-title-1").unwrap();
     let badge = cx.debug_bounds("tab-host-1").unwrap();
-    assert!(title.bottom() <= badge.top());
-    assert!(title.top() >= header.top() && badge.bottom() <= header.bottom());
-    assert!(badge.size.width <= px(120.));
-    // The session title sits in small type to the right of the host badge, below the name.
+    // One line: the name, then the host and the session title in small type.
     let heading = cx.debug_bounds("tab-session-1").unwrap();
-    assert!(heading.left() >= badge.right());
-    assert!(title.bottom() <= heading.top() && heading.bottom() <= header.bottom());
+    assert!(title.right() <= badge.left() && badge.right() <= heading.left());
+    assert!(title.size.width <= px(180.) && badge.size.width <= px(96.));
+    for part in [title, badge, heading] {
+        assert!(part.top() >= header.top() && part.bottom() <= header.bottom());
+    }
+    let tab = cx.debug_bounds("tab-1").unwrap();
+    assert!(tab.size.width <= px(300.));
     assert!(heading.size.height < title.size.height);
     view.read_with(cx, |s, _| {
         assert_eq!(s.tabs[0].name(), "긴 세션 이름".repeat(4));
@@ -2581,7 +2651,7 @@ fn split_emoji_buttons_stay_at_right_of_overflowing_tab_bar(cx: &mut TestAppCont
         );
         assert!(s.tabs[0].label().ends_with("제목 뒷부분"));
     });
-    // Without a session title the second line keeps only the host badge.
+    // Without a session title only the name and the host stay.
     view.update(cx, |s, cx| {
         s.tabs[0].set_session_parts(("이름만".into(), String::new()));
         cx.notify();
@@ -3541,7 +3611,43 @@ fn local_is_first_fixed_and_does_not_connect_on_app_start(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn current_tab_frame_marks_the_active_groups_tab_and_its_sidebar_row(cx: &mut TestAppContext) {
+fn tree_highlight_follows_the_active_tab_even_when_another_tab_lists_the_host(
+    cx: &mut TestAppContext,
+) {
+    use super::hierarchy::{Kind, Row};
+    let (view, ui) = setup(cx);
+    add_terminal(&view, ui);
+    add_terminal(&view, ui);
+    view.update(ui, |s, _| {
+        s.tabs[0].session = Some("$1".into());
+        s.tabs[1].session = Some("$2".into());
+        let first = s.tabs[0].id;
+        s.activate_tab(first);
+        let row = |session: &str| Row {
+            kind: Kind::Session,
+            key: session.into(),
+            session: session.into(),
+            window: None,
+            pane: None,
+            label: super::hierarchy::Label {
+                title: session.into(),
+                subtitle: String::new(),
+                detail: String::new(),
+            },
+            children: vec![],
+        };
+        // The second tab supplies the listing.
+        let mut listed = (*s.tabs[1].connection.state()).clone();
+        listed.session = Some("$2".into());
+        assert!(s.row_selected("fixture", &row("$1"), &listed));
+        assert!(!s.row_selected("fixture", &row("$2"), &listed));
+        // Without a tab of the host in front, its tree shows the listing's own session.
+        assert!(s.row_selected("other", &row("$2"), &listed));
+    });
+}
+
+#[gpui::test]
+fn current_tab_mark_follows_the_active_groups_tab_and_its_sidebar_row(cx: &mut TestAppContext) {
     use super::workspace::Axis;
     let (view, ui) = setup(cx);
     ui.simulate_resize(gpui::size(px(1200.), px(700.)));
@@ -3557,23 +3663,29 @@ fn current_tab_frame_marks_the_active_groups_tab_and_its_sidebar_row(cx: &mut Te
     });
     add_terminal(&view, ui);
     redraw(ui);
-    // Both groups show their selected tab, but only the active group's tab is framed.
+    // Both groups show their selected tab, but only the active group's tab has the accent.
     view.read_with(ui, |s, _| {
         assert_eq!(s.workspace.selected(), Some(2));
         assert_eq!(s.workspace.groups[&1].selected, Some(1));
     });
-    assert_eq!(
-        ui.debug_bounds("tab-current-2").unwrap(),
-        ui.debug_bounds("tab-item-2").unwrap()
-    );
-    // Tab 1 was framed before the split and gpui keeps stale debug bounds, so only the
-    // frame's presence is checked here; the fresh tree window below checks an absence.
-    // A collapsed host frames its own row for the current tab.
-    assert_eq!(
-        ui.debug_bounds("host-current-fixture").unwrap(),
-        ui.debug_bounds("host-row-fixture").unwrap()
-    );
-    // The frame has no handlers, so a click still selects the tab under it.
+    let under = |ui: &mut VisualTestContext, mark: &'static str, tab: &'static str| {
+        let (mark, tab) = (
+            ui.debug_bounds(mark).unwrap(),
+            ui.debug_bounds(tab).unwrap(),
+        );
+        assert_eq!((mark.left(), mark.right()), (tab.left(), tab.right()));
+        assert_eq!((mark.bottom(), mark.size.height), (tab.bottom(), px(2.)));
+    };
+    under(ui, "tab-current-2", "tab-item-2");
+    under(ui, "tab-selected-1", "tab-item-1");
+    // Tab 1 was current before the split and gpui keeps stale debug bounds, so only the
+    // mark's presence is checked here; the fresh tree window below checks an absence.
+    // A collapsed host marks its own row for the current tab.
+    let mark = ui.debug_bounds("host-current-fixture").unwrap();
+    let row = ui.debug_bounds("host-row-fixture").unwrap();
+    assert_eq!((mark.origin, mark.bottom()), (row.origin, row.bottom()));
+    assert_eq!(mark.size.width, px(3.));
+    // The mark has no handlers, so a click still selects the tab above it.
     let tab = ui.debug_bounds("tab-1").unwrap();
     ui.simulate_click(tab.center(), Modifiers::default());
     redraw(ui);
@@ -3581,11 +3693,8 @@ fn current_tab_frame_marks_the_active_groups_tab_and_its_sidebar_row(cx: &mut Te
         assert_eq!(s.workspace.selected(), Some(1));
         assert_eq!(s.workspace.active, 1);
     });
-    assert_eq!(
-        ui.debug_bounds("tab-current-1").unwrap(),
-        ui.debug_bounds("tab-item-1").unwrap()
-    );
-    // In a listed tree the current tab's session row carries the frame instead.
+    under(ui, "tab-current-1", "tab-item-1");
+    // In a listed tree the current tab's session row carries the mark instead.
     let mut state = view.update(ui, |s, _| {
         s.tabs[0].session = Some("$1".into());
         (*s.tabs[0].connection.state()).clone()
@@ -3602,8 +3711,10 @@ fn current_tab_frame_marks_the_active_groups_tab_and_its_sidebar_row(cx: &mut Te
         scroll: None,
     });
     redraw(tree);
-    let frame = tree.debug_bounds("session-current-$1").unwrap();
-    assert!(frame.contains(&tree.debug_bounds("session-$1").unwrap().center()));
+    let mark = tree.debug_bounds("session-current-$1").unwrap();
+    let row = tree.debug_bounds("session-$1").unwrap();
+    assert!(mark.right() <= row.left() + px(3.));
+    assert!(mark.top() <= row.top() && mark.bottom() >= row.bottom());
     assert!(tree.debug_bounds("session-current-$2").is_none());
     let row = tree.debug_bounds("session-$1").unwrap();
     tree.simulate_click(row.center(), Modifiers::default());
@@ -4488,8 +4599,8 @@ fn agent_status_chip_fits_and_opens_details(cx: &mut TestAppContext) {
         let status = ui.debug_bounds("connection-status").unwrap();
         let chip = ui.debug_bounds("agent-status-chip").unwrap();
         let actions = ui.debug_bounds("status-actions").unwrap();
-        assert_eq!(bar.size.height, px(26.));
-        assert_eq!(actions.right(), bar.right() - px(12.));
+        assert_eq!(bar.size.height, px(28.));
+        assert_eq!(actions.right(), bar.right() - px(16.));
         assert!(status.right() <= chip.left(), "{width}");
         assert!(chip.right() <= actions.left(), "{width}");
         assert!(chip.top() >= bar.top() && chip.bottom() <= bar.bottom());
@@ -4735,8 +4846,8 @@ fn agent_status_right_sidebar_keeps_its_width_and_yields_to_narrow_windows(
     );
     click_id(ui, "agent-status-toggle");
     assert_eq!(ui.debug_bounds("agent-sidebar").unwrap(), shown);
-    // 272 + 480 + 272: one pixel less moves the panel under the host list.
-    for (width, right) in [(1024., true), (1023., false), (1024., true)] {
+    // 288 + 480 + 272: one pixel less moves the panel under the host list.
+    for (width, right) in [(1040., true), (1039., false), (1040., true)] {
         ui.simulate_resize(gpui::size(px(width), px(800.)));
         redraw(ui);
         assert_eq!(view.read_with(ui, |s, _| s.agents.hud.right), right);

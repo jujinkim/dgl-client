@@ -136,7 +136,8 @@ macOS에서 오프라인 Metal 컴파일러가 없으면 `-p dgl-desktop` 다음
 psmux 응답 fixture, 실제 Windows 실행, 실제 로그인·유료 모델 호출, Android 실기 인계는 서로 다른 검증 범위입니다.
 
 화면 검사는 디버그 빌드와 계측용 데이터로 시작합니다. 두 화면은 `androidApp/src/androidTest/assets/vibe.json`의 같은 모델을 읽습니다.
-데스크톱은 `DGL_VIBE_SAMPLE=chat`을 지정해 디버그 실행 파일을 시작합니다. `intro`, `home`, `projects`, `settings`, `models`, `tasks`, `files`, `edit`, `conflict`, `changes`, `usage`, 에이전트 간 대화 카드가 있는 `team`, 협업 단계 선택창을 여는 `levels`, 추가 메시지와 `/btw`, 승인할 계획이 있는 `plan`도 선택할 수 있습니다.
+데스크톱은 `DGL_VIBE_SAMPLE=chat`을 지정해 디버그 실행 파일을 시작합니다. `intro`, `home`, `projects`, `settings`, `roles`, `collaboration`, `models`, `tasks`, `files`, `edit`, `conflict`, `changes`, `usage`, 에이전트 간 대화 카드가 있는 `team`, 협업 단계 선택창을 여는 `levels`, 추가 메시지와 `/btw`, 승인할 계획이 있는 `plan`도 선택할 수 있습니다.
+수동 모드는 `manual`, `sftp`, 터미널과 SFTP를 나란히 놓은 `split`으로 확인합니다. 터미널은 `fixtures/psmux`의 모의 응답을, 파일 목록은 메모리 데이터를 사용하며 Python 3이 필요합니다.
 `DGL_VIBE_WIDTH`, `DGL_VIBE_HEIGHT`, `DGL_VIBE_LANG`, `DGL_VIBE_THEME`로 크기와 언어·테마를 지정합니다. 샘플 공급자는 릴리스에서 제외합니다.
 400×300에서 터미널과 로그를 열고 닫아 전송·중지 버튼을 확인합니다. Tab과 Shift+Tab으로 도구 모음 양 끝까지 이동하고 삭제 확인창에서 초기 선택이 취소인지, Esc로 원래 버튼에 돌아오는지 확인합니다. GPUI의 `compact_` 검사와 `vibe_confirmation_exposes_only_its_actions_and_follows_keyboard_focus`는 위치·포커스와 AccessKit의 버튼 이름·동작을 확인합니다.
 

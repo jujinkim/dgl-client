@@ -128,11 +128,7 @@ impl Desktop {
     }
     fn dismiss_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.launcher.opened = None;
-        if let Some(tab) = self.active_tab() {
-            window.focus(&tab.terminal.focus_handle(cx));
-        } else {
-            window.focus(&self.focus);
-        }
+        window.focus(&self.active_focus(cx));
         cx.notify();
     }
     /// A CLI already running in the input pane would take the command as prompt text.
@@ -251,8 +247,8 @@ impl Desktop {
                 s.activate_launcher_control(Control::Menu, window, cx);
             })
             .w(px(44.))
-            .h(px(32.))
-            .rounded_md()
+            .h(px(crate::shell::CONTROL_HEIGHT))
+            .rounded_sm()
             .flex()
             .items_center()
             .justify_center()
@@ -276,7 +272,9 @@ impl Desktop {
             .debug_selector(|| "cli-launcher-menu".into())
             .absolute()
             .right(px(4.))
-            .bottom(px(66.))
+            .bottom(px(
+                crate::workspace_ui::INPUT_TOOLS_HEIGHT + crate::shell::STATUS_HEIGHT
+            ))
             .max_w(max_width)
             .flex()
             .flex_col()

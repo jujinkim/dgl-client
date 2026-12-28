@@ -15,10 +15,11 @@ pub fn base_title() -> String {
 
 impl Desktop {
     pub(super) fn app_window_title(&self) -> String {
-        match self.active_tab() {
-            Some(tab) => format!("{} - {}", base_title(), tab.title()),
-            None => base_title(),
-        }
+        let title = match self.active_files() {
+            Some(files) => Some(self.files[&files].title()),
+            None => self.active_tab().map(Tab::title),
+        };
+        title.map_or_else(base_title, |title| format!("{} - {title}", base_title()))
     }
 
     /// The about page: the app identity and its links.

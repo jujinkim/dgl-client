@@ -137,9 +137,9 @@ fn warning_color(palette: &theme::Palette) -> u32 {
 }
 
 impl Desktop {
-    /// The active tab's connection state, the HUD's single source.
+    /// The connection state of the active tab's session, the HUD's single source.
     pub(crate) fn hud_state(&self) -> Option<Arc<dgl_core::connection::State>> {
-        let state = self.active_tab()?.connection.state();
+        let state = self.context_tab()?.connection.state();
         #[cfg(test)]
         if let Some((session, pane, snapshot)) = &self.agents.hud.snapshot {
             let mut state = (*state).clone();

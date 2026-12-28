@@ -30,11 +30,9 @@ impl Desktop {
     ) -> Div {
         let p = self.palette;
         group(p)
-            .child(
-                self.vcheckbox(id, t("vibe.yolo"), on, cx, action)
-                    .w_full()
-                    .child(div().flex_shrink_0().whitespace_nowrap().child(on_off(on))),
-            )
+            .child(fit(self
+                .vcheckbox(id, t("vibe.yolo"), on, cx, action)
+                .child(checked_state(p, on))))
             .child(
                 column()
                     .px(px(6.))
@@ -124,7 +122,6 @@ impl Desktop {
                         w.focus(&s.focus);
                         cx.notify();
                     })
-                    .h(px(30.))
                     .min_w(px(80.))
                     .bg(rgb(p.accent_fill))
                     .text_color(rgb(p.on_accent))
@@ -132,14 +129,8 @@ impl Desktop {
                 ),
             );
         let bar = toolbar(p)
-            .px_2()
-            .child(self.vicon(
-                "vibe-toggle",
-                UiIcon::Terminal,
-                t("vibe.manual"),
-                cx,
-                |s, w, cx| s.set_vibe(false, w, cx),
-            ))
+            .px(px(EDGE))
+            .child(self.manual_button(cx))
             .child(title(t("vibe.title")));
         div()
             .id("desktop")
@@ -178,7 +169,7 @@ impl Desktop {
                 self.vibe
                     .list("v-intro-page")
                     .items_center()
-                    .p_4()
+                    .p_6()
                     .child(card),
             )
     }

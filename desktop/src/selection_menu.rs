@@ -21,7 +21,7 @@ impl Menu {
         let Some(tab) = desktop.active_tab() else {
             return false;
         };
-        if tab.files_shown || tab.terminal != self.terminal {
+        if tab.terminal != self.terminal {
             return false;
         }
         let state = tab.connection.state();

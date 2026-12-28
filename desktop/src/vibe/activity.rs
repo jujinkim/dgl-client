@@ -9,11 +9,11 @@ pub(super) fn stamp(time: Option<f64>) -> String {
 pub(super) fn section(p: theme::Palette, name: &str) -> Div {
     row()
         .px(px(GUTTER))
-        .h(px(30.))
+        .h(px(36.))
         .border_b_1()
         .border_color(rgb(p.line))
-        .bg(rgb(p.session_header))
         .text_size(px(12.))
+        .text_color(rgb(p.muted))
         .child(title(name.to_owned()))
 }
 fn bucket(item: &VibeSummary) -> usize {
@@ -103,7 +103,7 @@ pub(super) fn message(
         m.author()
     };
     let message = if m.is_user_action() {
-        group(p).gap_1()
+        group(p).gap(px(6.))
     } else if aside {
         group(p)
             .gap_1()
@@ -114,7 +114,7 @@ pub(super) fn message(
                 p.accent
             }))
     } else {
-        column().gap_1().px(px(GUTTER + 1.)).py_1()
+        column().gap(px(6.)).px(px(GUTTER + 1.)).py_1()
     };
     message
         .child(
@@ -279,8 +279,9 @@ impl Desktop {
                         move |s, _, cx| s.open_vibe(h.clone(), k.clone(), None, cx),
                     )
                     .w_full()
-                    .h(px(48.))
-                    .gap_1()
+                    .h(px(52.))
+                    .px(px(EDGE))
+                    .gap(px(6.))
                     .when(active, |d| d.bg(rgb(p.selection)))
                     .child(
                         if active {
@@ -338,8 +339,8 @@ impl Desktop {
                                     s.open_vibe(h.clone(), k.clone(), Some(cid.clone()), cx)
                                 },
                             )
-                            .pl(px(26.))
-                            .h(px(30.))
+                            .pl(px(32.))
+                            .h(px(32.))
                             .w_full()
                             .when(c.id == s.conversation, |d| {
                                 d.text_color(rgb(p.accent))
@@ -349,7 +350,7 @@ impl Desktop {
                         );
                     }
                     let (h, k) = (host.clone(), id.clone());
-                    tree = tree.child(row().pl(px(26.)).py_1().child(self.vbtn(
+                    tree = tree.child(row().pl(px(22.)).py_1().child(self.vbtn(
                         format!("{prefix}-new"),
                         format!("＋ {}", t("vibe.new")),
                         cx,
@@ -372,13 +373,13 @@ impl Desktop {
             }
             Explorer::Projects => {
                 tree = tree.child(self.projects_list(false, cx)).child(
-                    row().p_2().child(
-                        self.vbtn("v-add-host", t("vibe.register"), cx, |s, _, _| {
+                    fit(self
+                        .vbtn("v-add-host", t("vibe.register"), cx, |s, _, _| {
                             s.vibe.open_setup(Projects)
                         })
-                        .text_color(rgb(self.palette.accent))
-                        .w_full(),
-                    ),
+                        .text_color(rgb(self.palette.accent)))
+                    .px(px(INSET))
+                    .py_2(),
                 )
             }
         }
@@ -397,8 +398,8 @@ impl Desktop {
             let enabled = self.local.preferences.vibe_auto.contains(&id);
             panel = panel.child(
                 row()
-                    .h(px(40.))
-                    .pr_2()
+                    .h(px(42.))
+                    .pr(px(EDGE))
                     .child(
                         self.vrow(format!("v-host-{id}"), h.alias, cx, move |s, _, cx| {
                             s.vibe.project_host = Some(id.clone());
@@ -432,42 +433,49 @@ impl Desktop {
                     }),
             );
         }
-        panel = panel.child(row().p_2().child(self.vbtn(
-            "v-new-host",
-            t("host.add_short"),
-            cx,
-            |s, _, cx| s.edit(None, cx),
-        )));
+        panel = panel.child(
+            fit(self
+                .vbtn("v-new-host", t("host.add_short"), cx, |s, _, cx| {
+                    s.edit(None, cx)
+                })
+                .text_color(rgb(p.accent)))
+            .px(px(INSET))
+            .py_2(),
+        );
         let state = v.target_state();
         if !v.target_host().is_empty() {
             panel = panel.child(section(p, &self.host_label(v.target_host())));
             if !state.connected {
                 panel = panel.child(self.connection_controls(cx));
             } else if !state.installed {
-                panel = panel.child(div().p_2().child(t("vibe.consent"))).child(
-                    self.ask(
-                        "v-install",
-                        t("vibe.install"),
-                        "",
-                        json!({"op":"install"}),
-                        cx,
-                    )
-                    .bg(rgb(p.selection))
-                    .m_2()
-                    .h(px(32.)),
-                );
+                panel = panel
+                    .child(div().px(px(GUTTER)).pt_3().child(t("vibe.consent")))
+                    .child(
+                        fit(self
+                            .ask(
+                                "v-install",
+                                t("vibe.install"),
+                                "",
+                                json!({"op":"install"}),
+                                cx,
+                            )
+                            .bg(rgb(p.selection)))
+                        .px(px(GUTTER))
+                        .py_3(),
+                    );
             } else {
                 panel = panel.child(
-                    self.ask(
-                        "v-register",
-                        t("vibe.register"),
-                        t("vibe.path"),
-                        json!({"op":"register"}),
-                        cx,
-                    )
-                    .bg(rgb(p.selection))
-                    .m_2()
-                    .h(px(32.)),
+                    fit(self
+                        .ask(
+                            "v-register",
+                            t("vibe.register"),
+                            t("vibe.path"),
+                            json!({"op":"register"}),
+                            cx,
+                        )
+                        .bg(rgb(p.selection)))
+                    .px(px(GUTTER))
+                    .py_3(),
                 );
             }
         }
@@ -486,7 +494,8 @@ impl Desktop {
             panel = panel.child(
                 div()
                     .text_size(px(12.))
-                    .px_2()
+                    .px(px(GUTTER))
+                    .py_1()
                     .text_color(rgb(p.muted))
                     .child(format!(
                         "{} · {} · {}",
@@ -568,26 +577,33 @@ impl Desktop {
         }
         if rows.is_empty() && filter.is_empty() {
             panel = panel
-                .child(div().px_2().py_2().child(t("vibe.connect")))
+                .child(div().px(px(GUTTER)).py_3().child(t("vibe.connect")))
                 .child(self.projects_list(false, cx));
         }
         panel = panel.child(
-            row().p_2().child(
-                self.vbtn(
+            fit(self
+                .vbtn(
                     "v-start",
                     format!("＋ {}", t("vibe.new_task")),
                     cx,
                     |s, _, _| s.vibe.open_setup(Projects),
                 )
-                .text_color(rgb(p.accent)),
-            ),
+                .text_color(rgb(p.accent)))
+            .px(px(INSET))
+            .py_2(),
         );
         if !rows
             .iter()
             .any(|(_, r, _)| v.filter == 0 || bucket(r) == v.filter)
             && (!filter.is_empty() || v.filter != 0)
         {
-            panel = panel.child(div().p_3().text_color(rgb(p.muted)).child(t("vibe.empty")));
+            panel = panel.child(
+                div()
+                    .px(px(GUTTER))
+                    .py_3()
+                    .text_color(rgb(p.muted))
+                    .child(t("vibe.empty")),
+            );
         }
         rows.sort_by(|a, b| {
             if v.sort {
@@ -641,11 +657,13 @@ impl Desktop {
                     )
                     .w_full()
                     .px(px(GUTTER))
-                    .gap_2()
+                    .gap_3()
+                    .rounded_none()
+                    .border_0()
                     .border_b_1()
                     .border_color(rgb(p.line))
                     .when(width >= 640., |d| {
-                        d.h(px(38.))
+                        d.h(px(42.))
                             .child(div().w(px(144.)).child(badge(p, state)))
                             .child(div().w(relative(0.18)).truncate().child((*project).clone()))
                             .child(title(r.name.clone()))
@@ -672,7 +690,7 @@ impl Desktop {
                             )
                     })
                     .when(width < 640., |d| {
-                        d.h(px(52.))
+                        d.h(px(56.))
                             .child(
                                 column()
                                     .flex_1()
@@ -801,10 +819,8 @@ impl Desktop {
         group(p)
             .border_l_2()
             .border_color(rgb(p.caution))
-            .gap_1()
             .child(
                 row()
-                    .gap_1()
                     .text_color(rgb(p.caution))
                     .child(
                         if a.kind == "question" {
@@ -883,16 +899,21 @@ impl Desktop {
         let v = &self.vibe;
         let state = v.state();
         let p = self.palette;
-        let item = column().w_full().gap_1().px(px(GUTTER)).py_1();
+        let item = column().w_full().gap(px(6.)).px(px(GUTTER)).py(px(6.));
         match &chat.rows[index] {
-            ChatRow::More => {
-                item.child(self.cmd("v-more", t("vibe.more"), json!({"op":"older"}), cx))
-            }
+            ChatRow::More => item.child(fit(self.cmd(
+                "v-more",
+                t("vibe.more"),
+                json!({"op":"older"}),
+                cx,
+            ))),
             ChatRow::Start => item
                 .child(start_hint(&profile(v.composer_profile()), Some(state)))
-                .child(self.vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
-                    s.vibe.open_setup(Settings)
-                })),
+                .child(fit(self
+                    .vbtn("v-check", t("vibe.setup"), cx, |s, _, _| {
+                        s.vibe.open_setup(Settings)
+                    })
+                    .bg(rgb(p.selection)))),
             ChatRow::Finished => item
                 .debug_selector(|| "v-chat-finished".into())
                 .child(badge(p, &state.status)),
@@ -984,7 +1005,7 @@ impl Desktop {
                         .filter(|s| !s.is_empty())
                         .collect::<Vec<_>>()
                         .join("  ");
-                    let mut tool = item.py_0().child(
+                    let mut tool = item.py(px(1.)).child(
                         self.vbutton(
                             format!("v-tool-{seq}").into(),
                             spoken.into(),
@@ -992,7 +1013,8 @@ impl Desktop {
                             move |s, _, _| s.vibe.toggle_row(&target, seq),
                         )
                         .w_full()
-                        .h(px(22.))
+                        .h(px(24.))
+                        .gap_2()
                         .child(
                             if opened {
                                 UiIcon::ChevronDown
@@ -1031,7 +1053,7 @@ impl Desktop {
                                     .child(div().min_w_0().truncate().child(author)),
                             )
                         })
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .font_family(platform::TERMINAL_FONT)
                         .text_color(rgb(p.muted)),
                     );
@@ -1111,6 +1133,7 @@ impl Desktop {
                 )
             };
             self.vstrip("v-chat-bar")
+                .when(v.compact_chat, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
                 .child(heading)
                 .when(!side && width >= 480., |bar| {
                     bar.child(self.vicon(
@@ -1171,6 +1194,7 @@ impl Desktop {
         }
         let controls = self
             .vstrip("v-compose-controls")
+            .when(v.compact_chat, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
             .px_0()
             .border_b_0()
             .child(
@@ -1210,8 +1234,7 @@ impl Desktop {
         let prominent = |button: Stateful<Div>| {
             button
                 .flex_shrink_0()
-                .h(px(30.))
-                .min_w(px(64.))
+                .min_w(px(68.))
                 .font_weight(FontWeight::SEMIBOLD)
         };
         let stop = running.then(|| {
@@ -1263,7 +1286,6 @@ impl Desktop {
                     .when(connected, |composer| {
                         composer.child(
                             row()
-                                .gap_1()
                                 .child(div().flex_1().min_w_0().child(controls))
                                 .children(stop)
                                 .child(send),
@@ -1274,8 +1296,12 @@ impl Desktop {
     pub(super) fn bottom_panel(&self, height: f32, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
-        let mut bar = self.vstrip("v-bottom-nav").px_1().border_t_1();
         let compact = height < COMPACT_HEIGHT;
+        let mut bar = self
+            .vstrip("v-bottom-nav")
+            .when(compact, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
+            .px_0()
+            .border_t_1();
         let close = |cx: &mut Context<Self>| {
             self.vicon(
                 "v-hide-tray",

@@ -163,7 +163,8 @@ impl Desktop {
             .flex_shrink_0()
             .items_start()
             .gap_1()
-            .p_1()
+            .px(px(crate::shell::EDGE))
+            .py_1()
             .bg(rgb(p.panel))
             .border_b_1()
             .border_color(rgb(p.line))
@@ -171,19 +172,20 @@ impl Desktop {
         let mut tools = div()
             .flex_1()
             .min_w_0()
+            // A group narrower than one category cuts it off instead of covering the SFTP button.
+            .overflow_hidden()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_1();
-        for (key, title, actions) in categories {
+            .gap_x_1();
+        let last = categories.len() - 1;
+        for (place, (key, title, actions)) in categories.into_iter().enumerate() {
             let mut category = div()
                 .debug_selector(move || format!("tmux-category-{tab_id}-{key}"))
                 .flex()
                 .items_center()
                 .flex_shrink_0()
-                .border_1()
-                .border_color(rgb(p.line))
-                .child(div().pl_2().pr_1().text_color(rgb(p.muted)).child(title));
+                .child(div().px_1().text_color(rgb(p.muted)).child(title));
             for (index, &(label, description, action)) in actions.iter().enumerate() {
                 category = category.child(
                     self.icon_button(
@@ -193,20 +195,30 @@ impl Desktop {
                         cx,
                         move |s, w, cx| s.pane_action(tab_id, action, w, cx),
                     )
+                    .px(px(6.))
+                    .rounded_sm()
                     .when(!enabled, |d| d.opacity(0.35).cursor_default()),
                 );
             }
-            tools = tools.child(category);
+            // It ends a category, so that a wrapped line never starts with it.
+            tools =
+                tools.child(category.when(place < last, |d| d.child(crate::shell::separator(p))));
         }
         toolbar = toolbar.child(tools);
-        // Stays at the right end, where the SFTP browser has its terminal button.
         if tab.host.id != local_host::ID {
-            toolbar = toolbar.child(self.button(
-                format!("tab-files-{tab_id}"),
-                "SFTP",
-                cx,
-                move |s, w, cx| s.open_tab_files(tab_id, None, None, w, cx),
-            ));
+            toolbar = toolbar.child(
+                self.button_base(format!("tab-files-{tab_id}"), cx, move |s, _, cx| {
+                    s.open_tab_files(tab_id, cx)
+                })
+                .rounded_sm()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .native_tooltip(t("workspace.open_sftp"))
+                .child(UiIcon::Folder.render(p.fg))
+                .child("SFTP"),
+            );
         }
         // Measured around the toolbar so that its border counts.
         div()

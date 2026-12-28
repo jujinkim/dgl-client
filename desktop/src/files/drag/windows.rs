@@ -93,7 +93,6 @@ impl WindowsDrag {
                     s.dialog.is_none()
                         && s.files.get(&id).is_some_and(|tab| {
                             s.workspace.visible_tabs().contains(&tab.tab)
-                                && s.shown_files(tab.tab) == Some(id)
                                 && tab.dragged
                                 && tab.outgoing.owns(&dir)
                         })

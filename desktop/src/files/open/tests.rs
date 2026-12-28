@@ -333,7 +333,7 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
     click(ui, "cancel-dialog");
     view.update(ui, |s, cx| {
         assert!(s.dialog.is_none() && s.files[&id].editing());
-        s.request_close(s.files[&id].tab, true, cx);
+        s.request_close(s.files[&id].tab, cx);
         assert!(matches!(s.dialog, Some(Dialog::Delete { .. })));
     });
     redraw(ui);
@@ -547,7 +547,7 @@ fn desktop_sftp_open_round_trip(cx: &mut TestAppContext) {
         let dirty = s.files[&id].jobs[0].download(0).unwrap().path;
         fs::write(&dirty, b"just before close").unwrap();
         let tab = s.files[&id].tab;
-        s.finish_close(tab, false, cx);
+        s.finish_close(tab, cx);
         assert!(!path.parent().unwrap().exists());
         assert_eq!(fs::read(&dirty).unwrap(), b"just before close");
         assert_eq!(

@@ -162,9 +162,14 @@ impl Desktop {
         let key = v.key();
         let mut tree = column().flex_shrink_0().py_1().gap(px(2.));
         if tool == Explorer::Changes {
-            tree = tree.child(self.cmd("v-original", t("vibe.original"), json!({"op":"git"}), cx));
+            let mut bases = row()
+                .flex_wrap()
+                .px(px(INSET))
+                .pb_1()
+                .gap_1()
+                .child(self.cmd("v-original", t("vibe.original"), json!({"op":"git"}), cx));
             for w in &v.state().workspaces {
-                tree = tree.child(self.cmd(
+                bases = bases.child(self.cmd(
                     format!("v-workspace-{}", w.id),
                     format!(
                         "{} · {}",
@@ -175,6 +180,7 @@ impl Desktop {
                     cx,
                 ));
             }
+            tree = tree.child(bases);
             if let Some(git) = v.changes.get(&key) {
                 let filter = v.query(cx);
                 for (i, file) in git
@@ -206,7 +212,7 @@ impl Desktop {
                 }
                 for (i, m) in git.modules.iter().enumerate() {
                     let path = text(&m["path"]);
-                    tree = tree.child(div().p_1().child(format!(
+                    tree = tree.child(div().px(px(GUTTER)).py_1().child(format!(
                         "{path}\n{} → {}",
                         text(&m["current"]),
                         text(&m["commit"])
@@ -218,11 +224,12 @@ impl Desktop {
                         ("conflict", "vibe.conflict", true),
                     ] {
                         if m[field] == flag {
-                            tree = tree.child(t(label));
+                            tree = tree.child(div().px(px(GUTTER)).child(t(label)));
                         }
                     }
+                    let mut actions = row().flex_wrap().px(px(INSET)).pb_1().gap_1();
                     if m["initialized"] == true {
-                        tree = tree
+                        actions = actions
                             .child(self.cmd(
                                 format!("v-module-{i}"),
                                 t("vibe.changes"),
@@ -241,8 +248,9 @@ impl Desktop {
                         && m["conflict"] != true
                         && (m["initialized"] != true || m["mismatch"] == true)
                     {
-                        tree=tree.child(self.ask(format!("v-checkout-{i}"),t("vibe.checkout"),"",json!({"op":"module","target":path,"commit":m["commit"],"current":m["current"],"context":format!("{path} → {}",text(&m["commit"]))}),cx));
+                        actions=actions.child(self.ask(format!("v-checkout-{i}"),t("vibe.checkout"),"",json!({"op":"module","target":path,"commit":m["commit"],"current":m["current"],"context":format!("{path} → {}",text(&m["commit"]))}),cx));
                     }
+                    tree = tree.child(actions);
                 }
             }
         } else {
@@ -261,7 +269,7 @@ impl Desktop {
                             },
                         )
                         .px(px(GUTTER))
-                        .gap_1()
+                        .gap(px(6.))
                         .child(UiIcon::ArrowUp.render(self.palette.muted))
                         .child(div().min_w_0().truncate().child(folder.folder.clone())),
                     );
@@ -295,13 +303,13 @@ impl Desktop {
                             },
                         )
                         .w_full()
-                        .h(px(30.))
+                        .h(px(32.))
                         .px(px(GUTTER))
-                        .gap_1()
+                        .gap(px(6.))
                         .when(item.directory, |d| {
                             d.child(UiIcon::Folder.render(self.palette.muted))
                         })
-                        .when(!item.directory, |d| d.pl(px(GUTTER + 20.)))
+                        .when(!item.directory, |d| d.pl(px(GUTTER + 22.)))
                         .child(
                             div().min_w_0().truncate().child(
                                 item.name
@@ -320,16 +328,28 @@ impl Desktop {
             }
             if v.here.host != local_host::ID {
                 tree = tree.child(
-                    row().p_2().child(
-                        self.vbtn("v-sftp", "SFTP", cx, |s, w, cx| {
-                            if let Some(id) = s.host_tab(&s.vibe.here.host) {
-                                s.activate_tab(id);
+                    fit(self
+                        .vbutton("v-sftp".into(), "SFTP".into(), cx, |s, w, cx| {
+                            let host = s.vibe.here.host.clone();
+                            if let Some(id) = s.host_tab(&host) {
                                 s.set_vibe(false, w, cx);
-                                s.open_tab_files(id, None, None, w, cx);
+                                s.open_tab_files(id, cx);
+                            } else if let Some(host) =
+                                s.local.hosts.iter().find(|h| h.id == host).cloned()
+                            {
+                                s.set_vibe(false, w, cx);
+                                s.open_files(host, None, None, None, cx);
                             }
                         })
-                        .w_full(),
-                    ),
+                        .native_tooltip(t("workspace.open_sftp"))
+                        .gap(px(6.))
+                        .text_color(rgb(self.palette.accent))
+                        .rounded_sm()
+                        .px(px(9.))
+                        .child(UiIcon::Folder.render(self.palette.accent))
+                        .child("SFTP"))
+                    .px(px(INSET))
+                    .py_2(),
                 );
             }
         }
@@ -699,7 +719,8 @@ impl Desktop {
                 .w_full()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .px_2()
+                .px(px(GUTTER))
+                .py_1()
                 .child(format!(
                     "{}   {}",
                     d.file,

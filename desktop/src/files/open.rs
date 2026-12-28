@@ -88,8 +88,7 @@ impl Desktop {
     fn open_request(&self, id: FileId, folder: &str, name: &str) -> Result<OpenRequest, String> {
         let invalid = || t("files.invalid_path").to_owned();
         let tab = self.files.get(&id).ok_or_else(invalid)?;
-        if self.shown_files(tab.tab) != Some(id)
-            || !self.workspace.visible_tabs().contains(&tab.tab)
+        if !self.workspace.visible_tabs().contains(&tab.tab)
             || tab.drop_destination().is_none()
             || !tab.folders.columns().contains(&folder)
         {

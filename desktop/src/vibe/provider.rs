@@ -538,7 +538,7 @@ impl Desktop {
         if v.setup == Some(Models) {
             return self.model_picker(s, cx);
         }
-        let mut out = v.list("v-settings").p(px(GUTTER)).gap_2();
+        let mut out = v.list("v-settings").px(px(24.)).py(px(GUTTER)).gap_3();
         if v.category.unwrap_or_default() == 0 {
             out = out
                 .child(
@@ -559,16 +559,12 @@ impl Desktop {
                 )
                 .child(self.agent_connections(agents::Source::Project(s), cx));
         } else if v.category == Some(1) {
-            out = out.child(section(p, t("vibe.models_roles")));
+            out = out.child(section(p, t("vibe.models_roles")).px_0());
             let settings = &project.settings;
-            for (picker, label) in [
-                (
-                    "main".to_owned(),
-                    format!("{}  {}", t("vibe.main"), profile(&settings["main"])),
-                ),
-                ("add".to_owned(), t("vibe.add_role").into()),
-            ]
-            .into_iter()
+            for (picker, label) in std::iter::once((
+                "main".to_owned(),
+                format!("{}  {}", t("vibe.main"), profile(&settings["main"])),
+            ))
             .chain(
                 settings["roles"]
                     .as_object()
@@ -580,7 +576,9 @@ impl Desktop {
                             format!("{name}  {}", profile(value)),
                         )
                     }),
-            ) {
+            )
+            .chain([("add".to_owned(), t("vibe.add_role").into())])
+            {
                 let role = picker.strip_prefix("role:").map(str::to_owned);
                 let agent = match &role {
                     Some(role) => &settings["roles"][role]["agent"],
@@ -599,8 +597,9 @@ impl Desktop {
                     )
                     .native_tooltip(label)
                     .min_w_0()
-                    .flex_1()
-                    .justify_start(),
+                    .flex_shrink()
+                    .bg(rgb(p.panel))
+                    .child(UiIcon::ChevronRight.render(p.muted)),
                 );
                 if let Some(role) = role {
                     line = line.child(
@@ -616,7 +615,7 @@ impl Desktop {
                 }
                 out = out.child(line);
             }
-            out = out.child(section(p, t("vibe.fallback"))).child(
+            out = out.child(section(p, t("vibe.fallback")).px_0()).child(
                 div()
                     .text_color(rgb(p.muted))
                     .child(t("vibe.fallback_note")),
@@ -628,7 +627,6 @@ impl Desktop {
                         .child(
                             div()
                                 .debug_selector(move || format!("v-fallback-row-{i}"))
-                                .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .child(format!("{}.  {label}", i + 1)),
@@ -652,8 +650,8 @@ impl Desktop {
                 );
             }
             if s.fallbacks().len() < MAX_FALLBACKS {
-                out = out.child(
-                    self.vbtn(
+                out = out.child(fit(self
+                    .vbtn(
                         "v-picker-fallback",
                         t("vibe.fallback_add"),
                         cx,
@@ -662,20 +660,22 @@ impl Desktop {
                             s.vibe.open_setup(Models)
                         },
                     )
-                    .justify_start(),
-                );
+                    .bg(rgb(p.panel))));
             }
         } else {
             let settings = &project.settings;
             let git = v.category == Some(3);
-            let mut options = group(p).child(section(
-                p,
-                t(if git {
-                    "vibe.git_work"
-                } else {
-                    "vibe.collaboration"
-                }),
-            ));
+            let mut options = column().flex_shrink_0().gap_3().child(
+                section(
+                    p,
+                    t(if git {
+                        "vibe.git_work"
+                    } else {
+                        "vibe.collaboration"
+                    }),
+                )
+                .px_0(),
+            );
             if !git {
                 options = options.child(self.team_choices(true, cx));
             }
@@ -688,26 +688,17 @@ impl Desktop {
                     continue;
                 }
                 let enabled = settings[key] == true;
-                options = options.child(
-                    self.vcheckbox(
+                options = options.child(fit(self
+                    .vcheckbox(
                         format!("v-toggle-{key}"),
                         t(label),
                         enabled,
                         cx,
                         self.cmd_action(json!({"op":"toggle","field":key})),
                     )
-                    .w_full()
-                    .h_auto()
-                    .min_h(px(CONTROL_HEIGHT))
-                    .py_1()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .child(on_off(enabled)),
-                    )
-                    .when(s.busy || !s.connected, |d| d.opacity(0.6)),
-                );
+                    .whitespace_nowrap()
+                    .child(checked_state(p, enabled))
+                    .when(s.busy || !s.connected, |d| d.opacity(0.6))));
             }
             out = out.child(options);
         }

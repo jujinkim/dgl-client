@@ -388,7 +388,7 @@ impl Desktop {
                 .py_1()
                 .gap_1()
                 .when(project, |card| {
-                    card.py_2().border_b_1().border_color(rgb(p.line))
+                    card.py_3().border_b_1().border_color(rgb(p.line))
                 })
                 .child(header);
             if !waiting && (open || !project || blocked) {

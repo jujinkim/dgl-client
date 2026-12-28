@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::{CONTROL_HEIGHT, EDGE, GUTTER, STATUS_HEIGHT, TOOLBAR_HEIGHT, title, toolbar};
 use workspace::{DIVIDER, DockEdge, FileId};
 
 /// Pointer drags in progress and the layout bounds they measure against.
@@ -18,10 +19,7 @@ pub(crate) struct PointerState {
     pub tab_scroll: HashMap<GroupId, ScrollHandle>,
 }
 
-const SIDEBAR_WIDTH: f32 = 272.;
-const INPUT_TOOLS_HEIGHT: f32 = 40.;
-const STATUS_BAR_HEIGHT: f32 = 26.;
-const TAB_BAR_HEIGHT: f32 = 48.;
+pub(super) const INPUT_TOOLS_HEIGHT: f32 = 40.;
 const TAB_SCROLLBAR_HEIGHT: f32 = 2.;
 const TAB_SCROLLBAR_MIN_THUMB: f32 = 24.;
 
@@ -42,6 +40,16 @@ pub(crate) fn scroll_thumb(viewport: f32, max_offset: f32, offset: f32) -> Optio
 pub(super) struct TabDropTarget {
     pub group: GroupId,
     pub edge: Option<DockEdge>,
+}
+
+struct TabLabel {
+    icon: UiIcon,
+    name: String,
+    host: String,
+    detail: Option<String>,
+    badge: Option<String>,
+    /// The whole label, for the tooltip and the drag preview.
+    full: String,
 }
 
 #[derive(Clone)]
@@ -214,14 +222,7 @@ impl Desktop {
         if let Some(id) = self.workspace.selected() {
             self.activate_tab(id);
         }
-        if let Some(t) = self.active_tab() {
-            match self.shown_files(t.id) {
-                Some(files) => window.focus(&self.files[&files].files_focus(cx)),
-                None => window.focus(&t.terminal.focus_handle(cx)),
-            }
-        } else {
-            window.focus(&self.focus);
-        }
+        window.focus(&self.active_focus(cx));
         cx.notify();
     }
     /// Scrolls the active group's tab strip so its selected tab is visible. Session panel
@@ -235,7 +236,7 @@ impl Desktop {
         let Some(index) = self.workspace.groups[&group]
             .tabs
             .iter()
-            .filter(|id| self.tabs.iter().any(|t| t.id == **id))
+            .filter(|id| self.tab_label(**id).is_some())
             .position(|id| *id == selected)
         else {
             return;
@@ -250,8 +251,14 @@ impl Desktop {
         if self.dialog.is_some() || self.snackbar.showing_action_feedback() {
             return None;
         }
+        // A single group's tabs sit in the app's toolbar, above the group.
+        let header = if self.toolbar_group().is_some() {
+            0.
+        } else {
+            TOOLBAR_HEIGHT
+        };
         self.pointer
-            .tab_drop_target(&self.workspace, tab, position, TAB_BAR_HEIGHT, 0.)
+            .tab_drop_target(&self.workspace, tab, position, header, 0.)
     }
     fn drop_tab(
         &mut self,
@@ -310,14 +317,15 @@ impl Desktop {
         if self.showing_vibe() {
             return self.vibe_workspace(window, cx);
         }
-        let agent_sidebar_width = self.agent_sidebar_width(viewport_width - SIDEBAR_WIDTH);
+        let sidebar_width = self.sidebar_width();
+        let agent_sidebar_width = self.agent_sidebar_width(viewport_width - sidebar_width);
         // The host list's cached view draws the status panel only without the right sidebar.
         let right = agent_sidebar_width.is_some();
         let placement_changed = std::mem::replace(&mut self.agents.hud.right, right) != right;
         let sidebar = self.chrome(
             crate::chrome::Part::Sidebar,
             StyleRefinement::default()
-                .w(px(SIDEBAR_WIDTH))
+                .w(px(sidebar_width))
                 .flex_shrink_0()
                 .h_full(),
             placement_changed,
@@ -335,7 +343,7 @@ impl Desktop {
             )
         });
         let workspace_width =
-            (viewport_width - SIDEBAR_WIDTH - agent_sidebar_width.unwrap_or(0.)).max(0.);
+            (viewport_width - sidebar_width - agent_sidebar_width.unwrap_or(0.)).max(0.);
         let focused_files = self.focused_files(window, cx);
         let terminal_area = {
             let layout = self.workspace.layout.clone();
@@ -367,6 +375,7 @@ impl Desktop {
                     ),
                 )
         };
+        let toolbar = self.manual_toolbar(viewport_width, cx);
         div()
             .id("desktop")
             .size_full()
@@ -464,15 +473,11 @@ impl Desktop {
                     Some(NewHost) => s.edit(None, cx),
                     Some(CloseTab) => {
                         if let Some(id) = s.workspace.selected() {
-                            s.request_close(id, true, cx);
+                            s.request_close(id, cx);
                         }
                     }
                     Some(Settings) => s.open_settings(settings::SettingsCategory::General),
-                    Some(Refresh) if s.focused_files(w, cx).is_some() => {
-                        let files = s.focused_files(w, cx).unwrap();
-                        s.refresh_files(files, cx);
-                    }
-                    Some(Refresh) => s.refresh(),
+                    Some(Refresh) => s.refresh(cx),
                     Some(SelectTab(n)) => {
                         let Some(id) = s.workspace.groups[&s.workspace.active]
                             .tabs
@@ -558,6 +563,7 @@ impl Desktop {
                     .size_full()
                     .flex()
                     .flex_col()
+                    .child(toolbar)
                     .child(
                         div()
                             .flex_1()
@@ -572,7 +578,7 @@ impl Desktop {
                             crate::chrome::Part::StatusBar,
                             StyleRefinement::default()
                                 .w_full()
-                                .h(px(STATUS_BAR_HEIGHT))
+                                .h(px(STATUS_HEIGHT))
                                 .flex_shrink_0(),
                             false,
                             cx,
@@ -581,15 +587,25 @@ impl Desktop {
             )
             .children(self.render_launcher(window, cx))
     }
-    /// The host and session explorer. A cached view of its own (`chrome::Part::Sidebar`):
-    /// it reads `Desktop` only, never the window or a terminal.
+    /// The rail and the host and session explorer. A cached view of its own
+    /// (`chrome::Part::Sidebar`): it reads `Desktop` only, never the window or a terminal.
     pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+        let explorer = (!self.chrome.explorer_hidden).then(|| self.render_explorer(cx));
+        div()
+            .w(px(self.sidebar_width()))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .child(self.manual_rail(cx))
+            .children(explorer)
+    }
+    fn render_explorer(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let sidebar_view = cx.entity();
         let mut sidebar = div()
             .debug_selector(|| "session-sidebar".into())
-            .w(px(SIDEBAR_WIDTH))
-            .flex_shrink_0()
+            .flex_1()
+            .min_w_0()
             .h_full()
             .flex()
             .flex_col()
@@ -606,47 +622,36 @@ impl Desktop {
             )
             .bg(rgb(p.panel))
             .border_r_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(p.line));
+        let hosts_header = toolbar(p)
+            .debug_selector(|| "hosts-header".into())
+            .pr(px(EDGE))
+            .gap(px(2.))
+            .child(title(t("common.hosts")))
             .child(
-                div()
-                    .flex_shrink_0()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
-                    .text_sm()
-                    .text_color(rgb(p.muted))
-                    .truncate()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(t("workspace.explorer_title"))
-                    .child(self.button(
-                        "vibe-toggle",
-                        if self.local.preferences.vibe_mode {
-                            t("vibe.manual")
-                        } else {
-                            t("vibe.title")
-                        },
-                        cx,
-                        |s, w, cx| s.set_vibe(!s.local.preferences.vibe_mode, w, cx),
-                    )),
-            );
-        let hosts_header = self.sidebar_section_header(
-            "hosts-header",
-            t("common.hosts"),
-            vec![
-                self.button("add", UiIcon::Plus, cx, |s, _, cx| s.edit(None, cx))
-                    .into_any_element(),
-            ],
-        );
+                self.tool_icon("add", UiIcon::Plus, t("host.add"), cx, |s, _, cx| {
+                    s.edit(None, cx)
+                }),
+            )
+            .child(self.tool_icon(
+                "hide-explorer",
+                UiIcon::Close,
+                t("workspace.hide_explorer"),
+                cx,
+                |s, _, _| s.chrome.explorer_hidden = true,
+            ));
         let mut hosts: Vec<_> = self
             .host_order
             .ids()
             .iter()
             .filter_map(|id| self.local.hosts.iter().find(|h| &h.id == id).cloned())
             .collect();
-        let mut explorer = div().id("explorer").flex_1().min_h_0().overflow_y_scroll();
+        let mut explorer = div()
+            .id("explorer")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py_1();
         hosts.insert(0, self.local_host());
         for host in hosts {
             let is_local = local_host::Target::of(&host) == local_host::Target::Local;
@@ -655,7 +660,7 @@ impl Desktop {
             let toggle_host = host.clone();
             let refresh_host = host.clone();
             let expanded = self.host_expanded(&id);
-            let active_host = self.active_tab().is_some_and(|t| t.host.id == id);
+            let active_host = self.on_active_host(&id);
             let source = expanded.then(|| self.tree_source(&id)).flatten();
             let browse = source
                 .as_ref()
@@ -687,8 +692,9 @@ impl Desktop {
                     .relative()
                     .flex()
                     .items_center()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
+                    .h(px(36.))
+                    .pl_1()
+                    .pr(px(EDGE))
                     .on_drag_move::<DragHost>(cx.listener(
                         move |s, e: &DragMoveEvent<DragHost>, _, cx| {
                             if e.bounds.contains(&e.event.position) {
@@ -734,10 +740,7 @@ impl Desktop {
                     .when(active_host, |d| d.bg(rgb(p.selection)))
                     // A collapsed host stands in for the current tab's session row.
                     .when(active_host && !expanded, |d| {
-                        d.child(
-                            self.current_outline(format!("host-current-{id}"))
-                                .bottom(px(-1.)),
-                        )
+                        d.child(self.current_mark(format!("host-current-{id}")))
                     })
                     .child(
                         self.button(
@@ -776,6 +779,8 @@ impl Desktop {
                         // Host rows are list items; the row itself carries the selection.
                         .rounded_none()
                         .border_color(gpui::transparent_black())
+                        .px_1()
+                        .font_weight(FontWeight::SEMIBOLD)
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -883,11 +888,8 @@ impl Desktop {
             .overflow_x_scroll()
             .text_xs()
             .bg(rgb(p.panel));
-        // Shortcut keys focus the terminal, so they are left out while SFTP is shown.
-        if let Some(tab) = self
-            .active_tab()
-            .filter(|t| self.shown_files(t.id).is_none())
-        {
+        // Shortcut keys type into a terminal, so an SFTP tab leaves them out.
+        if let Some(tab) = self.active_tab() {
             let terminal = tab.terminal.clone();
             let mut shown = Vec::new();
             for &key in &self.local.preferences.terminal_shortcuts {
@@ -902,11 +904,11 @@ impl Desktop {
                         t.update(cx, |t, cx| t.shortcut(key, cx));
                         w.focus(&t.focus_handle(cx));
                     })
-                    .h(px(32.))
+                    .h(px(CONTROL_HEIGHT))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
+                    .rounded_sm()
                     .bg(rgb(if matches!(key, dgl_core::input::TerminalShortcut::Modifier(m) if terminal.read(cx).modifiers(cx).contains(m)) { p.selection } else { p.panel }))
                     .border_color(rgb(if matches!(key, dgl_core::input::TerminalShortcut::Modifier(m) if terminal.read(cx).modifiers(cx).contains(m)) { p.accent } else { p.line })),
                 );
@@ -918,18 +920,20 @@ impl Desktop {
             .items_center()
             .w_full()
             .h(px(INPUT_TOOLS_HEIGHT))
-            .px_1()
-            .gap_1()
+            .px(px(EDGE))
+            .gap(px(6.))
             .flex_shrink_0()
             .bg(rgb(p.panel))
+            .border_t_1()
+            .border_color(rgb(p.line))
             .child(
                 self.input_button("open-composer", t("input.compose_text"), cx, |s, _, cx| {
                     s.open_composer(cx)
                 })
-                .h(px(32.))
+                .h(px(CONTROL_HEIGHT))
                 .flex()
                 .items_center()
-                .rounded_md()
+                .rounded_sm()
                 .when(self.active_tab().is_none(), |d| {
                     d.opacity(0.35).cursor_default()
                 }),
@@ -937,34 +941,44 @@ impl Desktop {
             .child(shortcuts)
             .child(self.launcher_button(cx))
     }
-    /// The selected tab's connection status, agent button and workspace actions.
+    /// The selected tab's connection status, agent button and notifications.
     pub(crate) fn render_status_bar(&mut self, wide: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let chip = self.agent_status_chip(wide, cx);
         let unread = self.agents.inbox.recent.iter().filter(|n| !n.read).count();
-        let status = self
-            .active_tab()
-            .map(|tab| {
-                let state = tab.connection.state();
-                [
-                    hierarchy::display_text(&tab.host.alias),
-                    hierarchy::phase_label(&state.phase).into(),
-                    hierarchy::target_label(
-                        &state.remote,
-                        state.session.as_deref(),
-                        state.pane.as_deref(),
-                    ),
-                ]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ")
-                    + &state.error.map(|e| format!(" · {e}")).unwrap_or_default()
+        let files = self.active_files().map(|id| &self.files[&id]);
+        let status = files
+            .map(|files| {
+                [&files.source().0.alias, "SFTP", files.path()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .map(hierarchy::display_text)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+            .or_else(|| {
+                self.active_tab().map(|tab| {
+                    let state = tab.connection.state();
+                    [
+                        hierarchy::display_text(&tab.host.alias),
+                        hierarchy::phase_label(&state.phase).into(),
+                        hierarchy::target_label(
+                            &state.remote,
+                            state.session.as_deref(),
+                            state.pane.as_deref(),
+                        ),
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+                        + &state.error.map(|e| format!(" · {e}")).unwrap_or_default()
+                })
             })
             .unwrap_or_else(|| t("workspace.empty_group").into());
         let status_host = self
-            .active_tab()
-            .map(|tab| hierarchy::display_text(&tab.host.alias));
+            .active_source()
+            .map(|(host, _)| hierarchy::display_text(&host.alias));
         let status_detail = status_host
             .as_ref()
             .and_then(|host| status.strip_prefix(&format!("{host} · ")))
@@ -973,14 +987,12 @@ impl Desktop {
         div()
             .debug_selector(|| "status-bar".into())
             .w_full()
-            .h(px(STATUS_BAR_HEIGHT))
+            .h(px(STATUS_HEIGHT))
             .flex_shrink_0()
-            .px_3()
+            .px(px(GUTTER))
             .flex()
             .items_center()
-            .bg(rgb(p.panel))
-            .border_t_1()
-            .border_color(rgb(p.line))
+            .bg(rgb(p.session_header))
             .text_xs()
             .child(
                 div()
@@ -993,7 +1005,14 @@ impl Desktop {
                     .gap_2()
                     .native_tooltip(status.clone())
                     .when_some(status_host, |d, host| {
-                        d.child(self.info_badge(host).max_w(px(120.)))
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w(px(160.))
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(host),
+                        )
                     })
                     .child(div().flex_1().min_w_0().truncate().child(status_detail)),
             )
@@ -1007,18 +1026,7 @@ impl Desktop {
                     // Preserve the prior focus until the modal records it.
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .child(self.notification_button(false, unread, cx))
-                    .child(self.notification_button(true, self.snackbar.unread_count(), cx))
-                    .child(
-                        self.button("settings", UiIcon::Settings, cx, |s, _, _| {
-                            s.open_settings(settings::SettingsCategory::General);
-                        })
-                        .w(px(28.))
-                        .h(px(24.))
-                        .p_0()
-                        .flex()
-                        .items_center()
-                        .justify_center(),
-                    ),
+                    .child(self.notification_button(true, self.snackbar.unread_count(), cx)),
             )
     }
     fn notification_button(
@@ -1256,6 +1264,35 @@ impl Desktop {
             }
         }
     }
+    /// What a tab shows of its terminal or SFTP browser, `None` for a tab that is gone.
+    fn tab_label(&self, id: TabId) -> Option<TabLabel> {
+        if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+            return Some(TabLabel {
+                icon: UiIcon::Terminal,
+                name: tab.name(),
+                host: hierarchy::display_text(&tab.host.alias),
+                detail: tab.session_heading(),
+                badge: None,
+                full: tab.label(),
+            });
+        }
+        let id = self.tab_files(id)?;
+        let files = &self.files[&id];
+        let running = self.running_transfers(id);
+        Some(TabLabel {
+            icon: UiIcon::Folder,
+            name: "SFTP".into(),
+            host: hierarchy::display_text(&files.source().0.alias),
+            detail: Some(files.folder_name().to_owned()).filter(|name| !name.is_empty()),
+            badge: (running > 0).then(|| tr!("files.tab_transfers", running)),
+            full: [files.title(), files.path().to_owned()]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| hierarchy::display_text(s))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        })
+    }
     /// A group's tab strip and split tools. A cached view of its own
     /// (`chrome::Part::GroupHeader`): it reads `Desktop` only.
     pub(crate) fn render_group_header(&mut self, id: GroupId, cx: &mut Context<Self>) -> Div {
@@ -1283,118 +1320,106 @@ impl Desktop {
                 s.workspace.move_tab(tab.id, id, None);
                 s.group_focus(id, w, cx);
             }));
+        // Alone in the only group, a tab has nowhere to move.
+        let movable = ids.len() > 1 || self.workspace.groups.len() > 1;
         for tab_id in ids.clone() {
-            let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            let Some(label) = self.tab_label(tab_id) else {
                 continue;
-            };
-            let label = tab.label();
-            // The tab shows SFTP, or its terminal while transfers still run behind it.
-            let files_badge = match (self.shown_files(tab_id), self.tab_files(tab_id)) {
-                (Some(_), _) => Some(SharedString::from("SFTP")),
-                (None, Some(files)) => Some(self.running_transfers(files))
-                    .filter(|&n| n > 0)
-                    .map(|n| tr!("files.tab_transfers", n).into()),
-                _ => None,
             };
             let menu = format!("tab-menu-{tab_id}");
             let toggle = menu.clone();
             let drag_view = cx.entity();
-            // The selected tab already wears `selection`, so its hovered control gets an outline.
             let is_selected = selected == Some(tab_id);
-            // Only the active group's selected tab is the current one and gets the accent frame.
+            // Only the active group's selected tab is the current one and gets the accent bar.
             let is_current = is_selected && self.workspace.active == id;
+            let full = label.full;
+            let detail = |text: String| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(p.muted))
+                    .text_size(px(11.))
+                    .child(text)
+            };
             header = header.child(
                 div()
                     .id(SharedString::from(format!("tab-item-{tab_id}")))
                     .debug_selector(move || format!("tab-item-{tab_id}"))
                     .relative()
                     .flex()
+                    .items_center()
                     .flex_shrink_0()
-                    .border_b_2()
-                    .border_color(if is_selected {
-                        rgb(p.accent)
-                    } else {
-                        rgb(p.line)
-                    })
-                    .when(is_selected, |d| d.bg(rgb(p.selection)))
+                    .h_full()
+                    .pr_1()
                     // A hovered tab is tinted weakly; the control under the cursor adds `selection`.
                     .when(!is_selected, |d| d.hover(move |s| s.bg(rgb(p.hover))))
                     .child(
-                        self.outline_hover_button(
-                            format!("tab-{tab_id}"),
-                            is_selected,
-                            cx,
-                            move |s, w, cx| {
-                                s.workspace.select(id, tab_id);
-                                s.group_focus(id, w, cx);
-                            },
-                        )
+                        self.button_base(format!("tab-{tab_id}"), cx, move |s, w, cx| {
+                            s.workspace.select(id, tab_id);
+                            s.group_focus(id, w, cx);
+                        })
                         .h_full()
+                        .py_0()
+                        .pl(px(12.))
+                        .pr_1()
                         .flex()
-                        .flex_col()
-                        .justify_center()
-                        .items_start()
+                        .items_center()
+                        .gap(px(7.))
                         .min_w_0()
-                        .max_w(px(320.))
+                        .max_w(px(300.))
+                        .child(
+                            label
+                                .icon
+                                .render(if is_current { p.accent } else { p.muted }),
+                        )
                         .child(
                             div()
                                 .debug_selector(move || format!("tab-title-{tab_id}"))
-                                .w_full()
+                                .flex_shrink_0()
+                                .max_w(px(180.))
                                 .truncate()
-                                .text_size(px(14.))
-                                .line_height(px(18.))
                                 // Tabs in the background fade so the selected one stands out.
                                 .when(!is_selected, |d| d.text_color(rgb(p.muted)))
-                                .child(hierarchy::tab_title(&tab.name())),
+                                .child(hierarchy::tab_title(&label.name)),
                         )
                         .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    self.info_badge(hierarchy::display_text(&tab.host.alias))
-                                        .debug_selector(move || format!("tab-host-{tab_id}"))
-                                        .flex_shrink_0()
-                                        .max_w(px(120.)),
-                                )
-                                .when_some(files_badge, |d, badge| {
-                                    d.child(
-                                        self.info_badge(badge)
-                                            .debug_selector(move || {
-                                                format!("tab-files-badge-{tab_id}")
-                                            })
-                                            .flex_shrink_0()
-                                            .border_color(rgb(p.accent))
-                                            .text_color(rgb(p.fg)),
-                                    )
-                                })
-                                // The session title follows the badge only when it adds to the name.
-                                .when_some(tab.session_heading(), |d, heading| {
-                                    d.child(
-                                        div()
-                                            .debug_selector(move || format!("tab-session-{tab_id}"))
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(rgb(p.muted))
-                                            .text_size(px(11.))
-                                            .line_height(px(14.))
-                                            .child(hierarchy::tab_title(&heading)),
-                                    )
-                                }),
+                            detail(label.host)
+                                .debug_selector(move || format!("tab-host-{tab_id}"))
+                                .flex_shrink_0()
+                                .max_w(px(96.)),
                         )
-                        .native_tooltip(label.clone())
-                        .cursor_move()
-                        .on_drag(DragTab { id: tab_id, label }, move |tab, _, _, cx| {
-                            drag_view.update(cx, |s, cx| {
-                                s.pointer.dragging_tab = Some(tab.id);
-                                s.menu = None;
-                                cx.notify();
-                            });
-                            cx.new(|_| DragPreview(tab.label.clone()))
+                        .when_some(label.badge, |d, badge| {
+                            d.child(
+                                self.info_badge(badge)
+                                    .debug_selector(move || format!("tab-files-badge-{tab_id}"))
+                                    .flex_shrink_0()
+                                    .border_color(rgb(p.accent))
+                                    .text_color(rgb(p.fg)),
+                            )
                         })
+                        // What the session or browser shows now, when that adds to the name.
+                        .when_some(label.detail, |d, text| {
+                            d.child(
+                                detail(hierarchy::tab_title(&text))
+                                    .debug_selector(move || format!("tab-session-{tab_id}")),
+                            )
+                        })
+                        .native_tooltip(full.clone())
+                        .cursor_move()
+                        .on_drag(
+                            DragTab {
+                                id: tab_id,
+                                label: full,
+                            },
+                            move |tab, _, _, cx| {
+                                drag_view.update(cx, |s, cx| {
+                                    s.pointer.dragging_tab = Some(tab.id);
+                                    s.menu = None;
+                                    cx.notify();
+                                });
+                                cx.new(|_| DragPreview(tab.label.clone()))
+                            },
+                        )
                         .on_drop(cx.listener(
                             move |s, tab: &DragTab, w, cx| {
                                 s.workspace.move_tab(tab.id, id, Some(tab_id));
@@ -1403,26 +1428,44 @@ impl Desktop {
                             },
                         )),
                     )
-                    .child(self.labelled(
-                        self.outline_hover_button(menu.clone(), is_selected, cx, move |s, _, _| {
-                            s.toggle_menu(toggle.clone())
-                        }),
-                        UiIcon::More,
-                    ))
-                    .child(self.labelled(
-                        self.outline_hover_button(
-                            format!("close-{tab_id}"),
-                            is_selected,
-                            cx,
-                            move |s, _, cx| s.request_close(tab_id, true, cx),
-                        ),
-                        UiIcon::Close,
-                    ))
-                    .when(is_current, |d| {
-                        // Absolute insets stop at the bottom border; reach over it.
+                    .when(movable, |d| {
                         d.child(
-                            self.current_outline(format!("tab-current-{tab_id}"))
-                                .bottom(px(-2.)),
+                            self.button(menu.clone(), UiIcon::More, cx, move |s, _, _| {
+                                s.toggle_menu(toggle.clone())
+                            })
+                            .size(px(24.))
+                            .p_0()
+                            .rounded_sm(),
+                        )
+                    })
+                    .child(
+                        self.button(
+                            format!("close-{tab_id}"),
+                            UiIcon::Close,
+                            cx,
+                            move |s, _, cx| s.request_close(tab_id, cx),
+                        )
+                        .size(px(24.))
+                        .p_0()
+                        .rounded_sm(),
+                    )
+                    .when(is_selected, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || {
+                                    let state = if is_current { "current" } else { "selected" };
+                                    format!("tab-{state}-{tab_id}")
+                                })
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(2.))
+                                .bg(rgb(if is_current {
+                                    p.accent
+                                } else {
+                                    p.control_border
+                                })),
                         )
                     }),
             );
@@ -1479,11 +1522,13 @@ impl Desktop {
             .flex()
             .items_center()
             .flex_shrink_0()
+            .px_1()
             .h_full();
         if self.workspace.groups.len() > 1 {
-            tools = tools.child(self.button(
+            tools = tools.child(self.tool_icon(
                 format!("merge-{id}"),
                 UiIcon::Merge,
+                UiIcon::Merge.description(),
                 cx,
                 move |s, w, cx| {
                     s.workspace.merge(id);
@@ -1498,9 +1543,10 @@ impl Desktop {
         ] {
             let enabled = self.workspace.can_split(id, axis, width, height);
             tools = tools.child(
-                self.button(
+                self.tool_icon(
                     format!("split-{id}-{axis:?}"),
                     label,
+                    label.description(),
                     cx,
                     move |s, w, cx| {
                         if s.workspace.split(id, axis, width, height) {
@@ -1516,10 +1562,12 @@ impl Desktop {
             .debug_selector(move || format!("group-header-{id}"))
             .flex()
             .items_center()
-            .w_full()
-            .h(px(TAB_BAR_HEIGHT))
-            .flex_shrink_0()
+            .size_full()
             .bg(rgb(p.panel))
+            // The app's toolbar draws the line under a single group's tabs.
+            .when(self.toolbar_group().is_none(), |d| {
+                d.border_b_1().border_color(rgb(p.line))
+            })
             .child(header)
             .child(tools)
     }
@@ -1536,6 +1584,19 @@ impl Desktop {
         let selected = group.selected;
         let ids = group.tabs.clone();
         let entity = cx.entity();
+        let split = self.toolbar_group().is_none();
+        let header = split.then(|| {
+            div()
+                .w_full()
+                .h(px(TOOLBAR_HEIGHT))
+                .flex_shrink_0()
+                .child(self.chrome(
+                    crate::chrome::Part::GroupHeader(id),
+                    StyleRefinement::default().size_full(),
+                    false,
+                    cx,
+                ))
+        });
         let mut body = div()
             .id(SharedString::from(format!("group-{id}")))
             .size_full()
@@ -1545,12 +1606,15 @@ impl Desktop {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .border_1()
-            .border_color(rgb(if self.workspace.active == id {
-                p.accent
-            } else {
-                p.line
-            }))
+            // The active one of several groups is outlined; a single one needs no frame.
+            .when(split, |d| {
+                d.border_1()
+                    .border_color(rgb(if self.workspace.active == id {
+                        p.accent
+                    } else {
+                        p.line
+                    }))
+            })
             .capture_any_mouse_down(cx.listener(move |s, _, _, cx| {
                 if s.dialog.is_none() {
                     s.workspace.active = id;
@@ -1571,20 +1635,20 @@ impl Desktop {
                 .absolute()
                 .size_full(),
             )
-            .child(
-                self.chrome(
-                    crate::chrome::Part::GroupHeader(id),
-                    StyleRefinement::default()
-                        .w_full()
-                        .h(px(TAB_BAR_HEIGHT))
-                        .flex_shrink_0(),
-                    false,
-                    cx,
-                ),
-            );
+            .children(header);
         for tab_id in ids {
             if self.menu.as_deref() == Some(&format!("tab-menu-{tab_id}")) {
-                let mut menu = div().flex().flex_wrap().gap_1().text_xs();
+                let mut menu = div()
+                    .flex()
+                    .flex_wrap()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .px(px(GUTTER))
+                    .py(px(6.))
+                    .bg(rgb(p.panel))
+                    .border_b_1()
+                    .border_color(rgb(p.line))
+                    .text_xs();
                 for (delta, label) in [
                     (-1i32, t("workspace.move_left")),
                     (1, t("workspace.move_right")),
@@ -1638,8 +1702,7 @@ impl Desktop {
                 cx,
             )
         });
-        let shown_files = selected.and_then(|tab| self.shown_files(tab));
-        if let Some(files) = shown_files {
+        if let Some(files) = selected.and_then(|tab| self.tab_files(tab)) {
             body = body.child(
                 self.file_panel(files, width, focused_files == Some(files), cx)
                     .flex_1(),
@@ -2015,7 +2078,7 @@ impl Desktop {
                     move |s, _, cx| {
                         if s.matches_selected_connection(&host_id, tid, handle) {
                             s.menu = None;
-                            s.request_close(tid, true, cx);
+                            s.request_close(tid, cx);
                         }
                     },
                 )
@@ -2050,7 +2113,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .items_start()
-            .py_2()
+            .py(px(5.))
             .native_tooltip(full)
             .child(
                 div()
@@ -2060,12 +2123,12 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_size(px(if pane { 14. } else { 16. }))
-                    .line_height(px(if pane { 19. } else { 22. }))
+                    .text_size(px(13.))
+                    .line_height(px(19.))
                     .font_weight(if pane {
-                        FontWeight::MEDIUM
+                        FontWeight::NORMAL
                     } else {
-                        FontWeight::BOLD
+                        FontWeight::MEDIUM
                     })
                     .when(preset, |d| d.child(self.preset_star(star_id)))
                     .child(
@@ -2085,8 +2148,8 @@ impl Desktop {
                     .items_center()
                     .gap_1()
                     .min_w_0()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
                     .text_color(rgb(self.palette.muted))
                     .when(!label.subtitle.is_empty(), |d| {
                         d.child(div().flex_1().min_w_0().truncate().child(label.subtitle))
@@ -2111,38 +2174,7 @@ impl Desktop {
             .truncate()
             .child(text.into())
     }
-    /// A sidebar section title with its actions on the right; hosts and sessions share it.
-    fn sidebar_section_header(
-        &self,
-        selector: &'static str,
-        title: &'static str,
-        actions: Vec<AnyElement>,
-    ) -> Div {
-        let p = self.palette;
-        div()
-            .debug_selector(move || selector.into())
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap_1()
-            .pl_3()
-            .pr_1()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.fg))
-                    .child(title),
-            )
-            .children(actions)
-    }
-    /// The session tree under an expanded host row, indented on a lighter surface.
+    /// The session tree under an expanded host row, indented below its name.
     fn render_host_tree(
         &mut self,
         host: &HostProfile,
@@ -2186,10 +2218,8 @@ impl Desktop {
             .debug_selector(move || format!("host-tree-{id}"))
             .flex()
             .flex_col()
-            .pl(px(12.))
-            .bg(rgb(p.bg))
-            .border_b_1()
-            .border_color(rgb(p.line))
+            .pl(px(GUTTER))
+            .pb_1()
             .child(body)
             .children(
                 missing
@@ -2270,6 +2300,28 @@ impl Desktop {
         }
         tree.into_any_element()
     }
+    /// The tree can come from another tab of the host while the active one has no fresh
+    /// listing, so on the active tab's host only its own session keeps the highlight.
+    pub(super) fn row_selected(
+        &self,
+        host: &str,
+        row: &hierarchy::Row,
+        state: &dgl_core::connection::State,
+    ) -> bool {
+        let Some(session) = self
+            .active_source()
+            .filter(|(h, _)| h.id == host)
+            .and_then(|(_, session)| session)
+        else {
+            return row.selected(state);
+        };
+        let shown = self
+            .session_tab(host, session)
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        row.session == session
+            && (row.kind == hierarchy::Kind::Session
+                || shown.is_some_and(|tab| row.selected(&tab.connection.state())))
+    }
     fn render_hierarchy_row(
         &self,
         row: &hierarchy::Row,
@@ -2331,14 +2383,13 @@ impl Desktop {
             .flex()
             .items_center()
             .pl(px(depth as f32 * 20.))
-            .when(row.kind == hierarchy::Kind::Session, |d| {
-                d.bg(rgb(p.session_header))
-            })
-            .when(row.selected(state), |d| d.bg(rgb(p.selection)));
+            .when(self.row_selected(&host.id, row, state), |d| {
+                d.bg(rgb(p.selection))
+            });
         // The current tab's session row carries the accent frame; other selected rows keep the fill.
         let current = session_row
-            && self.active_tab().is_some_and(|t| {
-                t.host.id == host.id && t.session.as_deref() == Some(row.session.as_str())
+            && self.active_source().is_some_and(|(h, session)| {
+                h.id == host.id && session == Some(row.session.as_str())
             });
         for guide in 0..depth {
             line = line.child(
@@ -2431,7 +2482,7 @@ impl Desktop {
                 })))
             });
         if current {
-            line = line.child(self.current_outline(format!("session-current-{}", row.session)));
+            line = line.child(self.current_mark(format!("session-current-{}", row.session)));
         }
         let mut body = div().flex().flex_col().child(line);
         if menu_open && let Some(connection) = connection {

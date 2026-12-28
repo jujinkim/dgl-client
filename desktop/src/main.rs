@@ -35,12 +35,15 @@ mod platform;
 mod power;
 mod preview;
 mod resume;
+#[cfg(debug_assertions)]
+mod sample;
 mod scrollbar;
 mod selection_menu;
 mod session_presets;
 mod session_tabs;
 mod settings;
 mod settings_ui;
+mod shell;
 mod size_claim;
 mod snackbar;
 mod storage;
@@ -101,8 +104,6 @@ struct Tab {
     check_request: Option<u64>,
     created_session: Option<session_tabs::CreatedSession>,
     preset: Option<session_presets::Pending>,
-    /// The tab shows its SFTP browser in place of the terminal.
-    files_shown: bool,
 }
 #[derive(Clone)]
 enum PromptOp {
@@ -144,10 +145,9 @@ enum DeleteOp {
         labels: Vec<String>,
         folders: bool,
     },
-    /// Ends a tab's SFTP browser, or the whole tab, while its transfers still run.
+    /// Closes an SFTP tab while its transfers still run.
     CloseFiles {
         tab: TabId,
-        close_tab: bool,
         running: usize,
     },
 }
@@ -785,7 +785,7 @@ impl Desktop {
                 .select_session_tab(&connection, generation, &session, None, None, cx)
                 .is_some()
             {
-                self.focus_active_terminal(cx);
+                self.focus_active_tab(cx);
                 changed = true;
             }
         }
@@ -796,7 +796,7 @@ impl Desktop {
                 .route_session(host, &session, None, None, &state, cx)
                 .is_some()
             {
-                self.focus_active_terminal(cx);
+                self.focus_active_tab(cx);
                 changed = true;
             }
         }
@@ -934,25 +934,47 @@ impl Desktop {
         let id = self.workspace.selected()?;
         self.tabs.iter().find(|t| t.id == id)
     }
-    /// Closes the tab with its SFTP browser; transfers in it stop.
+    /// The terminal the workspace is about: the active tab's, or on an SFTP tab the one of
+    /// its session or host.
+    fn context_tab(&self) -> Option<&Tab> {
+        self.active_tab().or_else(|| {
+            let files = self.active_files()?;
+            let (host, session) = self.files[&files].source();
+            let id = session
+                .and_then(|session| self.session_tab(&host.id, session))
+                .or_else(|| self.host_tab(&host.id))?;
+            self.tabs.iter().find(|t| t.id == id)
+        })
+    }
+    /// The host and session of the active tab, a terminal or an SFTP browser.
+    fn active_source(&self) -> Option<(&HostProfile, Option<&str>)> {
+        self.active_tab()
+            .map(|tab| (&tab.host, tab.session.as_deref()))
+            .or_else(|| Some(self.files[&self.active_files()?].source()))
+    }
+    fn on_active_host(&self, host: &str) -> bool {
+        self.active_source().is_some_and(|(h, _)| h.id == host)
+    }
+    /// Closes a terminal or an SFTP tab; transfers in an SFTP tab stop.
     fn close_tab(&mut self, id: TabId) {
         if let Some(files) = self.tab_files(id) {
             self.close_file_browser(files);
-        }
-        self.composers.remove(&id);
-        if matches!(self.dialog, Some(Dialog::Compose(tab)) if tab == id) {
-            self.dialog = None;
-        }
-        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+        } else if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+            self.composers.remove(&id);
+            if matches!(self.dialog, Some(Dialog::Compose(tab)) if tab == id) {
+                self.dialog = None;
+            }
             let tab = self.tabs.remove(index);
-            self.workspace.close(id);
             if let Some(history) = self.last_host_tab.get_mut(&tab.host.id) {
                 history.retain(|t| *t != id);
             }
             self.release(tab.connection);
-            if let Some(selected) = self.workspace.selected() {
-                self.activate_tab(selected);
-            }
+        } else {
+            return;
+        }
+        self.workspace.close(id);
+        if let Some(selected) = self.workspace.selected() {
+            self.activate_tab(selected);
         }
     }
     fn release(&self, connection: Arc<Connection>) {
@@ -1000,8 +1022,10 @@ impl Desktop {
             );
         }
     }
-    fn refresh(&mut self) {
-        if let Some(id) = self.workspace.selected()
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(files) = self.active_files() {
+            self.refresh_files(files, cx);
+        } else if let Some(id) = self.workspace.selected()
             && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
             && tab.refresh.is_none()
         {
@@ -1012,7 +1036,7 @@ impl Desktop {
         }
     }
     fn prompt(&mut self, title: &str, operation: PromptOp, cx: &mut Context<Self>) {
-        if let Some(connection) = self.active_tab().map(|t| t.connection.clone()) {
+        if let Some(connection) = self.context_tab().map(|t| t.connection.clone()) {
             self.prompt_on(connection, title, operation, cx);
         }
     }
@@ -1061,9 +1085,9 @@ impl Desktop {
                     self.delete_files(id, paths, cx);
                     Ok(())
                 }
-                DeleteOp::CloseFiles { tab, close_tab, .. } => {
+                DeleteOp::CloseFiles { tab, .. } => {
                     self.dialog = None;
-                    self.finish_close(tab, close_tab, cx);
+                    self.finish_close(tab, cx);
                     Ok(())
                 }
             };
@@ -1139,15 +1163,17 @@ impl Desktop {
                 .child(text),
         }
     }
-    /// The current tab's accent frame, laid over a `relative` row so its content does not move.
-    /// It has no handlers, so clicks and drags still reach the row underneath.
-    fn current_outline(&self, selector: String) -> Div {
+    /// The accent bar of the current tab's explorer row, laid over a `relative` row so its
+    /// content does not move.
+    fn current_mark(&self, selector: String) -> Div {
         div()
             .debug_selector(move || selector.clone())
             .absolute()
-            .inset_0()
-            .border_2()
-            .border_color(rgb(self.palette.accent))
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(3.))
+            .bg(rgb(self.palette.accent))
     }
     /// Text buttons keep a visible outline so they read as buttons; icon-only ones stay bare.
     fn outlined(&self, button: Stateful<Div>) -> Stateful<Div> {
@@ -1161,18 +1187,7 @@ impl Desktop {
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        self.styled_button(id, cx, action, false, false)
-    }
-    /// A plain button whose hover also outlines it in the accent, for controls that sit on
-    /// a `selection` background where the usual hover fill would not show.
-    fn outline_hover_button(
-        &self,
-        id: impl Into<SharedString>,
-        outline: bool,
-        cx: &mut Context<Self>,
-        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
-        self.styled_button(id, cx, action, false, outline)
+        self.styled_button(id, cx, action, false)
     }
     fn styled_button(
         &self,
@@ -1180,7 +1195,6 @@ impl Desktop {
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         bottom: bool,
-        outline_hover: bool,
     ) -> Stateful<Div> {
         let id = id.into();
         let palette = self.palette;
@@ -1212,8 +1226,6 @@ impl Desktop {
                 let s = s.bg(rgb(palette.selection)).text_color(rgb(palette.fg));
                 if bottom {
                     s.border_color(rgb(palette.selection))
-                } else if outline_hover {
-                    s.border_color(rgb(palette.accent))
                 } else {
                     s
                 }
@@ -1249,8 +1261,7 @@ impl Desktop {
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        self.styled_button(id, cx, action, true, false)
-            .child(label.into())
+        self.styled_button(id, cx, action, true).child(label.into())
     }
     fn accept_name(&mut self, cx: &mut Context<Self>) {
         let Some(Dialog::Prompt {
@@ -1851,7 +1862,17 @@ fn main() {
                                 Ok(state),
                                 cx,
                             );
-                            desktop.preview_vibe(&screen, cx);
+                            if matches!(screen.as_str(), "manual" | "sftp" | "split") {
+                                desktop.preview_manual(&screen, folder.path(), cx);
+                                // The sample's terminals read this folder until the app ends.
+                                cx.on_app_quit(move |_, _| {
+                                    let _ = folder.path();
+                                    async {}
+                                })
+                                .detach();
+                            } else {
+                                desktop.preview_vibe(&screen, cx);
+                            }
                             desktop
                         })
                     },

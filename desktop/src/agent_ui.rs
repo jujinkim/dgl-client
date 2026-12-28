@@ -175,7 +175,7 @@ impl Desktop {
                 Some(n.event.pane),
                 cx,
             );
-            self.focus_active_terminal(cx);
+            self.focus_active_tab(cx);
             self.dialog = None;
         } else if let Some(id) = self
             .tabs
@@ -189,7 +189,7 @@ impl Desktop {
             // No pane operation is queued without fresh server/run evidence.
             self.activate_tab(id);
             self.dialog = None;
-            self.focus_active_terminal(cx);
+            self.focus_active_tab(cx);
         } else {
             if matches!(self.dialog, Some(Dialog::Notifications)) {
                 self.dismiss_dialog(cx);

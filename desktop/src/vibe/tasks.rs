@@ -510,7 +510,6 @@ impl Desktop {
                     self.vbtn("v-diff", t("vibe.changes"), cx, |s, _, cx| {
                         s.navigate(Changes, cx)
                     })
-                    .w_full()
                     .bg(rgb(p.selection))
                     .text_color(rgb(p.accent)),
                 ),

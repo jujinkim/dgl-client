@@ -40,7 +40,7 @@ impl Desktop {
                 },
             ));
         }
-        let mut out = v.list("v-models").p(px(GUTTER)).gap_2();
+        let mut out = v.list("v-models").px(px(24.)).py(px(GUTTER)).gap_2();
         let agents: Vec<_> = s.agents.iter().filter(|a| a.selectable()).collect();
         if agents.is_empty() {
             return column().flex_1().child(
@@ -64,8 +64,8 @@ impl Desktop {
             .unwrap_or_default();
         let mut bar = row()
             .flex_wrap()
-            .px(px(GUTTER))
-            .py_1()
+            .px(px(24.))
+            .py_2()
             .bg(rgb(p.panel))
             .border_b_1()
             .border_color(rgb(p.line));
@@ -117,6 +117,7 @@ impl Desktop {
             empty = false;
             out = out.child(
                 section(p, &format!("{}  {}", agent_label(&a.agent), models.len()))
+                    .px_0()
                     .gap_2()
                     .children(self.logo(&a.agent, 16.)),
             );
@@ -184,8 +185,9 @@ impl Desktop {
         row()
             .flex_wrap()
             .bg(rgb(self.palette.panel))
-            .px_2()
-            .py_1()
+            .rounded_sm()
+            .px_3()
+            .py(px(6.))
             .child(
                 title(name.to_owned())
                     .id(SharedString::from(format!("v-name-{agent}-{name}")))

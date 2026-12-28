@@ -92,6 +92,7 @@ impl Desktop {
                         cx,
                     )
                     .w_full()
+                    .px(px(GUTTER))
                     .justify_start(),
                 )
                 .child(
@@ -109,6 +110,7 @@ impl Desktop {
                         },
                     )
                     .w_full()
+                    .px(px(GUTTER))
                     .justify_start(),
                 )
                 .child(
@@ -121,6 +123,7 @@ impl Desktop {
                     )
                     .text_color(rgb(self.palette.danger))
                     .w_full()
+                    .px(px(GUTTER))
                     .justify_start(),
                 );
         }
@@ -138,7 +141,7 @@ impl Desktop {
         if narrow && current.is_some() {
             return body.child(self.vibe_settings(cx));
         }
-        let mut nav = self.vibe.list("v-categories").p_1();
+        let mut nav = self.vibe.list("v-categories").p_2().gap(px(2.));
         for (i, label) in [
             "vibe.agent_connections",
             "vibe.models_roles",
@@ -166,7 +169,7 @@ impl Desktop {
             column()
                 .bg(rgb(self.palette.panel))
                 .when(narrow, |d| d.flex_1())
-                .when(!narrow, |d| d.w(px(184.)).flex_shrink_0())
+                .when(!narrow, |d| d.w(px(200.)).flex_shrink_0())
                 .child(nav),
         );
         if current.is_some() {
@@ -200,11 +203,8 @@ impl Desktop {
             ChatMenu => (
                 "vibe.chat_actions",
                 238.,
-                if v.state().chat().is_some() {
-                    126.
-                } else {
-                    42.
-                },
+                // One row for each action, the padding and the border.
+                CONTROL_HEIGHT * if v.state().chat().is_some() { 4. } else { 1. } + 10.,
                 Some("v-chat-menu"),
             ),
             Team => ("vibe.orchestrate", 460., 520., Some("v-orch")),
@@ -290,7 +290,7 @@ impl Desktop {
             Team => column().flex_1().child(
                 self.vibe
                     .list("v-team")
-                    .p_3()
+                    .p(px(GUTTER))
                     .gap_2()
                     .child(row().child(title(t("vibe.orchestrate"))))
                     .child(self.team_choices(false, cx)),
@@ -312,12 +312,16 @@ impl Desktop {
                 ),
             ChatMenu => self.chat_menu(cx),
             Requests => column().flex_1().child(
-                self.vibe.list("v-request-list").p_3().gap_2().children(
-                    state
-                        .approvals
-                        .iter()
-                        .map(|a| self.approval_row(a, true, cx)),
-                ),
+                self.vibe
+                    .list("v-request-list")
+                    .p(px(GUTTER))
+                    .gap_3()
+                    .children(
+                        state
+                            .approvals
+                            .iter()
+                            .map(|a| self.approval_row(a, true, cx)),
+                    ),
             ),
         };
         let popup = column()

@@ -141,7 +141,8 @@ impl Desktop {
         }
         self.vibe.close_setup();
         self.vibe.here.screen = match screen {
-            "chat" | "settings" | "models" | "usage" | "team" | "levels" | "plan" => Chat,
+            "chat" | "settings" | "roles" | "collaboration" | "models" | "usage" | "team"
+            | "levels" | "plan" => Chat,
             "files" | "edit" | "conflict" => Files,
             "tasks" => Tasks,
             "changes" => Changes,
@@ -161,6 +162,10 @@ impl Desktop {
             }
             "projects" => self.vibe.open_setup(Projects),
             "settings" => self.vibe.open_setup(Settings),
+            "roles" | "collaboration" => {
+                self.vibe.open_setup(Settings);
+                self.vibe.category = Some(if screen == "roles" { 1 } else { 2 });
+            }
             "models" => {
                 self.vibe.picker = "chat".into();
                 self.vibe.open_setup(Models);

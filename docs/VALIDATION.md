@@ -18,7 +18,7 @@ Android Debug APK는 `androidApp/build/outputs/apk/debug/androidApp-debug.apk` �
 수동 실행(`workflow_dispatch`)하는 **Build and verify** 기본 job이 위 검사를 실행합니다. GPUI 데스크톱 검사는 macOS 로컬,
 Windows는 `build_windows.ps1 -Test`로 별도 실행합니다.
 
-데스크톱 SFTP 회귀 검사는 GPUI에서 탭의 터미널과 파일 화면 전환, 분할 그룹의 상태 유지, 행 선택·폴더 이동, 전송 중 닫기, 파일 더블 클릭과 용량 한도 설정을 다룹니다.
+데스크톱 SFTP 회귀 검사는 GPUI에서 SFTP 탭 열기와 재사용, 터미널 탭을 닫은 뒤 유지, 분할 그룹의 상태 유지, 행 선택·폴더 이동, 전송 중 닫기, 파일 더블 클릭과 용량 한도 설정을 다룹니다.
 Rust의 로컬 SFTP fixture는 일반 파일 왕복, 승인한 크기 변경 시 중단, 폴더·링크가 섞인 요청의 쓰기 전 거절, Finder 파일 약속의 일괄 검사와 덮어쓰기·취소·재시도를 확인합니다.
 내장 편집기는 공통 코어에서 UTF-8 형식 보존과 원본 변경 감지를, GPUI와 JVM에서 각각 들여쓰기, 찾기·바꾸기와 실행 취소를 검사합니다.
 네이티브 파일 관리자 드래그와 Android 시스템 선택기는 [기능 인수](../TASKS.md#기능-인수)에 남아 있습니다.

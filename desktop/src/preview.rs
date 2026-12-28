@@ -106,17 +106,15 @@ impl Preview {
     fn current(&self, desktop: &Desktop) -> bool {
         match &self.source {
             Source::Pane(id, target) => desktop.tabs.iter().any(|tab| {
-                if tab.id != *id
-                    || tab.files_shown
-                    || !desktop.workspace.visible_tabs().contains(id)
-                {
+                if tab.id != *id || !desktop.workspace.visible_tabs().contains(id) {
                     return false;
                 }
                 let state = tab.connection.state();
                 state.accepts_pointer() && state.accepts_output(target)
             }),
             Source::Files(id, browser) => desktop.files.get(id).is_some_and(|f| {
-                Arc::ptr_eq(browser, &f.browser) && desktop.shown_files(f.tab) == Some(*id)
+                Arc::ptr_eq(browser, &f.browser)
+                    && desktop.workspace.visible_tabs().contains(&f.tab)
             }),
         }
     }

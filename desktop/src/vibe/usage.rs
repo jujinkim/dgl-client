@@ -129,7 +129,7 @@ impl Desktop {
             })
             .w(px(width))
             .flex_none()
-            .gap_1()
+            .gap(px(6.))
             .child(
                 line()
                     .child(self.usage_icon(&usage.agent))
@@ -202,12 +202,12 @@ impl Desktop {
     }
 
     fn usage_cards(&self, state: &VibeHostOverview, width: f32, chat: bool) -> Div {
-        const GAP: f32 = 8.;
-        let inner = (width - GAP * 2.).max(120.);
+        const GAP: f32 = 12.;
+        let inner = (width - GUTTER * 2.).max(120.);
         let columns = ((inner + GAP) / (TOKEN_LINE + GAP)).floor().max(1.);
         let columns = columns.min(state.usage.len().max(1) as f32);
         let card = ((inner + GAP) / columns - GAP).floor().min(440.);
-        let mut cards = column().flex_none().gap(px(GAP)).p(px(GAP));
+        let mut cards = column().flex_none().gap(px(GAP)).px(px(GUTTER)).py(px(GAP));
         for group in state.usage.chunks(columns as usize) {
             let mut line = div().flex().items_start().flex_none().gap(px(GAP));
             for usage in group {

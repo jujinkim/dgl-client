@@ -55,6 +55,8 @@ pub(crate) struct Chrome {
     pub stale: bool,
     /// The active terminal's sticky modifiers the shortcut bar last drew.
     pub modifiers: dgl_core::input::Modifiers,
+    /// The host explorer is folded into its rail.
+    pub explorer_hidden: bool,
     /// The height each group's pane toolbar last laid out with. The toolbar wraps, and
     /// a cached view needs its size before layout.
     pub toolbar_heights: HashMap<GroupId, Pixels>,

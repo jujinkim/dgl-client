@@ -210,10 +210,21 @@ impl Workspace {
             .map(|(id, _)| *id)
     }
     pub fn add_tab(&mut self) -> TabId {
+        self.add_tab_after(None)
+    }
+    /// Opens the new tab right after `tab`, in that tab's group, or at the end of the active one.
+    pub fn add_tab_after(&mut self, tab: Option<TabId>) -> TabId {
         let id = self.next_tab;
         self.next_tab += 1;
+        let beside = tab.and_then(|tab| Some((tab, self.group_for(tab)?)));
+        if let Some((_, group)) = beside {
+            self.active = group;
+        }
         let group = self.groups.get_mut(&self.active).unwrap();
-        group.tabs.push(id);
+        let index = beside
+            .and_then(|(tab, _)| group.tabs.iter().position(|t| *t == tab))
+            .map_or(group.tabs.len(), |at| at + 1);
+        group.tabs.insert(index, id);
         group.selected = Some(id);
         id
     }
@@ -374,6 +385,22 @@ mod tests {
         w.close(a);
         assert!(w.groups[&right].tabs.is_empty());
         assert!(!w.split(right, Axis::Horizontal, 500., 500.));
+    }
+    #[test]
+    fn a_tab_opened_beside_another_joins_its_group() {
+        let mut w = Workspace::new(Layout::default());
+        let a = w.add_tab();
+        let b = w.add_tab();
+        let c = w.add_tab();
+        assert!(w.split_tab(c, 1, DockEdge::Right, 1200., 800.));
+        let right = w.active;
+        let beside = w.add_tab_after(Some(a));
+        assert_eq!(w.groups[&1].tabs, vec![a, beside, b]);
+        assert_eq!((w.active, w.selected()), (1, Some(beside)));
+        // A tab that is gone leaves the new one at the end of the active group.
+        w.active = right;
+        let last = w.add_tab_after(Some(99));
+        assert_eq!(w.groups[&right].tabs, vec![c, last]);
     }
     #[test]
     fn docking_in_all_directions_preserves_tabs_and_places_the_new_group() {

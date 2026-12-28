@@ -27,8 +27,6 @@ pub(super) struct Docks {
     pub suspended_tray: Option<usize>,
 }
 
-pub(super) const RAIL: f32 = 36.;
-
 impl Panel {
     pub(super) fn explorer(&self) -> Explorer {
         if self.here.screen == Home || self.switching_page() {
@@ -154,17 +152,7 @@ impl Desktop {
     pub(super) fn rails(&self, width: f32, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette;
         let v = &self.vibe;
-        let rail = || {
-            column()
-                .w(px(RAIL))
-                .flex_shrink_0()
-                .bg(rgb(p.panel))
-                .border_color(rgb(p.line))
-                .items_center()
-                .py_1()
-                .gap_1()
-        };
-        let mut left = rail().border_r_1();
+        let mut left = rail(p).border_r_1();
         for (tool, icon, id, label) in [
             (Explorer::Files, UiIcon::Folder, "v-nav-Files", "vibe.files"),
             (
@@ -214,7 +202,7 @@ impl Desktop {
                 cx,
                 |s, _, _| s.vibe.open_setup(Projects),
             ));
-        let mut right = rail().border_l_1();
+        let mut right = rail(p).border_l_1();
         for (tool, id, icon, label) in [
             (Inspector::Chat, "v-nav-Chat", UiIcon::Response, "vibe.chat"),
             (Inspector::Tasks, "v-nav-Tasks", UiIcon::Tasks, "vibe.tasks"),
