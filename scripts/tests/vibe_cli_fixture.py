@@ -5,6 +5,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import time
 
 exe = Path(sys.argv[0]).name
 home = Path.home()
@@ -19,6 +20,33 @@ def send(**data):
     if acp:
         data.update(jsonrpc='2.0')
     print(json.dumps(data), flush=True)
+
+
+def limited():
+    path = home / 'limited'
+    return path.exists() and exe in path.read_text().split()
+
+
+def used():
+    """Percent of the weekly allowance spent by this CLI's account."""
+    path = home / 'used'
+    return json.loads(path.read_text()).get(exe, 25) if path.exists() else 25
+
+
+RESET = int(time.time()) + 7200
+
+
+def quota():
+    window = dict(usedPercent=used(), windowDurationMins=10080, resetsAt=RESET)
+    return dict(limitId='codex', primary=window, secondary=None)
+
+
+def claude_quota(request_id):
+    reset = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(RESET))
+    limits = [dict(kind='session', group='session', percent=4, resets_at=reset, scope=None),
+              dict(kind='weekly_all', group='weekly', percent=used(), percent_precise=used() + .5, resets_at=reset, scope=None)]
+    send(type='control_response', response=dict(subtype='success', request_id=request_id,
+         response=dict(rate_limits_available=True, rate_limits=dict(limits=limits))))
 
 
 def log(name, value):
@@ -39,6 +67,19 @@ no_bypass, no_auto = scenario in ('no-bypass', 'limited'), scenario in ('no-auto
 mode = 'ask'
 assert not {'TMUX', 'TMUX_PANE', 'CLAUDECODE'} & os.environ.keys()
 assert os.environ['DISABLE_AUTOUPDATER'] == '1'
+if exe == 'claude' and '--permission-mode' not in args:
+    # An idle quota read: no hooks, tools, servers, saved session or prompt.
+    assert args[args.index('--tools') + 1] == '' and '--no-session-persistence' in args
+    assert '--strict-mcp-config' in args and json.loads(args[args.index('--settings') + 1]) == dict(disableAllHooks=True)
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m['request']['subtype'] == 'initialize':
+            send(type='control_response', response=dict(subtype='success', request_id=m['request_id'], response={}))
+        else:
+            assert m['request'] == dict(subtype='get_usage', skip_behaviors=True)
+            log('readings', exe)
+            claude_quota(m['request_id'])
+    sys.exit()
 if exe == 'claude':
     requested = args[args.index('--permission-mode') + 1]
     mode = {'manual': 'ask', 'auto': 'auto', 'bypassPermissions': 'yolo'}[requested]
@@ -86,6 +127,47 @@ def repeat(**message):
     send(**message)
     if scenario == 'contract':
         send(**message)
+
+
+def spend():
+    """100 tokens in, 60 of them cached, and 7 out per turn, as each CLI reports them."""
+    if exe == 'claude':
+        start = dict(input_tokens=30, cache_read_input_tokens=60, cache_creation_input_tokens=10, output_tokens=1)
+        send(type='stream_event', event=dict(type='message_start', message=dict(id='message', usage=start)))
+        send(type='stream_event', event=dict(type='message_delta', delta={}, usage=dict(output_tokens=7)))
+    elif exe == 'codex':
+        last = dict(inputTokens=100, cachedInputTokens=60, outputTokens=7)
+        total = {key: value + 5000 for key, value in last.items()}
+        send(method='thread/tokenUsage/updated', params=dict(scope, tokenUsage=dict(last=last, total=total)))
+        send(method='account/rateLimits/updated', params=dict(rateLimits=quota()))
+    elif exe == 'agy':
+        usage = dict(inputTokens=40, cachedReadTokens=60, outputTokens=5, thoughtTokens=2, totalTokens=107)
+        send(method='session/update', params=dict(sessionId=session, update=dict(
+            sessionUpdate='usage_update', used=107, size=1000, _meta=dict(antigravity=dict(turnUsage=usage)))))
+    else:
+        folder = home / '.grok/sessions/project' / session
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'signals.json').write_text('{}')
+        path = folder / 'usage.json'
+        turns = json.loads(path.read_text())['turns'] if path.exists() else []
+        turns.append(dict(inputTokens=100, cachedReadTokens=60, outputTokens=7))
+        path.write_text(json.dumps(dict(turns=turns)))
+
+
+def refuse():
+    """The provider stops this turn at its limit, after some of the work is done."""
+    if exe == 'claude':
+        send(type='rate_limit_event', rate_limit_info=dict(status='rejected', resetsAt=RESET), session_id=session)
+        send(type='assistant', error='rate_limit', message=dict(content=[]), session_id=session)
+        send(type='result', subtype='success', is_error=True, api_error_status=429, session_id=session)
+    elif exe == 'codex':
+        send(method='turn/completed', params=dict(threadId=session, turn=dict(
+            id='turn', status='failed', error=dict(codexErrorInfo='usageLimitExceeded'))))
+    elif exe == 'agy':
+        # An error this client does not know. Only the CLI's own report explains it.
+        send(id=prompt_id, error=dict(code=-32603, message='redacted'))
+    else:
+        send(id=prompt_id, error=dict(code=-32603, message='redacted', data=dict(kind='rate_limited')))
 
 
 def finish():
@@ -172,6 +254,7 @@ def write():
 def prompt(query):
     log('prompts', exe)
     log('modes', exe + ' ' + mode)
+    (home / (exe + '-prompt')).write_text(query)
     if scenario == 'damaged':
         print('{"id":"once","id":"twice"}', flush=True)
         return
@@ -194,14 +277,17 @@ def prompt(query):
             text = json.dumps(dict(tasks=[dict(id='a', goal='write', role='implementation', access='write',
                                                paths=['new.txt'], depends=[], done='file added')]))
         elif '"phase":"review"' in query:
-            assert 'implemented, checked' in query
+            assert 'implemented, checked' in query or 'direct answer' in query
             text = '{"complete":"reviewed"}'
         else:
             text = 'direct answer'
         repeat(method='item/agentMessage/delta', eventId='first', params=dict(scope, delta=text))
     else:
         chunk('ACP answer')
-    if scenario == 'contract':
+    spend()
+    if limited():
+        refuse()
+    elif scenario == 'contract':
         question()
     elif mode == 'yolo':
         write()
@@ -234,6 +320,9 @@ for line in sys.stdin:
                     reply = dict(subtype='success', response=dict(mode=target))
                 send(type='control_response', response=dict(reply, request_id=m['request_id']))
                 continue
+            if m['request']['subtype'] == 'get_usage':
+                claude_quota(m['request_id'])
+                continue
             assert m['request'] == dict(subtype='initialize', hooks={})
             start('--resume' in args)
             if mode == 'yolo' and no_bypass:
@@ -256,8 +345,9 @@ for line in sys.stdin:
         continue
     if method == 'initialize':
         if acp:
-            assert params == dict(protocolVersion=1, clientInfo=dict(name='dgl', title='DGL', version='1'),
-                                  clientCapabilities=dict(elicitation=dict(form={})))
+            assert params in [dict(protocolVersion=1, clientInfo=dict(name='dgl', title='DGL', version='1'),
+                                   clientCapabilities=capabilities) for capabilities in (dict(elicitation=dict(form={})), {})]
+            idle = not params['clientCapabilities']
             result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True))
         else:
             assert params['capabilities']['experimentalApi']
@@ -265,6 +355,12 @@ for line in sys.stdin:
         continue
     elif method == 'account/read':
         result = dict(account=None if scenario == 'expired' else dict(type='chatgpt'))
+    elif method == 'account/rateLimits/read':
+        log('readings', exe)
+        result = dict(rateLimitsByLimitId=dict(codex=quota()))
+    elif method == '_x.ai/billing':
+        log('readings', exe)
+        result = dict(config=dict(creditUsagePercent=used(), currentPeriod=dict(start=RESET - 7 * 86400, end=RESET)))
     elif method == 'hooks/list':
         assert params['cwds'] == [str(Path.cwd())]
         hooks = [dict(eventName=event[0].lower() + event[1:], handlerType='command',
@@ -316,6 +412,12 @@ for line in sys.stdin:
         continue
     elif method in ('session/new', 'session/load'):
         assert params['mcpServers'] == [] and params['cwd'] == str(Path.cwd())
+        if exe == 'agy' and method == 'session/new' and (idle or model_set):
+            # A session for the CLI's own /usage command. It runs no hook and no model.
+            send(id=ident, result=dict(sessionId='quota'))
+            send(method='session/update', params=dict(sessionId='quota', update=dict(
+                sessionUpdate='available_commands_update', availableCommands=[dict(name='usage')])))
+            continue
         if scenario == 'expired':
             send(id=ident, error=dict(code=-32000, message='redacted'))
             continue
@@ -358,6 +460,21 @@ for line in sys.stdin:
         else:
             assert params['modelId'] == 'acp-test'
         model_set = True
+    elif method == 'session/prompt' and params['sessionId'] == 'quota':
+        assert params['prompt'] == [dict(type='text', text='/usage')]
+        log('readings', exe)
+        reset = time.strftime('%Y-%m-%d %H:%M KST', time.localtime(RESET))
+        text = f"""### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 100%
+  - Five Hour Limit Remaining: 100%
+- **ACP models**
+  - Weekly Limit Remaining: {100 - used()}% (resets {reset})
+  - Five Hour Limit Remaining: 90%
+"""
+        send(method='session/update', params=dict(sessionId='quota', update=dict(
+            sessionUpdate='agent_message_chunk', content=dict(type='text', text=text))))
+        result = dict(stopReason='end_turn')
     elif method == 'session/prompt':
         assert model_set and params['sessionId'] == session
         prompt_id = ident

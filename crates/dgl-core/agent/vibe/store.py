@@ -71,17 +71,28 @@ def open_store():
     CREATE TABLE IF NOT EXISTS request(id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT);
     CREATE TABLE IF NOT EXISTS maintenance(agent TEXT PRIMARY KEY, token TEXT, started REAL);
     CREATE TABLE IF NOT EXISTS applied(source TEXT PRIMARY KEY, base TEXT, digest TEXT);
+    -- One account per CLI on this host. Only percentages, reset times and counts, never who it is.
+    CREATE TABLE IF NOT EXISTS quota(
+      agent TEXT PRIMARY KEY, limits TEXT DEFAULT '[]', sampled REAL DEFAULT 0, tried REAL DEFAULT 0,
+      blocked TEXT DEFAULT '{}');
+    CREATE TABLE IF NOT EXISTS spend(
+      task TEXT, agent TEXT, model TEXT, conversation TEXT, time REAL,
+      input INTEGER, cached INTEGER, output INTEGER, PRIMARY KEY(task,agent,model));
     """)
     # All clients may reconnect together after installing a new bundle. The
     # migration runs under the same SQLite writer lock as admission and saves.
     with db:
         db.execute('BEGIN IMMEDIATE')
-        for table, column, definition in (('conversation','profile','TEXT'), ('event','time','REAL')):
+        for table, column, definition in (('conversation','profile','TEXT'), ('event','time','REAL'),
+                                          # Set once a usage limit moved a task to another agent.
+                                          ('event','agent','TEXT'), ('task','origin','TEXT')):
             if column not in {r[1] for r in db.execute('PRAGMA table_info(' + table + ')')}:
                 db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
         db.execute('CREATE INDEX IF NOT EXISTS event_conversation ON event(conversation, seq)')
         db.execute('CREATE INDEX IF NOT EXISTS task_run ON task(run)')
         db.execute('CREATE INDEX IF NOT EXISTS run_conversation ON run(conversation)')
+        db.execute('CREATE INDEX IF NOT EXISTS spend_time ON spend(time)')
+        db.execute('CREATE INDEX IF NOT EXISTS spend_conversation ON spend(conversation)')
     return db
 
 
@@ -105,6 +116,36 @@ def approval(db, run, task, kind, body):
     db.execute('INSERT INTO approval(id, run, task, kind, body) VALUES(?,?,?,?,?)',
                (ticket, run, task, kind, encode(body)))
     return ticket
+
+
+def blocked(db, agent, model):
+    """When this account can be tried again, after the provider itself refused it. 0 if it did not."""
+    row = db.execute('SELECT blocked FROM quota WHERE agent=?', (agent,)).fetchone()
+    until = max((json.loads(row[0]).get(key, [0])[0] for key in ('', model)), default=0) if row else 0
+    return until if until > now() else 0
+
+
+def block(db, agent, model, resets):
+    # Never trust a reset that is already over or further away than the longest window.
+    until = min(max(resets, now() + 60), now() + 8 * 86400) if resets else now() + 900
+    held = json.loads(one(db, 'SELECT blocked FROM quota WHERE agent=?', agent)['blocked'])
+    db.execute('UPDATE quota SET blocked=? WHERE agent=?', (encode(dict(held, **{model: [until, now()]})), agent))
+    return until
+
+
+def save_limits(db, agent, limits, spent):
+    """A later reading without a spent allowance lifts a block, since providers also reset early."""
+    db.execute('INSERT OR IGNORE INTO quota(agent) VALUES(?)', (agent,))
+    held = json.loads(one(db, 'SELECT blocked FROM quota WHERE agent=?', agent)['blocked'])
+    held = {model: entry for model, entry in held.items() if entry[0] > now() and
+            (now() - entry[1] < 60 or spent(limits, model) is not None)}
+    db.execute('UPDATE quota SET limits=?,sampled=?,tried=?,blocked=? WHERE agent=?',
+               (encode(limits), now(), now(), encode(held), agent))
+
+
+def save_tokens(db, task, conversation, agent, model, spent):
+    db.execute('INSERT OR REPLACE INTO spend VALUES(?,?,?,?,?,?,?,?)',
+               (task, agent, model, conversation, now(), spent['input'], spent['cached'], spent['output']))
 
 
 def overlaps(a, b):

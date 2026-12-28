@@ -39,6 +39,16 @@ CODEX_MODES = {
 }
 # Always send both. An omitted yoloMode follows the host's own Grok default, even always-approve.
 GROK_MODES = {'auto': dict(yoloMode=False, autoMode=True), 'yolo': dict(yoloMode=True, autoMode=False)}
+# Seconds between quota reads on a connection that is already open for a task.
+USAGE_INTERVAL = 120
+# Only the provider's own refusal moves a task to another agent. A budget the user
+# set for one session, an overloaded server and a lost connection are not a limit.
+CODEX_LIMITS = ('usageLimitExceeded', 'rateLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded',
+                'organizationSpendLimitExceeded', 'gatewaySpendLimitExceeded')
+CLAUDE_LIMITS = ('rate_limit', 'billing_error')
+# ACP has no code for it. Matched only against the error object of a refused prompt.
+ACP_LIMIT = re.compile(r'RESOURCE_EXHAUSTED|QuotaExhausted|quota (?:limit )?(?:reached|exhausted|exceeded)|'
+                       r'usage[ _]limit|rate[ _-]limit(?:ed|[ _]exceeded|[ _]reached)|rate_limited', re.I)
 
 
 def nonempty(value):
@@ -104,6 +114,108 @@ def explicit_permissions(profile):
                 or path['type'] != 'path' or not nonempty(path['path'])):
             return False
     return paths or bool(entries)
+
+
+def quota(window, used, resets=None, scope=''):
+    used = observer.number(used, 0, 1000)
+    if used is None:
+        return None
+    return dict(window=window, used=used, resetsAt=observer.epoch_seconds(resets), scope=observer.text(scope, 64) or '')
+
+
+def span(seconds):
+    """The two windows every client names, else a short length such as 30d."""
+    if not observer.number(seconds, 60):
+        return 'credits'
+    # A reported period can miss its nominal length by the second it was computed in.
+    for name, length in (('five_hour', 5 * 3600), ('seven_day', 7 * 86400)):
+        if abs(seconds - length) < 60:
+            return name
+    for unit, length in (('d', 86400), ('h', 3600)):
+        if seconds >= length:
+            return str(round(seconds / length)) + unit
+    return str(round(seconds / 60)) + 'm'
+
+
+def codex_quota(buckets):
+    """Which window is primary depends on the plan. Only its length says what it is."""
+    found = []
+    for bucket, data in buckets.items():
+        for name in ('primary', 'secondary'):
+            window = data.get(name) or {}
+            found.append(quota(span((window.get('windowDurationMins') or 0) * 60), window.get('usedPercent'),
+                               window.get('resetsAt'), '' if bucket == 'codex' else data.get('limitName') or bucket))
+    return [item for item in found if item]
+
+
+def claude_quota(data):
+    found = []
+    for item in (data.get('rate_limits') or {}).get('limits') or []:
+        window = {'session': 'five_hour', 'weekly': 'seven_day'}.get(item.get('group'))
+        scope = item.get('scope')
+        if isinstance(scope, dict):
+            scope = scope.get('model') or scope
+            scope = (scope.get('display_name') or scope.get('id')) if isinstance(scope, dict) else scope
+        if window:
+            found.append(quota(window, item.get('percent_precise', item.get('percent')), item.get('resets_at'), scope))
+    return [item for item in found if item]
+
+
+def agy_quota(report):
+    """The CLI's own /usage report. Each model family has its own allowance."""
+    found, scope = [], ''
+    for line in report.splitlines():
+        family = re.fullmatch(r'\s*[-*] \*\*(.{1,64}?)\*\*\s*', line)
+        limit = re.fullmatch(r'\s*[-*] (Five Hour|Weekly) Limit Remaining: ([0-9.]{1,8})%'
+                             r'(?: \(resets (\d{4}-\d\d-\d\d \d\d:\d\d)[^)]*\))?\s*', line)
+        if family:
+            scope = family[1]
+        elif limit:
+            # Printed in the time zone of this host.
+            resets = time.mktime(time.strptime(limit[3], '%Y-%m-%d %H:%M')) if limit[3] else None
+            found.append(quota('five_hour' if limit[1] == 'Five Hour' else 'seven_day',
+                               max(0.0, 100 - float(limit[2])), resets, scope))
+    return [item for item in found if item]
+
+
+def grok_quota(data):
+    data = data.get('config') or {}
+    period = data.get('currentPeriod') or {}
+    start, end = observer.epoch_seconds(period.get('start')), observer.epoch_seconds(period.get('end'))
+    return [item for item in [quota(span(end - start if start and end else None), data.get('creditUsagePercent'), end)]
+            if item]
+
+
+def exhausted(limits, model):
+    """When the last spent allowance of this model resets: 0 if unknown, None if none is spent."""
+    def covers(scope):
+        # "Claude and GPT models" covers both families, "GPT-5.3 Spark" only that model.
+        families = [set(re.findall(r'[a-z]+|[0-9]+', part)) - {'model', 'models'}
+                    for part in re.split(r' and |,|/', scope.lower())]
+        words = set(re.findall(r'[a-z]+|[0-9]+', model.lower()))
+        return any(family <= words for family in families)
+    return max((item['resetsAt'] or 0 for item in limits if item['used'] >= 100 and covers(item['scope'])), default=None)
+
+
+def tokens(data, total, cached, output):
+    values = [observer.count(data.get(key)) or 0 for key in (total, cached, output)]
+    return dict(zip(('input', 'cached', 'output'), values))
+
+
+def sample(agent):
+    """Read one account's quota without a prompt. None means the CLI or the account has none to show."""
+    exe = shutil.which(agent.lower())
+    if not exe or observer.quarantined(exe):
+        return None
+    try:
+        # Not a project: no instructions, MCP servers or settings of the user's work apply here.
+        folder = ROOT / 'usage'
+        folder.mkdir(mode=0o700, exist_ok=True)
+        require(not folder.is_symlink(), 'storage')
+        with Protocol(agent, folder, idle=True) as client:
+            return client.read_quota() or None
+    except Exception:
+        return None
 
 
 def installation(agent):
@@ -258,7 +370,8 @@ def discovery(agent, cwd, mux, *, inspection=None, automatic=False):
 
 class Protocol:
     """One authenticated session and one single-use hook challenge per job."""
-    def __init__(self, agent, cwd, profile=None, session='', readonly=False, tick=lambda: None, mode=None):
+    def __init__(self, agent, cwd, profile=None, session='', readonly=False, tick=lambda: None, mode=None,
+                 meter=None, idle=False):
         self.agent = agent
         self.cwd = str(cwd)
         self.profile = profile or {}
@@ -283,6 +396,17 @@ class Protocol:
         self.seen = {}
         self.items = {}
         self.turn = ''
+        # Quota and token readings go to the meter. They never decide the outcome of a task.
+        self.meter = meter
+        self.idle = idle
+        self.reading = set()
+        self.next_reading = None
+        self.buckets = {}
+        self.spent = {}
+        self.spent_before = None
+        self.commands = set()
+        self.refused = False
+        self.resets = 0
         if session:
             identifier(session)
 
@@ -291,6 +415,10 @@ class Protocol:
         require(exe, 'missing')
         if self.agent == 'Codex':
             args = ['app-server', '--disable', 'multi_agent', '-c', 'features.multi_agent_v2=false']
+        elif self.agent == 'Claude' and self.idle:
+            args = ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
+                    '--no-session-persistence', '--strict-mcp-config', '--tools', '',
+                    '--settings', '{"disableAllHooks":true}']
         elif self.agent == 'Claude':
             args = ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
                     '--include-partial-messages', '--permission-mode', self.claude_mode(),
@@ -393,12 +521,15 @@ class Protocol:
         while True:
             self.tick()
             self.check_turn_hook()
+            self.request_quota()
             require(not self.deadline or time.monotonic() < self.deadline, 'timeout')
             try:
                 message = self.messages.get(timeout=.2)
                 require(message is not None, self.failure or 'protocol')
                 if self.agent in ('Agy', 'Grok'):
                     require(message.get('jsonrpc') == '2.0', 'protocol')
+                if self.reading and self.receive_quota(message):
+                    continue
                 if self.agent != 'Claude' and 'id' in message:
                     channel = 'request' if 'method' in message else 'response'
                     if not self.first(channel, message['id'], message):
@@ -410,15 +541,97 @@ class Protocol:
             except queue.Empty:
                 continue
 
+    def request_quota(self):
+        """Ask beside the running task. A CLI that never answers is not asked again."""
+        if self.next_reading is None or self.reading or time.monotonic() < self.next_reading:
+            return
+        self.next_reading = time.monotonic() + USAGE_INTERVAL
+        key = 'quota-' + uid()
+        self.reading.add(key)
+        if self.agent == 'Claude':
+            self.send(type='control_request', request_id=key, request=dict(subtype='get_usage', skip_behaviors=True))
+        else:
+            self.send(id=key, method='account/rateLimits/read' if self.agent == 'Codex' else '_x.ai/billing', params={})
+
+    def receive_quota(self, message):
+        claude = self.agent == 'Claude'
+        reply = message.get('response') if claude and message.get('type') == 'control_response' else message
+        key = reply.get('request_id' if claude else 'id') if isinstance(reply, dict) else None
+        if not isinstance(key, str) or key not in self.reading or 'method' in message:
+            return False
+        self.reading.remove(key)
+        try:
+            limits = self.parse_quota(reply['response' if claude else 'result'])
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            limits = []
+        if limits:
+            self.meter('limits', limits)
+        else:
+            self.next_reading = None
+        return True
+
+    def parse_quota(self, data):
+        if self.agent == 'Claude':
+            return claude_quota(data)
+        if self.agent == 'Grok':
+            return grok_quota(data)
+        self.buckets = data.get('rateLimitsByLimitId') or {'codex': data['rateLimits']}
+        return codex_quota(self.buckets)
+
+    def read_quota(self):
+        """The whole purpose of an idle connection. It opens no session except for AGY's own command."""
+        if self.agent == 'Claude':
+            require(self.control('init', subtype='initialize', hooks={}).get('subtype') == 'success', 'protocol')
+            return self.parse_quota(self.control('usage', subtype='get_usage', skip_behaviors=True)['response'])
+        if self.agent == 'Codex':
+            self.rpc('initialize', clientInfo=dict(name='dgl', title='DGL', version='1'),
+                     capabilities=dict(experimentalApi=True))
+            self.send(method='initialized')
+            return self.parse_quota(self.rpc('account/rateLimits/read'))
+        self.rpc('initialize', protocolVersion=1, clientInfo=dict(name='dgl', title='DGL', version='1'),
+                 clientCapabilities={})
+        return self.agy_report() if self.agent == 'Agy' else self.parse_quota(self.rpc('_x.ai/billing'))
+
+    def agy_report(self):
+        """/usage runs inside the CLI and spends no model turn. Never send it as a prompt to one without it."""
+        self.session = identifier(self.rpc('session/new', cwd=self.cwd, mcpServers=[])['sessionId'])
+        while 'usage' not in self.commands:
+            self.handle(self.receive())
+        self.text, self.events, self.answer = '', lambda kind, value: None, None
+        self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text='/usage')])
+        return agy_quota(self.text)
+
+    def confirm_limit(self):
+        """An ACP prompt failed for an unnamed reason. Only a spent allowance makes it a limit."""
+        self.deadline, self.hook_deadline = time.monotonic() + 15, None
+        try:
+            limits = self.agy_report() if self.agent == 'Agy' else self.parse_quota(self.rpc('_x.ai/billing'))
+        except (Problem, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            return False
+        if limits:
+            self.meter('limits', limits)
+        resets = exhausted(limits, self.profile['model'])
+        self.resets = resets or 0
+        return resets is not None
+
+    def count(self, spent):
+        if spent != self.spent and any(spent.values()):
+            self.spent = spent
+            self.meter('tokens', spent)
+
     def rpc(self, method, **params):
         self.serial += 1
-        self.send(id=self.serial, method=method, params=params)
+        serial = self.serial
+        self.send(id=serial, method=method, params=params)
         while True:
             m = self.receive()
             if 'method' not in m:
-                require(m.get('id') == self.serial and ('result' in m) != ('error' in m), 'protocol')
+                require(m.get('id') == serial and ('result' in m) != ('error' in m), 'protocol')
                 if 'error' in m:
                     error = m['error']
+                    if method == 'session/prompt' and (error.get('code') == 429 or ACP_LIMIT.search(
+                            encode([error.get('message'), error.get('data')]))):
+                        raise Problem('usage_limit')
                     if (error.get('code') == 401 or method == 'account/read' or
                             (self.agent in ('Agy', 'Grok') and error.get('code') == -32000)):
                         raise Problem('login')
@@ -428,6 +641,10 @@ class Protocol:
                 require(isinstance(m['result'], dict), 'protocol')
                 return m['result']
             self.handle(m)
+
+    def start_meter(self):
+        if self.meter:
+            self.next_reading = time.monotonic()
 
     def consume_start(self):
         if self.proof.read_text() != self.agent + ':active':
@@ -471,6 +688,7 @@ class Protocol:
         self.send(method='initialized')
         account = self.rpc('account/read', refreshToken=False).get('account')
         require(isinstance(account, dict) and account.get('type'), 'login')
+        self.start_meter()
         entries = self.rpc('hooks/list', cwds=[self.cwd])['data']
         # Check the exact commands validated on disk. A different CLI's
         # observer or an unrelated trusted SessionStart is not sufficient.
@@ -546,6 +764,7 @@ class Protocol:
         require(auth.returncode == 0 and json.loads(auth.stdout).get('loggedIn') is True, 'login')
         reply = self.control('init', subtype='initialize', hooks={})
         require(reply.get('subtype') == 'success', 'protocol')
+        self.start_meter()
         data = reply['response']
         current = data.get('current_permission_mode', 'manual')
         if self.mode is None:
@@ -567,6 +786,8 @@ class Protocol:
         require(type(hello.get('protocolVersion')) is int and hello['protocolVersion'] == 1, 'protocol')
         caps = hello['agentCapabilities']
         require(caps.get('loadSession') is True, 'protocol')
+        if self.agent == 'Grok':
+            self.start_meter()
         opts = dict(cwd=self.cwd, mcpServers=[])
         if self.agent == 'Grok' and self.mode:
             opts['_meta'] = GROK_MODES[self.mode]
@@ -627,15 +848,49 @@ class Protocol:
             # ACP streams output and permission requests inside session/prompt.
             if self.agent == 'Agy':
                 self.hook_deadline = time.monotonic() + 25
-            result = self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text=prompt)])
-            self.check_turn_hook(required=True)
-            require(result.get('stopReason') == 'end_turn', 'provider')
+            turns = self.grok_turns()
+            try:
+                result = self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text=prompt)])
+                self.check_turn_hook(required=True)
+                require(result.get('stopReason') == 'end_turn', 'provider')
+            except Problem as exc:
+                if str(exc) == 'provider' and self.meter and self.confirm_limit():
+                    raise Problem('usage_limit') from None
+                raise
+            self.acp_tokens(result)
+            self.grok_tokens(turns)
             self.done = True
         while not self.done:
             self.handle(self.receive())
         require(nonempty(self.text) and self.session, 'provider')
         require(len(self.text) <= 131072, 'large')
         return self.text
+
+    def acp_tokens(self, data):
+        """AGY reports the turn so far in its own metadata. Other agents may use the ACP draft's field."""
+        data = data if isinstance(data, dict) else {}
+        own = (data.get('_meta') or {}).get('antigravity') or {}
+        usage = own.get('turnUsage') or data.get('usage')
+        if self.meter and isinstance(usage, dict):
+            spent = tokens(usage, 'inputTokens', 'cachedReadTokens', 'outputTokens')
+            total = observer.count(usage.get('totalTokens')) or 0
+            # Reasoning and cached input are listed apart from the two sums in some versions.
+            thought = observer.count(usage.get('thoughtTokens')) or 0
+            if total >= spent['input'] + spent['output'] + thought:
+                spent['output'] += thought
+            spent['input'] = max(spent['input'], total - spent['output'])
+            self.count(spent)
+
+    def grok_turns(self):
+        usage = observer.grok_files(self.session)[1] if self.agent == 'Grok' and self.meter else None
+        turns = usage.get('turns') if isinstance(usage, dict) else None
+        return [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+
+    def grok_tokens(self, before):
+        """Grok only writes its counts to the session's own files."""
+        found = [tokens(t, 'inputTokens', 'cachedReadTokens', 'outputTokens') for t in self.grok_turns()[len(before):]]
+        if found:
+            self.count({key: sum(t[key] for t in found) for key in found[0]})
 
     def delta(self, text):
         require(isinstance(text, str), 'protocol')
@@ -678,9 +933,14 @@ class Protocol:
                 self.send(id=m['id'], error=dict(code=-32601, message='Unsupported'))
                 return
             self.send(id=m['id'], result=result)
+        elif method == 'session/update' and p.get('update', {}).get('sessionUpdate') == 'available_commands_update':
+            self.commands = {c.get('name') for c in p['update'].get('availableCommands') or [] if isinstance(c, dict)}
         elif self.events is None:
             # Loading a session can replay its entire history before the RPC returns.
             return
+        elif self.agent == 'Codex' and method in ('thread/tokenUsage/updated', 'account/rateLimits/updated'):
+            if self.meter:
+                self.codex_meter(method, p)
         elif self.agent == 'Codex':
             self.codex_event(method, p)
         elif method == 'session/update':
@@ -693,6 +953,8 @@ class Protocol:
                     self.delta(update['content']['text'])
             elif update['sessionUpdate'] == 'tool_call':
                 self.tool(update['toolCallId'], update['title'])
+            elif update['sessionUpdate'] == 'usage_update':
+                self.acp_tokens(update)
 
     def acp_request(self, method, p):
         if method == 'elicitation/create':
@@ -769,6 +1031,32 @@ class Protocol:
         allow = valid and self.first(method, p.get('approvalId') or key, p) and self.ask('permission', details)
         return dict(decision='accept' if allow else 'decline')
 
+    def codex_meter(self, method, p):
+        try:
+            if method == 'account/rateLimits/updated':
+                # A sparse update. A missing window means unchanged, not unlimited.
+                data = {key: value for key, value in p['rateLimits'].items() if value is not None}
+                bucket = data.get('limitId') or 'codex'
+                self.buckets[bucket] = dict(self.buckets.get(bucket, {}), **data)
+                limits = codex_quota(self.buckets)
+                if limits:
+                    self.meter('limits', limits)
+            elif p['threadId'] == self.session and p['turnId'] == self.turn:
+                # The thread's running total includes every earlier turn.
+                fields = 'inputTokens', 'cachedInputTokens', 'outputTokens'
+                total, last = (tokens(p['tokenUsage'][key], *fields) for key in ('total', 'last'))
+                if self.spent_before is None:
+                    self.spent_before = {key: total[key] - last[key] for key in total}
+                self.count({key: max(0, total[key] - self.spent_before[key]) for key in total})
+        except (KeyError, TypeError, AttributeError):
+            pass
+
+    def codex_limit(self, info):
+        if isinstance(info, dict):
+            failed = info.get('responseTooManyFailedAttempts')
+            return isinstance(failed, dict) and failed.get('httpStatusCode') == 429
+        return info in CODEX_LIMITS
+
     def codex_event(self, method, p):
         if method not in ('item/agentMessage/delta', 'item/started', 'item/completed', 'turn/completed', 'error'):
             return
@@ -789,17 +1077,47 @@ class Protocol:
         elif method == 'error':
             if p['error'].get('codexErrorInfo') == 'unauthorized':
                 raise Problem('login')
+            require(p.get('willRetry') is not False or not self.codex_limit(p['error'].get('codexErrorInfo')),
+                    'usage_limit')
         elif method == 'turn/completed':
             turn = p['turn']
             if (turn.get('error') or {}).get('codexErrorInfo') == 'unauthorized':
                 raise Problem('login')
+            require(turn['status'] == 'completed' or not self.codex_limit((turn.get('error') or {}).get('codexErrorInfo')),
+                    'usage_limit')
             require(turn['status'] == 'completed', 'provider')
             self.done = True
+
+    def claude_tokens(self, event):
+        """Each model request reports its input at the start and its output at the end."""
+        message = event.get('message') if event.get('type') == 'message_start' else None
+        if isinstance(message, dict):
+            usage = message.get('usage') or {}
+            values = [observer.count(usage.get(key)) or 0 for key in
+                      ('cache_read_input_tokens', 'input_tokens', 'cache_creation_input_tokens')]
+            self.items[message.get('id')] = dict(input=sum(values), cached=values[0], output=0)
+            self.turn = message.get('id')
+        elif event.get('type') == 'message_delta' and self.turn in self.items:
+            self.items[self.turn]['output'] = observer.count((event.get('usage') or {}).get('output_tokens')) or 0
+            self.count({key: sum(item[key] for item in self.items.values()) for key in ('input', 'cached', 'output')})
+
+    def claude_limit(self, m):
+        """A refused request can still be retried or covered by extra usage. Only a failed result is final."""
+        kind = m['type']
+        if kind == 'rate_limit_event':
+            info = m.get('rate_limit_info') or {}
+            self.refused = info.get('status') == 'rejected'
+            self.resets = observer.epoch_seconds(info.get('resetsAt')) or 0 if self.refused else 0
+        elif kind == 'assistant':
+            self.refused = m.get('error') in CLAUDE_LIMITS
+        elif kind == 'result' and m.get('is_error'):
+            require(not self.refused and m.get('api_error_status') != 429, 'usage_limit')
 
     def claude_event(self, m):
         kind = m['type']
         if m.get('error') == 'authentication_failed':
             raise Problem('login')
+        self.claude_limit(m)
         if 'session_id' in m:
             session = identifier(m['session_id'])
             require(not self.session or self.session == session, 'resume')
@@ -831,6 +1149,8 @@ class Protocol:
         elif self.events is None:
             return
         elif kind == 'stream_event':
+            if self.meter:
+                self.claude_tokens(m['event'])
             delta = m['event'].get('delta', {})
             if 'text' in delta:
                 self.delta(delta['text'])
@@ -839,6 +1159,11 @@ class Protocol:
                 if item.get('type') == 'tool_use':
                     self.tool(item['id'], item['name'])
         elif kind == 'result':
+            usage = m.get('usage')
+            if self.meter and isinstance(usage, dict):
+                spent = tokens(usage, 'input_tokens', 'cache_read_input_tokens', 'output_tokens')
+                spent['input'] += spent['cached'] + (observer.count(usage.get('cache_creation_input_tokens')) or 0)
+                self.count(spent)
             require(not m.get('is_error') and m.get('subtype') == 'success', 'provider')
             self.text = m.get('result') or self.text
             self.done = True

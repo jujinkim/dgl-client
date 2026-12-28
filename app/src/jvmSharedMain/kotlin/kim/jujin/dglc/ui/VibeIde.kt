@@ -148,7 +148,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                     Changes -> ChangeList()
                     Diff -> DiffView()
                     Terminal -> TerminalPane(model,local.preferences)
-                    Projects, Settings, Models, Approval -> Unit
+                    Projects, Settings, Models, Approval, Usage -> Unit
                 }
             }
             if (layout.center || left!=null || right!=null) Row(Modifier.weight(1f).fillMaxWidth()
@@ -174,7 +174,11 @@ import kim.jujin.dglc.ui.VibeScreen.*
                     Column(if (!layout.center) Modifier.weight(1f) else
                         Modifier.width(minOf(docks.rightWidth.dp,width*0.39f))) {
                         ToolHeader(Dock.Right,right)
-                        if (right == Chat) conversation() else TaskList()
+                        when (right) {
+                            Chat -> conversation()
+                            Usage -> UsagePanel(host)
+                            else -> TaskList()
+                        }
                     }
                 }
                 if (wide) Rail(layout,false)
@@ -205,13 +209,19 @@ import kim.jujin.dglc.ui.VibeScreen.*
     val categoryList = panel == Settings && narrow && category != null && !modelsOverSettings
     val dismiss = { if (categoryList) category = null else dismissPopup() }
     val size = Modifier.fillMaxWidth().heightIn(max=height*0.8f)
-    if (panel == Approval || panel == Models && !wide ||
-        panel == Projects && !wide) {
+    if (panel == Approval || !wide && (panel == Models || panel == Projects || panel == Usage)) {
         ModalBottomSheet(onDismissRequest = ::dismissPopup,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = panel == Models)) {
             Column(if (panel == Models) Modifier.fillMaxWidth().height(height * 0.8f) else size) {
                 when (panel) {
                     Models -> ModelPicker()
+                    Usage -> {
+                        Row(Modifier.fillMaxWidth().padding(start = VibeInset), verticalAlignment = Alignment.CenterVertically) {
+                            Text(t("vibe.usage"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                            VIcon(UiIcons.refresh, t("vibe.refresh")) { refreshUsage(usageHost ?: host) }
+                        }
+                        UsagePanel(usageHost ?: host)
+                    }
                     Approval -> LazyColumn { items(overview.approvals,key={it.id}) { ApprovalRequest(it) } }
                     else -> ProjectList(model,edit)
                 }
@@ -232,9 +242,11 @@ import kim.jujin.dglc.ui.VibeScreen.*
                     Text(t(when {
                         modelsOverSettings || panel == Models -> "vibe.choose"
                         panel == Settings -> "vibe.setup"
+                        panel == Usage -> "vibe.usage"
                         else -> "vibe.manage_projects"
                     }),
                         Modifier.weight(1f),fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if (panel == Usage) VIcon(UiIcons.refresh,t("vibe.refresh")) { refreshUsage(usageHost ?: host) }
                     VIcon(UiIcons.close,t("common.close"),click=::closePopup)
                 }
                 HorizontalDivider()
@@ -244,6 +256,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                         AgentSettings(settings, narrow, local.preferences.vibeYolo == true, model::setVibeYolo)
                     }
                     Models -> ModelPicker()
+                    Usage -> UsagePanel(usageHost ?: host)
                     else -> ProjectList(model,edit)
                 }
             }

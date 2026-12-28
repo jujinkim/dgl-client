@@ -6,6 +6,8 @@ pub use model::*;
 mod preview;
 mod progress;
 mod request;
+pub use request::MAX_FALLBACKS;
+mod usage;
 use crate::i18n::t;
 
 use crate::{
@@ -99,6 +101,7 @@ fn error(value: &str) -> &str {
         "uncertain" => t("vibe.uncertain"),
         "protocol" => t("vibe.protocol"),
         "provider" => t("vibe.provider_error"),
+        "usage_limit" => t("vibe.usage_limit"),
         "resume" => t("vibe.resume_error"),
         "timeout" => t("vibe.timeout"),
         "transport" => t("vibe.transport"),
@@ -150,11 +153,34 @@ fn localize_agent(agent: &mut VibeAgent) {
     });
 }
 
+pub fn profile_label(v: &Value) -> String {
+    ["agent", "model", "effort"]
+        .iter()
+        .filter_map(|k| v[k].as_str().filter(|s| !s.is_empty()))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn moved(body: &str) -> Option<String> {
+    let e: Value = serde_json::from_str(body).ok()?;
+    let (from, to) = (e["from"].as_str()?, profile_label(&e["to"]));
+    Some(match e["reason"].as_str()? {
+        "usage_limit" => crate::tr!("vibe.fallback_limit", from, to),
+        code => crate::tr!("vibe.fallback_skip", from, to, error(code)),
+    })
+}
+
 // Only localize runner status codes and empty decision receipts on the view
 // copy. Provider output and user answers must stay verbatim, even on replay.
 fn localize_event(kind: &str, body: &mut String) {
     let text = match kind {
         "failed" => error(body),
+        "fallback" => {
+            if let Some(text) = moved(body) {
+                *body = text;
+            }
+            return;
+        }
         // The CLI or the host refused the requested permission mode.
         "mode" => t(match body.as_str() {
             "auto" => "vibe.mode_auto",
@@ -299,12 +325,16 @@ impl Board {
             && !home_read(input)
             && !matches!(
                 input["op"].as_str(),
-                Some("snapshot" | "install" | "sessionFolder")
+                Some("snapshot" | "install" | "sessionFolder" | "usage")
             )
         {
             return Err(Error::NotReady);
         }
         let mut q = self.snapshot.prepare(input)?;
+        // Home refreshes the quota too, but never the selected chat.
+        if input["op"] == "usage" && self.summary {
+            q["summary"] = true.into();
+        }
         // Enable discovery on foreground visits only. Pagination, previews and
         // the periodic subscription use snapshots too and must stay read-only.
         if input["op"] == "register"
@@ -330,6 +360,7 @@ impl Board {
         self.detail_ready = false;
         self.snapshot.ack.clear();
         self.snapshot.checking_agents.clear();
+        self.snapshot.checking_usage.clear();
         if self.busy {
             self.error = "uncertain".into();
         }
@@ -509,7 +540,8 @@ impl Board {
         if home_read(request) {
             return self.accept_home(reply, request);
         }
-        let action = request["id"].is_string();
+        // A quota refresh has a receipt but, like a poll, it changes nothing.
+        let action = request["id"].is_string() && request["op"] != "usage";
         let fail = reply["error"].as_str().unwrap_or_default();
         if !fail.is_empty() {
             self.error = fail.into();
@@ -932,6 +964,11 @@ impl Connection {
                     loading: true,
                     ..Default::default()
                 });
+            }
+        } else if q["op"] == "usage" {
+            // Any other request may replace it. It never replaces one itself.
+            if b.pending.is_some() {
+                return Err(Error::NotReady);
             }
         } else if home_read(&q) {
             if !b.summary || b.reading_home {
@@ -1358,6 +1395,118 @@ mod tests {
         let request = state.prepare(&remove).unwrap();
         assert_eq!(request["confirmed"], true);
         assert_eq!(request["settings"]["roles"], json!({}));
+    }
+
+    #[test]
+    fn fallbacks_are_ordered_by_the_user_and_only_take_checked_models() {
+        let (a, b) = (
+            json!({"agent":"Codex","model":"gpt-test","effort":""}),
+            json!({"agent":"Claude","model":"sonnet","effort":"high"}),
+        );
+        let mut state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true, "project":"p",
+            "projects":[{"id":"p","revision":3,"settings":{"main":a,"roles":{},"fallback":[a]}}],
+            "agents":[{"agent":"Codex","active":true,"models":{"gpt-test":["high"]}},
+                      {"agent":"Claude","active":true,"models":{"sonnet":["high"]}}]
+        }))
+        .unwrap();
+        let add =
+            |profile: &Value| json!({"op":"model","picker":"fallback","profile":profile.clone()});
+        let request = state.prepare(&add(&b)).unwrap();
+        assert_eq!(request["op"], "settings");
+        assert_eq!(request["projectRevision"], 3);
+        assert_eq!(request["settings"]["fallback"], json!([a, b]));
+        assert_eq!(request["settings"]["main"], a);
+        state.projects[0].settings = request["settings"].clone();
+        // Choosing a listed model again changes its place, never its count.
+        let request = state.prepare(&add(&a)).unwrap();
+        assert_eq!(request["settings"]["fallback"], json!([b, a]));
+        let request = state
+            .prepare(&json!({"op":"raiseFallback","index":1}))
+            .unwrap();
+        assert_eq!(request["settings"]["fallback"], json!([b, a]));
+        let request = state
+            .prepare(&json!({"op":"removeFallback","index":0}))
+            .unwrap();
+        assert_eq!(request["settings"]["fallback"], json!([b]));
+        for invalid in [
+            json!({"op":"raiseFallback","index":0}),
+            json!({"op":"removeFallback","index":2}),
+            json!({"op":"removeFallback","index":-1}),
+            json!({"op":"removeFallback"}),
+            add(&json!({"agent":"Claude","model":"unknown","effort":""})),
+        ] {
+            assert_eq!(state.prepare(&invalid), Err(Error::InvalidArgument));
+        }
+        state.projects[0].settings["fallback"] = json!(vec![json!({}); MAX_FALLBACKS]);
+        assert_eq!(state.prepare(&add(&b)), Err(Error::InvalidArgument));
+    }
+
+    #[test]
+    fn a_change_of_agent_is_explained_in_chat_and_logs() {
+        let client = Client::default();
+        let to = json!({"agent":"Claude","model":"sonnet","effort":"high"});
+        let limit = json!({"from":"Codex","to":to,"reason":"usage_limit","until":1.}).to_string();
+        let skip = json!({"from":"Grok","to":to,"reason":"login","until":0}).to_string();
+        let reply = json!({"installed":true,"project":"p","conversation":"c","events":[
+            {"seq":1,"kind":"fallback","agent":"Claude","body":limit},
+            {"seq":2,"kind":"fallback","agent":"Claude","body":skip},
+            {"seq":3,"kind":"fallback","agent":"Claude","body":"{}"},
+            {"seq":4,"kind":"failed","agent":"Claude","body":"usage_limit"}
+        ]});
+        let mut board = client.board.lock().unwrap();
+        board.accept(reply, &json!({"op":"snapshot"}), 5).unwrap();
+        board.snapshot.home_events = board.snapshot.events.clone();
+        drop(board);
+        let view = client.overview(0, false).unwrap();
+        let name = "Claude · sonnet · high";
+        for (i, expected) in [
+            crate::tr!("vibe.fallback_limit", "Codex", name),
+            crate::tr!("vibe.fallback_skip", "Grok", name, t("vibe.login")),
+            "{}".into(),
+            t("vibe.usage_limit").into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(view.events[i].body, expected);
+            assert_eq!(view.home_events[i].body, expected);
+            assert_eq!(view.messages[i].body, expected);
+            assert!(!view.messages[i].is_user_action() && view.messages[i].blocks.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_quota_refresh_is_a_reading_that_never_confirms_or_ends_an_action() {
+        let mut b = Board::default();
+        let reply = json!({"installed":true,"project":"p","conversation":"c","seq":1,
+            "projects":[{"id":"p"}],"conversations":[{"id":"c"}],"usage":[{"agent":"Codex"}]});
+        b.accept(reply.clone(), &b.scope(), 1).unwrap();
+        b.snapshot.ack = "earlier".into();
+        b.busy = true;
+        b.error = "stale".into();
+        let mut request = b.prepare(&json!({"op":"usage"})).unwrap();
+        assert!(request.get("summary").is_none());
+        request["id"] = "reading".into();
+        let mut fresh = reply.clone();
+        fresh["requestId"] = "reading".into();
+        fresh["checkingUsage"] = json!(["Codex"]);
+        b.receive(fresh.clone(), &request, 1).unwrap();
+        assert_eq!(b.snapshot.checking_usage, ["Codex"]);
+        assert_eq!(b.snapshot.ack, "earlier");
+        assert!(b.busy && b.error == "stale");
+        // Home has no current approvals or revisions, but it can still ask.
+        b.summary = true;
+        b.accept(reply, &b.scope(), 1).unwrap();
+        assert!(!b.detail_ready);
+        let request = b.prepare(&json!({"op":"usage"})).unwrap();
+        assert_eq!(request["summary"], true);
+        assert_eq!(b.prepare(&json!({"op":"probe"})), Err(Error::NotReady));
+        b.accept(fresh, &request, 1).unwrap();
+        assert!(!b.detail_ready);
+        b.invalidate();
+        assert!(b.snapshot.checking_usage.is_empty());
+        assert_eq!(b.snapshot.usage.len(), 1);
     }
 
     #[test]

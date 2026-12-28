@@ -23,7 +23,19 @@
           }
         },
         "isolate": true,
-        "orchestrate": true
+        "orchestrate": true,
+        "fallback": [
+          {
+            "agent": "Claude",
+            "model": "Sonnet",
+            "effort": "high"
+          },
+          {
+            "agent": "AGY",
+            "model": "Gemini Pro",
+            "effort": ""
+          }
+        ]
       }
     },
     {
@@ -44,7 +56,19 @@
           }
         },
         "isolate": true,
-        "orchestrate": true
+        "orchestrate": true,
+        "fallback": [
+          {
+            "agent": "Claude",
+            "model": "Sonnet",
+            "effort": "high"
+          },
+          {
+            "agent": "AGY",
+            "model": "Gemini Pro",
+            "effort": ""
+          }
+        ]
       }
     },
     {
@@ -65,7 +89,19 @@
           }
         },
         "isolate": true,
-        "orchestrate": true
+        "orchestrate": true,
+        "fallback": [
+          {
+            "agent": "Claude",
+            "model": "Sonnet",
+            "effort": "high"
+          },
+          {
+            "agent": "AGY",
+            "model": "Gemini Pro",
+            "effort": ""
+          }
+        ]
       }
     },
     {
@@ -86,7 +122,19 @@
           }
         },
         "isolate": true,
-        "orchestrate": true
+        "orchestrate": true,
+        "fallback": [
+          {
+            "agent": "Claude",
+            "model": "Sonnet",
+            "effort": "high"
+          },
+          {
+            "agent": "AGY",
+            "model": "Gemini Pro",
+            "effort": ""
+          }
+        ]
       }
     }
   ],
@@ -621,5 +669,124 @@
       }
     ]
   },
-  "run": "sample"
+  "run": "sample",
+  "usage": [
+    {
+      "agent": "Codex",
+      "sampled": 1798279200,
+      "blocked": 0,
+      "blockedModels": [],
+      "limits": [
+        {
+          "window": "five_hour",
+          "used": 38,
+          "resetsAt": 4102444800,
+          "scope": ""
+        },
+        {
+          "window": "seven_day",
+          "used": 21,
+          "resetsAt": 4102444800,
+          "scope": ""
+        }
+      ],
+      "chat": {
+        "input": 184000,
+        "cached": 121000,
+        "output": 9200
+      },
+      "hours": {
+        "input": 1240000,
+        "cached": 930000,
+        "output": 41000
+      },
+      "week": {
+        "input": 8600000,
+        "cached": 6900000,
+        "output": 305000
+      }
+    },
+    {
+      "agent": "Claude",
+      "sampled": 1798279200,
+      "blocked": 4102444800,
+      "blockedModels": [],
+      "limits": [
+        {
+          "window": "five_hour",
+          "used": 100,
+          "resetsAt": 4102444800,
+          "scope": ""
+        },
+        {
+          "window": "seven_day",
+          "used": 64,
+          "resetsAt": 4102444800,
+          "scope": ""
+        }
+      ],
+      "chat": {
+        "input": 92000,
+        "cached": 60000,
+        "output": 4100
+      },
+      "hours": {
+        "input": 720000,
+        "cached": 590000,
+        "output": 22000
+      },
+      "week": {
+        "input": 5100000,
+        "cached": 4300000,
+        "output": 160000
+      }
+    },
+    {
+      "agent": "AGY",
+      "sampled": 1798279200,
+      "blocked": 0,
+      "blockedModels": [],
+      "limits": [
+        {
+          "window": "five_hour",
+          "used": 7,
+          "resetsAt": 4102444800,
+          "scope": "Gemini Models"
+        },
+        {
+          "window": "seven_day",
+          "used": 4,
+          "resetsAt": 4102444800,
+          "scope": "Gemini Models"
+        },
+        {
+          "window": "five_hour",
+          "used": 0,
+          "resetsAt": 4102444800,
+          "scope": "Claude and GPT models"
+        },
+        {
+          "window": "seven_day",
+          "used": 0,
+          "resetsAt": 4102444800,
+          "scope": "Claude and GPT models"
+        }
+      ],
+      "week": {
+        "input": 310000,
+        "cached": 200000,
+        "output": 12000
+      }
+    },
+    {
+      "agent": "Grok",
+      "sampled": 0,
+      "blocked": 0,
+      "blockedModels": [],
+      "limits": []
+    }
+  ],
+  "checkingUsage": [
+    "Grok"
+  ]
 }

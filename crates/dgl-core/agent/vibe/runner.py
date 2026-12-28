@@ -17,10 +17,11 @@ import adapters
 import jobs
 import observer
 import workspace as git
-from store import (ROOT, Problem, busy, encode, label, now, one, open_store, require, rows, uid)
+from store import (ROOT, Problem, busy, encode, label, now, one, open_store, require, rows, save_limits, uid)
 
 IDLE = 15 * 60
-DEFAULTS = dict(main=None, roles={}, orchestrate=False, isolate=False, autoPlan=False, autoApply=False)
+DEFAULTS = dict(main=None, roles={}, orchestrate=False, isolate=False, autoPlan=False, autoApply=False, fallback=[])
+WINDOWS = dict(hours=5 * 3600, week=7 * 86400)
 PYTHON = [sys.executable, '-I', '-X', 'utf8', '-u', str(Path(__file__).resolve())]
 
 
@@ -137,7 +138,8 @@ def maintain(db, key, q, mux):
             for item in rows(db, """SELECT DISTINCT r.settings FROM run r
                 WHERE r.status IN ('running','waiting','stopping')"""):
                 settings = json.loads(item['settings'])
-                require(all(p['agent'] != agent for p in [settings['main'], *settings['roles'].values()]), 'busy')
+                require(all(p['agent'] != agent for p in [settings['main'], *settings['roles'].values(),
+                                                          *settings.get('fallback', [])]), 'busy')
             db.execute('DELETE FROM maintenance WHERE started<?', (now() - 300,))
             db.execute('INSERT INTO maintenance VALUES(?,?,?)', (agent, q['id'], now()))
             db.execute('DELETE FROM agent_profile WHERE agent=?', (agent,))
@@ -289,9 +291,11 @@ def change(db, q, mux):
         require(q['projectRevision'] == project['revision'], 'stale')
         db.execute('UPDATE project SET revision=revision+1 WHERE id=?', (key,))
         if op == 'settings':
-            settings = q['settings']
+            settings, previous = q['settings'], json.loads(project['settings'])
+            # A client from before fallbacks existed must not clear them either.
+            settings.setdefault('fallback', previous.get('fallback', []))
             require(set(settings) == set(DEFAULTS))
-            jobs.validate_settings(db, key, settings, previous=json.loads(project['settings']))
+            jobs.validate_settings(db, key, settings, previous=previous)
             db.execute('UPDATE project SET settings=? WHERE id=?', (encode(settings), key))
         if op == 'renameProject':
             db.execute('UPDATE project SET name=? WHERE id=?', (label(q['text']), key))
@@ -417,13 +421,14 @@ def summaries(db):
 
 def home_page(db, before):
     # Includes archived conversations even when they have no overview card.
-    events = rows(db, """SELECT e.seq,e.time,e.kind,e.task,substr(e.body,1,240) body,
+    events = rows(db, """SELECT e.seq,e.time,e.kind,e.task,e.agent,substr(e.body,1,240) body,
         length(e.body)>240 AS truncated,t.profile,c.project,e.conversation,c.name AS conversationName
         FROM event e JOIN conversation c ON c.id=e.conversation LEFT JOIN task t ON e.task=t.id
         WHERE e.kind!='stream' AND e.seq<? ORDER BY e.seq DESC LIMIT 121""", before)
     page = events[:120]
     for e in page:
-        e['agent'] = json.loads(e.pop('profile') or '{}').get('agent', '')
+        e['agent'] = e['agent'] or json.loads(e.pop('profile') or '{}').get('agent', '')
+        e.pop('profile', None)
         e['truncated'] = bool(e['truncated'])
     page.reverse()
     return dict(events=page, homeOlder=len(events) > len(page))
@@ -517,16 +522,79 @@ class ProjectDiscovery:
                 db.execute('INSERT OR REPLACE INTO agent_profile VALUES(?,?,?)', (*scope, encode(details)))
 
 
+def in_use(db):
+    return [agent for agent in adapters.AGENTS if db.execute(
+        "SELECT 1 FROM agent_profile WHERE agent=? AND instr(details,'\"active\":true')", (agent,)).fetchone()]
+
+
+def usage(db, conversation):
+    """Every agent of this account at once, whichever project or chat spent it."""
+    known = {row['agent']: row for row in rows(db, 'SELECT * FROM quota')}
+    spent = {}
+    scopes = [(name, 'time>=?', now() - length) for name, length in WINDOWS.items()]
+    for name, where, value in [('chat', 'conversation=?', conversation), *scopes]:
+        for row in db.execute("""SELECT agent,sum(input) AS input,sum(cached) AS cached,sum(output) AS output
+                                 FROM spend WHERE """ + where + ' GROUP BY agent', (value,)):
+            row = dict(row)
+            spent.setdefault(row.pop('agent'), {})[name] = row
+    active = in_use(db)
+    result = []
+    for agent in adapters.AGENTS:
+        row = known.get(agent, dict(limits='[]', sampled=0, blocked='{}'))
+        if agent in active or agent in spent or row['sampled'] >= now() - WINDOWS['week']:
+            held = {model: entry[0] for model, entry in json.loads(row['blocked']).items() if entry[0] > now()}
+            result.append(dict(spent.get(agent, {}), agent=agent, limits=json.loads(row['limits']), sampled=row['sampled'],
+                               blocked=max(held.values(), default=0), blockedModels=[] if '' in held else sorted(held)))
+    return result
+
+
+class UsageMonitor:
+    """Reads the quota of the agents in use while a client is watching. It never sends a prompt."""
+    AGE, SETTLED, FORCED = 300, 60, 10
+
+    def __init__(self):
+        self.pool = ThreadPoolExecutor(max_workers=len(adapters.AGENTS))
+        self.pending = {}
+        self.checked = float('-inf')
+
+    def start(self, db, force=False):
+        if not force and time.monotonic() - self.checked < 5:
+            return
+        self.checked = time.monotonic()
+        for agent in in_use(db):
+            if agent in self.pending or db.execute('SELECT 1 FROM maintenance WHERE agent=?', (agent,)).fetchone():
+                continue
+            with db:
+                db.execute('INSERT OR IGNORE INTO quota(agent) VALUES(?)', (agent,))
+                last = db.execute('SELECT max(time) FROM spend WHERE agent=?', (agent,)).fetchone()[0] or 0
+                # Look again soon after work has ended, but share one reading between all clients.
+                age = self.FORCED if force else self.SETTLED if now() - last >= 5 else self.AGE
+                claimed = db.execute('UPDATE quota SET tried=? WHERE agent=? AND (tried<? OR (tried<? AND ?>sampled))',
+                                     (now(), agent, now() - (self.FORCED if force else self.AGE), now() - age, last))
+            if claimed.rowcount:
+                self.pending[agent] = self.pool.submit(adapters.sample, agent)
+
+    def collect(self, db, wait=''):
+        """An update needs the CLI to itself, so it waits for a reading of that agent."""
+        for agent, future in list(self.pending.items()):
+            if future.done() or agent == wait:
+                limits = future.result()
+                del self.pending[agent]
+                if limits:
+                    with db:
+                        save_limits(db, agent, limits, adapters.exhausted)
+
+
 def snapshot(db, q):
     key, cid = q.get('project', ''), q.get('conversation', '')
     projects = rows(db, 'SELECT id,name,path,settings,revision FROM project ORDER BY name')
     for p in projects:
-        p['settings'] = json.loads(p['settings'])
+        p['settings'] = dict(DEFAULTS, **json.loads(p['settings']))
     selected = next((p for p in projects if p['id'] == key), None)
     if not selected:
         key, cid = '', ''
     state = dict(installed=True, projects=projects, project=key, conversation=cid, summaries=summaries(db),
-                 conversations=[], agents=[], tasks=[], approvals=[], events=[], workspaces=[],
+                 conversations=[], agents=[], tasks=[], approvals=[], events=[], workspaces=[], usage=usage(db, cid),
                  seq=one(db, "SELECT coalesce(max(seq),0) AS seq FROM sqlite_sequence WHERE name='event'")['seq'])
     if q.get('summary'):
         state.update(home_page(db, state['seq'] + 1))
@@ -542,7 +610,7 @@ def snapshot(db, q):
         c['profile'] = json.loads(c['profile'] or 'null')
     if q.get('latest'):
         cid = next((c['id'] for c in state['conversations'] if not c['archived']), '')
-        state['conversation'] = cid
+        state.update(conversation=cid, usage=usage(db, cid))
     if not any(c['id'] == cid for c in state['conversations']):
         state['conversation'] = ''
         return state
@@ -552,14 +620,14 @@ def snapshot(db, q):
     state.update(run=run['id'], status=run['status'], target=json.loads(run['settings']).get('target', '.'))
     # A suffix can start halfway through a code block. Send the complete main
     # stream and selected result, and defer other large reports until selected.
-    state['tasks'] = rows(db, """SELECT id,coalesce(round,0) AS round,kind,spec,profile,status,error,files,cwd,
+    state['tasks'] = rows(db, """SELECT id,coalesce(round,0) AS round,kind,spec,profile,origin,status,error,files,cwd,
                             CASE WHEN id=? OR (kind='main' AND status='running') OR length(result)<=8192
                                  THEN result ELSE '' END AS result
                             FROM task WHERE run=? ORDER BY rowid""", q.get('task', q.get('resultTask')), run['id'])
     plans = {}
     for t in state['tasks']:
-        for field in ('spec', 'profile', 'files'):
-            t[field] = json.loads(t[field])
+        for field in ('spec', 'profile', 'files', 'origin'):
+            t[field] = json.loads(t[field] or 'null')
         if t['kind'] == 'work':
             spec = t['spec']
             plans.setdefault(t['round'], {})[spec['id']] = set(spec['depends'])
@@ -595,7 +663,7 @@ def snapshot(db, q):
                 t['wait'] = 'writer'
     limit = 0
     before = q.get('before') or state['seq'] + 1
-    for e in db.execute("""SELECT e.seq,e.task,e.kind,e.body,e.time,t.profile FROM event e
+    for e in db.execute("""SELECT e.seq,e.task,e.kind,e.body,e.time,e.agent,t.profile FROM event e
                          LEFT JOIN task t ON t.id=e.task WHERE e.conversation=? AND e.kind!='stream'
                          AND e.seq<? ORDER BY e.seq DESC LIMIT 301""", (cid,before)):
         limit += len(e['body'].encode())
@@ -603,7 +671,8 @@ def snapshot(db, q):
             state['older'] = True
             break
         entry = dict(e)
-        entry['agent'] = json.loads(entry.pop('profile') or '{}').get('agent', '')
+        profile = json.loads(entry.pop('profile') or '{}')
+        entry['agent'] = entry['agent'] or profile.get('agent', '')
         state['events'].append(entry)
     state['events'].reverse()
     return state
@@ -665,7 +734,7 @@ def handle(db, q, mux, cache=None, session_mux=None):
     extra = {}
     if op in ('file', 'diff', 'git'):
         extra = dict(detail=detail(db, q))
-    elif op != 'snapshot':
+    elif op not in ('snapshot', 'usage'):
         try:
             q = dict(q, **mutation(db, q, mux))
         except Problem as exc:
@@ -715,6 +784,11 @@ def serve(mux, session_mux):
     db = open_store()
     cache = {}
     checks = ProjectDiscovery()
+    monitor = UsageMonitor()
+    with db:
+        # Deleted chats still count towards the last week, but not for longer.
+        db.execute('DELETE FROM spend WHERE time<? AND conversation NOT IN (SELECT id FROM conversation)',
+                   (now() - WINDOWS['week'],))
     print('\x1e' + encode(dict(installed=True)), flush=True)
     for raw in sys.stdin.buffer:
         receipt = {}
@@ -726,6 +800,7 @@ def serve(mux, session_mux):
                 receipt['requestId'] = q['id']
             discover = q.pop('discover', False) is True and 'id' in q
             checks.collect(db, q)
+            monitor.collect(db, q.get('agent') if q['op'] == 'update' else '')
             state = handle(db, q, mux, cache, session_mux)
             if state.get('project') and 'agents' in state and not q.get('summary'):
                 if discover and q['op'] in ('register', 'importSession', 'snapshot'):
@@ -733,6 +808,9 @@ def serve(mux, session_mux):
                 if q['op'] == 'hook' and q['install'] and state['project'] in checks.visited:
                     checks.start(db, state, mux, after_install=q['agent'])
                 state['checkingAgents'] = [agent for key, agent in checks.pending if key == state['project']]
+            if 'usage' in state:
+                monitor.start(db, q['op'] == 'usage')
+                state['checkingUsage'] = sorted(monitor.pending)
             out = encode(dict(state, **receipt))
             require(len(out.encode()) < 4 * 1024 * 1024 - 32, 'large')
         except Exception as error:
@@ -745,6 +823,7 @@ def serve(mux, session_mux):
             out = encode(dict(installed=True, error=code, **receipt))
         print('\x1e' + out, flush=True)
     checks.pool.shutdown(cancel_futures=True)
+    monitor.pool.shutdown(cancel_futures=True)
 
 
 if __name__ == '__main__':

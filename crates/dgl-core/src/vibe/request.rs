@@ -1,6 +1,7 @@
 //! Only named intents and identifiers cross the UI boundary. Always derive the
 //! project, approval scope, settings and terminal working directory from this host.
 use super::*;
+pub const MAX_FALLBACKS: usize = 8;
 fn require(ok: bool) -> Result<()> {
     if ok {
         Ok(())
@@ -132,7 +133,7 @@ impl VibeHostOverview {
             require(!value.trim().is_empty() && value.len() <= 131072 && !value.contains('\0'))?;
             q["text"] = value.into();
         }
-        if !matches!(op, "snapshot" | "install" | "register") {
+        if !matches!(op, "snapshot" | "install" | "register" | "usage") {
             require(project.is_some())?;
         }
         if let Some(target) = input["target"].as_str().filter(|v| !v.is_empty()) {
@@ -158,7 +159,7 @@ impl VibeHostOverview {
                 q["op"] = "snapshot".into();
                 q["task"] = id.into();
             }
-            "register" | "new" | "renameProject" | "terminal" => (),
+            "register" | "new" | "renameProject" | "terminal" | "usage" => (),
             "rename" | "archive" | "delete" | "orchestrate" => require(chat.is_some())?,
             "restart" => {
                 require(
@@ -221,7 +222,7 @@ impl VibeHostOverview {
                     q["answer"] = input["answer"].clone();
                 }
             }
-            "toggle" | "removeRole" | "model" => {
+            "toggle" | "removeRole" | "model" | "removeFallback" | "raiseFallback" => {
                 let mut config = project.ok_or(Error::NotReady)?.settings.clone();
                 require(config.is_object())?;
                 q["op"] = "settings".into();
@@ -239,6 +240,19 @@ impl VibeHostOverview {
                             .as_object_mut()
                             .ok_or(Error::Protocol)?
                             .remove(string(&input["role"])?);
+                    }
+                    // The snapshot's version is checked first, so an index always
+                    // means the entry that the user saw.
+                    "removeFallback" | "raiseFallback" => {
+                        let list = config["fallback"].as_array_mut().ok_or(Error::Protocol)?;
+                        let index = input["index"].as_u64().ok_or(Error::InvalidArgument)? as usize;
+                        require(index < list.len())?;
+                        if op == "removeFallback" {
+                            list.remove(index);
+                        } else {
+                            require(index > 0)?;
+                            list.swap(index, index - 1);
+                        }
                     }
                     _ => {
                         let profile = &input["profile"];
@@ -266,6 +280,12 @@ impl VibeHostOverview {
                             q["profile"] = profile.clone();
                         } else if picker == "main" {
                             config["main"] = profile.clone();
+                        } else if picker == "fallback" {
+                            // Choosing a listed model again moves it to the end.
+                            let list = config["fallback"].as_array_mut().ok_or(Error::Protocol)?;
+                            list.retain(|p| p != profile);
+                            require(list.len() < MAX_FALLBACKS)?;
+                            list.push(profile.clone());
                         } else {
                             let role = if picker == "add" {
                                 string(&input["text"])?.trim()

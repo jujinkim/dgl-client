@@ -501,6 +501,9 @@ impl Desktop {
                 cx,
                 |s, _, _| s.vibe.home_tick = 0,
             ));
+        if filter.is_empty() {
+            panel = panel.child(self.home_usage(width, cx));
+        }
         if rows.is_empty() && filter.is_empty() {
             panel = panel
                 .child(div().px_2().py_2().child(t("vibe.connect")))
@@ -843,6 +846,23 @@ impl Desktop {
                                     )),
                             )
                             .child(m.body.clone()),
+                    )
+                } else if m.role == "fallback" {
+                    item.child(
+                        group(p).border_color(rgb(p.caution)).child(
+                            row()
+                                .items_start()
+                                .debug_selector(move || format!("v-fallback-{seq}"))
+                                .child(UiIcon::Usage.render(p.caution))
+                                .child(div().flex_1().min_w_0().child(m.body.clone()))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.muted))
+                                        .child(stamp(m.time)),
+                                ),
+                        ),
                     )
                 } else if m.role == "tool" {
                     let opened = chat.expanded.contains(&seq);

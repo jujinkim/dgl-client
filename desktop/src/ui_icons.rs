@@ -54,6 +54,7 @@ pub enum UiIcon {
     Undo,
     Unknown,
     Unread,
+    Usage,
     Wrap,
 }
 
@@ -110,6 +111,7 @@ impl UiIcon {
         Self::Undo,
         Self::Unknown,
         Self::Unread,
+        Self::Usage,
         Self::Wrap,
     ];
     pub fn path(self) -> &'static str {
@@ -165,6 +167,7 @@ impl UiIcon {
             Self::Undo => "ui-icons/undo.svg",
             Self::Unknown => "ui-icons/unknown.svg",
             Self::Unread => "ui-icons/unread.svg",
+            Self::Usage => "ui-icons/usage.svg",
             Self::Wrap => "ui-icons/wrap.svg",
         }
     }
@@ -221,6 +224,7 @@ impl UiIcon {
             Self::Undo => include_bytes!("../../assets/ui-icons/undo.svg"),
             Self::Unknown => include_bytes!("../../assets/ui-icons/unknown.svg"),
             Self::Unread => include_bytes!("../../assets/ui-icons/unread.svg"),
+            Self::Usage => include_bytes!("../../assets/ui-icons/usage.svg"),
             Self::Wrap => include_bytes!("../../assets/ui-icons/wrap.svg"),
         }
     }

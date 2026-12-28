@@ -135,6 +135,11 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             if (!running && chat != null) ChatMenu()
         }
         HorizontalDivider()
+        // Wide screens keep it in the bar below the work, whatever page is open.
+        if (!tabs.wide && overview.usage.isNotEmpty()) {
+            UsageStrip(host)
+            HorizontalDivider()
+        }
     }
     Column(Modifier.fillMaxSize()) {
         val messages = remember(s.messages, query) {
@@ -173,6 +178,11 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                         Text("${t("vibe.failed")}  ${msg.agent}  ${timeOf(msg.time)}",
                             fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                         Text(msg.body, fontSize = 14.sp)
+                    }
+                } else if (msg.role == "fallback") {
+                    VGroup(Modifier.padding(VibeInset, 4.dp), edge = colors.primary) {
+                        VLabel("${t("vibe.usage")}  ${timeOf(msg.time)}")
+                        Text(msg.body, fontSize = 14.sp, lineHeight = 20.sp)
                     }
                 } else if (msg.role=="tool") {
                     val expanded = toolExpanded(msg.seq)
@@ -292,6 +302,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                             }
                         }
                         VAction(t("vibe.add_role")) { pick("add") }
+                        FallbackSettings(config)
                     }
                     VibeCategory.Collaboration, VibeCategory.Git -> {
                         val version = overview.version
@@ -313,6 +324,26 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             }
         }
     }
+}
+
+@Composable private fun VibeMemory.FallbackSettings(config: JsonElement) {
+    val entries = (config.getField("fallback") as? JsonArray).orEmpty()
+    HorizontalDivider()
+    Text(t("vibe.fallback"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    Text(t("vibe.fallback_note"), fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    entries.forEachIndexed { index, value ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("${index + 1}.  ${value.profile()}", Modifier.weight(1f), fontSize = 14.sp, lineHeight = 19.sp)
+            if (index > 0) VIcon(UiIcons.arrowUp, "${t("vibe.fallback_raise")}  ${value.profile()}") {
+                submit(command("raiseFallback", "index" to index))
+            }
+            VIcon(UiIcons.close, "${t("vibe.delete")}  ${value.profile()}") {
+                submit(command("removeFallback", "index" to index))
+            }
+        }
+    }
+    // The host accepts eight, like Rust MAX_FALLBACKS.
+    if (entries.size < 8) VAction(t("vibe.fallback_add")) { pick("fallback") }
 }
 
 @Composable internal fun VibeMemory.ModelPicker() {

@@ -83,14 +83,14 @@ private fun categoryColor(category: String, dark: Boolean, scheme: ColorScheme):
 }
 
 /** A known share only: callers leave an unknown one out instead of drawing 0%. */
-@Composable private fun Gauge(fraction: Double, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.primary) {
+@Composable internal fun Gauge(fraction: Double, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.primary) {
     Box(modifier.fillMaxWidth().height(6.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
         val value = fraction.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)?.toFloat() ?: 0f
         if (value > 0f) Box(Modifier.fillMaxWidth(value).fillMaxHeight().background(color))
     }
 }
 
-@Composable private fun gaugeColor(percent: Double): Color =
+@Composable internal fun gaugeColor(percent: Double): Color =
     if (percent >= 90.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
 
 /** Compact summary of the selected tab's agent. */

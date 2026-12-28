@@ -405,6 +405,148 @@ class VibeWorkspaceTest {
         }
     }
 
+    private fun List<SemanticsNode>.described(label: String) = filter { node ->
+        node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { label in it } == true
+    }
+
+    private val usageState = """{
+        "connected":true,"installed":true,"project":"p","conversation":"c","version":4,
+        "projects":[{"id":"p","revision":2,"settings":{"main":{"agent":"Codex","model":"gpt"},"roles":{},
+            "fallback":[{"agent":"Claude","model":"sonnet","effort":"high"},{"agent":"Agy","model":"gemini","effort":""}]}}],
+        "agents":[{"agent":"Grok","active":true,"models":{"grok":[]}}],
+        "usage":[
+            {"agent":"Codex","sampled":1.0,"blocked":0.0,"limits":[{"window":"five_hour","used":38.4,"resetsAt":4102444800.0,"scope":""},
+                {"window":"seven_day","used":99.7,"resetsAt":null,"scope":""}],"chat":{"input":184000,"cached":121000,"output":9200}},
+            {"agent":"Claude","sampled":0.0,"blocked":4102444800.0,"blockedModels":[],"limits":[]},
+            {"agent":"Agy","sampled":1.0,"blocked":0.0,"limits":[{"window":"seven_day","used":4.0,"scope":"Gemini Models"},
+                {"window":"seven_day","used":20.0,"scope":"Claude and GPT models"}],"week":{"input":10,"cached":4,"output":2}}],
+        "checkingUsage":["Claude"]
+    }"""
+
+    @Test fun usageNamesEveryAgentAtOnceAndNeverRoundsARemainderAway() {
+        val state = vibeJson.decodeFromString<VibeHostOverview>(usageState)
+        val (codex, claude, agy) = state.usage
+        assertEquals(listOf("62", "1"), codex.limits.map { it.percent })
+        assertEquals("0", VibeLimit(used = 100.0).percent)
+        assertEquals("0", VibeLimit(used = Double.NaN).percent)
+        assertEquals("Claude and GPT models", agy.tightest.single().scope)
+        assertEquals(t("vibe.credits"), VibeLimit("credits").limit.title())
+        assertEquals(60, VibeUsage(blocked = 1000.0).blockedFor(940_000))
+        assertNull(VibeUsage(blocked = 1000.0).blockedFor(1_000_000))
+        assertTrue(VibeUsage(blocked = 1000.0, blockedModels = listOf("gemini")).retry(0)!!.startsWith("gemini"))
+        assertNotNull(claude.retry(0))
+        assertEquals(VibeTokens(184000, 121000, 9200), codex.chat)
+        // A host from before this feature reports nothing. That is not zero.
+        assertTrue(vibeJson.decodeFromString<VibeHostOverview>("""{"connected":true}""").usage.isEmpty())
+
+        val view = VibeMemory()
+        val client = client()
+        view.host = "lab"
+        view.bind(client)
+        view.accept(view.host, state)
+        view.go(VibeScreen.Chat)
+        for (width in listOf(320, 390)) inspectVibePanel(width, 720, content = { view.Conversation(false) {} }) { nodes ->
+            val strip = nodes.described(t("vibe.usage") + ":").single()
+            assertTrue(strip.boundsInRoot.height >= 48 && strip.boundsInRoot.right <= width)
+            val spoken = strip.config[SemanticsProperties.ContentDescription].single()
+            for (name in listOf("Codex", "Claude", "AGY")) assertContains(spoken, name)
+            assertContains(spoken, tr("vibe.usage_left", "1"))
+            view.closePopup()
+            assertTrue(strip.config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(VibeScreen.Usage, view.popup)
+            assertEquals(VibeScreen.Chat, view.screen)
+        }
+        inspectVibePanel(390, 900, content = { view.UsagePanel("lab") }) { nodes ->
+            for (name in listOf("Codex", "Claude", "AGY")) assertEquals(1, nodes.withText(name).size)
+            assertEquals(1, nodes.withText(t("vibe.usage_checking")).size)
+            assertEquals(1, nodes.withText(codex.chat!!.label).size)
+            for (family in agy.limits) assertEquals(1, nodes.withText(family.scope).size)
+        }
+        // A reading leaves the controls and the draft alone.
+        view.drafts[view.key] = TextFieldValue("draft")
+        view.refreshUsage("lab")
+        assertEquals(listOf(command("usage").toString()), client.requests)
+        assertFalse(view.overview.busy)
+        assertTrue(view.canSubmit)
+        view.accept(view.host, state.copy(busy = true))
+        view.refreshUsage("lab")
+        assertEquals(1, client.requests.size)
+        assertEquals("draft", view.drafts[view.key]?.text)
+        view.unbind("lab")
+        assertTrue(view.overview.checkingUsage.isEmpty())
+    }
+
+    @Test fun usageOpensBesideTheWorkOnWideScreensAndKeepsThePage() {
+        val view = VibeMemory()
+        view.host = "lab"
+        view.bind(client())
+        view.accept(view.host, vibeJson.decodeFromString(usageState))
+        view.go(VibeScreen.Chat)
+        view.tabs.resize(true, view)
+        view.showUsage()
+        assertNull(view.popup)
+        assertEquals(VibeScreen.Usage, view.docks.layout(1240, 800, VibeScreen.Chat, false, false).right)
+        assertEquals(VibeScreen.Usage, view.docks.layout(900, 800, VibeScreen.Chat, false, false).right)
+        assertEquals(VibeScreen.Chat, view.screen)
+        view.docks.close(Dock.Right)
+        assertNull(view.docks.layout(1240, 800, VibeScreen.Chat, false, false).right)
+        // Home has no project dock. It opens the usage of the host that was chosen.
+        view.go(VibeScreen.Home)
+        view.showUsage("other")
+        assertEquals(VibeScreen.Usage to "other", view.popup to view.usageHost)
+        assertEquals(VibeScreen.Home, view.screen)
+    }
+
+    @Test fun fallbackOrderIsEditedWithoutPromptsAndAChangeOfAgentShowsInChat() {
+        val state = vibeJson.decodeFromString<VibeHostOverview>(usageState)
+        val client = client()
+        val view = VibeMemory()
+        view.host = "lab"
+        view.bind(client)
+        view.go(VibeScreen.Chat)
+        view.showCategory(VibeCategory.ModelsRoles)
+        fun press(find: (List<SemanticsNode>) -> SemanticsNode) {
+            view.accept(view.host, state)
+            inspectVibePanel(360, 900, content = { view.AgentSettings({}, narrow = true) }) { nodes ->
+                val button = find(nodes)
+                assertTrue(button.boundsInRoot.height >= 48)
+                assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertNull(view.prompt)
+        }
+        press { nodes ->
+            assertEquals(1, nodes.withText("1.  Claude · sonnet · high").size)
+            assertEquals(1, nodes.withText("2.  Agy · gemini").size)
+            nodes.described(t("vibe.fallback_raise")).single()
+        }
+        assertEquals(command("raiseFallback", "index" to 1).toString(), client.requests.last())
+        press { nodes -> nodes.described(t("vibe.delete")).first() }
+        assertEquals(command("removeFallback", "index" to 0).toString(), client.requests.last())
+        press { nodes -> nodes.vibeControl(t("vibe.fallback_add")) }
+        assertEquals("fallback", view.picker)
+        assertTrue(view.modelsOverSettings)
+        view.chooseProfile(command("x", "agent" to "Grok", "model" to "grok", "effort" to ""))
+        assertEquals("fallback", vibeJson.parseToJsonElement(client.requests.last()).str("picker"))
+        view.dismissPopup()
+        assertEquals(VibeScreen.Settings, view.popup)
+
+        val moved = state.copy(messages = listOf(VibeMessage(3, "fallback", "Codex → Claude", "Claude")),
+            tasks = listOf(VibeTask("t", kind = "main", profile = command("x", "agent" to "Claude"),
+                origin = command("x", "agent" to "Codex"))))
+        view.closePopup()
+        view.accept(view.host, moved)
+        inspectVibePanel(390, 720, content = { view.Conversation(false) {} }) { nodes ->
+            assertEquals(1, nodes.withText("Codex → Claude").size)
+        }
+        assertTrue(view.selectTask("t") { "ok" })
+        inspectVibePanel(390, 720, content = { view.TaskList() }) { nodes ->
+            val label = tr("vibe.fallback_from", "Codex")
+            assertTrue(nodes.any { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { label in it.text } == true
+            })
+        }
+    }
+
     private fun withIdeModel(check: (AppModel) -> Unit) {
         val directory = java.nio.file.Files.createTempDirectory("dgl-vibe-selection").toFile()
         val keys = object : KeyTools {

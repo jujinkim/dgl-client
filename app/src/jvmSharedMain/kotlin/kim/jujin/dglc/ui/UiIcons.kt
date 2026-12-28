@@ -65,5 +65,6 @@ internal object UiIcons {
     val undo: ImageVector by lazy { outline("Undo", "M9 4L3 10L9 16 M3 10H14Q21 10 21 17V19") }
     val unknown: ImageVector by lazy { outline("Unknown", "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z M8 12H16") }
     val unread: ImageVector by lazy { outline("Unread", "M18 12A6 6 0 1 1 6 12A6 6 0 1 1 18 12Z") }
+    val usage: ImageVector by lazy { outline("Usage", "M5 19A9.5 9.5 0 1 1 19 19 M12 13L16 8 M5 19H8 M16 19H19") }
     val wrap: ImageVector by lazy { outline("Wrap", "M3 5H21 M3 11H17A4 4 0 0 1 17 19H12 M15 16L12 19L15 22 M3 19H7") }
 }

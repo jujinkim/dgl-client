@@ -1454,6 +1454,272 @@ class HostTest(unittest.TestCase):
             self.assertNotIn('kill-session', [cmd[1] for cmd in calls])
 
 
+    def test_quota_windows_follow_their_length_and_each_provider_format(self):
+        week = dict(usedPercent=8, windowDurationMins=10080, resetsAt=2_000_000_000)
+        # The only window of some plans is the weekly one, although it is called primary.
+        self.assertEqual(adapters.codex_quota(dict(codex=dict(primary=week, secondary=None))),
+                         [dict(window='seven_day', used=8, resetsAt=2e9, scope='')])
+        named = adapters.codex_quota({'codex': dict(primary=dict(usedPercent=1, windowDurationMins=300), secondary=week),
+                                      'spark': dict(limitName='GPT-5.3-Spark', primary=dict(usedPercent=2, windowDurationMins=43200))})
+        self.assertEqual([(q['window'], q['scope']) for q in named],
+                         [('five_hour', ''), ('seven_day', ''), ('30d', 'GPT-5.3-Spark')])
+        claude = adapters.claude_quota(dict(rate_limits=dict(limits=[
+            dict(group='session', percent=39, percent_precise=39.1, resets_at='2026-12-28T06:20:00+00:00', scope=None),
+            dict(group='weekly', percent=15, scope=dict(model=dict(display_name='Opus'))), dict(group='other', percent=1),
+            dict(group='weekly', percent='15')])))
+        self.assertEqual([(q['window'], q['used'], q['scope']) for q in claude],
+                         [('five_hour', 39.1, ''), ('seven_day', 15, 'Opus')])
+        self.assertEqual(claude[0]['resetsAt'], 1798438800)
+        report = """### Session
+- Context: 0 / 1048576 tokens (0%)
+
+### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 96% (resets 2027-01-04 03:38 KST)
+  - Five Hour Limit Remaining: 0% (resets 2026-12-28 15:33 KST)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 100%
+"""
+        agy = adapters.agy_quota(report)
+        self.assertEqual([(q['window'], q['used'], q['scope'], bool(q['resetsAt'])) for q in agy],
+                         [('seven_day', 4, 'Gemini Models', True), ('five_hour', 100, 'Gemini Models', True),
+                          ('seven_day', 0, 'Claude and GPT models', False)])
+        self.assertEqual(agy[1]['resetsAt'], time.mktime((2026, 12, 28, 15, 33, 0, 0, 0, -1)))
+        self.assertFalse(adapters.agy_quota('Quota info unavailable'))
+        # One family's spent allowance says nothing about the other's.
+        self.assertEqual(adapters.exhausted(agy, 'gemini-3-pro'), agy[1]['resetsAt'])
+        self.assertIsNone(adapters.exhausted(agy, 'claude-sonnet'))
+        spark = [dict(window='seven_day', used=100, resetsAt=None, scope='GPT-5.3-Spark')]
+        self.assertIsNone(adapters.exhausted(spark, 'gpt-5.5'))
+        self.assertEqual(adapters.exhausted(spark, 'gpt-5.3-spark'), 0)
+        grok = dict(config=dict(creditUsagePercent=61, currentPeriod=dict(start='2026-12-21T00:00:00Z', end='2026-12-28T00:00:00Z')))
+        self.assertEqual(adapters.grok_quota(grok)[0]['window'], 'seven_day')
+        self.assertEqual(adapters.grok_quota(dict(config=dict(creditUsagePercent=61)))[0]['window'], 'credits')
+        self.assertFalse(adapters.grok_quota({}))
+
+    def test_only_a_final_refusal_by_the_provider_counts_as_a_usage_limit(self):
+        def codex(info, status='failed'):
+            client = adapters.Protocol('Codex', self.path, session='thread')
+            client.turn, client.events = 'turn', lambda *_: None
+            client.handle(dict(method='turn/completed', params=dict(threadId='thread', turn=dict(
+                id='turn', status=status, error=dict(codexErrorInfo=info)))))
+
+        for info in ('usageLimitExceeded', dict(responseTooManyFailedAttempts=dict(httpStatusCode=429))):
+            with self.assertRaisesRegex(Problem, 'usage_limit'):
+                codex(info)
+        for info in ('serverOverloaded', 'sessionBudgetExceeded', 'contextWindowExceeded', None,
+                     dict(responseStreamDisconnected=dict(httpStatusCode=429)),
+                     dict(responseTooManyFailedAttempts=dict(httpStatusCode=503))):
+            with self.assertRaisesRegex(Problem, 'provider'):
+                codex(info)
+
+        def claude(*messages):
+            client = adapters.Protocol('Claude', self.path, session='thread')
+            client.events = lambda *_: None
+            for message in messages:
+                client.handle(message)
+            return client
+
+        rejected = dict(type='rate_limit_event', rate_limit_info=dict(status='rejected', resetsAt=2_000_000_000))
+        failed = dict(type='result', subtype='success', is_error=True)
+        spoken = dict(type='assistant', message=dict(content=[]))
+        for sequence in ([rejected, failed], [dict(spoken, error='rate_limit'), failed],
+                         [dict(spoken, error='billing_error'), failed], [dict(failed, api_error_status=429)]):
+            with self.assertRaisesRegex(Problem, 'usage_limit'):
+                claude(*sequence)
+        # A retry or extra usage carried the turn on. A later failure has another cause.
+        for sequence in ([rejected, spoken, failed], [dict(spoken, error='overloaded'), failed],
+                         [dict(failed, api_error_status=529)]):
+            with self.assertRaisesRegex(Problem, 'provider'):
+                claude(*sequence)
+        self.assertTrue(claude(rejected, spoken, dict(type='result', subtype='success', result='done')).done)
+
+        for error, code in [(dict(code=-32603, message='x', data=dict(kind='rate_limited')), 'usage_limit'),
+                            (dict(code=-32603, message='Individual quota reached'), 'usage_limit'),
+                            (dict(code=429, message='x'), 'usage_limit'), (dict(code=-32603, message='disk full'), 'provider'),
+                            (dict(code=-32000, message='x'), 'login')]:
+            client = adapters.Protocol('Grok', self.path, session='thread')
+            client.model = 'acp-test'
+            with patch.object(client, 'send'), patch.object(client, 'receive', return_value=dict(id=1, error=error)):
+                with self.assertRaisesRegex(Problem, code):
+                    client.rpc('session/prompt')
+        # The same words in any other reply never move a task.
+        client = adapters.Protocol('Grok', self.path, session='thread')
+        with patch.object(client, 'send'), patch.object(
+                client, 'receive', return_value=dict(id=1, error=dict(code=-32603, message='quota exceeded'))):
+            with self.assertRaisesRegex(Problem, 'provider'):
+                client.rpc('session/set_model')
+
+    def test_unreadable_quota_or_token_data_never_reaches_the_task(self):
+        client = adapters.Protocol('Codex', self.path, session='thread', meter=lambda *_: self.fail('invalid reading'))
+        client.turn, client.events = 'turn', lambda *_: None
+        for method, params in [('thread/tokenUsage/updated', {}), ('account/rateLimits/updated', dict(rateLimits=None)),
+                               ('thread/tokenUsage/updated', dict(threadId='thread', turnId='old', tokenUsage={})),
+                               ('account/rateLimits/updated', dict(rateLimits=dict(primary=dict(usedPercent='all'))))]:
+            client.handle(dict(method=method, params=params))
+        with patch.object(client, 'send') as send:
+            client.start_meter()
+            client.request_quota()
+            key = send.call_args.kwargs['id']
+            self.assertFalse(client.receive_quota(dict(id=1, result={})))
+            self.assertFalse(client.receive_quota(dict(id=key, method='item/tool/requestUserInput')))
+            self.assertTrue(client.receive_quota(dict(id=key, error=dict(code=-32601))))
+            client.request_quota()  # Not offered by this CLI, so it is not asked again.
+            self.assertEqual(send.call_count, 1)
+        claude = adapters.Protocol('Claude', self.path, meter=lambda *_: self.fail('invalid reading'))
+        claude.events = lambda *_: None
+        for event in ({}, dict(type='message_start', message=dict(id='a', usage=None)), dict(type='message_delta', usage=None)):
+            claude.handle(dict(type='stream_event', event=event))
+        claude.handle(dict(type='result', subtype='success', result='ok', usage=dict(input_tokens='many')))
+        self.assertTrue(claude.done)
+
+    def test_usage_covers_every_agent_and_an_early_reset_lifts_a_block(self):
+        db, key = self.db, self.register()
+        now = store.now()
+        with db:
+            db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, 'Grok', store.encode(dict(active=True))))
+            for task, agent, chat, age, amount in [('a', 'Codex', 'one', 60, 100), ('b', 'Codex', 'two', 6 * 3600, 1000),
+                                                   ('c', 'Claude', 'one', 8 * 86400, 10)]:
+                store.save_tokens(db, task, chat, agent, 'm', dict(input=amount, cached=amount // 2, output=amount // 10))
+                db.execute('UPDATE spend SET time=? WHERE task=?', (now - age, task))
+        full = [dict(window='seven_day', used=100, resetsAt=now + 9999, scope='')]
+        store.save_limits(db, 'Codex', full, adapters.exhausted)
+        until = store.block(db, 'Codex', '', now + 9999)
+        self.assertEqual(store.blocked(db, 'Codex', 'any'), until)
+        rows = {row['agent']: row for row in runner.usage(db, 'one')}
+        self.assertEqual(list(rows), ['Codex', 'Claude', 'Grok'])
+        self.assertEqual(rows['Codex']['chat'], dict(input=100, cached=50, output=10))
+        self.assertEqual(rows['Codex']['hours']['input'], 100)
+        self.assertEqual(rows['Codex']['week']['input'], 1100)
+        self.assertEqual((rows['Codex']['limits'], rows['Codex']['blocked']), (full, until))
+        self.assertNotIn('week', rows['Claude'])
+        self.assertEqual(rows['Grok'], dict(agent='Grok', limits=[], sampled=0, blocked=0, blockedModels=[]))
+        self.assertNotIn('chat', {row['agent']: row for row in runner.usage(db, '')}['Codex'])
+        # The reading that belongs to the refusal cannot lift it. A later one can, before the stated time.
+        half = [dict(full[0], used=50)]
+        store.save_limits(db, 'Codex', half, adapters.exhausted)
+        self.assertTrue(store.blocked(db, 'Codex', 'any'))
+        with db:
+            db.execute('UPDATE quota SET blocked=?', (store.encode({'': [until, now - 61]}),))
+        store.save_limits(db, 'Codex', full, adapters.exhausted)
+        self.assertTrue(store.blocked(db, 'Codex', 'any'))
+        store.save_limits(db, 'Codex', half, adapters.exhausted)
+        self.assertFalse(store.blocked(db, 'Codex', 'any'))
+        store.block(db, 'Codex', 'gemini', None)
+        self.assertTrue(store.blocked(db, 'Codex', 'gemini'))
+        self.assertFalse(store.blocked(db, 'Codex', 'claude'))
+        self.assertEqual(runner.usage(db, '')[0]['blockedModels'], ['gemini'])
+
+    def test_quota_readings_are_shared_and_never_launch_unchecked_or_updating_agents(self):
+        db, key = self.db, self.register()
+        with db:
+            for agent, active in (('Codex', True), ('Claude', True), ('Grok', False)):
+                db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, agent, store.encode(dict(active=active))))
+            db.execute('INSERT INTO maintenance VALUES(?,?,?)', ('Claude', 'token', store.now()))
+        limits = [dict(window='seven_day', used=1, resetsAt=None, scope='')]
+        first, second = runner.UsageMonitor(), runner.UsageMonitor()
+        for monitor in (first, second):
+            self.addCleanup(monitor.pool.shutdown)
+        with patch.object(adapters, 'sample', return_value=limits) as sample:
+            first.start(db)
+            second.start(db)
+            self.assertEqual((list(first.pending), list(second.pending)), (['Codex'], []))
+            first.collect(db, wait='Codex')
+            self.assertEqual(runner.usage(db, '')[0]['limits'], limits)
+            second.start(db, force=True)  # Two seconds later there is nothing newer to read.
+            self.assertFalse(second.pending)
+            with db:
+                db.execute('UPDATE quota SET tried=tried-61, sampled=sampled-61')
+            second.checked = float('-inf')
+            second.start(db)
+            self.assertFalse(second.pending)
+            with db:
+                store.save_tokens(db, 'task', '', 'Codex', 'm', dict(input=1, cached=0, output=1))
+                db.execute('UPDATE spend SET time=time-10')
+            second.checked = float('-inf')
+            second.start(db)  # Finished work changed the quota.
+            self.assertEqual(list(second.pending), ['Codex'])
+            self.assertEqual(sample.call_count, 2)
+        with patch.object(adapters.shutil, 'which', return_value='/bin/codex'), \
+                patch.object(adapters.observer, 'quarantined', return_value=True), \
+                patch.object(adapters, 'Protocol') as launch:
+            self.assertIsNone(adapters.sample('Codex'))
+            launch.assert_not_called()
+
+    def test_fallbacks_are_checked_when_chosen_but_never_keep_a_run_from_starting(self):
+        db, key = self.db, self.register()
+
+        def save(revision, settings):
+            return runner.mutation(db, dict(op='settings', id=store.uid(), project=key,
+                                            projectRevision=revision, settings=settings), self.mux)
+
+        with db:
+            for agent, model in (('Codex', 'gpt-test'), ('Claude', 'sonnet')):
+                db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, agent, store.encode(
+                    dict(active=True, login=True, models={model: ['high']}))))
+        base = dict(runner.DEFAULTS, main=CODEX)
+        for fallback in ('Claude', [CLAUDE, CLAUDE], [PROFILES[2]], [dict(CLAUDE, model='missing')],
+                         [dict(CLAUDE, effort=str(i)) for i in range(9)]):
+            with self.assertRaises(Problem):
+                save(0, dict(base, fallback=fallback))
+        save(0, dict(base, fallback=[CLAUDE]))
+        older = {name: value for name, value in base.items() if name != 'fallback'}
+        save(1, dict(older, isolate=True))
+        settings = runner.snapshot(db, dict(project=key))['projects'][0]['settings']
+        self.assertEqual((settings['fallback'], settings['isolate']), ([CLAUDE], True))
+        with db:
+            db.execute("DELETE FROM agent_profile WHERE agent='Claude'")
+        save(2, dict(base, fallback=[CLAUDE], isolate=False))  # An old choice can stay while other settings change.
+        sent = runner.mutation(db, dict(op='send', project=key, projectRevision=3, id=store.uid(), text='goal'), self.mux)
+        run = store.one(db, 'SELECT * FROM run')
+        self.assertEqual(json.loads(run['settings'])['fallback'], [CLAUDE])
+        with self.assertRaisesRegex(Problem, 'busy'):  # A CLI that may be needed is not replaced underneath.
+            runner.mutation(db, dict(op='update', id=store.uid(), project=key, conversation=sent['conversation'],
+                                     agent='Claude', confirmed=True), self.mux)
+
+    def test_a_reader_waits_for_the_writer_before_moving_to_a_cli_without_a_read_only_mode(self):
+        db, key = self.db, self.register()
+        agy = PROFILES[2]
+        with db:
+            db.execute('INSERT INTO agent_profile VALUES(?,?,?)', (key, 'Agy', store.encode(
+                dict(active=True, login=True, models={'acp-test': []}))))
+            db.execute("INSERT INTO conversation(id,project,name,orchestrate) VALUES('chat',?,'chat',1)", (key,))
+            db.execute("INSERT INTO run(id,conversation,goal,settings,status) VALUES('run','chat','goal',?,'running')",
+                       (store.encode(dict(SETTINGS, fallback=[CLAUDE, agy])),))
+            reader = jobs.add(db, 'run', 0, 'plan', {}, CODEX, 'running')
+            writer = jobs.add(db, 'run', 0, 'main', {}, CODEX, 'running')
+            db.execute("UPDATE task SET cwd=?,token='t',writer=(id=?)", (str(self.path), writer))
+            store.event(db, 'chat', reader, 'tool', 'Read')
+            db.execute('INSERT INTO quota(agent) VALUES(?)', ('Codex',))
+        job = store.one(db, """SELECT t.*,r.conversation,r.goal,r.settings,c.sessions,c.project,p.path,p.mux
+            FROM task t JOIN run r ON r.id=t.run JOIN conversation c ON c.id=r.conversation
+            JOIN project p ON p.id=c.project WHERE t.id=?""", reader)
+        owner = jobs.Worker(db, job)
+        with db:
+            store.block(db, 'Codex', '', None)
+        target = owner.next_profile(json.loads(job['settings']))
+        self.assertEqual(target, agy)  # Claude was never checked in this project.
+        waits = []
+
+        def release(_):
+            waits.append(store.one(db, 'SELECT writer FROM task WHERE id=?', reader)['writer'])
+            with db:
+                db.execute("UPDATE task SET status='done' WHERE id=?", (writer,))
+
+        with patch.object(jobs.time, 'sleep', side_effect=release):
+            owner.move(CODEX, target, 'usage_limit')
+        self.assertEqual(waits, [0])
+        row = store.one(db, 'SELECT * FROM task WHERE id=?', reader)
+        self.assertEqual((row['writer'], json.loads(row['profile']), json.loads(row['origin'])), (1, agy, CODEX))
+        events = runner.snapshot(db, dict(project=key, conversation='chat'))['events']
+        self.assertEqual([(e['kind'], e['agent']) for e in events], [('tool', 'Codex'), ('fallback', 'Agy')])
+        self.assertEqual({e['agent'] for e in runner.home_page(db, 99)['events']}, {'Codex', 'Agy'})
+        with db:
+            db.execute("UPDATE run SET status='stopping'")
+        with self.assertRaisesRegex(Problem, 'stale'):
+            owner.move(agy, CODEX, 'usage_limit')
+
+
 @unittest.skipUnless(shutil.which('tmux'), 'requires an isolated tmux executable')
 class LiveRunner(unittest.TestCase):
     def setUp(self):
@@ -2036,3 +2302,147 @@ class LiveRunner(unittest.TestCase):
         self.call('stop', run=state['run'], conversationRevision=1)
         self.assertEqual(self.call('decide', approval=ticket['id'], revision=0, answer=True)['error'], 'stale')
         self.assertFalse((self.path / 'new.txt').exists())
+
+    def limit(self, *names):
+        (self.home / 'limited').write_text(' '.join(names))
+        (self.home / 'used').write_text(json.dumps({name: 100 for name in names}))
+
+    def turn(self, text, **options):
+        state = self.call()
+        chat = next((c for c in state['conversations'] if c['id'] == self.cid), None)
+        revision = dict(conversationRevision=chat['revision']) if chat else dict(projectRevision=state['projects'][0]['revision'])
+        self.assertNotIn('error', self.call('send', text=text, yolo=True, **revision, **options))
+        return self.wait(lambda s: s['status'] == 'done')
+
+    def test_a_usage_limit_moves_each_provider_to_the_next_agent_with_its_unfinished_work(self):
+        self.call('register', text=str(self.path))
+        for profile in PROFILES:
+            self.install(profile['agent'])
+        for index, main in enumerate(PROFILES):
+            # Codex and Claude replace each other, and so do AGY and Grok.
+            other, exe = PROFILES[index ^ 1], main['agent'].lower()
+            with self.subTest(limited=exe):
+                self.cid = ''
+                revision = self.call()['projects'][0]['revision']
+                saved = self.call('settings', projectRevision=revision, settings=dict(
+                    runner.DEFAULTS, main=main, fallback=[other]))
+                self.assertNotIn('error', saved)
+                self.turn('first question')
+                self.limit(exe)
+                state = self.turn('second question')
+                task, = state['tasks']
+                self.assertEqual((task['profile'], task['origin']), (other, main))
+                moved = [e for e in state['events'] if e['kind'] == 'fallback']
+                body = json.loads(moved[-1]['body'])
+                self.assertEqual((body['from'], body['to'], body['reason']), (main['agent'], other, 'usage_limit'))
+                self.assertAlmostEqual(body['until'], time.time() + 7200, delta=120)
+                self.assertEqual(state['events'][-1]['agent'], other['agent'])
+                self.assertNotIn('failed', [e['kind'] for e in state['events']])
+                # The new agent learns what the conversation was about and where the work stopped.
+                query = (self.home / (other['agent'].lower() + '-prompt')).read_text()
+                context = json.loads(query[len(jobs.HANDOFF):].split('\n\n', 1)[0])
+                self.assertEqual(context['turns'][0], dict(role='user', text='first question'))
+                self.assertEqual(context['turns'][1]['role'], 'agent')
+                self.assertTrue(context['unfinished'])
+                self.assertTrue(query.endswith('second question'))
+                # While the account is refused, the next request goes straight to the fallback.
+                before = self.records('prompts').count(exe)
+                state = self.turn('third question')
+                self.assertEqual(self.records('prompts').count(exe), before)
+                self.assertNotIn(jobs.HANDOFF, (self.home / (other['agent'].lower() + '-prompt')).read_text())
+                usage = {row['agent']: row for row in state['usage']}
+                self.assertGreater(usage[main['agent']]['blocked'], time.time())
+                self.assertEqual(usage[other['agent']]['blocked'], 0)
+                # Once it is available again, the chosen agent hears about both turns it missed.
+                self.limit()
+                with closing(sqlite3.connect(self.home / '.local/share/dgl-vibe/v1/vibe.sqlite')) as db, db:
+                    db.execute("UPDATE quota SET blocked='{}'")
+                state = self.turn('fourth question')
+                self.assertEqual((state['tasks'][0]['profile'], state['tasks'][0]['origin']), (main, None))
+                query = (self.home / (exe + '-prompt')).read_text()
+                turns = json.loads(query[len(jobs.HANDOFF):].split('\n\n', 1)[0])['turns']
+                self.assertEqual([t['text'] for t in turns if t['role'] == 'user'], ['second question', 'third question'])
+
+    def test_without_a_fallback_the_limit_is_named_and_another_agent_can_be_chosen(self):
+        self.call('register', text=str(self.path))
+        for agent in ('Codex', 'Claude', 'Grok'):
+            self.install(agent)
+        self.call('settings', projectRevision=0, settings=dict(runner.DEFAULTS, main=CODEX))
+        self.limit('codex')
+        self.call('send', conversation='', projectRevision=1, text='question', yolo=True)
+        end = time.monotonic() + 30
+        while (state := self.call())['status'] != 'failed' and time.monotonic() < end:
+            time.sleep(.2)
+        self.assertEqual(state['tasks'][0]['error'], 'usage_limit')
+        self.assertEqual((state['events'][-1]['kind'], state['events'][-1]['body']), ('failed', 'usage_limit'))
+        # The connection is fine. Only its quota is spent.
+        self.assertTrue(next(a for a in state['agents'] if a['agent'] == 'Codex')['active'])
+        self.call('profile', conversationRevision=1, profile=dict(CLAUDE, effort=''))
+        self.call('restart', conversationRevision=2, run=state['run'], confirmed=True, yolo=True)
+        state = self.wait(lambda s: s['status'] == 'done')
+        query = (self.home / 'claude-prompt').read_text()
+        self.assertTrue(query.startswith(jobs.HANDOFF))
+        self.assertIn('direct answer', query)
+        self.assertEqual(state['tasks'][0]['profile']['agent'], 'Claude')
+        # An ordinary change of model still starts from that agent's own session.
+        self.call('profile', conversationRevision=3, profile=PROFILES[3])
+        self.limit()
+        self.call('new', text='other', projectRevision=2)
+        self.call('profile', conversationRevision=0, profile=dict(CLAUDE, effort=''))
+        self.turn('one')
+        self.call('profile', conversationRevision=2, profile=PROFILES[3])
+        self.turn('two')
+        self.assertFalse((self.home / 'grok-prompt').read_text().startswith(jobs.HANDOFF))
+
+    def test_an_unusable_or_limited_fallback_is_passed_over_in_a_plan(self):
+        initialize(self.path)
+        self.call('register', text=str(self.path))
+        for profile in PROFILES:
+            self.install(profile['agent'])
+        grok, agy = PROFILES[3], PROFILES[2]
+        self.call('settings', projectRevision=0, settings=dict(
+            SETTINGS, isolate=True, autoApply=True, fallback=[grok, agy, CODEX]))
+        self.limit('claude', 'agy')
+        # Broken after its connection was checked. Never unlink it: PATH could then reach a real CLI.
+        (self.home / 'grok').write_text('#!/bin/sh\nexit 1\n')
+        self.call('send', conversation='', projectRevision=1, text='start', yolo=True)
+        state = self.wait(lambda s: s['status'] == 'done')
+        plan, work, review = state['tasks']
+        self.assertEqual((plan['origin'], review['origin']), (None, None))
+        self.assertEqual((work['profile'], work['origin']), (CODEX, CLAUDE))
+        reasons = [(json.loads(e['body'])['from'], json.loads(e['body'])['reason'])
+                   for e in state['events'] if e['kind'] == 'fallback']
+        self.assertEqual(reasons, [('Claude', 'usage_limit'), ('Grok', 'version_failed'), ('Agy', 'usage_limit')])
+        # One worktree holds what every agent did, and it is applied once.
+        self.assertEqual(work['files'], ['new.txt'])
+        self.assertEqual([w['status'] for w in state['workspaces']], ['applied'])
+        self.assertEqual((self.path / 'new.txt').read_text(), 'from worker\n')
+        self.assertFalse(any(a['active'] for a in state['agents'] if a['agent'] == 'Grok'))
+
+    def test_every_agent_reports_tokens_and_quota_without_extra_prompts(self):
+        self.call('register', text=str(self.path))
+        for profile in PROFILES:
+            self.install(profile['agent'])
+        state = self.wait(lambda s: len([u for u in s['usage'] if u['limits']]) == 4)
+        self.assertFalse(self.records('prompts'))
+        for row in state['usage']:
+            week = next(q for q in row['limits'] if q['window'] == 'seven_day' and q['scope'] in ('', 'ACP models'))
+            self.assertEqual(int(week['used']), 25, row)
+            self.assertAlmostEqual(week['resetsAt'], time.time() + 7200, delta=120)
+        for index, profile in enumerate(PROFILES):
+            self.cid = ''
+            self.call('send', projectRevision=index, text='go', yolo=True, initial=dict(profile=profile))
+            state = self.wait(lambda s: s['status'] == 'done')
+            row = next(u for u in state['usage'] if u['agent'] == profile['agent'])
+            self.assertEqual(row['chat'], dict(input=100, cached=60, output=7), row)
+        home = self.call(summary=True)['usage']
+        self.assertEqual([(u['agent'], u['week']['output']) for u in home], [(a, 7) for a in adapters.AGENTS])
+        count = len(self.records('readings'))
+        (self.home / 'used').write_text(json.dumps(dict(grok=80)))
+        with closing(sqlite3.connect(self.home / '.local/share/dgl-vibe/v1/vibe.sqlite')) as db, db:
+            db.execute('UPDATE quota SET tried=tried-20')
+        asked = self.call('usage', summary=True)
+        self.assertEqual(asked['checkingUsage'], sorted(adapters.AGENTS))
+        self.wait(lambda s: not s['checkingUsage'])
+        self.assertEqual(len(self.records('readings')), count + 4)
+        self.assertEqual(self.call()['usage'][-1]['limits'][0]['used'], 80)

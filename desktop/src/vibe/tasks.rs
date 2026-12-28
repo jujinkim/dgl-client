@@ -53,6 +53,9 @@ fn task_fields(task: &VibeTask, target: &str, successors: &[&str]) -> (String, S
         info.push(format!("{} {}", t("vibe.round"), task.round));
     }
     info.push(format!("{}  {}", t("vibe.model"), profile(&task.profile)));
+    if task.origin.is_object() {
+        info.push(tr!("vibe.fallback_from", profile(&task.origin)));
+    }
     if !spec.role.is_empty() {
         info.push(format!("{}  {}", t("vibe.role"), spec.role));
     }

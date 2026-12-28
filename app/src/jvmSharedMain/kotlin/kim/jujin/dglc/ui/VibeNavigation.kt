@@ -30,6 +30,7 @@ private val files = Destination(Files, "vibe.files", UiIcons.folder)
 private val changesTool = Destination(Changes, "vibe.diff", UiIcons.changes)
 private val chatTool = Destination(Chat, "vibe.chat", UiIcons.response)
 private val terminal = Destination(Terminal, "vibe.shell", UiIcons.terminal)
+private val usage = Destination(Usage, "vibe.usage", UiIcons.usage)
 private val logs = Destination(Logs, "vibe.logs", UiIcons.history)
 private val primary = listOf(chatTool, files, changesTool, terminal)
 internal val phoneLabels get() = primary.map { it.label } + "common.more"
@@ -63,6 +64,7 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
         menu = false
         when {
             to == Home || to == Settings || to == Projects -> go(to)
+            to == Usage -> showUsage()
             project == null || onHome -> go(Projects)
             to == Files && screen == Chat && current != null -> go(Code)
             else -> showScreen(to)
@@ -79,7 +81,7 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
         Box(Modifier.weight(1f)) {
             NavItem(t("common.more"), UiIcons.more, menu, labels, Modifier.fillMaxWidth(), menu = true) { menu = true }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                for (page in listOf(projects, tasks, logs, settings, home)) {
+                for (page in listOf(projects, tasks, usage, logs, settings, home)) {
                     DropdownMenuItem(text = { Text(t(page.label)) }, leadingIcon = { UiGlyph(page.icon) },
                         onClick = { open(page.screen) })
                 }
@@ -93,7 +95,7 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
     val focus = LocalFocusManager.current
     Column(Modifier.width(VibeTarget).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainer)
         .verticalScroll(rememberScrollState())) {
-        for (page in if (left) listOf(files, projects, changesTool, home) else listOf(chatTool,tasks)) {
+        for (page in if (left) listOf(files, projects, changesTool, home) else listOf(chatTool,tasks,usage)) {
             val active = when (page.screen) {
                 Home -> onHome
                 else -> (if (left) layout.left else layout.right) == page.screen
@@ -123,11 +125,13 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
         Files -> "vibe.files"
         Changes -> "vibe.diff"
         Tasks -> "vibe.tasks"
+        Usage -> "vibe.usage"
         else -> "vibe.chat"
     }
     Row(Modifier.fillMaxWidth().height(VibeTarget).background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(start = VibeInset), verticalAlignment = Alignment.CenterVertically) {
         Text(t(title), Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (tool == Usage) VIcon(UiIcons.refresh, t("vibe.refresh")) { refreshUsage(host) }
         DockButtons(dock)
     }
 }
@@ -203,6 +207,7 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
                 }
             }
         }
+        if (!onHome) UsageStrip(host, Modifier.weight(1.4f))
         if (layout.bottom != null) DockButtons(Dock.Bottom)
         if (!onHome) VLabel(listOfNotNull(clients[host]?.host?.alias,t(if (overview.connected)
             "hierarchy.connected" else "common.disconnected")).joinToString(" · "), Modifier.widthIn(max=196.dp).padding(end=VibeInset))

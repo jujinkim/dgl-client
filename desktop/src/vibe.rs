@@ -1,7 +1,7 @@
 //! Project workspace. Only the selected host has a live detail subscription.
 //! Inputs and document buffers are keyed by host/project/chat, never by tab index.
 use super::*;
-use dgl_core::vibe::*;
+use dgl_core::vibe::{profile_label as profile, *};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod activity;
@@ -25,6 +25,7 @@ mod tabs;
 mod tasks;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Screen {
@@ -201,14 +202,6 @@ fn text(v: &Value) -> &str {
 }
 fn on_off(checked: bool) -> &'static str {
     t(if checked { "vibe.on" } else { "vibe.off" })
-}
-fn profile(v: &Value) -> String {
-    ["agent", "model", "effort"]
-        .map(|k| text(&v[k]))
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
 }
 fn cli_status(agent: &VibeAgent) -> &str {
     if agent.active && matches!(agent.agent.as_str(), "Codex" | "Agy") {
@@ -1278,6 +1271,11 @@ impl Desktop {
                 Inspector::Tasks => {
                     self.task_view(max.is_none(), max.is_some() && width >= 600., cx)
                 }
+                Inspector::Usage => column().flex_1().child(self.usage_view(if max.is_some() {
+                    width - RAIL * 2.
+                } else {
+                    right_width - 4.
+                })),
             });
             main = main.child(side)
         }
@@ -1466,8 +1464,13 @@ impl Desktop {
                     .h(px(STATUS_HEIGHT))
                     .text_size(px(12.))
                     .bg(rgb(p.session_header))
-                    .child(div().flex_1().truncate().child(status))
-                    .when(state.busy, |d| d.child("…")),
+                    .child(div().flex_1().min_w(px(48.)).truncate().child(status))
+                    .when(state.busy, |d| d.child("…"))
+                    .children(
+                        (screen != Home)
+                            .then(|| self.usage_strip(width, cx))
+                            .flatten(),
+                    ),
             );
         }
         div()
@@ -1651,6 +1654,7 @@ impl Desktop {
             match self.vibe.inspector() {
                 Some(Inspector::Tasks) => "vibe.tasks",
                 Some(Inspector::Logs) => "vibe.logs",
+                Some(Inspector::Usage) => "vibe.usage",
                 _ => "vibe.chat",
             }
         };
@@ -1708,6 +1712,10 @@ impl Desktop {
                         |s, _, _| s.vibe.open_setup(ChatMenu),
                     ))
                 },
+            )
+            .when(
+                i == 1 && self.vibe.inspector() == Some(Inspector::Usage),
+                |d| d.child(self.usage_refresh(&self.vibe.here.host, cx)),
             )
             .child(self.max_btn(i, cx))
             .child(self.vicon(

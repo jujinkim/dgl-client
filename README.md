@@ -9,7 +9,7 @@ Let DGL handle SSH reconnection and tmux reattachment, so you can pick up where 
 DaGaLi (DGL) is a graphical SSH terminal for Android, macOS, Windows, and Linux.
 Start a remote build from your laptop, then open the same tmux session on your phone to check its progress.
 
-**Vibe** brings SSH projects and desktop Local folders into one dashboard. Open a project to chat with agents, approve tools, edit code or start a project terminal. On large screens, drag tabs to view two chats or compare code and task progress side by side. Review Git diffs line by line and apply a whole isolated task. Reopen the same host account on another device to continue. [Setup and safeguards (Korean)](docs/VIBE.md)
+**Vibe** brings SSH projects and desktop Local folders into one dashboard. Open a project to chat with agents, approve tools, edit code or start a project terminal. On large screens, drag tabs to view two chats or compare code and task progress side by side. Review Git diffs line by line and apply a whole isolated task. See the remaining limits and token use of every agent in one place, and choose which agent takes over when one reaches its limit. Reopen the same host account on another device to continue. [Setup and safeguards (Korean)](docs/VIBE.md)
 
 Use the project menu to switch projects or manage hosts. On wide screens, chat fills the workspace until you open a file. It moves beside the editor and expands again when you close the last file. Use the left toolbar for files, projects and Git changes, and the right toolbar for chat and tasks. Select a tool again to hide it. Drag a divider to resize a panel. In **Agents & settings**, expand an agent to manage hooks or choose **Models and roles** to edit defaults.
 

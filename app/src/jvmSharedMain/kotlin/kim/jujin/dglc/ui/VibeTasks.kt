@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kim.jujin.dglc.core.t
+import kim.jujin.dglc.core.tr
 import kim.jujin.dglc.ui.VibeScreen.*
 
 private const val nodeWidth = 136
@@ -51,6 +52,7 @@ private fun VibeTask.summary(next: List<String>): String {
     val fields = buildList {
         if (kind == "work") add("${t("vibe.round")} $round")
         add("${t("vibe.model")}  ${profile.profile()}")
+        origin.profile().takeIf(String::isNotEmpty)?.let { add(tr("vibe.fallback_from", it)) }
         if (spec.role.isNotEmpty()) add("${t("vibe.role")}  ${spec.role}")
         val effective = access.ifEmpty { spec.access }
         if (effective.isNotEmpty()) add("${t("vibe.access")}  ${t(if (effective == "read") "vibe.read" else "vibe.write")}")

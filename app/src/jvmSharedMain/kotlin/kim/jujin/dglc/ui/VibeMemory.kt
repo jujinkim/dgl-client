@@ -8,7 +8,7 @@ import kim.jujin.dglc.*
 import kim.jujin.dglc.core.*
 import kotlinx.serialization.json.*
 
-internal enum class VibeScreen { Home, HomeLogs, Projects, Chat, Tasks, Files, Code, Changes, Diff, Logs, Terminal, Settings, Models, Approval }
+internal enum class VibeScreen { Home, HomeLogs, Projects, Chat, Tasks, Files, Code, Changes, Diff, Logs, Terminal, Settings, Models, Approval, Usage }
 
 internal class VibeBuffer(base: VibeDocument) {
     var base by mutableStateOf(base)
@@ -79,6 +79,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     private var modelParent: VibeScreen? = null
     val modelsOverSettings get() = popup == VibeScreen.Models && modelParent == VibeScreen.Settings
     var browseHost by mutableStateOf<String?>(null)
+    var usageHost by mutableStateOf<String?>(null)
     val projectHost get() = browseHost ?: host
     val projectState get() = hosts[projectHost] ?: VibeHostOverview()
     private var registration: Pair<String,String>? = null
@@ -169,7 +170,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val old = hosts[id] ?: return
         val error = t(if (old.busy) "vibe.uncertain" else "vibe.offline")
         accept(id, old.copy(version = 0, connected = false, busy = false, progress = null, ack = "", error = error,
-            references = null, folders = null, homeLoading = false, detail = null, checkingAgents = emptyList()))
+            references = null, folders = null, homeLoading = false, detail = null, checkingAgents = emptyList(),
+            checkingUsage = emptyList()))
     }
 
     fun bind(client: ClientConnection) {
@@ -383,7 +385,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     private fun place() = VibePlace(screen, host, overview.project, overview.conversation, active[scope])
 
     fun go(to: VibeScreen, switching: Boolean = false) {
-        if (to in listOf(VibeScreen.Projects,VibeScreen.Settings,VibeScreen.Approval,VibeScreen.Models)) {
+        if (to in listOf(VibeScreen.Projects,VibeScreen.Settings,VibeScreen.Approval,VibeScreen.Models,VibeScreen.Usage)) {
             if (to == VibeScreen.Models) modelParent = popup
             if (to == VibeScreen.Projects && popup != to) browseHost = null
             popup = to

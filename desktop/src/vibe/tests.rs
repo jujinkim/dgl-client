@@ -294,6 +294,145 @@ fn project_checkboxes_apply_immediately_but_role_removal_still_prompts(cx: &mut 
 }
 
 #[gpui::test]
+fn usage_of_every_agent_stays_in_view_and_opens_beside_the_work(cx: &mut TestAppContext) {
+    const CARDS: [&str; 4] = [
+        "v-usage-Codex",
+        "v-usage-Claude",
+        "v-usage-AGY",
+        "v-usage-Grok",
+    ];
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1280.), px(760.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let strip = ui.debug_bounds("v-usage-strip").unwrap();
+    assert!(strip.right() <= px(1280.) && strip.bottom() <= px(760.));
+    assert!(ui.debug_bounds(CARDS[0]).is_none());
+    click(ui, "v-usage-strip");
+    let cards: Vec<_> = CARDS.map(|id| ui.debug_bounds(id).unwrap()).into();
+    assert!(cards.windows(2).all(|c| c[0].bottom() <= c[1].top()));
+    assert!(ui.debug_bounds("v-usage-strip").is_some());
+    let version = view.read_with(ui, |s, _| s.vibe.state().version);
+    click(ui, "v-usage-refresh-Mac Studio");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.sample_request["op"], "usage");
+        assert_eq!(s.vibe.here.screen, super::Chat);
+        assert!(!s.vibe.state().busy && s.vibe.state().version == version);
+    });
+    // GPUI can retain old debug bounds, so ask for the visible tool.
+    let shown = |ui: &mut VisualTestContext, width| {
+        view.read_with(ui, |s, _| {
+            s.vibe.inspector().filter(|_| s.vibe.right_visible(width))
+        })
+    };
+    assert_eq!(shown(ui, 1280.), Some(super::Inspector::Usage));
+    click(ui, "v-nav-Usage");
+    assert_eq!(shown(ui, 1280.), None);
+    // In a small window the same button uses the whole pane.
+    ui.simulate_resize(size(px(700.), px(620.)));
+    redraw(ui);
+    let strip = ui.debug_bounds("v-usage-strip").unwrap();
+    assert!(strip.left() >= px(0.) && strip.right() <= px(700.));
+    click(ui, "v-usage-strip");
+    assert_eq!(shown(ui, 700.), Some(super::Inspector::Usage));
+    view.read_with(ui, |s, _| assert_eq!(s.vibe.maximized, Some(1)));
+    click(ui, "v-close-1");
+    assert_eq!(shown(ui, 700.), None);
+    // Home shows every agent of the host at once, without choosing a project.
+    ui.simulate_resize(size(px(1280.), px(760.)));
+    view.update(ui, |s, cx| s.preview_vibe("home", cx));
+    redraw(ui);
+    let cards = CARDS.map(|id| ui.debug_bounds(id).unwrap());
+    assert!(cards.iter().all(|c| c.bottom() <= px(760.)));
+}
+
+#[gpui::test]
+fn usage_figures_keep_limits_and_blocks_readable(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1280.), px(760.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        let mut state = s.vibe.state().clone();
+        state.version += 1;
+        state.usage.clear();
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    // Nothing is claimed before an agent of this account was checked.
+    view.update(ui, |s, cx| {
+        assert!(s.usage_strip(1280., cx).is_none());
+    });
+    click(ui, "v-nav-Usage");
+    assert_eq!(super::usage::percent(0.), "0");
+    assert_eq!(super::usage::percent(0.4), "1");
+    assert_eq!(super::usage::percent(99.6), "100");
+    let mut usage = super::VibeUsage {
+        blocked: (dgl_core::agent::now_ms() / 1000 + 7260) as f64,
+        ..Default::default()
+    };
+    let whole = super::usage::retry(&usage).unwrap();
+    assert!(whole.contains("2h"), "{whole}");
+    usage.blocked_models = vec!["gemini-pro".into()];
+    assert!(
+        super::usage::retry(&usage)
+            .unwrap()
+            .starts_with("gemini-pro")
+    );
+    usage.blocked = 1.;
+    assert!(super::usage::retry(&usage).is_none());
+}
+
+#[gpui::test]
+fn fallbacks_are_ordered_in_settings_and_a_change_of_agent_shows_in_chat(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1020.), px(720.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        let mut state = s.vibe.state().clone();
+        state.version += 1;
+        state.events.push(super::VibeEvent {
+            seq: 900,
+            kind: "fallback".into(),
+            agent: "Claude".into(),
+            body: "Codex → Claude".into(),
+            ..Default::default()
+        });
+        state.build_messages();
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-fallback-900").is_some());
+    let order = |ui: &mut VisualTestContext| {
+        view.read_with(ui, |s, _| {
+            s.vibe
+                .state()
+                .fallbacks()
+                .iter()
+                .map(|p| p["agent"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
+    };
+    click(ui, "v-nav-Settings");
+    click(ui, "v-category-1");
+    assert_eq!(order(ui), ["Claude", "AGY"]);
+    assert!(ui.debug_bounds("v-fallback-row-1").is_some());
+    assert!(ui.debug_bounds("v-fallback-up-0").is_none());
+    click(ui, "v-fallback-up-1");
+    assert_eq!(order(ui), ["AGY", "Claude"]);
+    click(ui, "v-fallback-drop-0");
+    assert_eq!(order(ui), ["Claude"]);
+    view.read_with(ui, |s, _| assert!(s.vibe.prompt.is_none()));
+    click(ui, "v-picker-fallback");
+    click(ui, "v-model-Codex-gpt-5-");
+    assert_eq!(order(ui), ["Claude", "Codex"]);
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.sample_request["picker"], "fallback");
+        assert_eq!(s.vibe.setup, Some(super::Settings));
+        assert_eq!(s.vibe.category, Some(1));
+    });
+}
+
+#[gpui::test]
 fn project_toggle_rejects_duplicate_and_stale_requests(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     view.update(ui, |s, cx| s.preview_vibe("settings", cx));

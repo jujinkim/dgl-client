@@ -666,6 +666,55 @@ impl Desktop {
                 }
                 out = out.child(line);
             }
+            out = out.child(section(p, t("vibe.fallback"))).child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child(t("vibe.fallback_note")),
+            );
+            for (i, value) in s.fallbacks().iter().enumerate() {
+                let label = profile(value);
+                out = out.child(
+                    row()
+                        .child(
+                            div()
+                                .debug_selector(move || format!("v-fallback-row-{i}"))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{}.  {label}", i + 1)),
+                        )
+                        .when(i > 0, |d| {
+                            d.child(self.vicon(
+                                format!("v-fallback-up-{i}"),
+                                UiIcon::ArrowUp,
+                                format!("{}  {label}", t("vibe.fallback_raise")),
+                                cx,
+                                self.cmd_action(json!({"op":"raiseFallback","index":i})),
+                            ))
+                        })
+                        .child(self.vicon(
+                            format!("v-fallback-drop-{i}"),
+                            UiIcon::Close,
+                            format!("{}  {label}", t("vibe.delete")),
+                            cx,
+                            self.cmd_action(json!({"op":"removeFallback","index":i})),
+                        )),
+                );
+            }
+            if s.fallbacks().len() < MAX_FALLBACKS {
+                out = out.child(
+                    self.vbtn(
+                        "v-picker-fallback",
+                        t("vibe.fallback_add"),
+                        cx,
+                        |s, _, _| {
+                            s.vibe.picker = "fallback".into();
+                            s.vibe.open_setup(Models)
+                        },
+                    )
+                    .justify_start(),
+                );
+            }
         } else {
             let settings = &project.settings;
             let git = v.category == Some(3);

@@ -16,6 +16,7 @@ record!(VibeHostOverview {
     version:u64, connected:bool, installed:bool, busy:bool, busy_agent:String, error:String, ack:String,
     projects:Vec<VibeProject>, project:String, summaries:Vec<VibeSummary>,
     conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>, checking_agents:Vec<String>,
+    usage:Vec<VibeUsage>, checking_usage:Vec<String>,
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, progress:Option<VibeProgress>, target:String, seq:u64,
@@ -25,6 +26,15 @@ record!(VibeHostOverview {
 record!(VibeProgress {
     phase:String, agents:String, detail:String, started:Option<f64>, animated:bool
 });
+// Input includes the cached part.
+record!(VibeTokens {
+    input: u64,
+    cached: u64,
+    output: u64
+});
+record!(VibeLimit { window:String, used:f64, resets_at:Option<f64>, scope:String });
+record!(VibeUsage { agent:String, limits:Vec<VibeLimit>, sampled:f64, blocked:f64, blocked_models:Vec<String>,
+    chat:Option<VibeTokens>, hours:Option<VibeTokens>, week:Option<VibeTokens> });
 record!(VibeFolders {
     id: String,
     loading: bool,
@@ -78,7 +88,7 @@ impl VibeAgent {
 }
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
     access:String, target:String, done:String });
-record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, access:String, status:String, error:String,
+record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, origin:Value, access:String, status:String, error:String,
     files:Vec<String>, cwd:String, result:String, wait:String, blocks:Vec<VibeBlock>, links:Vec<String> });
 record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String,
     truncated:bool, more_before:bool,
@@ -179,6 +189,7 @@ impl VibeHostOverview {
                         | "tool"
                         | "failed"
                         | "conflict"
+                        | "fallback"
                         | "plan"
                         | "answer"
                         | "approved"
@@ -195,7 +206,7 @@ impl VibeHostOverview {
                 {
                     return old.clone();
                 }
-                let (blocks, links) = if matches!(e.kind.as_str(), "tool" | "failed") {
+                let (blocks, links) = if matches!(e.kind.as_str(), "tool" | "failed" | "fallback") {
                     Default::default()
                 } else {
                     super::markdown::parse(&e.body)

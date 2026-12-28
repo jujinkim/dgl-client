@@ -156,7 +156,7 @@ impl Desktop {
         self.agents.hud.from_sidebar = from_sidebar;
         self.dialog = (!open).then_some(Dialog::AgentStatus);
     }
-    fn gauge(&self, fraction: f64, color: u32) -> Div {
+    pub(super) fn gauge(&self, fraction: f64, color: u32) -> Div {
         div()
             .h(px(6.))
             .w_full()
@@ -171,7 +171,7 @@ impl Desktop {
                     .bg(rgb(color)),
             )
     }
-    fn limit_color(&self, used: f64) -> u32 {
+    pub(super) fn limit_color(&self, used: f64) -> u32 {
         if used >= 90. {
             warning_color(&self.palette)
         } else {

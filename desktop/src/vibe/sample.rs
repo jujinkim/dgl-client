@@ -13,9 +13,23 @@ impl Desktop {
         if let Some(d) = &mut state.detail {
             d.lines = diff_lines(&d.text);
         }
+        // The shared sample has fixed times. Show resets as far away as real ones.
+        let now = dgl_core::agent::now_ms() as f64 / 1000.;
+        for usage in &mut state.usage {
+            usage.sampled = if usage.sampled > 0. { now - 90. } else { 0. };
+            usage.blocked = if usage.blocked > 0. { now + 8000. } else { 0. };
+            for limit in &mut usage.limits {
+                let left = if limit.window == "five_hour" {
+                    8000.
+                } else {
+                    300_000.
+                };
+                limit.resets_at = Some(now + left);
+            }
+        }
         self.vibe.close_setup();
         self.vibe.here.screen = match screen {
-            "chat" | "settings" | "models" => Chat,
+            "chat" | "settings" | "models" | "usage" => Chat,
             "files" | "edit" | "conflict" => Files,
             "tasks" => Tasks,
             "changes" => Changes,
@@ -23,6 +37,9 @@ impl Desktop {
         };
         self.vibe.accept("Mac Studio", state, cx);
         match screen {
+            "usage" if self.vibe.inspector() != Some(Inspector::Usage) => {
+                self.vibe.inspect(Inspector::Usage, 1240.)
+            }
             "projects" => self.vibe.open_setup(Projects),
             "settings" => self.vibe.open_setup(Settings),
             "models" => {
@@ -219,11 +236,25 @@ impl Desktop {
                 let picker = text(&q["picker"]);
                 if picker == "main" {
                     project.settings["main"] = q["profile"].clone();
+                } else if picker == "fallback" {
+                    project.settings["fallback"]
+                        .as_array_mut()?
+                        .push(q["profile"].clone());
                 } else {
                     let role = picker
                         .strip_prefix("role:")
                         .unwrap_or_else(|| text(&q["text"]));
                     project.settings["roles"][role] = q["profile"].clone();
+                }
+            }
+            "removeFallback" | "raiseFallback" => {
+                let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
+                let list = project.settings["fallback"].as_array_mut()?;
+                let index = q["index"].as_u64()? as usize;
+                if q["op"] == "removeFallback" {
+                    list.remove(index);
+                } else {
+                    list.swap(index, index - 1);
                 }
             }
             "apply" => state.workspaces.clear(),

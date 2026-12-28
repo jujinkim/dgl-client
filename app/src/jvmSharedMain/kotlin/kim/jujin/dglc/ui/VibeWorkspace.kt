@@ -324,6 +324,7 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
     val rows = hosts.filterValues { it.connected }.flatMap { (id,h) -> h.summaries.map { s ->
         Triple(id,h.projects.find { it.id == s.project }?.name.orEmpty(),s)
     } }.filter { (_,name,r) -> "$name ${r.agent} ${r.status} ${r.name}".contains(query,true) }
+    if (query.isEmpty()) HomeUsage()
     if (rows.isEmpty() && query.isEmpty()) {
         VHeading(t("vibe.new_task"))
         if (projectsVisible) VAction(t("vibe.register")) { go(Projects) } else ProjectList(model,edit)

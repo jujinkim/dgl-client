@@ -72,6 +72,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 - `projects`, `conversations`, `agents`는 설정과 모델 선택에 사용합니다. `messages`는 `events`와 진행 중인 메인 작업 결과를 조합합니다. 시각을 모르면 `time`은 null입니다. `older`가 참이면 더 앞선 이벤트를 요청할 수 있습니다.
 - `agents[].config`는 호스트의 `AgentSetup` 검사 결과인 `configs[]`와 같은 형식입니다. 훅이 설치되어도 `active`가 참이고 `models`에 항목이 있어야 모델을 선택할 수 있습니다. 같은 계정에서 DGL 훅 설정이 바뀌면 해당 CLI의 이전 검사 결과는 무효가 됩니다.
 - `checkingAgents`는 선택한 프로젝트에서 자동 확인 중인 CLI 목록입니다. 코어는 프로젝트 등록·세션 가져오기·직접 열기에만 `discover`를 추가합니다. 주기 조회, 홈 요약, 다른 탭 미리보기는 검사를 시작하지 않습니다. `busyAgent`는 사용자가 연결 확인, 훅 변경 또는 업데이트를 요청한 CLI를 가리킵니다.
+- `usage`는 호스트 계정의 에이전트를 모두 담으며 홈 요약과 상세 조회에 같은 형식으로 들어갑니다. `limits[]`의 `window`는 `five_hour`, `seven_day`, `credits` 또는 `30d` 같은 기간, `used`는 사용한 비율(%), `resetsAt`은 Unix 시각(초) 또는 null, `scope`는 한도가 적용되는 모델군입니다. `sampled`는 마지막 확인 시각, `blocked`는 한도 도달 상태가 끝나는 시각이며 0이면 해당하지 않습니다. `blockedModels`가 비어 있으면 계정 전체에 적용됩니다. `chat`·`hours`·`week`는 이 호스트의 바이브 작업에서 쓴 토큰이고, 기록이 없으면 null입니다. `input`에는 `cached`가 포함됩니다. `checkingUsage`는 한도를 확인 중인 에이전트입니다.
+- 에이전트가 바뀌면 종류가 `fallback`인 이벤트를 기록하고 `messages[].role=fallback`으로 전달합니다. 저장된 본문은 `from`, `to`, `reason`, `until`을 담은 JSON이며 코어가 조회할 때 번역합니다. `tasks[].profile`은 현재 담당, `tasks[].origin`은 처음 담당이고 바뀐 적이 없으면 null입니다.
 - 사용자·모델의 `messages[].body`와 `tasks[].result`는 원문입니다. 코어가 두 필드에서 같은 방식으로 `blocks`와 `links`를 만듭니다. `text`는 굵게·기울임·인라인 코드를 구분하는 `spans`, `code`는 언어와 복사할 본문, `table`은 열의 정렬과 문자 폭 및 첫 행이 머리글인 `rows`를 담습니다. 블록이 비어 있으면 원문을 표시합니다. 도구 출력은 항상 원문입니다.
 - 파일 동작은 코드 밖의 Markdown 링크에서 검증한 프로젝트 상대 경로만 제공합니다. 중복을 제외하고 본문마다 최대 16개입니다. 표가 64열 또는 본문 합계 4,096셀을 넘는 등 표시 한도를 넘으면 링크 없이 원문으로 표시합니다.
 - 실행기는 진행 중인 메인 응답과 선택한 작업 결과를 처음부터 전송합니다. 그 외 작업은 8,192자를 넘으면 선택할 때까지 결과를 비웁니다. 코어는 연결 안에서 대화별로 선택한 작업 ID를 기억합니다. 다른 요청의 응답에도 해당 결과를 포함하도록 `resultTask`를 전달하며 명시적인 `task` 선택이 우선합니다.
@@ -104,6 +106,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `send` · `stop` | 메시지와 첫 전송용 선택값 `initial`, 권한 모드 `yolo` 또는 중지할 실행 ID |
 | `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용. `send`처럼 `yolo`를 받음 |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델 변경과 협업 전환 |
+| `usage` | 추가 입력 없이 남은 한도를 다시 확인. 홈 요약에서도 사용할 수 있고 `busy`와 `ack`를 바꾸지 않음. 처리 중인 요청이 있으면 접수하지 않음 |
+| `model` · `picker=fallback` | 프로젝트의 대체 에이전트 목록 끝에 `profile` 추가. 이미 있으면 끝으로 이동. 최대 8개 |
+| `raiseFallback` · `removeFallback` | 대체 에이전트 목록의 0부터 시작하는 위치 `index`를 한 칸 올리거나 제거 |
 | `model` · `picker=task:<id>` | 제안된 작업의 ID, `profile`, 모델 선택을 열 때 본 계획·한도 승인 `approval`과 `revision`을 확인하고 `assign`으로 변환 |
 | `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
 | `file` · `save` | 프로젝트 상대 경로 `name`, 저장 시 `revision`, `text`, `bom`, `newline` |

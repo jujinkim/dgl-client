@@ -13,6 +13,7 @@ pub(super) enum Inspector {
     Chat,
     Tasks,
     Logs,
+    Usage,
 }
 
 #[derive(Default)]
@@ -217,16 +218,23 @@ impl Desktop {
         for (tool, id, icon, label) in [
             (Inspector::Chat, "v-nav-Chat", UiIcon::Response, "vibe.chat"),
             (Inspector::Tasks, "v-nav-Tasks", UiIcon::Tasks, "vibe.tasks"),
+            (Inspector::Usage, "v-nav-Usage", UiIcon::Usage, "vibe.usage"),
         ] {
             let page = match tool {
-                Inspector::Chat => Chat,
-                _ => Tasks,
+                Inspector::Tasks => Some(Tasks),
+                Inspector::Usage => None,
+                _ => Some(Chat),
             };
             right = right.child(
                 self.vicon(id, icon, t(label), cx, move |s, _, cx| {
-                    if s.vibe.here.screen == Home || s.vibe.here.project.is_empty() {
+                    let page = page.unwrap_or(s.vibe.here.screen);
+                    if tool == Inspector::Usage && s.vibe.here.screen == Home {
+                        // Home lists the usage of every connected host itself.
+                        s.vibe.maximized = None;
+                        s.vibe.navigation.reset_scroll("v-summary");
+                    } else if s.vibe.here.screen == Home || s.vibe.here.project.is_empty() {
                         s.navigate(page, cx);
-                    } else if s.vibe.here.screen == page {
+                    } else if tool != Inspector::Usage && s.vibe.here.screen == page {
                         s.vibe.maximized = None;
                         s.vibe.hide_right = true;
                     } else {
