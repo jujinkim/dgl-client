@@ -9,6 +9,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
@@ -34,6 +36,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     val label = when (a.kind) {
         "question" -> "vibe.question"
         "plan" -> "vibe.plan"
+        "proposal" -> "vibe.proposal"
         "limit" -> "vibe.limit"
         "permission" -> "vibe.permission"
         else -> { Text(t("vibe.protocol")); return }
@@ -53,8 +56,10 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             if (a.kind == "question") VAction(t("vibe.answer"), true, enabled = enabled) {
                 confirm("vibe.answer", choice(true), context = a.body, hint = t("vibe.answer"))
             }
-            else VAction(t("vibe.approve"), true, enabled = enabled) { submit(choice(true)) }
-            if (a.kind in listOf("plan", "limit")) VAction(t("vibe.revise"), enabled = enabled) {
+            else VAction(t(if (a.kind == "proposal") "vibe.start_work" else "vibe.approve"), true, enabled = enabled) {
+                submit(choice(true))
+            }
+            if (a.isPlan) VAction(t("vibe.revise"), enabled = enabled) {
                 confirm("vibe.revise", command("revise", "approval" to a.id, "revision" to a.revision), hint = t("vibe.message"))
             }
         }
@@ -108,6 +113,28 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     }
 }
 
+/** A side question and its answer stand out from the work they run beside. */
+@Composable internal fun AsideTag() = Text("/btw", Modifier.background(MaterialTheme.colorScheme.secondaryContainer)
+    .padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1,
+    fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
+
+@Composable internal fun DeliveryLabel(message: VibeMessage, connected: Boolean) {
+    val delivery = message.delivery(connected)
+    val lost = message.state == "unsent" || message.state == "unsure"
+    if (delivery.isNotEmpty()) Text(t(delivery), fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1,
+        color = if (lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Shown while a side question is typed, because it goes somewhere else than every other message. */
+@Composable private fun VibeMemory.AsideHint() {
+    if (asideQuestion(drafts[key]?.text.orEmpty()) == null) return
+    Row(Modifier.fillMaxWidth().padding(8.dp, 6.dp, 8.dp, 0.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        UiGlyph(UiIcons.info, Modifier.requiredSize(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(t(if (chat == null) "vibe.aside_first" else "vibe.aside_hint"), Modifier.weight(1f), fontSize = 12.sp,
+            lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 /** Finished tools stay in the background. Only their mark tells them apart. */
 @Composable private fun ToolRow(
     msg: VibeMessage, summary: String, state: String, expanded: Boolean, authorWidth: Dp, toggle: () -> Unit,
@@ -152,7 +179,8 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     val progress = s.progress.takeIf { s.connected }
     val sending = progress?.phase == "vibe.sending"
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val narrow = width < 448.dp * scale
+    // One row has to hold every control, with Stop beside Send during a request.
+    val narrow = width < 600.dp * scale
     // Reserve the second toolbar row, progress and reference suggestions before
     // deciding how many lines fit above the keyboard.
     val available = height - (if (narrow) VibeTarget else 0.dp) - (if (progress != null) VibeTarget else 0.dp) -
@@ -218,7 +246,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                         VLabel("${t("vibe.agent")}  ${timeOf(msg.time)}")
                         Text(msg.body, fontSize = 14.sp, lineHeight = 20.sp)
                     }
-                } else if (msg.exchange != null) {
+                } else if (msg.exchange != null && !msg.isAside) {
                     Exchange(msg, msg.exchange)
                 } else if (msg.role=="tool") {
                     val expanded = toolExpanded(msg.seq)
@@ -228,18 +256,26 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                         if (expanded) OutputBlock(t("vibe.tools"), msg.body, tool = true)
                     }
                 } else {
-                    val surface = if (msg.isUserAction) Modifier.background(colors.surfaceContainer)
-                        else Modifier
+                    val edge = if (msg.state == "failed") colors.error else colors.primary
+                    val surface = when {
+                        msg.isUserAction -> Modifier.background(colors.surfaceContainer)
+                        msg.isAside -> Modifier.background(colors.surfaceContainer)
+                            .drawBehind { drawLine(edge, Offset.Zero, Offset(0f, size.height), 4.dp.toPx()) }
+                        else -> Modifier
+                    }
                     Column(Modifier.fillMaxWidth().padding(VibeInset, 4.dp).then(surface).padding(VibeInset, 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val name = if (msg.isUserAction) t("vibe.you") else msg.author.ifEmpty { t("vibe.main") }
                             if (!msg.isUserAction) AgentLogo(msg.agent)
+                            if (msg.isAside) AsideTag()
                             Text(name + if (msg.streaming) " …" else "", Modifier.weight(1f), fontSize = 13.sp,
                                 lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
                                 color = if (msg.isUserAction) colors.onSurfaceVariant else colors.primary)
+                            DeliveryLabel(msg, s.connected)
                             VLabel(timeOf(msg.time))
                         }
+                        msg.exchange?.question?.takeIf(String::isNotEmpty)?.let { VLabel(it) }
                         Markdown(msg.body, msg.blocks, msg.links)
                     }
                 }
@@ -262,24 +298,33 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
         }
         if (progress != null) ChatProgress(progress, height)
         val focus = remember(key) { FocusRequester() }
-        val primary: @Composable () -> Unit = {
-            val modifier = if (inline) Modifier.width(64.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)
-            if (running) VAction(t("vibe.stop"), modifier = modifier, style = VActionStyle.Danger, enabled = canSubmit) {
+        val button = if (inline) Modifier.width(64.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)
+        val stop: @Composable () -> Unit = {
+            if (running) VAction(t("vibe.stop"), modifier = button, style = VActionStyle.Danger, enabled = canSubmit) {
                 submit(command("stop", "run" to s.run))
-            } else VAction(t("vibe.send"), modifier = modifier, style = VActionStyle.Primary,
-                enabled = canSubmit && drafts[key]?.text?.isNotBlank() == true) { send() }
+            }
+        }
+        // Send never moves, so a second tap on it cannot stop the work that the first one started.
+        val primary: @Composable () -> Unit = {
+            if (inline || !narrow) stop()
+            VAction(t("vibe.send"), modifier = button, style = VActionStyle.Primary,
+                enabled = canSend && drafts[key]?.text?.isNotBlank() == true) { send() }
         }
         Column(Modifier.fillMaxWidth().padding(if (inline) 0.dp else 8.dp).background(colors.surfaceContainerLowest)
             .border(1.dp,colors.outlineVariant).padding(horizontal = VibeGap)) {
             // Keep the field in the same composition slot across rotations and inset animations.
             key(key) {
+                if (!inline && available >= 280.dp * scale) AsideHint()
                 DraftField(focus, inline, available < 280.dp * scale, narrow, enterSends, onEnterSendsChange, primary, permission) {
                     VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                         if (startReference()) focus.requestFocus()
                     }
                     VAction(composerProfile.ifEmpty { t("vibe.choose") },
                         modifier = Modifier.weight(1f), maxLines = 2) { pick("chat") }
+                    // It decides how the next request starts, so it has no meaning during one.
+                    if (!running) PlanChip()
                     TeamChip(narrow)
+                    if (narrow) stop()
                 }
             }
         }

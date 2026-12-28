@@ -506,7 +506,7 @@ class HostTest(unittest.TestCase):
         old = sqlite3.connect(legacy / 'vibe.sqlite')
         old.executescript("""
             CREATE TABLE conversation(id TEXT PRIMARY KEY, name TEXT);
-            CREATE TABLE event(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT, body TEXT);
+            CREATE TABLE event(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT, task TEXT, kind TEXT, body TEXT);
             INSERT INTO conversation VALUES('c','existing');
             INSERT INTO event(conversation,body) VALUES('c','history');
         """)
@@ -732,8 +732,8 @@ class HostTest(unittest.TestCase):
                 self.assertEqual((state['tasks'][0]['kind'], state['conversations'][0]['orchestrate']), (kind, level))
                 frozen = json.loads(store.one(db, 'SELECT settings FROM run WHERE id=?', state['run'])['settings'])
                 self.assertEqual(jobs.level(frozen), effective)
-                prompt = jobs.instruction(db, dict(kind='plan', run=state['run'], round=0, goal='x', path=str(self.path),
-                                                   settings=store.encode(frozen)))
+                prompt = jobs.instruction(db, dict(kind='plan', run=state['run'], round=0, goal='x', path=str(self.path), spec='{}',
+                                                   conversation=scope['conversation'], settings=store.encode(frozen)))
                 self.assertEqual('"discuss"' in prompt, effective == 2)
             revision += 4
         # The next request uses the chosen level. Clients from before the levels only flip it.
@@ -808,7 +808,7 @@ class HostTest(unittest.TestCase):
         self.assertEqual(review['kind'], 'review')
         self.assertIn('core 2 says', jobs.instruction(db, dict(review, path=str(self.path))))
         _, (task, _) = jobs.schedule(db, key, '')
-        main = store.one(db, "SELECT t.*,r.goal FROM task t JOIN run r ON t.run=r.id WHERE t.id=?", task)
+        main = store.one(db, "SELECT t.*,r.goal,r.settings,r.conversation FROM task t JOIN run r ON t.run=r.id WHERE t.id=?", task)
         self.assertEqual(main['kind'], 'main')
         self.assertIn('ux 2 says', jobs.instruction(db, main))
 
@@ -883,9 +883,281 @@ class HostTest(unittest.TestCase):
         self.assertFalse(self.propose(scope, {'a': []})['approvals'])
         self.assertNotIn('yolo', runner.snapshot(db, scope)['projects'][0]['settings'])
 
+    def lead(self, scope, answer='', files=()):
+        """Run one step of the main agent with a made-up answer. Returns what it was asked and the new snapshot."""
+        db = self.db
+        _, claim = jobs.schedule(db, scope['project'], '')
+        job = store.one(db, """SELECT t.*,r.goal,r.settings,r.conversation FROM task t JOIN run r ON t.run=r.id
+                               WHERE t.id=?""", claim[0])
+        with db:
+            prompt = jobs.instruction(db, dict(job, path=str(self.path)))
+            store.mark_notes(db, job['conversation'], 'sent', 'queued', 'sending')
+        if callable(answer):
+            answer = answer()
+        with db:
+            db.execute("UPDATE task SET status='done',result=? WHERE id=?", (answer, job['id']))
+            job = store.one(db, """SELECT t.*,r.goal,r.settings,r.conversation FROM task t JOIN run r ON t.run=r.id
+                                   WHERE t.id=?""", claim[0])
+            jobs.finish_main(db, dict(job, path=str(self.path)), answer, files)
+        return prompt, runner.snapshot(db, scope)
+
+    def act(self, scope, op, **args):
+        """An action on the chat with its current revision, as a client sends it."""
+        chat = next(c for c in runner.snapshot(self.db, scope)['conversations'] if c['id'] == scope['conversation'])
+        return runner.mutation(self.db, dict(dict(scope, op=op, id=store.uid(), conversationRevision=chat['revision']), **args), self.mux)
+
+    def notes(self, scope):
+        return [(e['body'], e['state']) for e in runner.snapshot(self.db, scope)['events'] if e['kind'] == 'note']
+
+    def start_alone(self, orchestrate=0, **args):
+        scope = self.start_plan()
+        with self.db:
+            jobs.stop(self.db, runner.snapshot(self.db, scope)['run'])
+        return self.first(scope, orchestrate, **args)
+
+    def first(self, scope, orchestrate, **args):
+        revision = runner.snapshot(self.db, scope)['projects'][0]['revision']
+        return runner.mutation(self.db, dict(op='send', id=store.uid(), project=scope['project'], projectRevision=revision,
+                                             text='build it', initial=dict(orchestrate=orchestrate), **args), self.mux)
+
+    def test_an_added_message_joins_the_running_request_and_is_never_lost_as_it_ends(self):
+        scope = self.start_alone()
+        run = runner.snapshot(self.db, scope)['run']
+
+        def during():
+            self.act(scope, 'send', text='use tabs', yolo=True)
+            self.act(scope, 'send', text='and test it')
+            self.assertEqual(self.notes(scope), [('use tabs', 'queued'), ('and test it', 'queued')])
+            return 'first answer'
+
+        prompt, state = self.lead(scope, during)
+        self.assertTrue(prompt.endswith('build it'))
+        # The turn did not take them in, so the same request goes on with exactly these words.
+        self.assertEqual((state['run'], state['status']), (run, 'running'))
+        self.assertEqual([t['kind'] for t in state['tasks']], ['main', 'main'])
+        prompt, state = self.lead(scope, 'second answer')
+        self.assertTrue(prompt.endswith('use tabs\n\nand test it'))
+        self.assertNotIn('build it', prompt)
+        self.assertEqual(state['status'], 'done')
+        self.assertEqual({s for _, s in self.notes(scope)}, {'sent'})
+        self.assertEqual([e['body'] for e in state['events'] if e['kind'] == 'assistant'], ['first answer', 'second answer'])
+        # A message that arrives after the end is the next request, with its own permission mode.
+        self.act(scope, 'send', text='one more', yolo=True)
+        state = runner.snapshot(self.db, scope)
+        self.assertNotEqual(state['run'], run)
+        self.assertTrue(json.loads(store.one(self.db, 'SELECT settings FROM run WHERE id=?', state['run'])['settings'])['yolo'])
+        self.assertEqual(state['events'][-1]['kind'], 'user')
+
+    def test_an_added_message_can_never_race_past_the_end_of_a_request(self):
+        scope = self.start_alone()
+        _, claim = jobs.schedule(self.db, scope['project'], '')
+        job = store.one(self.db, 'SELECT t.*,r.goal,r.settings,r.conversation FROM task t JOIN run r ON t.run=r.id WHERE t.id=?',
+                        claim[0])
+        barrier = threading.Barrier(2, timeout=10)
+
+        def finish():
+            with closing(store.open_store()) as db:
+                barrier.wait()
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    db.execute("UPDATE task SET status='done' WHERE id=?", (claim[0],))
+                    jobs.finish_main(db, dict(job, path=str(self.path)), 'answer')
+
+        def send():
+            with closing(store.open_store()) as db:
+                barrier.wait()
+                runner.mutation(db, dict(scope, op='send', id=store.uid(), conversationRevision=1, text='late'), self.mux)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for job_done in [pool.submit(finish), pool.submit(send)]:
+                job_done.result()
+        prompt, state = self.lead(scope, 'heard')
+        self.assertTrue(prompt.endswith('late'))
+        self.assertEqual(state['status'], 'done')
+
+    def test_a_decision_made_without_the_last_message_is_made_again(self):
+        scope = self.start_plan()
+        plan = store.encode(dict(tasks=[dict(id='a', depends=[], goal='x', role='implementation', done='ok', access='read',
+                                             paths=['src'])]))
+
+        def during():
+            self.act(scope, 'send', text='leave src alone')
+            return plan
+
+        _, state = self.lead(scope, during)
+        self.assertEqual([(t['kind'], t['status']) for t in state['tasks']], [('plan', 'done'), ('plan', 'queued')])
+        prompt, state = self.lead(scope, plan)
+        self.assertEqual(json.loads(prompt.split('\n')[-1])['added'], ['leave src alone'])
+        self.assertEqual([t['kind'] for t in state['tasks']], ['plan', 'plan', 'work'])
+        # Workers do not see it, but every later decision still does.
+        self.act(scope, 'send', text='be quick')
+        with self.db:
+            self.db.execute("UPDATE task SET status='done' WHERE kind='work'")
+        self.assertIsNone(jobs.schedule(self.db, scope['project'], '')[1])
+        prompt, state = self.lead(scope, '{"complete":"ok"}')
+        self.assertEqual(json.loads(prompt.split('\n')[-1])['added'], ['leave src alone', 'be quick'])
+        self.assertEqual(state['status'], 'done')
+
+    def test_a_stopped_request_names_unread_messages_and_a_restart_brings_them_along(self):
+        scope = self.start_alone()
+        self.act(scope, 'send', text='use tabs')
+        with self.assertRaisesRegex(Problem, 'large'):
+            self.act(scope, 'send', text='x' * jobs.REQUEST)
+        with self.assertRaisesRegex(Problem, 'busy'):
+            self.act(scope, 'send', text='plan', plan=True)
+        run = runner.snapshot(self.db, scope)['run']
+        self.act(scope, 'stop', run=run)
+        self.assertEqual(self.notes(scope), [('use tabs', 'unsent')])
+        self.act(scope, 'restart', run=run, confirmed=True)
+        self.assertEqual(self.notes(scope), [('use tabs', 'sent')])
+        state = runner.snapshot(self.db, scope)
+        self.assertEqual(state['events'][-1]['body'], 'build it\n\nuse tabs')
+        # While the request is still stopping nobody could read another message.
+        jobs.schedule(self.db, scope['project'], '')
+        self.act(scope, 'stop', run=state['run'])
+        with self.assertRaisesRegex(Problem, 'busy'):
+            self.act(scope, 'send', text='too late')
+
+    def test_plan_mode_stops_in_every_mode_until_the_user_approves(self):
+        scope = self.start_alone(plan=True, yolo=True)
+        for level, step in ((0, 'main'), (1, 'plan')):
+            with self.subTest(level=level):
+                scope = self.first(scope, level, plan=True, yolo=True) if level else scope
+                prompt, state = self.lead(scope, 'step one', ['oops.txt'])
+                self.assertTrue(prompt.startswith('Plan first'))
+                self.assertEqual((state['status'], [t['kind'] for t in state['tasks']]), ('waiting', ['propose']))
+                ticket, = state['approvals']
+                self.assertEqual((ticket['kind'], json.loads(ticket['body'])), ('proposal', dict(files=['oops.txt'])))
+                self.assertIsNone(jobs.schedule(self.db, scope['project'], '')[1])
+                # Both the card and a plain message answer the plan. The agent writes it again in the same request.
+                decide = lambda ticket, op='decide', **args: runner.mutation(self.db, dict(
+                    scope, op=op, id=store.uid(), approval=ticket['id'], revision=0, **args), self.mux)
+                decide(ticket, 'revise', text='smaller steps')
+                with self.assertRaisesRegex(Problem, 'stale'):
+                    decide(ticket, answer=True)
+                prompt, state = self.lead(scope, 'step two')
+                self.assertTrue(prompt.startswith('Plan first') and prompt.endswith('\nsmaller steps'))
+                self.assertEqual(state['status'], 'waiting')
+                self.act(scope, 'send', text='use tabs')
+                self.assertEqual(runner.snapshot(self.db, scope)['approvals'], [])
+                prompt, state = self.lead(scope, 'step three')
+                self.assertTrue(prompt.startswith('Plan first') and prompt.endswith('\nuse tabs'))
+                self.assertEqual(self.notes(scope), [('smaller steps', 'sent'), ('use tabs', 'sent')])
+                self.assertEqual([e['body'] for e in state['events'] if e['kind'] == 'user'], ['build it'])
+                ticket, = state['approvals']
+                decide(ticket, answer=True)
+                self.act(scope, 'send', text='start small')
+                plan = store.encode(dict(tasks=[dict(id='a', depends=[], goal='x', role='implementation', done='ok',
+                                                     access='read', paths=['src'])]))
+                prompt, state = self.lead(scope, plan if level else 'done')
+                self.assertEqual([t['kind'] for t in state['tasks']][:4], ['propose'] * 3 + [step])
+                self.assertIn('step three', prompt)
+                self.assertIn('start small', prompt)
+                # The approved plan already holds what was said before it.
+                self.assertNotIn('use tabs', prompt)
+                self.assertNotIn('step two', prompt)
+                # The approved plan needs no second approval to be split.
+                self.assertEqual((state['status'], state['approvals']), ('running' if level else 'done', []))
+                if level:
+                    with self.db:
+                        jobs.stop(self.db, state['run'], True)
+                    self.act(scope, 'restart', run=state['run'], confirmed=True)
+                    self.assertEqual([t['kind'] for t in runner.snapshot(self.db, scope)['tasks']], ['propose'])
+
+    def test_a_declined_plan_never_starts(self):
+        scope = self.start_alone(plan=True)
+        _, state = self.lead(scope, 'step one')
+        ticket, = state['approvals']
+        runner.mutation(self.db, dict(scope, op='decide', id=store.uid(), approval=ticket['id'], revision=0, answer=False), self.mux)
+        state = runner.snapshot(self.db, scope)
+        self.assertEqual((state['status'], len(state['tasks'])), ('stopped', 1))
+        self.assertIsNone(jobs.schedule(self.db, scope['project'], '')[1])
+
+    def test_a_message_is_marked_before_it_leaves_and_only_a_refusal_sends_it_again(self):
+        scope = self.start_alone()
+        _, claim = jobs.schedule(self.db, scope['project'], '')
+        job = store.one(self.db, """SELECT t.*,r.conversation,r.settings FROM task t JOIN run r ON t.run=r.id WHERE t.id=?""", claim[0])
+        worker = jobs.Worker(self.db, job)
+        self.assertIsNone(worker.take())
+        self.act(scope, 'send', text='one')
+        self.act(scope, 'send', text='two')
+        self.assertIsNone(worker.take())  # asked a moment ago
+        worker.asked = 0
+        seq, text = worker.take()
+        self.assertEqual((text, self.notes(scope)), ('one', [('one', 'sending'), ('two', 'queued')]))
+        worker.settle(seq, False)
+        worker.asked = 0
+        self.assertEqual(worker.take(), (seq, 'one'))
+        worker.settle(seq, True)
+        worker.asked = 0
+        self.assertEqual(worker.take()[1], 'two')
+        # The process ends before the CLI has confirmed the second one. Nobody may guess.
+        with self.db:
+            jobs.fail(self.db, claim[0], 'interrupted')
+        self.assertEqual(self.notes(scope), [('one', 'sent'), ('two', 'unsure')])
+
+    def test_side_questions_run_beside_the_work_one_at_a_time_and_leave_the_chat_alone(self):
+        scope = self.start_alone()
+        db, key = self.db, scope['project']
+        _, work = jobs.schedule(db, key, '')
+        for text in ('one', 'two', 'three', 'four'):
+            self.act(scope, 'aside', text=text)
+        with self.assertRaisesRegex(Problem, 'busy'):
+            self.act(scope, 'aside', text='five')
+        with self.assertRaisesRegex(Problem, 'busy'):
+            runner.maintain(db, key, dict(op='update', agent='Codex', confirmed=True, id=store.uid()), self.mux)
+        active, claim = jobs.schedule(db, key, '')
+        self.assertTrue(active and claim)
+        self.assertIsNone(jobs.schedule(db, key, '')[1])
+        states = lambda: [e['state'] for e in runner.snapshot(db, scope)['events'] if e['kind'] == 'aside']
+        self.assertEqual(states(), ['running', 'queued', 'queued', 'queued'])
+        with patch.object(jobs.Aside, 'execute', return_value='because'):
+            jobs.worker(claim[0], 'wrong token')
+            self.assertEqual(states()[0], 'running')
+            jobs.worker(*claim)
+            jobs.worker(*claim)
+        reply, = [e for e in runner.snapshot(db, scope)['events'] if e['kind'] == 'reply']
+        self.assertEqual((reply['body'], reply['agent'], reply['exchange']), ('because', 'Codex', dict(question='one')))
+        # A lost process and a worker that ends with an error are answered too, and the next one goes on.
+        _, claim = jobs.schedule(db, key, '')
+        with db:
+            jobs.interrupted(db, claim[0])
+        _, claim = jobs.schedule(db, key, '')
+        with patch.object(jobs.Aside, 'execute', side_effect=Problem('login')):
+            jobs.worker(*claim)
+        jobs.schedule(db, key, '')
+        with db:
+            db.execute("UPDATE aside SET heartbeat=0 WHERE status='running'")
+        jobs.schedule(db, key, '')
+        self.assertEqual(states(), ['done', 'failed', 'failed', 'failed'])
+        self.assertEqual([e['body'] for e in runner.snapshot(db, scope)['events'] if e['kind'] == 'reply'],
+                         ['because', 'interrupted', 'login', 'interrupted'])
+        state = runner.snapshot(db, scope)
+        self.assertEqual((state['status'], state['tasks'][0]['id'], len(state['tasks'])), ('running', work[0], 1))
+        # Neither the next request nor another agent ever hears of them.
+        turns, _ = jobs.history(db, scope['conversation'], 10 ** 9, moved=True)
+        self.assertEqual([t['text'] for t in turns], ['build it'])
+
+    def test_the_manager_stays_for_a_side_question_after_the_work(self):
+        scope = self.start_alone()
+        self.lead(scope, 'done')
+        key = scope['project']
+        self.assertFalse(runner.pending(self.db, key))
+        self.act(scope, 'aside', text='why?')
+        self.assertTrue(runner.pending(self.db, key))
+        self.assertEqual([p['project'] for p in runner.active_projects(self.db)], [key])
+        data = jobs.progress(self.db, scope['conversation'])
+        self.assertEqual((data['status'], data['request'], data['tasks'][0]['step']), ('done', 'build it', 'main'))
+        _, claim = jobs.schedule(self.db, key, '')
+        self.assertTrue(claim)
+        self.act(scope, 'delete', confirmed=True)
+        self.assertFalse(runner.pending(self.db, key))
+        jobs.worker(*claim)  # The question went with its chat.
+
     def test_only_parallel_tasks_are_told_never_to_commit(self):
         spec = store.encode(dict(id='a', depends=[], goal='x'))
-        job = dict(goal='commit this', run='run', round=1, spec=spec, settings=store.encode(SETTINGS), path=str(self.path))
+        job = dict(goal='commit this', run='run', round=1, spec=spec, settings=store.encode(SETTINGS), path=str(self.path),
+                   conversation='')
         main, work, plan = (jobs.instruction(self.db, dict(job, kind=kind)) for kind in ('main', 'work', 'plan'))
         self.assertTrue(main.endswith('commit this'))
         self.assertIn('only as the user or the project instructions direct', main)
@@ -897,7 +1169,7 @@ class HostTest(unittest.TestCase):
         db, key = self.db, scope['project']
         def prompt():
             _, (task, _) = jobs.schedule(db, key, '')
-            job = store.one(db, "SELECT t.*,r.goal,r.settings FROM task t JOIN run r ON t.run=r.id WHERE t.id=?", task)
+            job = store.one(db, "SELECT t.*,r.goal,r.settings,r.conversation FROM task t JOIN run r ON t.run=r.id WHERE t.id=?", task)
             text = jobs.instruction(db, dict(job, path=str(self.path)))
             with db:
                 db.execute("UPDATE task SET status='queued' WHERE id=?", (task,))
@@ -2322,6 +2594,128 @@ class LiveRunner(unittest.TestCase):
         self.assertFalse(git(self.path, 'status', '--porcelain'))
         files = self.call('task', task=state['tasks'][0]['id']) if 'files' not in state['tasks'][0] else state
         self.assertIn('new.txt', json.dumps(files['tasks'][0]))
+
+    def begin(self, profile, text='begin', **options):
+        """The first message of a new chat with this agent."""
+        revision = self.call(conversation='')['projects'][0]['revision']
+        sent = self.call('send', conversation='', projectRevision=revision, text=text, initial=dict(profile=profile), **options)
+        self.assertNotIn('error', sent)
+        return sent
+
+    def more(self, op, text, **options):
+        state = self.call()
+        chat = next(c for c in state['conversations'] if c['id'] == self.cid)
+        sent = self.call(op, text=text, conversationRevision=chat['revision'], **options)
+        self.assertNotIn('error', sent)
+        return sent
+
+    def test_a_message_during_a_turn_reaches_every_provider_exactly_once(self):
+        self.call('register', text=str(self.path))
+        writing = lambda s: s['tasks'] and s['tasks'][0]['result'] == 'working'
+        for profile in PROFILES:
+            exe = profile['agent'].lower()
+            self.install(profile['agent'])
+            for scenario in ('steer', 'late'):
+                with self.subTest(agent=exe, scenario=scenario):
+                    self.scenario(scenario)
+                    before = self.records('prompts').count(exe), self.records('added').count(exe + ' more words')
+                    run = self.begin(profile)['run']
+                    self.wait(writing)
+                    sent = self.more('send', 'more words')
+                    self.assertEqual(sent['run'], run)
+                    self.assertIn([e['state'] for e in sent['events'] if e['kind'] == 'note'], (['queued'], ['sending'], ['sent']))
+                    if exe in ('agy', 'grok'):
+                        # Nothing goes out before this turn is over.
+                        time.sleep(1)
+                        self.assertEqual(self.records('prompts').count(exe), before[0] + 1)
+                        self.assertEqual([e['state'] for e in self.call()['events'] if e['kind'] == 'note'], ['queued'])
+                        (self.home / 'go').touch()
+                    state = self.wait(lambda s: s['status'] == 'done')
+                    (self.home / 'go').unlink(missing_ok=True)
+                    self.assertEqual(state['run'], run)
+                    self.assertEqual([(e['body'], e['state']) for e in state['events'] if e['kind'] == 'note'], [('more words', 'sent')])
+                    answers = [e['body'] for e in state['events'] if e['kind'] == 'assistant']
+                    new = self.records('prompts').count(exe) - before[0], self.records('added').count(exe + ' more words') - before[1]
+                    expected = {('claude', 'steer'): (['heard more words'], (1, 1)),
+                                ('claude', 'late'): (['working\n\nheard more words'], (1, 1)),
+                                ('codex', 'steer'): (['working\n\nheard more words'], (1, 1)),
+                                # Codex refused it, so it has read it only once, in the turn after that.
+                                ('codex', 'late'): (['working', 'direct answer'], (2, 1))}
+                    self.assertEqual((answers, new), expected.get((exe, scenario), (['working', 'ACP answer'], (2, 0))))
+                    if new[0] == 2:
+                        prompt = (self.home / (exe + '-prompt')).read_text()
+                        self.assertTrue(prompt.endswith('more words'))
+                        self.assertNotIn('begin', prompt)
+
+    def test_every_provider_answers_a_side_question_while_it_works(self):
+        self.call('register', text=str(self.path))
+        self.scenario('steer')
+        replies = lambda s: [(e['agent'], e['body'], e['state']) for e in s['events'] if e['kind'] == 'reply']
+        ways = dict(codex='copy read', claude='copy read', agy='text plan', grok='text ask')
+        for profile in PROFILES:
+            agent, exe = profile['agent'], profile['agent'].lower()
+            with self.subTest(agent=exe):
+                self.install(agent)
+                run = self.begin(profile)['run']
+                self.wait(lambda s: s['tasks'] and s['tasks'][0]['result'] == 'working')
+                self.more('aside', 'how far are you?')
+                state = self.wait(replies)
+                self.assertEqual((state['status'], state['run'], len(state['tasks'])), ('running', run, 1))
+                self.assertEqual(replies(state), [(agent, 'beside the work', '')])
+                self.assertEqual([e['state'] for e in state['events'] if e['kind'] == 'aside'], ['done'])
+                self.assertEqual([r for r in self.records('asides') if r.startswith(exe)], [exe + ' ' + ways[exe]])
+                asked = (self.home / (exe + '-aside')).read_text()
+                self.assertTrue(asked.endswith('how far are you?'))
+                data = json.loads(asked.split('\n')[-3])
+                self.assertEqual((data['progress']['status'], data['progress']['request'], data['progress']['writing']),
+                                 ('running', 'begin', 'working'))
+                self.assertEqual([t['text'] for t in data['turns']], [] if 'copy' in ways[exe] else ['begin'])
+                # The work goes on in its own session and never hears of the question.
+                (self.home / 'go').touch()
+                self.more('send', 'more words')
+                state = self.wait(lambda s: s['status'] == 'done')
+                (self.home / 'go').unlink()
+                self.assertNotIn('how far', (self.home / (exe + '-prompt')).read_text())
+                self.more('aside', 'and now?')
+                state = self.wait(lambda s: len(replies(s)) == 2)
+                self.assertEqual(state['status'], 'done')
+        # A copy that cannot be made leaves the chat as text. A limit is named and known from then on.
+        self.scenario('no-copy')
+        self.begin(PROFILES[0], 'hello')
+        self.wait(lambda s: s['status'] == 'done')
+        self.more('aside', 'one')
+        self.wait(replies)
+        self.assertEqual(self.records('asides')[-1], 'codex text read')
+        self.limit('codex')
+        self.more('aside', 'two')
+        state = self.wait(lambda s: len(replies(s)) == 2)
+        self.assertEqual(replies(state)[-1], ('Codex', 'usage_limit', 'failed'))
+        chat = next(c for c in state['conversations'] if c['id'] == self.cid)
+        self.assertEqual(self.call('aside', text='three', conversationRevision=chat['revision'])['error'], 'usage_limit')
+
+    def test_plan_mode_only_reads_until_it_is_approved_even_with_yolo(self):
+        initialize(self.path)
+        self.call('register', text=str(self.path))
+        # Each CLI asks to write while it plans. Nobody may see that card, and nothing may be written.
+        self.scenario('permission')
+        for profile in PROFILES:
+            exe = profile['agent'].lower()
+            with self.subTest(agent=exe):
+                self.install(profile['agent'])
+                before = self.records('writes').count(exe)
+                self.begin(profile, plan=True, yolo=True)
+                state = self.wait(lambda s: s['approvals'])
+                ticket, = state['approvals']
+                self.assertEqual((ticket['kind'], state['status'], json.loads(ticket['body'])),
+                                 ('proposal', 'waiting', dict(files=[])))
+                self.assertIn('the plan', [e['body'] for e in state['events'] if e['kind'] == 'assistant'])
+                self.assertEqual(self.records('writes').count(exe), before)
+                self.assertNotIn('error', self.call('decide', approval=ticket['id'], revision=0, answer=True))
+                self.wait(lambda s: s['status'] == 'done')
+                self.assertEqual(self.records('writes').count(exe), before + 1)
+                planned = dict(codex='read', claude='read', agy='plan', grok='ask')[exe]
+                self.assertEqual([r for r in self.records('modes') if r.startswith(exe)], [exe + ' ' + planned, exe + ' yolo'])
+                self.assertIn('the plan', (self.home / (exe + '-prompt')).read_text())
 
     def test_expired_login_and_inactive_hook_prevent_prompts_for_every_provider(self):
         self.call('register', text=str(self.path))

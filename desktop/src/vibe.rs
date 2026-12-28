@@ -75,6 +75,7 @@ struct PendingDraft {
     key: String,
     text: Option<String>,
     initial: Option<Value>,
+    plan: bool,
 }
 struct PageSelection {
     latest: bool,
@@ -99,6 +100,8 @@ pub(super) struct Panel {
     drafts: HashMap<String, Entity<TextInput>>,
     reference: Option<references::Search>,
     initial: HashMap<String, Value>,
+    /// Chats whose next request stops after its plan.
+    plans: HashSet<String>,
     sent: HashMap<String, PendingDraft>,
     prompt: Option<Prompt>,
     confirmation: modal::Modal,
@@ -287,7 +290,8 @@ impl Panel {
     }
     fn can_send(&self) -> bool {
         let state = self.state();
-        state.connected && !state.running() && !state.busy && !self.switching_page()
+        // During a request the main agent gets it as soon as it can. One that is stopping takes nothing in.
+        state.connected && state.status != "stopping" && !state.busy && !self.switching_page()
     }
     pub(super) fn attached(&mut self, scope: String, id: TabId) {
         self.terminals.retain(|_, tabs| {
@@ -478,6 +482,9 @@ impl Panel {
             && s.ack == sent.id
         {
             self.tabs.sent(&sent.key, &s.conversation);
+            if sent.plan {
+                self.plans.remove(&sent.key);
+            }
             let unchanged = match self.drafts.get(&sent.key) {
                 Some(input) => input.update(cx, |i, cx| {
                     if i.is_composing()

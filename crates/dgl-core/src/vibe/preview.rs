@@ -72,13 +72,16 @@ impl Board {
                 .map_or(&[], |s| s.messages.as_slice()),
         );
         for event in &mut state.events {
-            localize_event(&event.kind, &mut event.body);
+            localize_event(&event.kind, &event.state, &mut event.body);
         }
         for task in &mut state.tasks {
             task.error = error(&task.error).into();
         }
+        for a in &mut state.approvals {
+            localize_approval(&a.kind, &mut a.body);
+        }
         for message in &mut state.messages {
-            localize_event(&message.role, &mut message.body);
+            localize_event(&message.role, &message.state, &mut message.body);
         }
         let mut view = VibeHostOverview {
             project: state.project,

@@ -47,7 +47,9 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val references: VibeReferences? = null,
     val folders: VibeFolders? = null,
     val older: Boolean = false,
-)
+) {
+    val running: Boolean get() = status in listOf("running", "waiting", "stopping")
+}
 
 @Serializable internal data class VibeProgress(
     val phase: String,
@@ -187,6 +189,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val turn: Int = 0,
     val members: List<VibeMember> = emptyList(),
     val excerpt: String = "",
+    val question: String = "",
 )
 
 @Serializable internal data class VibeMessage(
@@ -204,7 +207,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val exchange: VibeExchange? = null,
 ) {
     val isUserAction: Boolean get() = when (role) {
-        "user", "answer", "approved", "declined" -> true
+        "user", "note", "aside", "answer", "approved", "declined" -> true
         else -> false
     }
 
@@ -213,6 +216,25 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
 
     /** How far a tool is. Without a connection nobody knows whether it still runs. */
     fun toolState(connected: Boolean) = if (!connected && state in listOf("running", "waiting")) "" else state
+
+    /** A side question or its answer, which the work never sees. */
+    val isAside: Boolean get() = role == "aside" || role == "reply"
+
+    /** What became of a message sent beside a request. Without a connection nobody knows whether it still waits. */
+    fun delivery(connected: Boolean): String = when ("$role:$state") {
+        "note:queued", "note:sending" -> if (connected) "vibe.note_queued" else ""
+        "note:sent" -> "vibe.note_sent"
+        "note:unsent" -> "vibe.note_unsent"
+        "note:unsure" -> "vibe.note_unsure"
+        "aside:queued", "aside:running" -> if (connected) "vibe.aside_running" else ""
+        else -> ""
+    }
+}
+
+/** The question of a message that starts with `/btw`, empty while it is still being typed. The core reads it the same way. */
+internal fun asideQuestion(text: String): String? {
+    val rest = text.trimStart().takeIf { it.startsWith("/btw") }?.drop(4) ?: return null
+    return rest.trim().takeIf { rest.isEmpty() || rest.first().isWhitespace() }
 }
 
 @Serializable internal data class VibeApproval(
@@ -221,7 +243,10 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val kind: String = "",
     val body: String = "",
     val revision: Long = 0,
-)
+) {
+    /** Something to agree with before the work goes on. It can also be sent back with changes. */
+    val isPlan: Boolean get() = kind == "plan" || kind == "limit" || kind == "proposal"
+}
 
 @Serializable internal data class VibeChanges(
     val id: String = "",

@@ -45,7 +45,8 @@ internal data class VibePlace(
     val conversation: String,
     val file: String?,
 )
-internal data class PendingDraft(val id: String, val key: String, val value: String?, val initial: JsonObject? = null)
+internal data class PendingDraft(val id: String, val key: String, val value: String?, val initial: JsonObject? = null,
+                                 val plan: Boolean = false)
 internal data class HomeLogRow(val host: String, val source: String, val event: VibeEvent) {
     val key get() = "$host:${event.seq}"
 }
@@ -206,8 +207,10 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     private var logReceipt: String? = null
     var warning by mutableStateOf("")
     val overview get() = hosts[host] ?: VibeHostOverview()
-    val running get() = overview.status in listOf("running", "waiting", "stopping")
+    val running get() = overview.running
     val canSubmit get() = overview.connected && !overview.busy && !loadingPage
+    /** During a request the main agent gets it as soon as it can. One that is stopping takes nothing in. */
+    val canSend get() = canSubmit && overview.status != "stopping"
     val project get() = overview.projects.find { it.id == overview.project }
     val chat get() = if (loadingPage) null else overview.conversations.find { it.id == overview.conversation }
     val scope get() = "$host:${overview.project}"
@@ -219,6 +222,11 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     // the project's defaults, even while another device edits those defaults.
     private val overrides = mutableStateMapOf<String, JsonObject>()
     val initialOptions get() = if (overview.conversation.isEmpty()) overrides[key] else null
+    /** Chats whose next request stops after its plan. */
+    private val plans = mutableStateMapOf<String, Unit>()
+    var planning: Boolean
+        get() = key in plans
+        set(on) { if (on) plans[key] = Unit else plans.remove(key) }
     val composerChoice get() = chat?.profile as? JsonObject ?: initialOptions?.get("profile")
         ?: project?.settings.getField("main")
     val composerProfile get() = composerChoice.profile()
@@ -508,7 +516,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             if (sending) {
                 // A submodule prompt sends its own message and never consumes composer text.
                 val text = q.str("text").takeUnless { "target" in q }
-                pendingDrafts[host] = PendingDraft(id, key, text, initial)
+                pendingDrafts[host] = PendingDraft(id, key, text, initial, plan = "plan" in q)
             }
             // Lock controls before the next frame can deliver another click.
             hosts[host] = overview.accepting(q)
@@ -543,7 +551,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (hooks != null) prompt = prompt?.copy(hooks = hooks)
     }
     fun send() {
-        if (!canSubmit || running) return
+        if (!canSend) return
         val draft = drafts[key] ?: return
         if (draft.composition != null || draft.text.isBlank()) return
         if (composerProfile.isEmpty()) {
@@ -551,7 +559,17 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             go(VibeScreen.Models)
             return
         }
-        submit(command("send","text" to draft.text))
+        val aside = asideQuestion(draft.text)
+        if (aside != null && chat == null) warning = t("vibe.aside_first")
+        if (aside != null && (chat == null || aside.isEmpty())) return
+        submit(JsonObject(buildMap {
+            putAll(command("send","text" to draft.text))
+            if (running) {
+                // Every piece of a streaming answer changes the version. Name the chat instead.
+                put("project", JsonPrimitive(overview.project))
+                put("conversation", JsonPrimitive(overview.conversation))
+            } else if (aside == null && planning) put("plan", JsonPrimitive(true))
+        }))
     }
     fun attach(value: String): Boolean {
         val old = drafts[key] ?: TextFieldValue()
@@ -657,6 +675,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                 if (state.connected && state.error.isEmpty() && sent.id == state.ack && sent.key == "$projectKey:")
                     tabs.sent(sent.key, state.conversation)
                 val draft = drafts[sent.key]
+                if (sent.plan && state.connected && state.error.isEmpty() && sent.id == state.ack) plans.remove(sent.key)
                 if (state.connected && sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() && draft?.composition == null) {
                     if (sent.value != null) {
                         drafts.remove(sent.key)

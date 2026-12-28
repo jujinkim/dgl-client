@@ -16,6 +16,11 @@ fn level(v: &Value) -> Result<u64> {
 fn string(v: &Value) -> Result<&str> {
     v.as_str().ok_or(Error::InvalidArgument)
 }
+/// The question of a message that starts with `/btw`. Empty while it is still being typed.
+pub fn aside(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix("/btw")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
 
 impl VibeHostOverview {
     fn checked_approval(&self, input: &Value) -> Result<&VibeApproval> {
@@ -140,6 +145,13 @@ impl VibeHostOverview {
         if !matches!(op, "snapshot" | "install" | "register" | "usage") {
             require(project.is_some())?;
         }
+        // Only a new run can start with a plan. What is sent during one belongs to that run.
+        if let Some(plan) = input.get("plan") {
+            require(op == "send" && plan.is_boolean() && !(plan == true && self.running()))?;
+            if plan == true {
+                q["plan"] = true.into();
+            }
+        }
         if let Some(target) = input["target"].as_str().filter(|v| !v.is_empty()) {
             require(matches!(op, "git" | "diff" | "module" | "send") && model::valid_path(target))?;
             q["target"] = target.into();
@@ -178,7 +190,24 @@ impl VibeHostOverview {
                 )?;
                 q["run"] = self.run.clone().into();
             }
-            "send" => require(!self.running() && (self.conversation.is_empty() || chat.is_some()))?,
+            "send" => {
+                let target = q.get("target").is_some();
+                if let Some(question) = aside(string(&input["text"])?).filter(|_| !target) {
+                    // A copy of the main agent answers beside the work. There is nothing to copy before that.
+                    require(chat.is_some() && !question.is_empty())?;
+                    require(question.chars().count() <= 8192)?;
+                    let text = question.into();
+                    q["op"] = "aside".into();
+                    q["text"] = text;
+                    for choice in ["yolo", "plan"] {
+                        q.as_object_mut().unwrap().remove(choice);
+                    }
+                } else {
+                    require(self.conversation.is_empty() || chat.is_some())?;
+                    // The host adds it to the running request, or starts the next one if that has just ended.
+                    require(!self.running() || (self.status != "stopping" && !target))?;
+                }
+            }
             "stop" => {
                 require(self.running() && input["run"] == self.run)?;
                 q["run"] = self.run.clone().into();
@@ -215,12 +244,12 @@ impl VibeHostOverview {
                 let a = self.checked_approval(input)?;
                 require(matches!(
                     a.kind.as_str(),
-                    "plan" | "limit" | "permission" | "question"
+                    "plan" | "limit" | "proposal" | "permission" | "question"
                 ))?;
                 q["approval"] = a.id.clone().into();
                 q["revision"] = a.revision.into();
                 if op == "revise" {
-                    require(matches!(a.kind.as_str(), "plan" | "limit"))?;
+                    require(a.is_plan())?;
                 } else if a.kind == "question" && input["answer"] != false {
                     let answer = string(&input["text"])?;
                     require(!answer.trim().is_empty() && answer.chars().count() <= 8192)?;

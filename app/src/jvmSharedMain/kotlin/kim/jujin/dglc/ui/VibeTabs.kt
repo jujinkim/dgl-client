@@ -269,15 +269,17 @@ private fun VibeMemory.tabTitle(page: VibeTab): String {
 }
 
 // Keep the transcript readable without the active renderer's selection, copy or file actions.
-@Composable private fun PreviewMessage(message: VibeMessage) {
-    message.exchange?.let { x ->
+@Composable private fun PreviewMessage(message: VibeMessage, connected: Boolean) {
+    message.exchange?.takeUnless { message.isAside }?.let { x ->
         ExchangeCard(message, x) { ExchangeExcerpt(x.excerpt.ifEmpty { message.body }) }
         return
     }
     val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!message.isUserAction) AgentLogo(message.agent, 14.dp)
+        if (message.isAside) AsideTag()
         VLabel(if (message.isUserAction) t("vibe.you") else message.author.ifEmpty { t("vibe.main") })
+        DeliveryLabel(message, connected)
     }
     if (message.blocks.isEmpty()) Text(message.body, fontSize = 14.sp, lineHeight = 20.sp)
     for (block in message.blocks) when (block) {
@@ -310,7 +312,7 @@ private fun VibeMemory.tabTitle(page: VibeTab): String {
                     VStatus("waiting")
                     Text(it.body)
                 }
-                items(state?.messages.orEmpty().asReversed().take(PreviewRows), key = { it.seq }) { PreviewMessage(it) }
+                items(state?.messages.orEmpty().asReversed().take(PreviewRows), key = { it.seq }) { PreviewMessage(it, current.connected) }
                 if (state == null && page.conversation != "") notice("preview.loading")
                 else if (state?.messages.isNullOrEmpty() && state?.approvals.isNullOrEmpty()) item {
                     Text(startHint(profile, current.takeIf { it.project == page.project }),

@@ -88,8 +88,7 @@ def manage(key, generation):
                     del children[task]
                     with db:
                         db.execute('BEGIN IMMEDIATE')
-                        if db.execute('SELECT 1 FROM task WHERE id=?', (task,)).fetchone():
-                            jobs.fail(db, task, 'interrupted')
+                        jobs.interrupted(db, task)
             active, claim = jobs.schedule(db, key, generation)
             if active or children:
                 idle = time.monotonic()
@@ -99,7 +98,7 @@ def manage(key, generation):
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 except OSError:
                     with db:
-                        jobs.fail(db, claim[0], 'interrupted')
+                        jobs.interrupted(db, claim[0])
                 continue
             if time.monotonic() - idle >= IDLE:
                 with db:
@@ -115,13 +114,14 @@ def manage(key, generation):
 
 
 def pending(db, key):
-    return db.execute("""SELECT 1 FROM run r JOIN conversation c ON c.id=r.conversation
-                         WHERE c.project=? AND r.status IN ('running','waiting','stopping')""", (key,)).fetchone()
+    return any(row['project'] == key for row in active_projects(db))
 
 
 def active_projects(db):
-    return rows(db, """SELECT DISTINCT c.project FROM conversation c JOIN run r ON c.id=r.conversation
-                       WHERE r.status IN ('running','waiting','stopping')""")
+    return rows(db, """SELECT c.project FROM conversation c JOIN run r ON c.id=r.conversation
+                       WHERE r.status IN ('running','waiting','stopping') UNION
+                       SELECT c.project FROM conversation c JOIN aside a ON c.id=a.conversation
+                       WHERE a.status IN ('queued','running')""")
 
 
 def maintain(db, key, q, mux):
@@ -142,6 +142,8 @@ def maintain(db, key, q, mux):
                 settings = json.loads(item['settings'])
                 require(all(p['agent'] != agent for p in [settings['main'], *settings['roles'].values(),
                                                           *settings.get('fallback', [])]), 'busy')
+            for item in rows(db, "SELECT profile FROM aside WHERE status IN ('queued','running')"):
+                require(json.loads(item['profile'])['agent'] != agent, 'busy')
             db.execute('DELETE FROM maintenance WHERE started<?', (now() - 300,))
             db.execute('INSERT INTO maintenance VALUES(?,?,?)', (agent, q['id'], now()))
             db.execute('DELETE FROM agent_profile WHERE agent=?', (agent,))
@@ -274,6 +276,9 @@ def change(db, q, mux):
     # Older clients do not send it. Their requests keep a reviewer or the user in the loop.
     yolo = q.get('yolo', False)
     require(type(yolo) is bool and ('yolo' not in q or op in ('send', 'restart')))
+    # The agent first writes a plan and waits, whatever the mode is.
+    propose = q.get('plan', False)
+    require(type(propose) is bool and ('plan' not in q or op == 'send'))
     if op in ('register', 'importSession'):
         importing = op == 'importSession'
         folder = project_folder(q['path'] if importing else q['text'])
@@ -319,7 +324,7 @@ def change(db, q, mux):
                        (cid, key, title, orchestrate, profile, int(first_send)))
             if first_send:
                 conversation = one(db, 'SELECT * FROM conversation WHERE id=?', cid)
-                jobs.submit(db, project, conversation, q['text'], q.get('target', '.'), yolo=yolo)
+                jobs.submit(db, project, conversation, q['text'], q.get('target', '.'), yolo=yolo, propose=propose)
         if op == 'module':
             require(q.get('confirmed') is True and not busy(db, path), 'busy')
             git.submodule(path, q['target'], q['commit'], q['current'])
@@ -332,11 +337,16 @@ def change(db, q, mux):
         one(db, """SELECT a.id FROM approval a JOIN run r ON r.id=a.run
                   WHERE a.id=? AND r.conversation=? AND r.status IN ('running','waiting')""", q['approval'], cid)
         if op == 'revise':
-            ticket = one(db, """SELECT r.id,r.goal,r.settings FROM approval a JOIN run r ON r.id=a.run
-                    WHERE a.id=? AND a.kind IN ('plan','limit') AND r.status='waiting'""", q['approval'])
-            jobs.decide(db, dict(q, answer=False))
-            goal = ticket['goal'] + '\nPlan revision requested: ' + label(q['text'], 8192)
-            jobs.submit(db, project, conv, goal, revision_of=ticket)
+            ticket = one(db, """SELECT r.id,r.goal,r.settings,a.kind FROM approval a JOIN run r ON r.id=a.run
+                    WHERE a.id=? AND a.revision=? AND a.answer IS NULL AND a.kind IN ('plan','limit','proposal')
+                    AND r.status='waiting'""", q['approval'], q['revision'])
+            if ticket['kind'] == 'proposal':
+                jobs.add_note(db, ticket['id'], cid, label(q['text'], 8192))
+            else:
+                goal = jobs.carry(db, cid, ticket['goal'])
+                jobs.decide(db, dict(q, answer=False))
+                goal += '\nPlan revision requested: ' + label(q['text'], 8192)
+                jobs.submit(db, project, conv, goal, revision_of=ticket)
         elif op == 'decide':
             jobs.decide(db, q)
         else:
@@ -364,6 +374,12 @@ def change(db, q, mux):
                 WHERE r.conversation=? AND w.status NOT IN ('clean','applied')""", (cid,)).fetchone(), 'conflict')
             db.execute('DELETE FROM conversation WHERE id=?', (cid,))
             cid = ''
+        elif op == 'aside':
+            jobs.ask_aside(db, project, conv, q['text'])
+        elif op == 'send' and active:
+            # The request may have ended while this was on its way. Then it is simply the next one.
+            require(not propose and not q.get('target'), 'busy')
+            jobs.add_note(db, active[0], cid, q['text'])
         elif op in ('send', 'restart'):
             require(not active, 'busy')
             goal, target = q.get('text'), q.get('target', '.')
@@ -371,8 +387,10 @@ def change(db, q, mux):
                 require(q.get('confirmed') is True, 'approval')
                 previous = one(db, 'SELECT id,goal,settings,status FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1', cid)
                 require(previous['status'] in ('failed', 'stopped') and q.get('run') == previous['id'], 'stale')
-                goal, target = previous['goal'], json.loads(previous['settings']).get('target', '.')
-            jobs.submit(db, project, conv, goal, target, yolo=yolo)
+                settings = json.loads(previous['settings'])
+                goal, target = jobs.carry(db, cid, previous['goal']), settings.get('target', '.')
+                propose = 'proposal' in settings
+            jobs.submit(db, project, conv, goal, target, yolo=yolo, propose=propose)
         elif op == 'stop':
             require(active and active[0] == q['run'], 'stale')
             jobs.stop(db, active[0])
@@ -431,7 +449,7 @@ def summaries(db):
 
 def home_page(db, before):
     # Includes archived conversations even when they have no overview card.
-    events = rows(db, """SELECT e.seq,e.time,e.kind,e.task,e.agent,substr(e.body,1,240) body,
+    events = rows(db, """SELECT e.seq,e.time,e.kind,e.task,e.agent,coalesce(e.state,'') AS state,substr(e.body,1,240) body,
         length(e.body)>240 AS truncated,t.profile,c.project,e.conversation,c.name AS conversationName
         FROM event e JOIN conversation c ON c.id=e.conversation LEFT JOIN task t ON e.task=t.id
         WHERE e.kind!='stream' AND e.seq<? ORDER BY e.seq DESC LIMIT 121""", before)
@@ -631,7 +649,7 @@ def snapshot(db, q):
     # A suffix can start halfway through a code block. Send the complete main
     # stream and selected result, and defer other large reports until selected.
     state['tasks'] = rows(db, """SELECT id,coalesce(round,0) AS round,kind,spec,profile,origin,status,error,files,cwd,
-                            CASE WHEN id=? OR (kind='main' AND status='running') OR length(result)<=8192
+                            CASE WHEN id=? OR (kind IN ('main','propose') AND status='running') OR length(result)<=8192
                                  THEN result ELSE '' END AS result
                             FROM task WHERE run=? ORDER BY rowid""", q.get('task', q.get('resultTask')), run['id'])
     plans = {}

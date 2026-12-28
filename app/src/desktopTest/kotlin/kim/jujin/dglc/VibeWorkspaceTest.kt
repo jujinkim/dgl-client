@@ -81,7 +81,6 @@ class VibeWorkspaceTest {
             conversations = listOf(VibeConversation("c", profile = profile)),
             references = VibeReferences(id = "files", paths = listOf("src/".repeat(60))))
         for (running in listOf(false, true)) {
-            val label = t(if (running) "vibe.stop" else "vibe.send")
             for ((width, height, scale) in listOf(Triple(280, 132, 1f), Triple(320, 240, 2f), Triple(360, 460, 1.5f),
                 Triple(448, 192, 1f), Triple(640, 88, 1f), Triple(840, 480, 1f))) {
                 val view = VibeMemory()
@@ -94,28 +93,44 @@ class VibeWorkspaceTest {
                 var checked = false
                 var yolo = true
                 inspectVibePanel(width, height, scale, { view.Conversation(false, yolo, { yolo = it }) { checked = it } }) { nodes ->
-                    val primary = nodes.vibeControl(label).boundsInRoot
-                    val checkbox = nodes.vibeControl(t("vibe.enter_send"))
-                    for (bounds in listOf(primary, checkbox.boundsInRoot)) {
-                        assertTrue(bounds.width >= 48 && bounds.height >= 48 && bounds.right <= width && bounds.bottom <= height,
-                            "$width x $height ($scale) $label $bounds")
+                    fun has(label: String) = nodes.any { node ->
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
                     }
-                    assertFalse(primary.overlaps(checkbox.boundsInRoot))
-                    assertEquals(Role.Checkbox, checkbox.config[SemanticsProperties.Role])
-                    assertTrue(checkbox.config[SemanticsActions.OnClick].action!!.invoke())
-                    assertTrue(checked)
+                    val size = "$width x $height ($scale)"
+                    val rows = has("@")
+                    val field = nodes.single { it.config.contains(SemanticsActions.SetText) }.boundsInRoot
                     // Heights that leave one row keep only the draft and its essential controls.
-                    val chip = "${t("vibe.yolo_short")} ${t("vibe.on")}"
-                    if (nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "@" } == true }) {
-                        val toggle = nodes.vibeControl(chip)
-                        val bounds = toggle.boundsInRoot
+                    val labels = buildList {
+                        add(t("vibe.send"))
+                        if (running) add(t("vibe.stop"))
+                        if (rows || !running || width >= 600) add(t("vibe.enter_send"))
+                        if (rows) {
+                            add("${t("vibe.yolo_short")} ${t("vibe.on")}")
+                            if (!running) add("${t("vibe.plan_mode")} ${t("vibe.off")}")
+                        } else assertTrue(height < 460, size)
+                    }
+                    val controls = labels.map { nodes.vibeControl(it) }
+                    val all = controls.map { it.boundsInRoot } + field
+                    all.forEachIndexed { i, bounds ->
                         assertTrue(bounds.width >= 48 && bounds.height >= 48 && bounds.right <= width && bounds.bottom <= height,
-                            "$width x $height ($scale) $chip $bounds")
-                        assertFalse(bounds.overlaps(primary) || bounds.overlaps(checkbox.boundsInRoot))
+                            "$size ${labels.getOrNull(i)} $bounds")
+                        assertTrue(all.drop(i + 1).none(bounds::overlaps), "$size ${labels.getOrNull(i)} $bounds")
+                    }
+                    // A path suggestion takes half of what the controls leave.
+                    if ("@" !in draft) assertTrue(field.width >= 100, "$size $field")
+                    assertEquals(rows && !running, has("${t("vibe.plan_mode")} ${t("vibe.off")}"))
+                    val send = all.first()
+                    assertTrue(all.none { it.right > send.right && it.bottom >= send.bottom }, "$size $send")
+                    controls.find { it.config.getOrNull(SemanticsProperties.Role) == Role.Checkbox }?.let {
+                        assertTrue(it.config[SemanticsActions.OnClick].action!!.invoke())
+                        assertTrue(checked)
+                    }
+                    if (rows) {
+                        val toggle = nodes.vibeControl("${t("vibe.yolo_short")} ${t("vibe.on")}")
                         assertEquals(t("vibe.on"), toggle.config[SemanticsProperties.StateDescription])
                         assertTrue(toggle.config[SemanticsActions.OnClick].action!!.invoke())
                         assertFalse(yolo)
-                    } else assertTrue(height < 460, "$width x $height ($scale)")
+                    }
                 }
             }
         }
@@ -853,7 +868,7 @@ class VibeWorkspaceTest {
     }
 
     @Test fun handoffDecisionsBelongToTheUserEvenWithAnAgentOnTheTask() {
-        for (role in listOf("user", "answer", "approved", "declined")) {
+        for (role in listOf("user", "note", "aside", "answer", "approved", "declined")) {
             val message = vibeJson.decodeFromString<VibeMessage>("""{"role":"$role","agent":"Codex"}""")
             assertTrue(message.isUserAction)
             assertEquals("Codex", message.agent)
@@ -892,10 +907,96 @@ class VibeWorkspaceTest {
         assertEquals("01:03", elapsedTurn(start, 74000))
         assertEquals(activity, live.accepting(command("older")).progress)
         assertEquals("vibe.stopping", live.accepting(command("stop")).progress?.phase)
+        assertEquals(activity, live.accepting(command("send")).progress, "Another message does not hide the work")
         view.unbind(view.host)
         assertNull(view.overview.progress)
         view.accept(view.host, draft)
         assertNull(view.overview.progress)
+    }
+
+    @Test fun messagesDuringARequestNameTheirChatAndSideQuestionsStayApart() {
+        val client = client()
+        val view = VibeMemory()
+        view.host = "lab"
+        view.bind(client)
+        val state = VibeHostOverview(version = 3, connected = true, installed = true, project = "p", conversation = "c",
+            conversations = listOf(VibeConversation("c", profile = buildJsonObject { put("model", "test") })))
+        view.go(VibeScreen.Chat)
+        fun send(text: String, now: VibeHostOverview): JsonObject? {
+            view.accept(view.host, now)
+            view.pending = null
+            view.editDraft(view.key, TextFieldValue(text))
+            val count = client.requests.size
+            view.send()
+            if (client.requests.size == count) {
+                assertEquals(text, view.drafts[view.key]?.text)
+                return null
+            }
+            view.accept(view.host, now.copy(ack = "request-${count + 1}"))
+            assertNull(view.drafts[view.key])
+            return vibeJson.parseToJsonElement(client.requests.last()) as JsonObject
+        }
+        for (status in listOf("running", "waiting")) {
+            val sent = assertNotNull(send("use tabs", state.copy(status = status)))
+            assertEquals(listOf("p", "c", ""), listOf("project", "conversation", "plan").map(sent::str))
+        }
+        assertNull(send("too late", state.copy(status = "stopping")))
+        assertNull(send("/btw ", state.copy(status = "running")))
+        // The switch waits for a request it can apply to and stays off after that.
+        view.planning = true
+        assertEquals("", assertNotNull(send("/btw why?", state)).str("plan"))
+        assertEquals("", assertNotNull(send("use tabs", state.copy(status = "running"))).str("plan"))
+        assertTrue(view.planning)
+        val planned = assertNotNull(send("rename it", state))
+        assertEquals(listOf("", "", "true"), listOf("project", "conversation", "plan").map(planned::str))
+        assertFalse(view.planning)
+        assertEquals("", assertNotNull(send("and this", state)).str("plan"))
+        // A rejected request keeps the choice with its draft.
+        view.planning = true
+        view.accept(view.host, state)
+        view.editDraft(view.key, TextFieldValue("again"))
+        view.send()
+        view.accept(view.host, state.copy(error = "rejected"))
+        assertTrue(view.planning)
+        // A new chat has nobody to ask yet.
+        val new = state.copy(conversation = "", projects = listOf(VibeProject("p",
+            settings = vibeJson.parseToJsonElement("{\"main\":{\"model\":\"test\"}}"))))
+        assertNull(send("/btw hello?", new))
+        assertEquals(t("vibe.aside_first"), view.warning)
+        assertEquals(listOf(null, null, "", "why?"), listOf("btw", "/btwx", " /btw", "/btw\n why? ").map(::asideQuestion))
+
+        val live = vibeJson.decodeFromString<VibeHostOverview>("""{"messages":[
+            {"role":"note","state":"queued"},{"role":"note","state":"sending"},{"role":"note","state":"sent"},
+            {"role":"note","state":"unsent"},{"role":"note","state":"unsure"},{"role":"aside","state":"running"},
+            {"role":"aside","state":"done"},{"role":"reply","state":"failed","exchange":{"question":"why?"}},{"role":"user"}
+        ]}""").messages
+        val fixed = listOf("vibe.note_sent", "vibe.note_unsent", "vibe.note_unsure")
+        assertEquals(listOf("vibe.note_queued", "vibe.note_queued") + fixed + listOf("vibe.aside_running", "", "", ""),
+            live.map { it.delivery(true) })
+        assertEquals(listOf("", "") + fixed + listOf("", "", "", ""), live.map { it.delivery(false) })
+        assertEquals(listOf("aside", "aside", "reply"), live.filter { it.isAside }.map { it.role })
+        assertEquals("why?", live[7].exchange?.question)
+    }
+
+    @Test fun planCardStartsTheWorkAndSideAnswersRepeatTheirQuestion() {
+        val client = client()
+        val view = VibeMemory()
+        view.host = "lab"
+        view.bind(client)
+        view.go(VibeScreen.Chat)
+        val state = VibeHostOverview(version = 1, connected = true, installed = true, project = "p", conversation = "c",
+            status = "waiting", run = "run", approvals = listOf(VibeApproval("a", "t", "proposal", "Start?", 4)),
+            messages = listOf(VibeMessage(1, "note", "Keep manual mode", state = "sent"),
+                VibeMessage(2, "reply", "In retry()", agent = "Codex", exchange = VibeExchange(question = "Which file?"))))
+        view.accept(view.host, state)
+        view.pending = null
+        inspectVibePanel(420, 900, content = { view.Conversation(false) {} }) { nodes ->
+            val labels = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+            for (label in listOf("/btw", "Which file?", t("vibe.note_sent"))) assertContains(labels, label)
+            for (label in listOf("vibe.decline", "vibe.revise", "vibe.stop", "vibe.send")) nodes.vibeControl(t(label))
+            assertTrue(nodes.vibeControl(t("vibe.start_work")).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertEquals(command("decide", "approval" to "a", "revision" to 4L, "answer" to true).toString(), client.requests.single())
     }
 
     @Test fun failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun() {
@@ -1211,8 +1312,8 @@ class VibeWorkspaceTest {
         view.go(VibeScreen.Chat)
         val ready = VibeHostOverview(connected = true, project = "p")
         val selected = TextFieldValue("keep this", TextRange(9, 5))
-        for (state in listOf(ready.copy(connected = false), ready.copy(busy = true), ready.copy(status = "running"),
-            ready.copy(status = "waiting"), ready.copy(status = "stopping"))) {
+        for (state in listOf(ready.copy(connected = false), ready.copy(busy = true),
+            ready.copy(status = "stopping"))) {
             view.accept(view.host, state)
             view.editDraft(view.key, selected)
             for (pressed in listOf(Key.Enter, Key.NumPadEnter)) {

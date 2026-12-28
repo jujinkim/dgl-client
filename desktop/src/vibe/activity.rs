@@ -30,6 +30,7 @@ fn bucket(item: &VibeSummary) -> usize {
 pub(super) fn goal(task: &VibeTask) -> String {
     match task.kind.as_str() {
         "plan" => t("vibe.plan"),
+        "propose" => t("vibe.proposal"),
         "review" => t("vibe.review"),
         "main" => t("vibe.main"),
         _ => &task.spec.goal,
@@ -69,7 +70,32 @@ pub(super) fn composer_panel(p: theme::Palette) -> Div {
         .px(px(GUTTER))
 }
 
-pub(super) fn message(p: theme::Palette, m: &VibeMessage, logo: Option<Svg>, body: Div) -> Div {
+/// A side question and its answer stand out from the work they run beside.
+fn aside_tag(p: theme::Palette) -> Div {
+    div()
+        .flex_shrink_0()
+        .px_1()
+        .rounded_sm()
+        .bg(rgb(p.selection))
+        .text_color(rgb(p.accent))
+        .font_family(platform::TERMINAL_FONT)
+        .child("/btw")
+}
+
+pub(super) fn message(
+    p: theme::Palette,
+    m: &VibeMessage,
+    connected: bool,
+    logo: Option<Svg>,
+    body: Div,
+) -> Div {
+    let aside = matches!(m.role.as_str(), "aside" | "reply");
+    let question = m
+        .exchange
+        .as_ref()
+        .map(|x| x.question.clone())
+        .filter(|q| !q.is_empty());
+    let delivery = m.delivery(connected);
     let who = if m.is_user_action() {
         t("vibe.you").into()
     } else if m.agent.is_empty() {
@@ -79,6 +105,15 @@ pub(super) fn message(p: theme::Palette, m: &VibeMessage, logo: Option<Svg>, bod
     };
     let message = if m.is_user_action() {
         group(p).gap_1()
+    } else if aside {
+        group(p)
+            .gap_1()
+            .border_l_2()
+            .border_color(rgb(if m.state == "failed" {
+                p.danger
+            } else {
+                p.accent
+            }))
     } else {
         column().gap_1().px(px(GUTTER + 1.)).py_1()
     };
@@ -92,12 +127,29 @@ pub(super) fn message(p: theme::Palette, m: &VibeMessage, logo: Option<Svg>, bod
                     p.accent
                 }))
                 .children(logo.filter(|_| !m.is_user_action()))
+                .when(aside, |d| d.gap_2().child(aside_tag(p)))
                 .child(title(format!(
                     "{who} {}",
                     if m.streaming { "…" } else { "" }
                 )))
+                .when(!delivery.is_empty(), |d| {
+                    let lost = matches!(m.state.as_str(), "unsent" | "unsure");
+                    d.gap_2().child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(if lost { p.caution } else { p.muted }))
+                            .child(t(delivery)),
+                    )
+                })
                 .child(stamp(m.time)),
         )
+        .children(question.map(|q| {
+            div()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(rgb(p.muted))
+                .child(q)
+        }))
         .child(body)
 }
 
@@ -689,7 +741,11 @@ impl Desktop {
             } else {
                 self.cmd(
                     format!("{prefix}-approve-{}", a.id),
-                    t("vibe.approve"),
+                    t(if a.kind == "proposal" {
+                        "vibe.start_work"
+                    } else {
+                        "vibe.approve"
+                    }),
                     q,
                     cx,
                 )
@@ -699,7 +755,7 @@ impl Desktop {
             .text_color(rgb(p.accent))
             .font_weight(FontWeight::SEMIBOLD),
         );
-        if matches!(a.kind.as_str(), "plan" | "limit") {
+        if a.is_plan() {
             buttons = buttons.child(self.ask(
                 format!("{prefix}-revise-{}", a.id),
                 t("vibe.revise"),
@@ -732,6 +788,7 @@ impl Desktop {
         let label = match a.kind.as_str() {
             "question" => "vibe.question",
             "plan" => "vibe.plan",
+            "proposal" => "vibe.proposal",
             "limit" => "vibe.limit",
             "permission" => "vibe.permission",
             _ => return column().child(t("vibe.protocol")),
@@ -785,12 +842,42 @@ impl Desktop {
             self.vibe.open_setup(Models);
             return;
         }
-        let value = i.content.to_string();
-        self.dispatch(
-            self.vibe.state().version,
-            json!({"op":"send","text":value}),
-            cx,
-        );
+        let state = self.vibe.state();
+        let mut q = json!({"op":"send","text":i.content.as_ref()});
+        let aside = dgl_core::vibe::aside(&i.content);
+        if aside.is_some_and(|question| question.is_empty() || state.chat().is_none()) {
+            return; // The line above the message says what is missing.
+        }
+        if state.running() {
+            // Every piece of a streaming answer changes the version. Name the chat instead.
+            q["project"] = state.project.clone().into();
+            q["conversation"] = state.conversation.clone().into();
+        } else if aside.is_none() && self.vibe.plans.contains(&key) {
+            q["plan"] = true.into();
+        }
+        self.dispatch(state.version, q, cx);
+    }
+
+    /// Shown while a side question is typed, because it goes somewhere else than every other message.
+    fn aside_hint(&self, draft: &Entity<TextInput>, cx: &App) -> Option<Div> {
+        dgl_core::vibe::aside(&draft.read(cx).content)?;
+        let p = self.palette;
+        let state = self.vibe.state();
+        Some(
+            row()
+                .debug_selector(|| "v-aside-hint".into())
+                .items_start()
+                .gap_2()
+                .pb_1()
+                .text_size(px(12.))
+                .text_color(rgb(p.muted))
+                .child(UiIcon::Info.render(p.muted))
+                .child(div().flex_1().min_w_0().child(t(if state.chat().is_some() {
+                    "vibe.aside_hint"
+                } else {
+                    "vibe.aside_first"
+                }))),
+        )
     }
     fn chat_row(&self, key: &str, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let chat = &self.vibe.chats[key];
@@ -875,7 +962,7 @@ impl Desktop {
                                 ),
                         ),
                     )
-                } else if let Some(x) = &m.exchange {
+                } else if let Some(x) = m.exchange.as_ref().filter(|_| m.role != "reply") {
                     item.child(self.exchange_row(key, m, x, chat.expanded.contains(&seq), cx))
                 } else if m.role == "tool" {
                     let opened = chat.expanded.contains(&seq);
@@ -962,7 +1049,13 @@ impl Desktop {
                 } else {
                     let body =
                         self.markdown(&format!("v-msg-{seq}"), &m.body, &m.blocks, &m.links, cx);
-                    item.child(message(p, m, self.logo(&m.agent, 16.), body))
+                    item.child(message(
+                        p,
+                        m,
+                        state.connected,
+                        self.logo(&m.agent, 16.),
+                        body,
+                    ))
                 }
             }
         }
@@ -973,7 +1066,15 @@ impl Desktop {
         let key = self.vibe.key();
         let p = self.palette;
         let draft = self.composer(cx);
-        draft.update(cx, |i, _| i.palette = p);
+        let running = self.vibe.state().running();
+        draft.update(cx, |i, _| {
+            i.palette = p;
+            i.set_placeholder(if running {
+                "vibe.message_running"
+            } else {
+                "vibe.message"
+            });
+        });
         let v = &self.vibe;
         let state = v.state();
         if state.selected().is_none()
@@ -1090,6 +1191,8 @@ impl Desktop {
             )
             .child(self.team_chip(width >= 560., cx))
             .child(self.yolo_chip(cx))
+            // It decides how the next request starts, so it has no meaning during one.
+            .when(!running, |controls| controls.child(self.plan_chip(cx)))
             .child(
                 self.vcheckbox(
                     "v-enter-send",
@@ -1105,24 +1208,32 @@ impl Desktop {
                 .whitespace_nowrap()
                 .native_tooltip(t("vibe.enter_send_hint")),
             );
-        let send = if state.running() {
-            self.cmd(
-                "v-stop",
-                t("vibe.stop"),
-                json!({"op":"stop","run":state.run}),
-                cx,
+        let prominent = |button: Stateful<Div>| {
+            button
+                .flex_shrink_0()
+                .h(px(30.))
+                .min_w(px(64.))
+                .font_weight(FontWeight::SEMIBOLD)
+        };
+        let stop = running.then(|| {
+            prominent(
+                self.cmd(
+                    "v-stop",
+                    t("vibe.stop"),
+                    json!({"op":"stop","run":state.run}),
+                    cx,
+                )
+                .border_color(rgb(p.danger))
+                .text_color(rgb(p.danger))
+                .bg(rgb(p.input)),
             )
-            .border_color(rgb(p.danger))
-            .text_color(rgb(p.danger))
-            .bg(rgb(p.input))
-        } else {
+        });
+        let send = prominent(
             self.vbtn("v-send", t("vibe.send"), cx, |s, _, cx| s.send_vibe(cx))
                 .bg(rgb(p.accent_fill))
-                .text_color(rgb(p.on_accent))
-        }
-        .h(px(30.))
-        .min_w(px(64.))
-        .font_weight(FontWeight::SEMIBOLD);
+                .text_color(rgb(p.on_accent)),
+        );
+        let hint = self.aside_hint(&draft, cx);
         let connected = state.connected;
         let chat = self.vibe.chats.entry(key.clone()).or_default();
         chat.sync(rows);
@@ -1149,11 +1260,14 @@ impl Desktop {
             .children(progress)
             .child(
                 composer_panel(p)
+                    .children(hint)
                     .child(self.reference_view(draft, cx))
                     .when(connected, |composer| {
                         composer.child(
                             row()
+                                .gap_1()
                                 .child(div().flex_1().min_w_0().child(controls))
+                                .children(stop)
                                 .child(send),
                         )
                     }),

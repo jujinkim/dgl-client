@@ -91,14 +91,21 @@ record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, pat
     access:String, target:String, done:String, turn:u32 });
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, origin:Value, access:String, status:String, error:String,
     files:Vec<String>, cwd:String, result:String, wait:String, blocks:Vec<VibeBlock>, links:Vec<String> });
+impl VibeTask {
+    /// Its words go straight to the chat. The other steps of the main agent only write JSON.
+    pub fn writes_reply(&self) -> bool {
+        matches!(self.kind.as_str(), "main" | "propose")
+    }
+}
 record!(VibeMember {
     role: String,
     agent: String
 });
 // What agents tell each other: an instruction, a report, or a discussion with
 // its members and their statements. The event's agent is the sender.
+// The answer to a side question repeats that question.
 record!(VibeExchange { peer:String, name:String, role:String, done:String, depends:Vec<String>, turn:u32,
-    members:Vec<VibeMember>, excerpt:String });
+    members:Vec<VibeMember>, excerpt:String, question:String });
 record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String, model:String, state:String,
     exchange:Option<VibeExchange>, truncated:bool, more_before:bool,
     project:String, conversation:String, conversation_name:String });
@@ -127,8 +134,20 @@ impl VibeMessage {
     pub fn is_user_action(&self) -> bool {
         matches!(
             self.role.as_str(),
-            "user" | "answer" | "approved" | "declined"
+            "user" | "note" | "aside" | "answer" | "approved" | "declined"
         )
+    }
+    /// What became of a message sent beside a request, as a translation key.
+    /// Without a connection nobody knows whether it still waits.
+    pub fn delivery(&self, connected: bool) -> &'static str {
+        match (self.role.as_str(), self.state.as_str()) {
+            ("note", "queued" | "sending") if connected => "vibe.note_queued",
+            ("note", "sent") => "vibe.note_sent",
+            ("note", "unsent") => "vibe.note_unsent",
+            ("note", "unsure") => "vibe.note_unsure",
+            ("aside", "queued" | "running") if connected => "vibe.aside_running",
+            _ => "",
+        }
     }
 }
 record!(VibeApproval {
@@ -138,6 +157,12 @@ record!(VibeApproval {
     body: String,
     revision: u64
 });
+impl VibeApproval {
+    /// Something to agree with before the work goes on. It can also be sent back with changes.
+    pub fn is_plan(&self) -> bool {
+        matches!(self.kind.as_str(), "plan" | "limit" | "proposal")
+    }
+}
 record!(VibeChanges {
     id: String,
     task: String,
@@ -224,7 +249,7 @@ impl VibeHostOverview {
     /// A tool runs only while its task does, whatever an older page still says,
     /// and it pauses with its task until the user has answered.
     fn tool_state<'a>(&self, event: &'a VibeEvent) -> &'a str {
-        if event.state != "running" {
+        if event.state != "running" || event.kind != "tool" {
             return &event.state;
         }
         let running = |task: &VibeTask| task.id == event.task && task.status == "running";
@@ -251,6 +276,9 @@ impl VibeHostOverview {
                     e.kind.as_str(),
                     "assistant"
                         | "user"
+                        | "note"
+                        | "aside"
+                        | "reply"
                         | "tool"
                         | "failed"
                         | "conflict"
@@ -280,7 +308,9 @@ impl VibeHostOverview {
                     return old.clone();
                 }
                 let (blocks, links) =
-                    if matches!(e.kind.as_str(), "tool" | "failed" | "fallback" | "plan") {
+                    if matches!(e.kind.as_str(), "tool" | "failed" | "fallback" | "plan")
+                        || (e.kind == "reply" && e.state == "failed")
+                    {
                         Default::default()
                     } else {
                         super::markdown::parse(&e.body)
@@ -307,7 +337,7 @@ impl VibeHostOverview {
             .collect();
         for task in &mut self.tasks {
             (task.blocks, task.links) = super::markdown::parse(&task.result);
-            if task.kind == "main" && task.status == "running" && !task.result.is_empty() {
+            if task.writes_reply() && task.status == "running" && !task.result.is_empty() {
                 self.messages.push(VibeMessage {
                     role: "assistant".into(),
                     streaming: true,

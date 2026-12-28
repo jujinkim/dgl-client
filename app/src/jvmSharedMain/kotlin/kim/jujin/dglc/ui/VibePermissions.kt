@@ -36,6 +36,20 @@ internal fun AppModel.setVibeYolo(on: Boolean): Boolean = runCatching {
     }, maxLines = 2) { change(!checked) }
 }
 
+/** Only for the next request of this chat. It turns itself off once that has been accepted. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun VibeMemory.PlanChip() {
+    val mode = t(if (planning) "vibe.on" else "vibe.off")
+    val name = t("vibe.plan_mode")
+    TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(t("vibe.plan_mode_hint")) } }, state = rememberTooltipState(), focusable = false) {
+        VAction("$name $mode", planning, Modifier.widthIn(max = 104.dp).semantics {
+            contentDescription = name
+            stateDescription = mode
+        }, maxLines = 2) { planning = !planning }
+    }
+}
+
 /** Shown once before the first workspace. Only Start saves the choice; back returns to manual mode. */
 @Composable internal fun VibeIntro(model: AppModel, manual: () -> Unit) {
     var yolo by remember { mutableStateOf(true) }

@@ -257,6 +257,7 @@ impl Desktop {
             .get("target")
             .is_none()
             .then(|| text(&q["text"]).to_string());
+        let plan = q["plan"] == true;
         let id = self.dispatch_host(version, q, cx)?;
         self.vibe.sent.insert(
             host,
@@ -265,6 +266,7 @@ impl Desktop {
                 key,
                 text,
                 initial,
+                plan,
             },
         );
         Some(id)

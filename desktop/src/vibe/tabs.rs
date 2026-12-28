@@ -864,10 +864,11 @@ impl Desktop {
                 ),
             });
         }
-        match &m.exchange {
+        let connected = self.vibe.state().connected;
+        match m.exchange.as_ref().filter(|_| m.role != "reply") {
             Some(x) if x.excerpt.is_empty() => self.exchange(m, x, body),
             Some(x) => self.exchange(m, x, div().text_size(px(14.)).child(x.excerpt.clone())),
-            None => activity::message(p, m, self.logo(&m.agent, 16.), body),
+            None => activity::message(p, m, connected, self.logo(&m.agent, 16.), body),
         }
         .flex_shrink_0()
         .debug_selector(|| format!("v-preview-message-{tab}-{}", m.seq))

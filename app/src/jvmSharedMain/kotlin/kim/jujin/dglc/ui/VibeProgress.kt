@@ -21,7 +21,9 @@ import kotlinx.serialization.json.JsonObject
 internal fun VibeHostOverview.accepting(request: JsonObject) = copy(
     busy = true, busyAgent = request.str("agent"),
     progress = when (request.str("op")) {
-        "send", "restart", "revise", "decide" -> VibeProgress("vibe.sending", animated = true)
+        // What is added to a running request does not hide how far that is.
+        "send" -> if (running) progress else VibeProgress("vibe.sending", animated = true)
+        "restart", "revise", "decide" -> VibeProgress("vibe.sending", animated = true)
         "stop" -> VibeProgress("vibe.stopping", animated = true)
         else -> progress
     },

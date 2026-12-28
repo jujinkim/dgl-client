@@ -44,6 +44,7 @@ internal fun taskGraph(tasks: List<VibeTask>, round: Int): TaskGraph {
 
 private val VibeTask.label get() = when (kind) {
     "plan" -> t("vibe.plan")
+    "propose" -> t("vibe.proposal")
     "review" -> t("vibe.review")
     "main" -> t("vibe.main")
     else -> "${spec.id}  ${spec.goal}"

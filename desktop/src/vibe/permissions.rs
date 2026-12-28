@@ -58,6 +58,25 @@ impl Desktop {
         .when(on, |d| d.bg(rgb(p.selection)).text_color(rgb(p.accent)))
     }
 
+    /// Only for the next request of this chat. It turns itself off once that has been accepted.
+    pub(super) fn plan_chip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let on = self.vibe.plans.contains(&self.vibe.key());
+        self.vbtn(
+            "v-plan",
+            format!("{} {}", t("vibe.plan_mode"), on_off(on)),
+            cx,
+            |s, _, _| {
+                let key = s.vibe.key();
+                if !s.vibe.plans.remove(&key) {
+                    s.vibe.plans.insert(key);
+                }
+            },
+        )
+        .native_tooltip(t("vibe.plan_mode_hint"))
+        .when(on, |d| d.bg(rgb(p.selection)).text_color(rgb(p.accent)))
+    }
+
     pub(crate) fn vibe_permission_settings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         self.settings_group(
             "vibe",

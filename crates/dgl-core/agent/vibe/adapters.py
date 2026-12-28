@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import uuid
 from contextlib import closing
 
 import observer
@@ -38,9 +39,14 @@ CODEX_MODES = {
     None: dict(sandbox='workspace-write', approvalPolicy='on-request', approvalsReviewer='user'),
 }
 # Always send both. An omitted yoloMode follows the host's own Grok default, even always-approve.
-GROK_MODES = {'auto': dict(yoloMode=False, autoMode=True), 'yolo': dict(yoloMode=True, autoMode=False)}
+GROK_MODES = {'auto': dict(yoloMode=False, autoMode=True), 'yolo': dict(yoloMode=True, autoMode=False),
+              'ask': dict(yoloMode=False, autoMode=False)}
 # Seconds between quota reads on a connection that is already open for a task.
 USAGE_INTERVAL = 120
+# These take in another message while they work. ACP only has a next turn.
+STEERABLE = ('Codex', 'Claude')
+# These can copy a session that is in use. The others get the chat as text.
+FORKABLE = ('Codex', 'Claude')
 # Only the provider's own refusal counts as a limit. A budget the user set for one
 # session, an overloaded server and a lost connection do not.
 CODEX_LIMITS = ('usageLimitExceeded', 'rateLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded',
@@ -373,12 +379,14 @@ def discovery(agent, cwd, mux, *, inspection=None, automatic=False):
 class Protocol:
     """One authenticated session and one single-use hook challenge per job."""
     def __init__(self, agent, cwd, profile=None, session='', readonly=False, tick=lambda: None, mode=None,
-                 meter=None, idle=False):
+                 meter=None, idle=False, fork=False):
         self.agent = agent
         self.cwd = str(cwd)
         self.profile = profile or {}
         self.session = session
         self.readonly = readonly
+        # Continue in a copy that is not saved. The session itself may be working at this moment.
+        self.fork = fork
         # A reviewer or a bypass could widen a read-only task, so it gets neither.
         self.mode = None if readonly else mode
         # What the CLI accepted: the requested mode, 'auto', 'edits' or 'limited'.
@@ -393,8 +401,13 @@ class Protocol:
         self.events = None
         self.answer = None
         self.text = ''
+        self.answers = []
         self.done = False
         self.failure = None
+        # What the user adds during the turn, and what the CLI has not confirmed yet.
+        self.inbox = None
+        self.outbox = {}
+        self.steerable = agent in STEERABLE
         self.seen = {}
         self.items = {}
         self.turn = ''
@@ -427,11 +440,15 @@ class Protocol:
                     # "stdio" makes this client the prompt host, as the Agent SDK does. Without it, print mode
                     # denies whatever needs approval and removes AskUserQuestion.
                     '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
+                    # Repeats each message at the moment the model takes it in.
+                    '--replay-user-messages',
                     '--disallowedTools', 'Agent,Task,TeamCreate,EnterWorktree']
             if self.readonly:
                 args += ['--strict-mcp-config', '--tools', 'Read,Grep,Glob']
             if self.session:
                 args += ['--resume', self.session]
+            if self.fork:
+                args += ['--no-session-persistence', *(['--fork-session'] if self.session else [])]
             if self.profile:
                 args += ['--model', self.profile['model']]
                 if self.profile.get('effort'):
@@ -528,6 +545,7 @@ class Protocol:
             self.tick()
             self.check_turn_hook()
             self.request_quota()
+            self.forward()
             require(not self.deadline or time.monotonic() < self.deadline, 'timeout')
             try:
                 message = self.messages.get(timeout=.2)
@@ -535,6 +553,8 @@ class Protocol:
                 if self.agent in ('Agy', 'Grok'):
                     require(message.get('jsonrpc') == '2.0', 'protocol')
                 if self.reading and self.receive_quota(message):
+                    continue
+                if self.outbox and self.receive_note(message):
                     continue
                 if self.agent != 'Claude' and 'id' in message:
                     channel = 'request' if 'method' in message else 'response'
@@ -546,6 +566,40 @@ class Protocol:
                 return message
             except queue.Empty:
                 continue
+
+    def forward(self):
+        """Hand over what the user added meanwhile. Never before the turn itself has proved its hooks."""
+        if not self.inbox or not self.steerable or self.hook_deadline is not None:
+            return
+        note = self.inbox.take()
+        if note:
+            seq, text = note
+            if self.agent == 'Claude':
+                key = str(uuid.uuid4())
+                self.outbox[key] = seq
+                self.send(type='user', uuid=key, message=dict(role='user', content=text))
+            else:
+                key = 'note-' + uid()
+                self.outbox[key] = seq
+                self.send(id=key, method='turn/steer', params=dict(
+                    threadId=self.session, expectedTurnId=self.turn, input=[dict(type='text', text=text, text_elements=[])]))
+
+    def receive_note(self, message):
+        if self.agent == 'Claude':
+            # A turn that is just ending leaves the message to the next one. Both have a result.
+            if message.get('type') != 'user' or message.get('isReplay') is not True or message.get('uuid') not in self.outbox:
+                return False
+            self.inbox.settle(self.outbox.pop(message['uuid']), True)
+            self.deadline = None
+            return True
+        key = message.get('id')
+        if not isinstance(key, str) or key not in self.outbox or 'method' in message:
+            return False
+        # What Codex accepts, it answers within this turn. What it refuses, it has not read.
+        taken = 'result' in message
+        self.inbox.settle(self.outbox.pop(key), taken)
+        self.steerable = self.steerable and taken
+        return True
 
     def request_quota(self):
         """Ask beside the running task. A CLI that never answers is not asked again."""
@@ -721,7 +775,7 @@ class Protocol:
             options.update(model=self.profile['model'])
         thread = self.codex_thread(options)
         session = identifier(thread['thread']['id'])
-        require(not self.session or self.session == session, 'resume')
+        require(not self.session or self.fork or self.session == session, 'resume')
         self.session = session
         return models
 
@@ -731,10 +785,12 @@ class Protocol:
             # Always name the reviewer. A resumed thread may have run in another mode.
             options.update(CODEX_MODES[mode], **(dict(sandbox='read-only') if self.readonly else {}))
             try:
-                if self.session:
+                if self.session and self.fork:
+                    thread = self.rpc('thread/fork', threadId=self.session, ephemeral=True, excludeTurns=True, **options)
+                elif self.session:
                     thread = self.rpc('thread/resume', threadId=self.session, **options)
                 else:
-                    thread = self.rpc('thread/start', ephemeral=not self.profile, **options)
+                    thread = self.rpc('thread/start', ephemeral=self.fork or not self.profile, **options)
                 break
             except Problem as exc:
                 # An organization can refuse a mode. No input has been sent yet.
@@ -795,15 +851,15 @@ class Protocol:
         if self.agent == 'Grok':
             self.start_meter()
         opts = dict(cwd=self.cwd, mcpServers=[])
-        if self.agent == 'Grok' and self.mode:
-            opts['_meta'] = GROK_MODES[self.mode]
+        if self.agent == 'Grok' and (self.mode or self.readonly):
+            opts['_meta'] = GROK_MODES[self.mode or 'ask']
         if self.session:
             data = self.rpc('session/load', sessionId=self.session, **opts)
             require(data.get('sessionId', self.session) == self.session, 'resume')
         else:
             data = self.rpc('session/new', **opts)
             self.session = identifier(data['sessionId'])
-        if self.agent == 'Agy' and self.mode == 'auto':
+        if self.agent == 'Agy' and (self.mode == 'auto' or self.readonly):
             self.agy_mode(data)
         config = next((x for x in data.get('configOptions', []) if x.get('category') == 'model'), None)
         if config:
@@ -822,8 +878,10 @@ class Protocol:
     def agy_mode(self, data):
         # Loading a session resets its mode, and some accounts have no auto mode.
         offered = {x.get('id') for x in (data.get('modes') or {}).get('availableModes', [])}
-        self.effective = 'limited'
-        for mode, effective in (('auto', 'auto'), ('accept-edits', 'edits')):
+        # Its own plan mode is a help, not a promise. Whatever it still asks for is declined here.
+        modes = (('plan', None),) if self.readonly else (('auto', 'auto'), ('accept-edits', 'edits'))
+        self.effective = None if self.readonly else 'limited'
+        for mode, effective in modes:
             if mode in offered:
                 try:
                     self.rpc('session/set_mode', sessionId=self.session, modeId=mode)
@@ -834,7 +892,8 @@ class Protocol:
                 self.effective = effective
                 break
 
-    def prompt(self, prompt, events, answer, save_session):
+    def prompt(self, prompt, events, answer, save_session, inbox=None):
+        """The answer to the last message of this turn. All of them are in self.answers."""
         require(self.events is None, 'stale')
         self.events, self.answer, self.deadline = events, answer, None
         self.save_session = save_session
@@ -866,10 +925,18 @@ class Protocol:
             self.acp_tokens(result)
             self.grok_tokens(turns)
             self.done = True
-        while not self.done:
-            self.handle(self.receive())
+        self.inbox = inbox
+        while not self.done or (self.agent == 'Codex' and self.outbox):
+            try:
+                self.handle(self.receive())
+            except Problem as exc:
+                # The answer is complete. Only a message that came too late was never confirmed.
+                if str(exc) != 'timeout' or not (self.done or self.answers):
+                    raise
+                break
         require(nonempty(self.text) and self.session, 'provider')
         require(len(self.text) <= 131072, 'large')
+        self.answers = self.answers or [self.text]
         return self.text
 
     def acp_tokens(self, data):
@@ -1092,6 +1159,8 @@ class Protocol:
         elif method == 'item/completed' and p['item']['type'] == 'agentMessage':
             if p['item'].get('phase') == 'final_answer' or not self.text:
                 self.text = p['item']['text']
+                if p['item'].get('phase') == 'final_answer' and nonempty(self.text) and self.answers[-1:] != [self.text]:
+                    self.answers.append(self.text)
         elif method == 'item/completed':
             # Web searches and other items without a status only tell that they are over.
             self.end_tool(p['item'].get('id'), TOOL_ENDS.get(p['item'].get('status'), 'done'))
@@ -1108,6 +1177,8 @@ class Protocol:
                     'usage_limit')
             require(turn['status'] == 'completed', 'provider')
             self.done = True
+            if self.outbox:
+                self.deadline = time.monotonic() + 10
 
     def claude_tokens(self, event):
         """Each model request reports its input at the start and its output at the end."""
@@ -1141,7 +1212,8 @@ class Protocol:
         self.claude_limit(m)
         if 'session_id' in m:
             session = identifier(m['session_id'])
-            require(not self.session or self.session == session, 'resume')
+            # A copy reports its own ID, from the first message on.
+            require(not self.session or self.fork or self.session == session, 'resume')
             # The first session ID may arrive after the user message.
             if not self.session and self.events is not None:
                 self.save_session(session)
@@ -1188,10 +1260,16 @@ class Protocol:
                     self.end_tool(item.get('tool_use_id'), 'failed' if item.get('is_error') is True else 'done')
         elif kind == 'result':
             usage = m.get('usage')
-            if self.meter and isinstance(usage, dict):
+            # Another result covers only its own turn. The stream above has counted both.
+            if self.meter and isinstance(usage, dict) and not self.answers:
                 spent = tokens(usage, 'input_tokens', 'cache_read_input_tokens', 'output_tokens')
                 spent['input'] += spent['cached'] + (observer.count(usage.get('cache_creation_input_tokens')) or 0)
                 self.count(spent)
             require(not m.get('is_error') and m.get('subtype') == 'success', 'provider')
             self.text = m.get('result') or self.text
-            self.done = True
+            if nonempty(self.text):
+                self.answers.append(self.text)
+            # A message that came as the turn ended gets a turn of its own.
+            self.done = not self.outbox
+            if self.outbox:
+                self.deadline = time.monotonic() + 30

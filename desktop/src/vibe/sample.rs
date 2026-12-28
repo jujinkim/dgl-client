@@ -56,6 +56,62 @@ fn discuss(state: &mut VibeHostOverview) {
     state.build_messages();
 }
 
+/// A plan that waits for the user, with a message and a side question sent while it was written.
+fn propose(state: &mut VibeHostOverview) {
+    let time = dgl_core::agent::now_ms() as f64 / 1000. - 200.;
+    let plan = "**Plan**\n\n1. Check the connection generation in `src/connection.rs` before every retry.\n\
+        2. Keep the draft and never send it again.\n3. Test sleep, network change and a changed host key.\n\n\
+        **Risk**: a slow host can look disconnected for a moment.\n\n\
+        **Question**: Should a retry stop after 30 seconds? I recommend it.";
+    state.events = [
+        (
+            "user",
+            "",
+            "",
+            "Fix reconnection after sleep and test the recovery path.",
+        ),
+        ("note", "sent", "", "Leave the manual mode as it is."),
+        ("aside", "done", "", "Which file decides when to reconnect?"),
+        (
+            "reply",
+            "",
+            "Codex",
+            "`src/connection.rs`. The timer is in `retry()`.",
+        ),
+        ("assistant", "", "Codex", plan),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (kind, delivery, agent, body))| VibeEvent {
+        seq: i as u64 + 1,
+        kind: kind.into(),
+        state: delivery.into(),
+        agent: agent.into(),
+        model: if agent.is_empty() { "" } else { "gpt-5" }.into(),
+        body: body.into(),
+        time: Some(time + i as f64 * 20.),
+        exchange: (kind == "reply").then(|| VibeExchange {
+            question: "Which file decides when to reconnect?".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .collect();
+    state.status = "waiting".into();
+    state.tasks.truncate(1);
+    state.tasks[0].id = "propose".into();
+    state.tasks[0].kind = "propose".into();
+    state.tasks[0].status = "done".into();
+    state.approvals = vec![VibeApproval {
+        id: "proposal".into(),
+        task: "propose".into(),
+        kind: "proposal".into(),
+        body: t("vibe.proposal_ready").into(),
+        revision: 0,
+    }];
+    state.build_messages();
+}
+
 impl Desktop {
     pub(crate) fn preview_vibe(&mut self, screen: &str, cx: &mut Context<Self>) {
         self.vibe.sample = true;
@@ -85,7 +141,7 @@ impl Desktop {
         }
         self.vibe.close_setup();
         self.vibe.here.screen = match screen {
-            "chat" | "settings" | "models" | "usage" | "team" | "levels" => Chat,
+            "chat" | "settings" | "models" | "usage" | "team" | "levels" | "plan" => Chat,
             "files" | "edit" | "conflict" => Files,
             "tasks" => Tasks,
             "changes" => Changes,
@@ -93,6 +149,9 @@ impl Desktop {
         };
         if matches!(screen, "team" | "levels") {
             discuss(&mut state);
+        }
+        if screen == "plan" {
+            propose(&mut state);
         }
         self.vibe.accept("Mac Studio", state, cx);
         match screen {
@@ -231,9 +290,15 @@ impl Desktop {
                         ..Default::default()
                     });
                 }
+                let (kind, body, delivery) = match dgl_core::vibe::aside(text(&q["text"])) {
+                    Some(question) => ("aside", question, "running"),
+                    None if state.running() => ("note", text(&q["text"]), "queued"),
+                    None => ("user", text(&q["text"]), ""),
+                };
                 state.events.push(VibeEvent {
-                    kind: "user".into(),
-                    body: text(&q["text"]).into(),
+                    kind: kind.into(),
+                    body: body.into(),
+                    state: delivery.into(),
                     seq: state.version + 10,
                     ..Default::default()
                 });

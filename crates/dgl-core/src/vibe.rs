@@ -6,7 +6,7 @@ pub use model::*;
 mod preview;
 mod progress;
 mod request;
-pub use request::MAX_FALLBACKS;
+pub use request::{MAX_FALLBACKS, aside};
 mod usage;
 use crate::i18n::t;
 
@@ -177,6 +177,22 @@ fn moved(body: &str) -> Option<String> {
 
 /// A plan's approval states its size. Every other approval keeps the text of the agent.
 fn localize_approval(kind: &str, body: &mut String) {
+    if kind == "proposal" {
+        // The plan itself is the message above. Only two CLIs promise not to write while planning.
+        let details: Value = serde_json::from_str(body).unwrap_or_default();
+        let files: Vec<_> = details["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        *body = if files.is_empty() {
+            t("vibe.proposal_ready").into()
+        } else {
+            crate::tr!("vibe.proposal_changed", files.join(", "))
+        };
+        return;
+    }
     if matches!(kind, "plan" | "limit")
         && let Ok(size) = serde_json::from_str::<Value>(body)
         && let (Some(tasks), Some(total), Some(parallel)) = (
@@ -191,9 +207,10 @@ fn localize_approval(kind: &str, body: &mut String) {
 
 // Only localize runner status codes and empty decision receipts on the view
 // copy. Provider output and user answers must stay verbatim, even on replay.
-fn localize_event(kind: &str, body: &mut String) {
+fn localize_event(kind: &str, state: &str, body: &mut String) {
     let text = match kind {
         "failed" => error(body),
+        "reply" if state == "failed" => error(body),
         // The runner counts the tasks. None means that the main agent does the work itself.
         "plan" => {
             match body.parse::<u32>() {
@@ -314,6 +331,25 @@ struct Board {
 impl Board {
     fn changed(&mut self) {
         self.version += 1;
+    }
+    /// Whether the request was made for what is here now. A streaming answer changes the version
+    /// every second, which says nothing about a message to that same chat or about stopping that run.
+    fn current(&self, version: u64, input: &Value) -> bool {
+        let s = &self.snapshot;
+        let recent = self
+            .version
+            .checked_sub(version)
+            .is_some_and(|steps| steps <= 16);
+        let named = match input["op"].as_str() {
+            Some("send") => {
+                input["project"] == s.project
+                    && input["conversation"] == s.conversation
+                    && !s.conversation.is_empty()
+            }
+            Some("stop") => input["run"] == s.run,
+            _ => false,
+        };
+        version == self.version || (recent && s.running() && named)
     }
     fn scope(&self) -> Value {
         let s = &self.snapshot;
@@ -770,10 +806,10 @@ impl Client {
             localize_approval(&a.kind, &mut a.body);
         }
         for event in state.events.iter_mut().chain(&mut state.home_events) {
-            localize_event(&event.kind, &mut event.body);
+            localize_event(&event.kind, &event.state, &mut event.body);
         }
         for message in &mut state.messages {
-            localize_event(&message.role, &mut message.body);
+            localize_event(&message.role, &message.state, &mut message.body);
         }
         Some(state)
     }
@@ -937,7 +973,7 @@ impl Connection {
             return Err(Error::Closed);
         }
         let state = self.state();
-        if b.version != version || b.generation != Some(state.generation.connection) {
+        if !b.current(version, &input) || b.generation != Some(state.generation.connection) {
             return Err(Error::StaleGeneration);
         }
         if !state.browses_sessions() || state.checking || b.busy {
@@ -1610,6 +1646,163 @@ mod tests {
     }
 
     #[test]
+    fn what_is_sent_during_a_request_joins_it_and_a_side_question_never_does() {
+        let mut state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true, "project":"p", "projects":[{"id":"p","revision":3,"settings":{}}],
+            "conversation":"c", "conversations":[{"id":"c","revision":5}], "run":"r"
+        }))
+        .unwrap();
+        let send = |text: &str| json!({"op":"send","text":text,"yolo":true});
+        let plan = |on: Value| json!({"op":"send","text":"go","plan":on});
+        assert_eq!(state.prepare(&plan(json!(true))).unwrap()["plan"], true);
+        assert!(
+            state
+                .prepare(&plan(json!(false)))
+                .unwrap()
+                .get("plan")
+                .is_none()
+        );
+        assert!(state.prepare(&plan(json!(1))).is_err());
+        assert!(state.prepare(&json!({"op":"restart","plan":true})).is_err());
+        for status in ["running", "waiting"] {
+            state.status = status.into();
+            // The host needs the mode if the request has just ended and this becomes the next one.
+            let q = state.prepare(&send("more")).unwrap();
+            assert_eq!((&q["op"], &q["yolo"]), (&json!("send"), &json!(true)));
+            assert!(state.prepare(&plan(json!(true))).is_err());
+            assert!(state.prepare(&plan(json!(false))).is_ok());
+            assert!(
+                state
+                    .prepare(&json!({"op":"send","text":"x","target":"module"}))
+                    .is_err()
+            );
+        }
+        for status in ["", "running", "waiting", "stopping", "done", "failed"] {
+            state.status = status.into();
+            assert_eq!(state.prepare(&send("more")).is_ok(), status != "stopping");
+            let mut q = send(" /btw  why\nso? ");
+            q["plan"] = (status == "done").into();
+            let q = state.prepare(&q).unwrap();
+            assert_eq!(
+                (&q["op"], &q["text"]),
+                (&json!("aside"), &json!("why\nso?"))
+            );
+            assert_eq!(q["conversationRevision"], 5);
+            assert!(q.get("yolo").is_none() && q.get("plan").is_none());
+        }
+        assert!(state.prepare(&send("/btw ")).is_err());
+        assert_eq!(state.prepare(&send("/btween")).unwrap()["op"], "send");
+        assert_eq!(aside("see /btw"), None);
+        // Nobody can answer beside a chat that has not started.
+        state.conversation.clear();
+        assert!(state.prepare(&send("/btw why?")).is_err());
+        assert!(state.prepare(&send("why?")).is_ok());
+    }
+
+    #[test]
+    fn a_streaming_answer_does_not_make_a_message_to_the_same_chat_stale() {
+        let mut b = Board {
+            version: 1000,
+            ..Default::default()
+        };
+        b.snapshot = serde_json::from_value(
+            json!({"project":"p","conversation":"c","run":"r","status":"running"}),
+        )
+        .unwrap();
+        let send = json!({"op":"send","text":"more","project":"p","conversation":"c"});
+        let stop = json!({"op":"stop","run":"r"});
+        for (version, ok) in [(1000, true), (990, true), (900, false), (1001, false)] {
+            assert_eq!(b.current(version, &send), ok);
+            assert_eq!(b.current(version, &stop), ok);
+        }
+        for (key, value) in [("conversation", json!("other")), ("project", Value::Null)] {
+            let mut other = send.clone();
+            other[key] = value;
+            assert!(!b.current(990, &other), "{key}");
+        }
+        assert!(!b.current(990, &json!({"op":"stop","run":"old"})));
+        assert!(!b.current(990, &json!({"op":"decide","run":"r"})));
+        // A finished request is something the user has to see first.
+        b.snapshot.status = "done".into();
+        assert!(!b.current(990, &send));
+        b.snapshot.status = "running".into();
+        b.snapshot.conversation.clear();
+        assert!(!b.current(990, &json!({"op":"send","project":"p","conversation":""})));
+    }
+
+    #[test]
+    fn added_messages_side_answers_and_a_plan_show_where_they_stand() {
+        let client = Client::default();
+        let mut board = client.board.lock().unwrap();
+        let reply = json!({"installed":true,"project":"p","conversation":"c","status":"running","run":"r",
+            "projects":[{"id":"p"}],"conversations":[{"id":"c"}],
+            "events":[
+                {"seq":1,"kind":"user","body":"goal"},
+                {"seq":2,"kind":"note","state":"queued","body":"usage_limit"},
+                {"seq":3,"kind":"aside","state":"running","body":"why?"},
+                {"seq":4,"kind":"reply","agent":"Codex","model":"gpt","body":"**because**","exchange":{"question":"why?"}},
+                {"seq":5,"kind":"reply","agent":"Codex","state":"failed","body":"usage_limit","exchange":{"question":"and?"}}],
+            "tasks":[{"id":"a","kind":"propose","status":"running","result":"step one","profile":{"agent":"Codex"}}],
+            "approvals":[{"id":"x","kind":"proposal","body":"{\"files\":[]}"},
+                         {"id":"y","kind":"proposal","body":"{\"files\":[\"a.rs\",\"b.rs\"]}"}]});
+        board.accept(reply, &json!({"op":"snapshot"}), 5).unwrap();
+        board.snapshot.home_events = board.snapshot.events.clone();
+        drop(board);
+        let view = client.overview(0, false).unwrap();
+        let roles: Vec<_> = view.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            ["user", "note", "aside", "reply", "reply", "assistant"]
+        );
+        let mine: Vec<_> = view
+            .messages
+            .iter()
+            .map(VibeMessage::is_user_action)
+            .collect();
+        assert_eq!(mine, [true, true, true, false, false, false]);
+        // The user's words stay as they are. Only the runner's own code is translated.
+        assert_eq!(view.messages[1].body, "usage_limit");
+        for body in [
+            &view.messages[4].body,
+            &view.events[4].body,
+            &view.home_events[4].body,
+        ] {
+            assert_eq!(body, t("vibe.usage_limit"));
+        }
+        assert!(view.messages[4].blocks.is_empty() && !view.messages[3].blocks.is_empty());
+        assert_eq!(view.messages[3].exchange.as_ref().unwrap().question, "why?");
+        assert!(view.messages[5].streaming);
+        assert_eq!(view.approvals[0].body, t("vibe.proposal_ready"));
+        assert_eq!(
+            view.approvals[1].body,
+            crate::tr!("vibe.proposal_changed", "a.rs, b.rs")
+        );
+        assert!(view.approvals.iter().all(VibeApproval::is_plan));
+        for (role, state, online, offline) in [
+            ("note", "queued", "vibe.note_queued", ""),
+            ("note", "sending", "vibe.note_queued", ""),
+            ("note", "sent", "vibe.note_sent", "vibe.note_sent"),
+            ("note", "unsent", "vibe.note_unsent", "vibe.note_unsent"),
+            ("note", "unsure", "vibe.note_unsure", "vibe.note_unsure"),
+            ("aside", "queued", "vibe.aside_running", ""),
+            ("aside", "running", "vibe.aside_running", ""),
+            ("aside", "done", "", ""),
+            ("tool", "running", "", ""),
+        ] {
+            let m = VibeMessage {
+                role: role.into(),
+                state: state.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                (m.delivery(true), m.delivery(false)),
+                (online, offline),
+                "{role} {state}"
+            );
+        }
+    }
+
+    #[test]
     fn agents_messages_keep_their_sender_receiver_and_a_short_preview() {
         let long = format!("**Decision**\n\n{}", "word ".repeat(200));
         let mut b = Board::default();
@@ -1642,7 +1835,7 @@ mod tests {
         );
         let read = |i: usize| {
             let mut body = state.messages[i].body.clone();
-            localize_event(&state.messages[i].role, &mut body);
+            localize_event(&state.messages[i].role, "", &mut body);
             body
         };
         assert_eq!(read(0), t("vibe.plan_direct"));

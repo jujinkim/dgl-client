@@ -16,6 +16,8 @@ if ':' in scenario:  # 'claude:expired grok:exit' concerns only the CLIs it name
 session = exe + '-fixture'
 scope = dict(threadId=session, turnId='turn')
 acp = exe in ('agy', 'grok')
+copied = False  # Whether this process works in a copy of the session.
+final = 'implemented, checked'
 
 
 def send(**data):
@@ -91,8 +93,12 @@ if exe == 'claude':
     assert args[args.index('--permission-prompts') + 1] == 'host'
     # Claude 2.1.358 denies approvals and drops AskUserQuestion unless a prompt tool is named.
     assert args[args.index('--permission-prompt-tool') + 1] == 'stdio'
+    assert '--replay-user-messages' in args
     if '--resume' in args:
         assert args[args.index('--resume') + 1] == session
+    if '--fork-session' in args:
+        assert mode == 'read' and '--resume' in args and '--no-session-persistence' in args
+        copied, session = True, 'claude-copy'
     if '--model' in args:
         assert args[args.index('--model') + 1] == 'sonnet'
 elif exe == 'codex':
@@ -174,7 +180,7 @@ def refuse():
 
 def finish():
     if exe == 'claude':
-        send(type='result', subtype='success', result='implemented, checked', session_id=session)
+        send(type='result', subtype='success', result=final, session_id=session)
     elif exe == 'codex':
         send(method='turn/completed', params=dict(threadId=session, turn=dict(id='turn', status='completed')))
     else:
@@ -268,10 +274,65 @@ def write():
             subprocess.run(['git', '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', *command], check=True)
 
 
+def say(text):
+    global final
+    final = text
+    if exe == 'claude':
+        send(type='system', session_id=session)
+        send(type='stream_event', event=dict(delta=dict(text=text)))
+    elif exe == 'codex':
+        send(method='item/agentMessage/delta', params=dict(scope, delta=text))
+        send(method='item/completed', params=dict(scope, item=dict(type='agentMessage', phase='final_answer', text=text)))
+    else:
+        chunk(text)
+
+
+def hold():
+    """Work until the test lets this CLI go on."""
+    end = time.time() + 20
+    while not (home / 'go').exists() and time.time() < end:
+        time.sleep(.05)
+
+
+def added(text):
+    """A message during the turn, as Codex 0.180 and Claude 2.1.358 take it."""
+    log('added', exe + ' ' + text.replace('\n', ' '))
+    if scenario == 'late':
+        # The turn is over. Claude starts another one by itself, and Codex turns the message away.
+        finish()
+        if exe == 'codex':
+            return False
+    if exe == 'claude':
+        send(type='user', uuid=m['uuid'], isReplay=True, message=m['message'], session_id=session)
+    else:
+        send(id=ident, result=dict(turnId='turn'))
+    say('heard ' + text.split('\n')[-1])
+    finish()
+    return True
+
+
 def prompt(query):
+    if 'The user asks this beside the work' in query:
+        log('asides', exe + ' ' + ('copy' if copied else 'text') + ' ' + mode)
+        (home / (exe + '-aside')).write_text(query)
+        say('beside the work')
+        spend()
+        return refuse() if limited() else finish()
     log('prompts', exe)
     log('modes', exe + ' ' + mode)
     (home / (exe + '-prompt')).write_text(query)
+    if query.startswith('Plan first'):
+        if scenario == 'permission':
+            say('the plan')
+            return permission()
+        say('the plan')
+        return finish()
+    if scenario in ('steer', 'late') and 'more words' not in query:
+        if acp:
+            chunk('working')
+            hold()
+            return finish()
+        return say('working')
     if scenario == 'damaged':
         print('{"id":"once","id":"twice"}', flush=True)
         return
@@ -357,7 +418,10 @@ for line in sys.stdin:
                  response=dict(current_permission_mode=requested, models=[dict(value='sonnet', supportedEffortLevels=['high'])])))
         elif m['type'] == 'user':
             assert '--model' in args
-            prompt(m['message']['content'])
+            if 'uuid' in m:
+                added(m['message']['content'])
+            else:
+                prompt(m['message']['content'])
         else:
             assert m['type'] == 'control_response' and m['response']['subtype'] == 'success'
             answer(m['response']['request_id'], m['response']['response'])
@@ -408,18 +472,25 @@ for line in sys.stdin:
         else:
             assert params['cursor'] == 'next'
             result = dict(data=[dict(model='gpt-test', supportedReasoningEfforts=[dict(reasoningEffort='high')])])
-    elif method in ('thread/start', 'thread/resume'):
+    elif method in ('thread/start', 'thread/resume', 'thread/fork'):
         access = params['sandbox'], params['approvalPolicy'], params['approvalsReviewer']
         mode = {('read-only', 'on-request', 'user'): 'read', ('workspace-write', 'on-request', 'user'): 'ask',
                 ('workspace-write', 'on-request', 'auto_review'): 'auto', ('danger-full-access', 'never', 'user'): 'yolo'}[access]
         if (mode == 'yolo' and no_bypass) or (mode == 'auto' and no_auto):
             send(id=ident, error=dict(code=-32600, message='redacted'))
             continue
-        if method == 'thread/resume':
+        if method != 'thread/start':
             assert params['threadId'] == session
+        if method == 'thread/fork':
+            assert mode == 'read' and params['ephemeral'] and params['excludeTurns'] and params['model'] == 'gpt-test'
+            if scenario == 'no-copy':
+                send(id=ident, error=dict(code=-32600, message='redacted'))
+                continue
+            copied, session = True, 'codex-copy'
+            scope['threadId'] = session
         if not params.get('ephemeral'):
             assert params['model'] == 'gpt-test'
-        start(method == 'thread/resume')
+        start(method != 'thread/start')
         if scenario == 'constrained':
             mode, access = 'ask', ('workspace-write', 'on-request', 'user')
         kinds = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess'}
@@ -434,6 +505,11 @@ for line in sys.stdin:
         if scenario != 'silent-start':
             session_start()
         prompt(params['input'][0]['text'])
+        continue
+    elif method == 'turn/steer':
+        assert params['threadId'] == session and params['expectedTurnId'] == 'turn'
+        if not added(params['input'][0]['text']):
+            send(id=ident, error=dict(code=-32600, message='no active turn to steer'))
         continue
     elif method in ('session/new', 'session/load'):
         assert params['mcpServers'] == [] and params['cwd'] == str(Path.cwd())
@@ -460,8 +536,8 @@ for line in sys.stdin:
             meta = params.get('_meta')
             if meta:
                 # Without an explicit yoloMode, Grok follows the host's own default mode.
-                assert set(meta) == {'yoloMode', 'autoMode'} and meta['yoloMode'] is not meta['autoMode']
-                mode = 'yolo' if meta['yoloMode'] else 'auto'
+                assert set(meta) == {'yoloMode', 'autoMode'} and not (meta['yoloMode'] and meta['autoMode'])
+                mode = 'yolo' if meta['yoloMode'] else 'auto' if meta['autoMode'] else 'ask'
             else:
                 mode = 'ask'
             assert ('--always-approve' in args) == (mode == 'yolo')
@@ -477,7 +553,7 @@ for line in sys.stdin:
         if scenario == 'auto-refused' and params['modeId'] == 'auto':
             send(id=ident, error=dict(code=-32602, message='redacted'))
             continue
-        mode = {'auto': 'auto', 'accept-edits': 'edits'}[params['modeId']]
+        mode = {'auto': 'auto', 'accept-edits': 'edits', 'plan': 'plan'}[params['modeId']]
     elif method in ('session/set_model', 'session/set_config_option'):
         assert params['sessionId'] == session
         if exe == 'agy':

@@ -100,6 +100,10 @@ impl TextInput {
         i.placeholder = "vibe.message".into();
         i.with_tab_stop()
     }
+    /// A translation key, as for `new`.
+    pub fn set_placeholder(&mut self, key: &'static str) {
+        self.placeholder = key.into();
+    }
     pub fn with_tab_stop(mut self) -> Self {
         self.focus_handle = self.focus_handle.tab_index(0).tab_stop(true);
         self

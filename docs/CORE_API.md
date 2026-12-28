@@ -85,8 +85,10 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 - `progress`는 활성 대화의 상세 조회에서 코어가 계산합니다. `phase`는 번역 키, `agents`는 담당 에이전트와 모델을 `Claude · opus` 형식으로 이은 이름, `detail`은 작업 수·응답 글자 수·최근 도구 등을 조합한 한 줄입니다. `started`는 마지막 사용자 요청의 Unix 시각(초)이며 모르면 null입니다. 경과 시간은 화면에서 갱신합니다. `animated`는 전송·실행 또는 중지가 진행 중일 때 참입니다. 질문·승인을 기다리는 작업은 실행 수에서 제외합니다. 종료·연결 단절·홈 요약에서는 `progress`가 null이고, 대화 기록에 진행 행을 저장하지 않습니다.
 - 에이전트끼리 주고받은 내용은 `messages[].role`이 `delegate`(작업 지시), `report`(결과 보고), `discuss`(토론 안건), `statement`(의견·답변)인 메시지입니다. `agent`는 보낸 쪽이고 `exchange`에 받는 쪽 `peer`, 작업 이름 `name`, 역할 `role`, 완료 조건 `done`, 선행 작업 `depends`, 발언 차례 `turn`(1 의견, 2 답변), 참여자 `members[]`(`role`, `agent`)를 담습니다. `excerpt`는 긴 본문의 미리보기이며 비어 있으면 본문을 그대로 표시합니다. `task`는 관련 작업 ID입니다. 다른 메시지의 `exchange`는 null입니다.
 - 토론 발언은 `kind=work`인 읽기 작업이며 `spec.turn`이 1 이상입니다. `role=plan`의 본문은 나눈 작업 수이고, 0이면 메인 에이전트가 직접 처리한다는 뜻입니다. 코어가 조회할 때 번역합니다.
-- `approvals`의 종류·ID·리비전으로 질문, 계획, 한도와 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
-- `messages[].role`이 `user`, `answer`, `approved`, `declined`이면 사용자 입력 또는 결정입니다. `agent`는 작업을 담당한 CLI로 유지합니다. 코어는 대화와 로그를 조회할 때만 빈 `approved`·`declined` 본문을 번역합니다. 사용자가 입력한 답변과 호스트에 저장한 이벤트는 그대로 둡니다.
+- 실행 중에 추가한 메시지는 `messages[].role=note`이고 `state`는 `queued`, `sending`, `sent`, `unsent`(중지·실패로 전달되지 않음), `unsure`(전달 여부를 알 수 없음)입니다. `/btw` 질문은 `aside`(`queued`, `running`, `done`, `failed`), 그 답은 `reply`이며 `exchange.question`에 질문의 앞부분 240자를 담습니다. 실패한 `reply`는 `state=failed`이고 본문은 번역한 오류입니다. 연결이 끊기면 대기·실행 상태를 표시하지 않습니다.
+- 플랜 모드의 계획은 `kind=propose`인 작업이 쓰고 `assistant` 메시지로 남습니다. 승인은 `approvals[].kind=proposal`이며, 호스트가 보낸 변경 파일 목록을 코어가 조회할 때 번역한 문장으로 바꿉니다.
+- `approvals`의 종류·ID·리비전으로 질문, 계획, 한도, 작업 전 계획과 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
+- `messages[].role`이 `user`, `note`, `aside`, `answer`, `approved`, `declined`이면 사용자 입력 또는 결정입니다. `agent`는 작업을 담당한 CLI로 유지합니다. 코어는 대화와 로그를 조회할 때만 빈 `approved`·`declined` 본문을 번역합니다. 사용자가 입력한 답변과 호스트에 저장한 이벤트는 그대로 둡니다.
 - 실행 실패는 `messages[].role=failed`로 표시합니다. 코어는 조회할 때만 실행기의 오류 코드를 번역해 `body`에 담습니다. Markdown과 파일 링크는 만들지 않습니다. `events`·`homeEvents`의 `kind=failed`, `tasks[].error`, `agents[].error`도 같은 번역을 사용합니다.
 - `detail`은 요청에 따라 폴더 목록, `document`, Git 변경량·하위 모듈 또는 diff 행을 담습니다. 파일 리비전과 패치 지문은 별개입니다. 줄 번호가 없는 diff 행은 해당 쪽의 번호가 null입니다.
 
@@ -105,7 +107,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `register` | 직접 입력하거나 선택한 호스트 폴더 경로를 `text`로 전달. 실행기가 폴더의 실제 경로를 확인한 뒤 등록 |
 | `probe` · `hook` · `update` | `agent`로 선택한 CLI를 검사. 훅 변경에는 해당 CLI의 검사에서 받은 `token`과 설치 여부 `install`이 필요하며, 훅 변경과 CLI 업데이트에는 `confirmed=true`가 필요. 설치 시 `config.status_collection.supported=true`이면 `detailed`(불리언)로 상세 수집 여부를 지정할 수 있다. 생략하면 기존 설정을 유지한다 |
 | `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
-| `send` · `stop` | 메시지와 첫 전송용 선택값 `initial`, 권한 모드 `yolo` 또는 중지할 실행 ID |
+| `send` | 메시지 `text`와 첫 전송용 선택값 `initial`, 권한 모드 `yolo`, 계획만 쓰고 멈출지 정하는 `plan`. 실행 중이면 진행 중인 요청에 추가 |
+| `send`의 `/btw 질문` | 코어가 `aside` 요청으로 바꾸고 `yolo`와 `plan`을 뺌. 기존 대화에서만 사용하며 질문은 8,192자까지 |
+| `stop` | 중지할 실행 ID `run` |
 | `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용. `send`처럼 `yolo`를 받음 |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델과 협업 단계 `level`(0~2) 변경 |
 | `collaborate` | 프로젝트 기본 협업 단계 `level`(0~2). 프로젝트 설정의 `orchestrate`(1 이상)와 `discuss`(2)로 저장 |
@@ -113,7 +117,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `model` · `picker=fallback` | 프로젝트의 대체 에이전트 목록 끝에 `profile` 추가. 이미 있으면 끝으로 이동. 최대 8개 |
 | `raiseFallback` · `removeFallback` | 대체 에이전트 목록의 0부터 시작하는 위치 `index`를 한 칸 올리거나 제거 |
 | `model` · `picker=task:<id>` | 제안된 작업의 ID, `profile`, 모델 선택을 열 때 본 계획·한도 승인 `approval`과 `revision`을 확인하고 `assign`으로 변환 |
-| `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청 |
+| `decide` · `revise` | 승인 ID·리비전과 수락 여부, 질문 답변 또는 계획 수정 요청. `proposal`을 수락하면 같은 실행에서 작업을 시작 |
 | `file` · `save` | 프로젝트 상대 경로 `name`, 저장 시 `revision`, `text`, `bom`, `newline` |
 | `git` · `diff` · `apply` | 원본이나 격리 작업 조회, 파일별 비교, 적용 시 `workspace`·`digest`·`confirmed` |
 
@@ -122,7 +126,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 
 `yolo`(불리언)는 `send`와 `restart`에만 보낼 수 있습니다. `true`는 CLI의 승인 우회 모드, `false`나 생략은 자동 허용 모드입니다. 호스트는 값을 실행별로 저장하며 `revise`로 만든 실행도 이어받습니다. 클라이언트는 기기 설정 `vibeYolo`를 전송 직전에 붙입니다. 이 설정이 없으면 첫 설정을 마치지 않은 상태입니다. 선택한 모드로 실행하지 못하면 종류가 `mode`인 이벤트에 실제 모드를 기록합니다.
 
-재배정할 때마다 해당 승인의 리비전이 올라갑니다. 이전 리비전으로 배정·승인·수정할 수 없습니다. `revise`는 이전 승인을 종료하고 같은 요청의 설정과 완료 작업 수를 이어받은 새 실행을 생성합니다. 새 계획에 승인이 필요하면 별도 ID가 발급됩니다. 두 클라이언트는 새 실행에서 사라진 작업의 선택과 연동된 로그 필터를 해제합니다.
+`plan=true`는 실행 중이 아닐 때 `send`에만 보낼 수 있습니다. 실행 중에 보낸 `send`는 `stopping` 상태와 하위 모듈 대상 `target`을 거절합니다. 응답을 받는 동안 스냅샷 버전이 계속 바뀌므로 `project`와 `conversation`을 함께 보내면 현재 대화와 같을 때 최근 16개 버전까지 접수합니다. `stop`도 `run`이 현재 실행과 같으면 같은 범위를 허용합니다. 두 경우 모두 연결 세대는 그대로 검사합니다. 메시지가 도착하기 전에 실행이 끝났다면 호스트는 다음 요청으로 시작합니다.
+
+재배정할 때마다 해당 승인의 리비전이 올라갑니다. 이전 리비전으로 배정·승인·수정할 수 없습니다. `revise`는 이전 승인을 종료하고 같은 요청의 설정과 완료 작업 수, 추가 메시지를 이어받은 새 실행을 생성합니다. `proposal`은 같은 실행에서 계획을 다시 쓰고 새 승인 ID를 발급합니다. 새 계획에 승인이 필요하면 별도 ID가 발급됩니다. 두 클라이언트는 새 실행에서 사라진 작업의 선택과 연동된 로그 필터를 해제합니다.
 
 실행기는 CLI 요청 ID와 응답 ID를 방향별로 구분합니다. 같은 요청의 반복은 무시하고 같은 ID로 다른 요청이 오면 중단합니다. 식별자가 있는 스트림 이벤트와 도구 시작은 한 번만 반영합니다. ID가 없는 텍스트 조각은 같은 내용이 연속될 수 있어 수신 순서를 유지합니다.
 작업 프로세스는 기동 토큰을 한 번만 교체합니다. 진행 상태·도구 기록·승인·세션·완료 결과를 쓸 때마다 같은 트랜잭션에서 작업 토큰과 실행 상태를 확인합니다. 관리자가 바뀌어도 살아 있는 작업은 유지되며, 마지막 상태 갱신 이후 90초가 지난 작업은 다음 스케줄링에서 중단으로 처리합니다.

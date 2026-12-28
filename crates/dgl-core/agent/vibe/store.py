@@ -78,6 +78,10 @@ def open_store():
     CREATE TABLE IF NOT EXISTS spend(
       task TEXT, agent TEXT, model TEXT, conversation TEXT, time REAL,
       input INTEGER, cached INTEGER, output INTEGER, PRIMARY KEY(task,agent,model));
+    -- A side question runs beside the work, never in a run of its own. The question is an event.
+    CREATE TABLE IF NOT EXISTS aside(
+      id TEXT PRIMARY KEY, conversation TEXT REFERENCES conversation ON DELETE CASCADE, question INTEGER,
+      profile TEXT, status TEXT DEFAULT 'queued', token TEXT DEFAULT '', heartbeat REAL DEFAULT 0);
     """)
     # All clients may reconnect together after installing a new bundle. The
     # migration runs under the same SQLite writer lock as admission and saves.
@@ -91,12 +95,16 @@ def open_store():
                                           # Known wherever the agent is. Otherwise both follow the task.
                                           ('event','model','TEXT'),
                                           # How a tool ended, 'running' until then. NULL if nobody reported it.
+                                          # Whether an added message or a side question has arrived.
                                           ('event','state','TEXT')):
             if column not in {r[1] for r in db.execute('PRAGMA table_info(' + table + ')')}:
                 db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
         db.execute('CREATE INDEX IF NOT EXISTS event_conversation ON event(conversation, seq)')
         db.execute('CREATE INDEX IF NOT EXISTS task_run ON task(run)')
         db.execute('CREATE INDEX IF NOT EXISTS run_conversation ON run(conversation)')
+        db.execute('CREATE INDEX IF NOT EXISTS aside_conversation ON aside(conversation)')
+        # A running agent looks for these twice a second, next to thousands of stream marks.
+        db.execute("CREATE INDEX IF NOT EXISTS note_queue ON event(conversation) WHERE kind='note' AND state='queued'")
         db.execute('CREATE INDEX IF NOT EXISTS spend_time ON spend(time)')
         db.execute('CREATE INDEX IF NOT EXISTS spend_conversation ON spend(conversation)')
     return db
@@ -125,6 +133,19 @@ def close_tools(db, conversation, task, state=None):
     """No tool outlives its agent's turn. Without a report from the CLI nobody knows how it ended."""
     db.execute("UPDATE event SET state=? WHERE conversation=? AND task=? AND state='running'",
                (state, conversation, task))
+
+
+def notes(db, conversation):
+    """What the user added to the latest request, in order. Every request starts with one 'user' event."""
+    return rows(db, """SELECT seq,body,state FROM event WHERE conversation=? AND kind='note' AND seq>
+                       (SELECT coalesce(max(seq),0) FROM event WHERE conversation=? AND kind='user') ORDER BY seq""",
+                conversation, conversation)
+
+
+def mark_notes(db, conversation, state, *before):
+    for note in notes(db, conversation):
+        if note['state'] in before:
+            db.execute('UPDATE event SET state=? WHERE seq=?', (state, note['seq']))
 
 
 def approval(db, run, task, kind, body):

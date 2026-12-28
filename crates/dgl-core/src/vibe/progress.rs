@@ -36,6 +36,8 @@ impl VibeHostOverview {
         }
         if self.busy {
             let phase = match operation {
+                // What is added to a running request does not hide how far that is.
+                "send" if self.running() => None,
                 "send" | "restart" | "revise" | "decide" => Some("vibe.sending"),
                 "stop" => Some("vibe.stopping"),
                 _ => None,
@@ -79,7 +81,7 @@ impl VibeHostOverview {
             let phase = match request.kind.as_str() {
                 _ if self.approvals.iter().any(|a| a.kind != request.kind) => "vibe.attention",
                 "question" => "vibe.wait_answer",
-                "plan" => "vibe.wait_plan",
+                "plan" | "proposal" => "vibe.wait_plan",
                 "limit" => "vibe.wait_limit",
                 "permission" => "vibe.wait_permission",
                 _ => "vibe.waiting",
@@ -94,8 +96,9 @@ impl VibeHostOverview {
         } else if let Some(task) = active.first() {
             let phase = match task.kind.as_str() {
                 "plan" => "vibe.planning",
+                "propose" if task.result.is_empty() => "vibe.proposing",
                 "review" => "vibe.reviewing",
-                "main" if !task.result.is_empty() => "vibe.responding",
+                "main" | "propose" if !task.result.is_empty() => "vibe.responding",
                 "work" if task.spec.turn > 0 => "vibe.discussing",
                 _ => "vibe.working",
             };
@@ -151,7 +154,7 @@ impl VibeHostOverview {
                     Some((event, *task))
                 });
             if let [task] = active.as_slice() {
-                if task.kind == "main" && !task.result.is_empty() {
+                if task.writes_reply() && !task.result.is_empty() {
                     detail.push(crate::tr!(
                         "vibe.response_chars",
                         task.result.chars().count()
@@ -263,6 +266,7 @@ mod tests {
         });
         for (kind, phase) in [
             ("plan", "vibe.planning"),
+            ("propose", "vibe.proposing"),
             ("review", "vibe.reviewing"),
             ("main", "vibe.working"),
         ] {
@@ -282,11 +286,21 @@ mod tests {
         });
         s.tasks[0].result = "오늘🙂".into();
         s.update_progress("");
-        let p = s.progress.as_ref().unwrap();
+        let p = s.progress.clone().unwrap();
         assert_eq!(p.phase, "vibe.responding");
         assert!(p.detail.contains("Read src/lib.rs"));
         assert!(p.detail.contains(&crate::tr!("vibe.response_chars", 3)));
         assert!(!p.detail.contains("extra"));
+        s.tasks[0].kind = "propose".into();
+        s.update_progress("");
+        assert_eq!(s.progress.as_ref().unwrap(), &p);
+        // Another message on its way does not hide the work it is added to.
+        s.busy = true;
+        for (operation, phase) in [("send", "vibe.responding"), ("stop", "vibe.stopping")] {
+            s.update_progress(operation);
+            assert_eq!(s.progress.as_ref().unwrap().phase, phase);
+        }
+        s.busy = false;
         s.status = "stopping".into();
         s.update_progress("");
         assert_eq!(s.progress.as_ref().unwrap().phase, "vibe.stopping");
@@ -389,6 +403,7 @@ mod tests {
             ("permission", "vibe.wait_permission"),
             ("question", "vibe.wait_answer"),
             ("plan", "vibe.wait_plan"),
+            ("proposal", "vibe.wait_plan"),
             ("limit", "vibe.wait_limit"),
         ] {
             s.approvals = vec![VibeApproval {

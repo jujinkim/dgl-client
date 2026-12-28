@@ -287,7 +287,7 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor=androidx.compose.ui.graphics.Color.Transparent,
                 unfocusedBorderColor=androidx.compose.ui.graphics.Color.Transparent),
             maxLines = if (short) 1 else 4, placeholder = {
-                Text(t("vibe.message"), fontSize = 14.sp, maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
+                Text(t(if (running) "vibe.message_running" else "vibe.message"), fontSize = 14.sp, maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
             })
         if (inline) {
             // Only the field and suggestions share the remaining width. A long
@@ -302,7 +302,8 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
                 }
                 VAction(t("vibe.cancel")) { if (act(Key.Escape)) focus.requestFocus() }
             }
-            EnterSendCheckbox(enterSends, onEnterSendsChange, compact = true)
+            // Beside Stop and Send it would leave no room to type.
+            if (!narrow || !running) EnterSendCheckbox(enterSends, onEnterSendsChange, compact = true)
             primary()
         }
     }

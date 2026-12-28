@@ -927,13 +927,120 @@ fn vibe_controls_share_baselines_and_reserve_space_for_send_and_stop(cx: &mut Te
         redraw(ui);
         let stop = bounds(ui, "v-stop");
         assert!(stop.size.width >= px(64.) && stop.size.height >= px(30.));
-        assert!(stop.right() <= px(w) && stop.bottom() <= bounds(ui, "v-tray-1").top());
+        let send = bounds(ui, "v-send");
+        assert!(stop.right() < send.left() && send.right() <= px(w));
+        assert!(send.size.width >= px(64.) && send.center().y == stop.center().y);
+        assert!(stop.bottom() <= bounds(ui, "v-tray-1").top());
         assert!(bounds(ui, "v-model").right() < stop.left());
         assert_eq!(bounds(ui, "v-attach").center().y, stop.center().y);
     }
-    let stop = bounds(ui, "v-stop");
+    // Send stays where it is, so a second click on Stop never sends anything.
+    let send = bounds(ui, "v-send");
     click(ui, "v-stop");
-    assert_eq!(bounds(ui, "v-send"), stop);
+    assert_eq!(bounds(ui, "v-send"), send);
+}
+
+#[gpui::test]
+fn messages_during_a_request_join_it_and_side_questions_stay_apart(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let draft = view.read_with(ui, |s, _| s.vibe.drafts[&s.vibe.key()].clone());
+    let submit = |ui: &mut VisualTestContext, value: &str| {
+        draft.update(ui, |i, cx| i.set_content(value, cx));
+        redraw(ui);
+        view.update(ui, |s, _| s.vibe.sample_request = serde_json::Value::Null);
+        click(ui, "v-send");
+        let (request, role) = view.read_with(ui, |s, _| {
+            let last = s.vibe.state().messages.last().unwrap();
+            (s.vibe.sample_request.clone(), last.role.clone())
+        });
+        let left = draft.read_with(ui, |i, _| i.content.to_string());
+        (request, role, left)
+    };
+    let (q, role, left) = submit(ui, "use tabs");
+    assert_eq!((role.as_str(), left.as_str()), ("note", ""));
+    // Streaming moves the version, so the message names its chat.
+    assert_eq!(
+        (&q["project"], &q["conversation"]),
+        (&"0".into(), &"0".into())
+    );
+    assert!(q.get("plan").is_none() && q["yolo"].is_boolean());
+    let (q, role, left) = submit(ui, "/btw why?");
+    assert_eq!(
+        (q["text"].as_str(), role.as_str(), left.as_str()),
+        (Some("/btw why?"), "aside", "")
+    );
+    assert!(ui.debug_bounds("v-aside-hint").is_some());
+    let (q, _, left) = submit(ui, "/btw ");
+    assert!(q.is_null() && left == "/btw ");
+    view.update(ui, |s, cx| {
+        assert!(s.vibe.state().running());
+        let mut state = s.vibe.state().clone();
+        state.status = "stopping".into();
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    assert!(submit(ui, "too late").0.is_null());
+    view.update(ui, |s, cx| {
+        let mut state = s.vibe.state().clone();
+        state.status = "done".into();
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    // The switch waits for a request it can apply to, and is off again after that.
+    click(ui, "v-plan");
+    let (q, role, _) = submit(ui, "/btw and now?");
+    assert!(q.get("plan").is_none() && role == "aside");
+    let (q, role, _) = submit(ui, "rename it");
+    assert_eq!((&q["plan"], role.as_str()), (&true.into(), "user"));
+    assert!(q.get("conversation").is_none());
+    let (q, _, _) = submit(ui, "and this");
+    assert!(q.get("plan").is_none());
+    // A new chat has nobody to ask yet.
+    click(ui, "v-nav-List");
+    click(ui, "v-new");
+    let draft = view.read_with(ui, |s, _| {
+        assert!(s.vibe.state().conversation.is_empty());
+        s.vibe.drafts[&s.vibe.key()].clone()
+    });
+    draft.update(ui, |i, cx| i.set_content("/btw hello?", cx));
+    redraw(ui);
+    view.update(ui, |s, _| s.vibe.sample_request = serde_json::Value::Null);
+    click(ui, "v-send");
+    view.read_with(ui, |s, _| assert!(s.vibe.sample_request.is_null()));
+}
+
+#[gpui::test]
+fn a_plan_can_be_started_answered_or_dropped(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    for (button, op, answer) in [
+        ("v-approve-proposal", "decide", Some(true)),
+        ("v-deny-proposal", "decide", Some(false)),
+        ("v-revise-proposal", "revise", None),
+    ] {
+        view.update(ui, |s, cx| s.preview_vibe("plan", cx));
+        redraw(ui);
+        view.read_with(ui, |s, _| {
+            let state = s.vibe.state();
+            assert_eq!(state.progress.as_ref().unwrap().phase, "vibe.wait_plan");
+            let roles: Vec<_> = state.messages.iter().map(|m| m.role.as_str()).collect();
+            assert_eq!(roles, ["user", "note", "aside", "reply", "assistant"]);
+        });
+        click(ui, button);
+        if op == "revise" {
+            view.read_with(ui, |s, _| {
+                assert_eq!(s.vibe.prompt.as_ref().unwrap().command["op"], op)
+            });
+        } else {
+            view.read_with(ui, |s, _| {
+                assert_eq!(s.vibe.sample_request["op"], op);
+                assert_eq!(s.vibe.sample_request["approval"], "proposal");
+                assert_eq!(s.vibe.sample_request["answer"].as_bool(), answer);
+            });
+        }
+    }
 }
 
 #[gpui::test]
@@ -974,6 +1081,10 @@ fn composer_send_stays_visible_in_a_short_window_and_narrow_right_panel(cx: &mut
             Some(false)
         );
         assert_eq!(bounds(ui, "v-send"), send);
+        ui.simulate_keystrokes("tab");
+        redraw(ui);
+        let plan = bounds(ui, "v-plan");
+        assert!(plan.left() >= chat.left() && plan.right() < send.left());
         ui.simulate_keystrokes("tab");
         redraw(ui);
         let check = bounds(ui, "v-enter-send");
@@ -1907,6 +2018,7 @@ fn auto_probe_yields_to_a_tab_and_does_not_replay_a_draft(cx: &mut TestAppContex
                 key: key.clone(),
                 text: Some("mine".into()),
                 initial: None,
+                plan: false,
             },
         );
         s.vibe.hosts.get_mut("lab").unwrap().busy = true;
@@ -2285,13 +2397,13 @@ fn composer_enter_respects_ime_and_selects_references_before_sending(cx: &mut Te
 }
 
 #[gpui::test]
-fn composer_enter_preserves_the_draft_while_running_busy_or_offline(cx: &mut TestAppContext) {
+fn composer_enter_preserves_the_draft_while_stopping_busy_or_offline(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     view.update(ui, |s, cx| s.preview_vibe("chat", cx));
     redraw(ui);
     let draft = view.read_with(ui, |s, _| s.vibe.drafts[&s.vibe.key()].clone());
     for (status, busy, connected) in [
-        ("running", false, true),
+        ("stopping", false, true),
         ("", true, true),
         ("", false, false),
     ] {
@@ -2563,6 +2675,7 @@ fn connect_ssh<'a>(
     };
     view.update(ui, |s, cx| {
         s.local.preferences.vibe_mode = session.is_none();
+        s.local.preferences.vibe_yolo = Some(false); // The first setup is done.
         s.local.hosts.push(host.clone());
         s.vibe.here.host = host.id.clone();
         s.vibe.open_setup(Projects);
