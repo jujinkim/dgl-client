@@ -66,8 +66,8 @@ internal val phoneLabels get() = primary.map { it.label } + "common.more"
             to == Home || to == Settings || to == Projects -> go(to)
             to == Usage -> showUsage()
             project == null || onHome -> go(Projects)
-            to == Files && screen == Chat && current != null -> go(Code)
-            else -> showScreen(to)
+            to == Files && screen == Chat && current != null -> go(Code, tab = true)
+            else -> showScreen(to, tab = true)
         }
     }
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer),

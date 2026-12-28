@@ -129,6 +129,12 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val models: Map<String, List<String>> = emptyMap(),
 ) {
     val selectable get() = active && models.isNotEmpty()
+
+    /** Every word has to appear in the name of the agent or the model. */
+    fun modelsMatching(query: String): Map<String, List<String>> {
+        val words = query.lowercase().split(' ').filter(String::isNotEmpty)
+        return models.filterKeys { model -> "$agent ${agentName(agent)} $model".lowercase().let { name -> words.all { it in name } } }
+    }
 }
 
 @Serializable internal data class VibePlan(

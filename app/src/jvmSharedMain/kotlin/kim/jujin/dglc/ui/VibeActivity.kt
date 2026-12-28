@@ -104,11 +104,9 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Insets, the log dock and split windows can leave less than two rows above the IME.
         val height = maxHeight
-        val width = minOf(maxWidth, 840.dp)
-        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
-            Column(Modifier.widthIn(max=840.dp).fillMaxSize()) {
-                ConversationContent(width, height, enterSends, onEnterSendsChange) { YoloChip(yolo, onYoloChange) }
-            }
+        val width = maxWidth
+        Column(Modifier.fillMaxSize()) {
+            ConversationContent(width, height, enterSends, onEnterSendsChange) { YoloChip(yolo, onYoloChange) }
         }
     }
 }
@@ -319,8 +317,9 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                     VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                         if (startReference()) focus.requestFocus()
                     }
-                    VAction(composerProfile.ifEmpty { t("vibe.choose") },
-                        modifier = Modifier.weight(1f), maxLines = 2) { pick("chat") }
+                    Box(Modifier.weight(1f)) {
+                        VAction(composerProfile.ifEmpty { t("vibe.choose") }, maxLines = 2) { pick("chat") }
+                    }
                     // It decides how the next request starts, so it has no meaning during one.
                     if (!running) PlanChip()
                     TeamChip(narrow)
@@ -427,35 +426,63 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
         VAction(t("vibe.previous")) { back() }
         return
     }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) { ModelChoices() }
-}
-
-@Composable private fun VibeMemory.ModelChoices() {
-    if (overview.agents.none { it.selectable }) {
-        Column(Modifier.fillMaxWidth().padding(VibeInset)) {
+    var query by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("") }
+    val agents = overview.agents.filter { it.selectable }
+    if (agents.isEmpty()) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(VibeInset)) {
             Text(t(if (overview.checkingAgents.isEmpty()) "vibe.empty_models" else "vibe.discovering"))
             ProjectAgentConnections()
         }
         return
     }
-    VAction(t("vibe.agent_connections"), modifier = Modifier.padding(horizontal = VibeInset)) {
-        showCategory(VibeCategory.Agents)
-    }
-    for (a in overview.agents.filter { it.selectable }) for ((model,levels) in a.models) {
-        VHeading("${agentName(a.agent)} · $model")
-        FlowRow(Modifier.fillMaxWidth().padding(horizontal=VibeInset)) {
-            for (level in listOf("")+levels) VAction(level.ifEmpty {
-                if (levels.isEmpty()) t("vibe.use_model") else t("vibe.default")
-            }) {
-                chooseProfile(buildJsonObject {
-                    put("agent",a.agent)
-                    put("model",model)
-                    put("effort",level)
-                })
-                dismissPopup()
+    val found = agents.map { it to it.modelsMatching(query) }
+    // A check can take the chosen agent off the list while the picker is open.
+    val chosen = category.takeIf { name -> agents.any { it.agent == name } }.orEmpty()
+    val shown = found.filter { (a, models) -> models.isNotEmpty() && (chosen.isEmpty() || a.agent == chosen) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Above a keyboard in landscape the results need the room of the categories.
+        val roomy = maxHeight >= 200.dp
+        Column(Modifier.fillMaxSize()) {
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(VibeInset, 4.dp), singleLine = true,
+                placeholder = { Text(t("vibe.model_search")) }, leadingIcon = { UiGlyph(UiIcons.search) },
+                trailingIcon = { if (query.isNotEmpty()) VIcon(UiIcons.close, t("vibe.model_clear")) { query = "" } })
+            if (roomy) VStrip {
+                VTab("${t("vibe.all")} ${found.sumOf { it.second.size }}", chosen.isEmpty()) { category = "" }
+                for ((a, models) in found) VTab("${agentName(a.agent)} ${models.size}", chosen == a.agent) { category = a.agent }
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), key(query, chosen) { rememberLazyListState() }) {
+                if (shown.isEmpty()) item { VLabel(t("vibe.model_none"), Modifier.padding(VibeInset)) }
+                for ((a, models) in shown) {
+                    item { VHeading(agentName(a.agent), models.size, a.agent) }
+                    items(models.entries.toList()) { (model, levels) -> ModelRow(a.agent, model, levels) }
+                }
+                item {
+                    VAction(t("vibe.agent_connections"), modifier = Modifier.padding(horizontal = VibeInset)) {
+                        showCategory(VibeCategory.Agents)
+                    }
+                }
             }
         }
     }
+}
+
+@Composable private fun VibeMemory.ModelRow(agent: String, model: String, levels: List<String>) {
+    Text(model, Modifier.padding(start = VibeInset, end = VibeInset, top = 8.dp), fontSize = 14.sp, lineHeight = 19.sp,
+        fontWeight = FontWeight.SemiBold)
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = VibeInset)) {
+        for (level in listOf("") + levels) VAction(level.ifEmpty {
+            if (levels.isEmpty()) t("vibe.use_model") else t("vibe.default")
+        }) {
+            chooseProfile(buildJsonObject {
+                put("agent", agent)
+                put("model", model)
+                put("effort", level)
+            })
+            dismissPopup()
+        }
+    }
+    HorizontalDivider()
 }
 
 @Composable internal fun VibeMemory.TerminalPane(model: AppModel,prefs: Preferences) {

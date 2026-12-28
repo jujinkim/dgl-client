@@ -44,7 +44,7 @@ internal fun VibeMemory.loadChanges() {
     submit(command("git","workspace" to overview.workspaces.firstOrNull { it.status=="review" }?.id))
 }
 
-internal fun VibeMemory.showScreen(target: VibeScreen) {
+internal fun VibeMemory.showScreen(target: VibeScreen, tab: Boolean = false) {
     if (target == Files) submit(command("file", "name" to "."))
     if (target == Changes) loadChanges()
     when {
@@ -55,7 +55,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen) {
             docks.inspect(Tasks,null,tabs.multiple)
         }
         tabs.wide && target in listOf(Logs,Terminal) -> docks.openBottom(target)
-        else -> go(target)
+        else -> go(target, tab = tab)
     }
 }
 // A host opened only for setup must not replace the selected terminal.

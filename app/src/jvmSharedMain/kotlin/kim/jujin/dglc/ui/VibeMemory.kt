@@ -44,7 +44,9 @@ internal data class VibePlace(
     val project: String,
     val conversation: String,
     val file: String?,
-)
+) {
+    val onHome get() = screen == VibeScreen.Home || screen == VibeScreen.HomeLogs
+}
 internal data class PendingDraft(val id: String, val key: String, val value: String?, val initial: JsonObject? = null,
                                  val plan: Boolean = false)
 internal data class HomeLogRow(val host: String, val source: String, val event: VibeEvent) {
@@ -394,7 +396,11 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
 
     private fun place() = VibePlace(screen, host, overview.project, overview.conversation, active[scope])
 
-    fun go(to: VibeScreen, switching: Boolean = false) {
+    /**
+     * On a phone only a page opened from another one adds a step back. A [tab] of the bottom bar or
+     * another project takes the place of the open page, and an open page below is returned to.
+     */
+    fun go(to: VibeScreen, switching: Boolean = false, tab: Boolean = false) {
         if (to in listOf(VibeScreen.Projects,VibeScreen.Settings,VibeScreen.Approval,VibeScreen.Models,VibeScreen.Usage,
             VibeScreen.Team)) {
             if (to == VibeScreen.Models) modelParent = popup
@@ -416,8 +422,16 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             history.clear()
             pending = null
             warning = ""
+        } else if (!tabs.wide && (switching || tab)) {
+            while (history.lastOrNull()?.onHome == false) history.removeLastOrNull()
+            if (onHome) history.add(place())
+            // The Files tab goes straight to an open file. Its folder is one step back.
+            if (to == VibeScreen.Code) history.add(place().copy(screen = VibeScreen.Files))
+            forward.clear()
         } else if (screen != to || switching) {
-            history.add(place())
+            val here = place()
+            val below = if (tabs.wide) -1 else history.indexOfLast { it.copy(file = here.file) == here.copy(screen = to) }
+            if (below < 0) history.add(here) else history.subList(below, history.size).clear()
             forward.clear()
         }
         if (to == VibeScreen.Code || to == VibeScreen.Diff) docks.explorer = null
@@ -609,7 +623,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             tabs.closeFiles(scope)
             screen = VibeScreen.Chat
             if (history.lastOrNull() == place()) history.removeLast()
-            go(VibeScreen.Chat)
+            go(VibeScreen.Chat, tab = true)
         } else active[scope] = next.second
     }
 

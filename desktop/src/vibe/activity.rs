@@ -61,7 +61,6 @@ pub(super) fn model_label(model: String) -> String {
 pub(super) fn composer_panel(p: theme::Palette) -> Div {
     column()
         .w_full()
-        .max_w(px(840.))
         .flex_shrink_0()
         .bg(rgb(p.panel))
         .border_t_1()
@@ -1241,7 +1240,6 @@ impl Desktop {
             .debug_selector(|| "v-chat-body".into())
             .id(SharedString::from(format!("v-messages-{key}")))
             .w_full()
-            .max_w(px(840.))
             .flex_1()
             .min_h_0()
             .child(

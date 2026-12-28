@@ -895,7 +895,6 @@ impl Desktop {
         // Follow the tail without changing the foreground ListState or its reading position.
         let mut rows = list(("v-preview", tab))
             .w_full()
-            .max_w(px(840.))
             // In a minimum-height split reserve a line for the start hint.
             .min_h(px(TOOLBAR_HEIGHT))
             .flex_col_reverse()

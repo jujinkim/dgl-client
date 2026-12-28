@@ -135,6 +135,11 @@ impl Modal {
             .get(id)
             .is_some_and(|focus| self.ring.borrow().contains(focus))
     }
+    /// Whether the last built frame has this control.
+    #[cfg(test)]
+    pub fn contains(&self, handle: &FocusHandle) -> bool {
+        self.ring.borrow().contains(handle)
+    }
     pub fn input(&self, handle: FocusHandle) {
         self.ring.borrow_mut().push(handle);
     }

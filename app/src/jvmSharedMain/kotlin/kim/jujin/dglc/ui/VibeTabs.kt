@@ -297,9 +297,9 @@ private fun VibeMemory.tabTitle(page: VibeTab): String {
     val colors = MaterialTheme.colorScheme
     val profile = previewProfile(page)
     val draft = drafts[page.key]?.text.orEmpty()
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxHeight < 200.dp
-        Column(Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().background(colors.surfaceContainer).padding(VibeInset, VibeGap),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
                 Text(chatTitle(page), Modifier.weight(1f).semantics { heading() }, maxLines = 1,

@@ -99,7 +99,6 @@ impl Desktop {
             .debug_selector(|| "v-chat-progress".into())
             .flex_shrink_0()
             .w_full()
-            .max_w(px(840.))
             .bg(rgb(p.panel))
             .border_t_1()
             .border_color(rgb(p.line));

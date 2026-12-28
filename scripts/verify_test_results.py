@@ -36,6 +36,8 @@ TESTS = {
                           'homeLogsUseHostScopedSequencesAndOpenTheRecordedChat',
                           'taskGraphMapsPlanNamesWithinOneRoundAndFiltersByJobId',
                           'taskModelPickerPinsTheApprovalAndRevisionWhileOpen',
+                          'phoneBackLeavesTabsAndProjectsByDepthOnly',
+                          'modelPickerSearchesEveryAgentAndNarrowsToOne',
                           'draftEnterSelectsReferencesBeforeSendingAndShiftInsertsOneNewline',
                           'hardwareSendShortcutsSubmitOncePerPressRegardlessOfEnterSetting',
                           'softEnterRetainsCommittedTextAndIgnoresCompositionAndMultilinePastes',

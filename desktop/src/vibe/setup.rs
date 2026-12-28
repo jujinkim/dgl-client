@@ -23,6 +23,8 @@ impl Panel {
         }
         if panel == Models {
             self.navigation.reset_scroll("v-models");
+            self.model_query = None;
+            self.model_agent.clear();
         }
         self.setup = Some(panel);
         self.reference = None;
@@ -180,6 +182,9 @@ impl Desktop {
     ) -> Option<Stateful<Div>> {
         let panel = self.vibe.setup?;
         let p = self.palette;
+        if panel == Models && self.vibe.model_query.is_none() {
+            self.vibe.model_query = Some(field("vibe.model_search", cx));
+        }
         let size = w.viewport_size();
         let (vw, vh) = (f32::from(size.width), f32::from(size.height));
         let narrow = vw < 680.;

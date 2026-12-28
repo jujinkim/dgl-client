@@ -109,10 +109,12 @@ internal fun Modifier.activeTab(active: Boolean, accent: Color) = drawBehind {
         color = if (accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-@Composable internal fun VHeading(label: String, count: Int? = null) {
+@Composable internal fun VHeading(label: String, count: Int? = null, agent: String = "") {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().background(colors.surfaceContainer)
-        .padding(VibeInset, 6.dp).semantics { heading() }, verticalAlignment = Alignment.CenterVertically) {
+        .padding(VibeInset, 6.dp).semantics { heading() }, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        AgentLogo(agent)
         Text(label, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
         count?.let { VLabel(it.toString(), accent = true) }
     }

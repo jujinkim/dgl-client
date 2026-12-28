@@ -505,98 +505,11 @@ impl Desktop {
             return self.projects(cx);
         };
         let p = self.palette;
-        let models = v.setup == Some(Models);
-        let mut out = v
-            .list(if models { "v-models" } else { "v-settings" })
-            .p(px(GUTTER))
-            .gap_2();
-        if models {
-            let task = v.picker.strip_prefix("task:");
-            let assignment = v.assignment.as_ref().filter(|_| task.is_some());
-            if let Some(id) = task
-                && (v.task() != id
-                    || s.status != "waiting"
-                    || !assignment.is_some_and(|ticket| s.approvals.contains(ticket))
-                    || !s.tasks.iter().any(|t| t.id == id && t.status == "proposed"))
-            {
-                return column().flex_1().child(t("vibe.stale")).child(self.vbtn(
-                    "v-recheck-tasks",
-                    t("vibe.tasks"),
-                    cx,
-                    |s, _, _| {
-                        s.vibe.close_setup();
-                        if s.vibe.here.screen != Tasks {
-                            s.vibe.go(Tasks);
-                        }
-                    },
-                ));
-            }
-            if !s.agents.iter().any(VibeAgent::selectable) {
-                return column().flex_1().child(
-                    out.child(t(if s.checking_agents.is_empty() {
-                        "vibe.empty_models"
-                    } else {
-                        "vibe.discovering"
-                    }))
-                    .child(self.agent_connections(agents::Source::Project(s), cx)),
-                );
-            }
-            out = out.child(
-                row()
-                    .flex_wrap()
-                    .child(self.vbtn(
-                        "v-back-setup",
-                        t("vibe.agent_connections"),
-                        cx,
-                        |s, _, _| {
-                            s.vibe.category = Some(0);
-                            s.vibe.navigation.reset_scroll("v-settings");
-                            s.vibe.open_setup(Settings);
-                        },
-                    ))
-                    .when(!s.checking_agents.is_empty(), |d| {
-                        d.child(t("agent.inspecting"))
-                    }),
-            );
-            for a in s.agents.iter().filter(|a| a.selectable()) {
-                for (name, levels) in &a.models {
-                    let label = format!("{}  ·  {name}", a.agent);
-                    let group = row().flex_wrap().bg(rgb(p.panel)).px_2().py_1().child(
-                        title(label.clone())
-                            .id(SharedString::from(format!("v-name-{}-{name}", a.agent)))
-                            .min_w(px(184.))
-                            .native_tooltip(label),
-                    );
-                    let mut choices = row().max_w_full().flex_wrap();
-                    for effort in std::iter::once("").chain(levels.iter().map(String::as_str)) {
-                        let mut q = json!({"op":"model","picker":v.picker,"profile":{"agent":a.agent,"model":name,"effort":effort}});
-                        if let Some(ticket) = assignment {
-                            q["approval"] = ticket.id.clone().into();
-                            q["revision"] = ticket.revision.into();
-                        }
-                        let id = format!("v-model-{}-{name}-{effort}", a.agent);
-                        let label = if levels.is_empty() {
-                            t("vibe.use_model")
-                        } else if effort.is_empty() {
-                            t("vibe.default")
-                        } else {
-                            effort
-                        };
-                        choices = choices.child(
-                            if v.picker == "add" {
-                                self.vbtn(id, label.to_string(), cx, move |s, _, cx| {
-                                    s.form(t("vibe.add_role"), t("vibe.role"), q.clone(), cx)
-                                })
-                            } else {
-                                self.cmd(id, label.to_string(), q, cx)
-                            }
-                            .min_w(px(60.)),
-                        );
-                    }
-                    out = out.child(group.child(choices));
-                }
-            }
-        } else if v.category.unwrap_or_default() == 0 {
+        if v.setup == Some(Models) {
+            return self.model_picker(s, cx);
+        }
+        let mut out = v.list("v-settings").p(px(GUTTER)).gap_2();
+        if v.category.unwrap_or_default() == 0 {
             out = out
                 .child(
                     row()

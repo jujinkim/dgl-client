@@ -12,6 +12,7 @@ use docks::{Docks, Explorer, Inspector, RAIL};
 mod folders;
 mod logs;
 mod markdown;
+mod models;
 mod navigation;
 mod permissions;
 mod progress;
@@ -124,6 +125,9 @@ pub(super) struct Panel {
     graph_open: Option<bool>,
     assignment: Option<VibeApproval>,
     picker: String,
+    /// The search and the agent shown in the model picker. Both start over each time it opens.
+    model_query: Option<Entity<TextInput>>,
+    model_agent: String,
     tool: usize,
     tray_focus: Option<FocusHandle>,
     logs: HashMap<String, logs::LogState>,

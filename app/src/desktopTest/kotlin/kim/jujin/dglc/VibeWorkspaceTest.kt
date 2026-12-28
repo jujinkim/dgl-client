@@ -1680,6 +1680,8 @@ class VibeWorkspaceTest {
         view.host = "first"
         view.accept("first",VibeHostOverview(project="p",conversation="chat"))
         view.go(VibeScreen.Chat)
+        // Wide screens keep every page for their previous and next buttons.
+        view.tabs.resize(true, view)
         val original = TextFieldValue("한", composition=androidx.compose.ui.text.TextRange(0,1))
         view.drafts[view.key] = original
         assertFalse(view.attach("snippet"))
@@ -1692,6 +1694,98 @@ class VibeWorkspaceTest {
         view.accept("first",VibeHostOverview(project="p",conversation="another"))
         view.back()
         assertEquals("chat",view.pending.str("conversation"))
+    }
+    @Test fun phoneBackLeavesTabsAndProjectsByDepthOnly() {
+        val view = VibeMemory()
+        view.host = "a"
+        val doc = VibeDocument(file = "one.rs", text = "base", revision = "one")
+        val state = VibeHostOverview(project = "p", conversation = "c", connected = true, installed = true)
+        view.accept("a", state)
+        fun back(vararg screens: VibeScreen) {
+            for (screen in screens) { view.back(); assertEquals(screen, view.screen) }
+        }
+        view.go(VibeScreen.HomeLogs)
+        view.go(VibeScreen.Chat)
+        for (tab in listOf(VibeScreen.Files, VibeScreen.Changes, VibeScreen.Terminal, VibeScreen.Logs, VibeScreen.Files,
+            VibeScreen.Chat, VibeScreen.Changes)) view.go(tab, tab = true)
+        back(VibeScreen.HomeLogs, VibeScreen.Home)
+
+        // A page opened from the open one is a step deeper. A tab drops all of those steps.
+        view.go(VibeScreen.Chat)
+        view.go(VibeScreen.Tasks)
+        view.go(VibeScreen.Logs)
+        back(VibeScreen.Tasks, VibeScreen.Chat)
+        view.go(VibeScreen.Changes)
+        view.go(VibeScreen.Diff)
+        // The review returns to its list by itself when the host has no more to show.
+        view.go(VibeScreen.Changes)
+        back(VibeScreen.Chat)
+        view.go(VibeScreen.Changes, tab = true)
+        view.go(VibeScreen.Diff)
+        back(VibeScreen.Changes)
+        view.go(VibeScreen.Diff)
+        view.go(VibeScreen.Files, tab = true)
+        back(VibeScreen.Home)
+
+        // An open file keeps its folder below, whether a tab or the folder opened it.
+        view.go(VibeScreen.Chat)
+        view.accept("a", state.copy(detail = VibeDetail(document = doc)))
+        view.go(VibeScreen.Code, tab = true)
+        assertNotNull(view.current)
+        back(VibeScreen.Files, VibeScreen.Home)
+        view.go(VibeScreen.Chat)
+        view.go(VibeScreen.Files, tab = true)
+        view.go(VibeScreen.Code)
+        view.closeFile(view.scope to doc.file)
+        assertEquals(VibeScreen.Chat, view.screen)
+        back(VibeScreen.Home)
+
+        // Another project or chat replaces the open one.
+        view.openProject("a", "p", "c")
+        view.openProject("b", "q", "other")
+        view.openProject("a", "p", "third")
+        back(VibeScreen.Home)
+    }
+    @Test fun modelPickerSearchesEveryAgentAndNarrowsToOne() {
+        fun models(vararg names: String) = names.associateWith { emptyList<String>() }
+        val agents = listOf(VibeAgent("Codex", active = true, models = models("gpt-5", "gpt-5-mini")),
+            VibeAgent("Agy", active = true, models = models("claude-sonnet", "gemini-pro")),
+            VibeAgent("Claude", active = false, models = models("sonnet")))
+        fun names(query: String) = agents.filter { it.selectable }.flatMap { it.modelsMatching(query).keys }
+        assertEquals(listOf("gpt-5", "gpt-5-mini", "claude-sonnet", "gemini-pro"), names("  "))
+        assertEquals(listOf("gpt-5-mini"), names("MINI  gpt"))
+        assertEquals(listOf("claude-sonnet", "gemini-pro"), names("agy"))
+        assertEquals(listOf("claude-sonnet"), names("sonnet"))
+        assertEquals(emptyList(), names("codex sonnet"))
+
+        val view = VibeMemory()
+        view.host = "lab"
+        view.accept("lab", VibeHostOverview(connected = true, installed = true, project = "p",
+            projects = listOf(VibeProject("p")), agents = agents))
+        view.go(VibeScreen.Chat)
+        view.picker = "chat"
+        for ((width, height) in listOf(320 to 520, 680 to 320, 640 to 150)) {
+            view.go(VibeScreen.Models)
+            inspectVibePanel(width, height, content = { view.ModelPicker() }) { nodes ->
+                fun shown(label: String) = nodes.any { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+                }
+                val search = nodes.single { it.config.contains(SemanticsActions.SetText) }.boundsInRoot
+                assertTrue(search.height >= 48 && search.right <= width && search.bottom <= height, "$width x $height $search")
+                assertTrue(shown("Codex"))
+                // Above a keyboard in landscape only the search and its results are left.
+                assertEquals(height >= 200, shown("${t("vibe.all")} 4"))
+                assertEquals(height >= 200, shown("AGY 2"))
+                assertFalse(shown("Claude 1"))
+                if (height == 520) {
+                    assertTrue(nodes.first { node -> node.config.contains(SemanticsActions.OnClick) &&
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == t("vibe.use_model") } == true
+                    }.config[SemanticsActions.OnClick].action!!.invoke())
+                    assertEquals("gpt-5", view.composerChoice.str("model"))
+                    assertNull(view.popup)
+                }
+            }
+        }
     }
     @Test fun onlyMatchingAcknowledgementClearsUnchangedDraft() {
         val view=VibeMemory()

@@ -40,8 +40,11 @@ fn ide_resizes_restores_docks_and_expands_the_same_chat_after_close(cx: &mut Tes
             key
         });
         let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
-        let expanded = bounds(ui, "v-chat-body").size.width;
-        assert!(expanded <= px(840.));
+        // The chat takes all the room between the explorer and the tool rail.
+        let chat = bounds(ui, "v-chat-body");
+        assert_eq!(chat.left(), bounds(ui, "v-divider-0").right());
+        assert_eq!(chat.right(), px(1440. - super::RAIL));
+        let expanded = chat.size.width;
         click(ui, "v-entry-0");
         view.read_with(ui, |s, _| {
             assert_eq!(s.vibe.here.screen, Files);
@@ -424,6 +427,102 @@ fn fallbacks_are_ordered_in_settings_and_a_change_of_agent_shows_in_chat(cx: &mu
         assert_eq!(s.vibe.setup, Some(super::Settings));
         assert_eq!(s.vibe.category, Some(1));
     });
+}
+
+#[gpui::test]
+fn model_picker_searches_every_agent_and_narrows_to_one(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    for (width, height) in [(1240., 800.), (400., 300.)] {
+        ui.simulate_resize(size(px(width), px(height)));
+        view.update(ui, |s, cx| {
+            s.preview_vibe("chat", cx);
+            let mut state = s.vibe.state().clone();
+            state.version += 1;
+            for agent in &mut state.agents {
+                agent.active = agent.agent != "Claude";
+                agent.models = match agent.agent.as_str() {
+                    "Codex" => vec![("gpt-5", vec!["high".into()]), ("gpt-5-mini", vec![])],
+                    "Claude" => vec![("Sonnet", vec![])],
+                    _ => vec![("claude-sonnet", vec![]), ("gemini-pro", vec![])],
+                }
+                .into_iter()
+                .map(|(name, levels)| (name.to_owned(), levels))
+                .collect();
+            }
+            s.vibe.accept("Mac Studio", state, cx);
+        });
+        redraw(ui);
+        // Debug bounds outlive a removed row, so ask the focus ring what is on screen.
+        let built = |ui: &mut VisualTestContext, id: &'static str| {
+            view.update(ui, |s, cx| {
+                let focus = s.vibe.navigation.button(&id.into(), cx);
+                s.vibe.setup_modal.contains(&focus)
+            })
+        };
+        let search = |ui: &mut VisualTestContext, text: &str| {
+            view.update(ui, |s, cx| {
+                let input = s.vibe.model_query.clone().unwrap();
+                input.update(cx, |i, cx| i.set_content(text, cx));
+                cx.notify();
+            });
+            redraw(ui);
+        };
+        const ROWS: [&str; 4] = [
+            "v-model-Codex-gpt-5-high",
+            "v-model-Codex-gpt-5-mini-",
+            "v-model-AGY-claude-sonnet-",
+            "v-model-AGY-gemini-pro-",
+        ];
+        let shown = |ui: &mut VisualTestContext| ROWS.map(|id| built(ui, id));
+
+        click(ui, "v-model");
+        // The search is ready to type in, and an agent that is not connected offers nothing.
+        let input = view.read_with(ui, |s, _| s.vibe.model_query.clone().unwrap());
+        assert!(ui.update(|w, cx| input.focus_handle(cx).is_focused(w)));
+        assert_eq!(shown(ui), [true; 4]);
+        assert!(!built(ui, "v-model-Claude-Sonnet-"));
+        assert!(!built(ui, "v-models-Claude"));
+
+        click(ui, "v-models-Codex");
+        assert_eq!(shown(ui), [true, true, false, false]);
+        search(ui, "MINI  gpt");
+        assert_eq!(shown(ui), [false, true, false, false]);
+        // Nothing of this agent matches, but another one does.
+        search(ui, "sonnet");
+        assert_eq!(shown(ui), [false; 4]);
+        assert!(ui.debug_bounds("v-models-none").is_some());
+        click(ui, "v-models-");
+        assert_eq!(shown(ui), [false, false, true, false]);
+        let frame = ui.debug_bounds("v-setup-panel").unwrap();
+        for id in [
+            "v-model-search",
+            "v-models-AGY",
+            "v-model-AGY-claude-sonnet-",
+        ] {
+            let item = ui.debug_bounds(id).unwrap();
+            assert!(
+                item.left() >= frame.left()
+                    && item.right() <= frame.right()
+                    && item.bottom() <= frame.bottom(),
+                "{width}: {id} {item:?} in {frame:?}"
+            );
+        }
+        click(ui, "v-model-AGY-claude-sonnet-");
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.sample_request["profile"]["model"], "claude-sonnet");
+        });
+        // The next choice starts with the whole list again.
+        view.update(ui, |s, cx| {
+            s.vibe.picker = "chat".into();
+            s.vibe.open_setup(super::Models);
+            cx.notify();
+        });
+        redraw(ui);
+        assert_eq!(shown(ui), [true; 4]);
+        ui.simulate_keystrokes("escape");
+        redraw(ui);
+        view.read_with(ui, |s, _| assert!(s.vibe.setup.is_none()));
+    }
 }
 
 #[gpui::test]
@@ -911,7 +1010,7 @@ fn vibe_controls_share_baselines_and_reserve_space_for_send_and_stop(cx: &mut Te
             "{id}"
         );
     }
-    assert!(bounds(ui, "v-chat-body").size.width <= px(840.));
+    assert!(bounds(ui, "v-chat-body").size.width > px(840.));
     click(ui, "v-nav-List");
     assert!(bounds(ui, "v-project-Mac Studio-0").size.height >= px(44.));
     assert!(bounds(ui, "v-deny-qa").right() + px(8.) <= bounds(ui, "v-approve-qa").left());

@@ -52,8 +52,8 @@ import kim.jujin.dglc.ui.VibeScreen.*
         val right = layout.right.takeIf { projectMode }
         val grouped = wide && screen !in listOf(Terminal,HomeLogs,Logs)
         val s = overview
-        val needFiles = left == Files && scope !in trees && s.connected && !s.busy && popup == null && prompt == null
-        var attempted by remember(scope,left) { mutableStateOf(false) }
+        val needFiles = (left == Files || screen == Files && projectMode) && scope !in trees && s.connected && !s.busy && popup == null && prompt == null
+        var attempted by remember(scope,left,screen) { mutableStateOf(false) }
         LaunchedEffect(scope,needFiles) {
             if (needFiles && !attempted) {
                 attempted = true
