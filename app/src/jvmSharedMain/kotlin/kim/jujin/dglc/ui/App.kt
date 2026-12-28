@@ -103,7 +103,8 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
         if (notifications == NotificationList.General) issues.firstOrNull()?.let { model.generalNotifications.markRead(it.id) }
     }
 
-    var explorer by remember { mutableStateOf(false) }
+    val fileNavigation by model.fileNavigation.collectAsState()
+    var explorer by remember(fileNavigation) { mutableStateOf(false) }
     var wideExplorer by remember { mutableStateOf(true) }
     var deletion by remember { mutableStateOf<HostProfile?>(null) }
     var error by remember { mutableStateOf<String?>(null) }

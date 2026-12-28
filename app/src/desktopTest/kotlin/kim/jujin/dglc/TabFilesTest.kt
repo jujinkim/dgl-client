@@ -31,6 +31,7 @@ class TabFilesTest {
             val first = created.single().also { it.session.value = "\$1" }
             val key = FileTabKey("h", "\$1")
             model.showFiles(first)
+            assertEquals(1L, model.fileNavigation.value)
             assertEquals(listOf(key), files.opened)
             assertEquals(setOf(key), model.filesShown.value)
             model.showTerminal(key)
@@ -45,12 +46,16 @@ class TabFilesTest {
             assertSame(shell, model.selected.value)
             // A session row opens its tab first and shows the browser there.
             model.openFiles(host, "\$2", "%3", "work")
+            assertEquals(3L, model.fileNavigation.value)
             val second = created.last()
             assertEquals("\$2", second.host.lastSession)
             assertSame(second, model.selected.value)
             assertTrue(FileTabKey("h", "\$2") in model.filesShown.value)
             model.showFiles(first)
             assertSame(first, model.selected.value)
+            val opened = model.fileNavigation.value
+            model.showFiles(first)
+            assertEquals(opened + 1, model.fileNavigation.value)
             assertEquals(1, files.opened.count { it == key }, "an open browser is reused")
             // Closing the tab ends its browser; closing the browser keeps the tab.
             model.removeConnection(first)
@@ -87,7 +92,9 @@ class TabFilesTest {
             assertEquals(FileTabKey("vibe", null), files.opened.last())
             assertTrue(tab in model.connections.value)
             model.collapseHost(remote.id)
+            val previous = model.fileNavigation.value
             assertFalse(model.showProjectFiles(probe))
+            assertEquals(previous, model.fileNavigation.value)
         } finally { model.close(); directory.deleteRecursively() }
     }
     @Test fun closingAsksOnlyWhileTransfersRunAndTabsShowTheirState() {

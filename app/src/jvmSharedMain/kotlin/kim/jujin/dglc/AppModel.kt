@@ -149,6 +149,8 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     var fileTabs: FileTabs? = null
     /** Tabs that show their SFTP browser instead of the terminal, by the tab's host and current session. */
     val filesShown = MutableStateFlow<Set<FileTabKey>>(emptySet())
+    // Opening the same browser again must also leave the phone's Hosts section.
+    internal val fileNavigation = MutableStateFlow(0L)
     private fun tabSession(client: ClientConnection) = client.session.value
         ?: reservations.entries.firstOrNull { it.value === client }?.key?.second
     @Synchronized fun filesKey(client: ClientConnection) = FileTabKey(client.host.id, tabSession(client))
@@ -160,6 +162,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         synchronized(this) {
             filesShown.value += FileTabKey(client.host.id, session)
             selectConnection(client)
+            fileNavigation.value += 1
         }
     }
     /** A home probe has no workspace tab. Reuse or create a tab before showing SFTP. */
@@ -182,6 +185,7 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         synchronized(this) {
             filesShown.value += FileTabKey(host.id, session)
             openHostSession(host, session)
+            fileNavigation.value += 1
         }
     }
     fun showTerminal(key: FileTabKey) { filesShown.value -= key }
