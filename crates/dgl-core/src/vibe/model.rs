@@ -99,10 +99,10 @@ record!(VibeMember {
 // its members and their statements. The event's agent is the sender.
 record!(VibeExchange { peer:String, name:String, role:String, done:String, depends:Vec<String>, turn:u32,
     members:Vec<VibeMember>, excerpt:String });
-record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String, model:String,
+record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String, model:String, state:String,
     exchange:Option<VibeExchange>, truncated:bool, more_before:bool,
     project:String, conversation:String, conversation_name:String });
-record!(VibeMessage { seq:u64, role:String, body:String, agent:String, model:String, time:Option<f64>, streaming:bool, blocks:Vec<VibeBlock>, links:Vec<String>,
+record!(VibeMessage { seq:u64, role:String, body:String, agent:String, model:String, state:String, time:Option<f64>, streaming:bool, blocks:Vec<VibeBlock>, links:Vec<String>,
     task:String, exchange:Option<VibeExchange> });
 /// Who did something, as every view names it. Entries of older runners lack the model.
 pub fn agent_model(agent: &str, model: &str) -> String {
@@ -116,6 +116,13 @@ pub fn agent_model(agent: &str, model: &str) -> String {
 impl VibeMessage {
     pub fn author(&self) -> String {
         agent_model(&self.agent, &self.model)
+    }
+    /// How far a tool is. Without a connection nobody knows whether it still runs.
+    pub fn tool_state(&self, connected: bool) -> &str {
+        match self.state.as_str() {
+            "running" | "waiting" if !connected => "",
+            state => state,
+        }
     }
     pub fn is_user_action(&self) -> bool {
         matches!(
@@ -214,6 +221,21 @@ impl VibeHostOverview {
             .or_else(|| self.selected().map(|p| &p.settings["main"]))
             .unwrap_or(&Value::Null)
     }
+    /// A tool runs only while its task does, whatever an older page still says,
+    /// and it pauses with its task until the user has answered.
+    fn tool_state<'a>(&self, event: &'a VibeEvent) -> &'a str {
+        if event.state != "running" {
+            return &event.state;
+        }
+        let running = |task: &VibeTask| task.id == event.task && task.status == "running";
+        if !self.tasks.iter().any(running) {
+            ""
+        } else if self.approvals.iter().any(|a| a.task == event.task) {
+            "waiting"
+        } else {
+            "running"
+        }
+    }
     pub fn build_messages(&mut self) {
         self.rebuild_messages(&[]);
     }
@@ -245,11 +267,13 @@ impl VibeHostOverview {
             })
             .map(|e| {
                 while history.next_if(|m| m.seq < e.seq).is_some() {}
+                let state = self.tool_state(e);
                 if let Some(old) = history.next_if(|m| m.seq == e.seq)
                     && old.body == e.body
                     && old.role == e.kind
                     && old.agent == e.agent
                     && old.model == e.model
+                    && old.state == state
                     && old.time == e.time
                     && old.exchange.is_some() == e.exchange.is_some()
                 {
@@ -270,6 +294,7 @@ impl VibeHostOverview {
                     body: e.body.clone(),
                     agent: e.agent.clone(),
                     model: e.model.clone(),
+                    state: state.into(),
                     seq: e.seq,
                     time: e.time,
                     blocks,

@@ -872,10 +872,14 @@ class VibeWorkspaceTest {
         val live = vibeJson.decodeFromString<VibeHostOverview>("""{
             "project":"p","conversation":"new","status":"running","connected":true,"installed":true,
             "progress":{"phase":"vibe.working","agents":"Codex","detail":"Read file","started":10.5,"animated":true},
-            "messages":[{"seq":1,"role":"tool","agent":"Agy","model":"Gemini Pro","body":"Read file"},
-                        {"seq":2,"role":"tool","agent":"Codex","body":"Read file"},{"seq":3,"role":"user"}]
+            "messages":[{"seq":1,"role":"tool","agent":"Agy","model":"Gemini Pro","state":"running","body":"Read file"},
+                        {"seq":2,"role":"tool","agent":"Codex","state":"declined","body":"Read file"},{"seq":3,"role":"user"}]
         }""")
         assertEquals(listOf("AGY · Gemini Pro", "Codex", ""), live.messages.map { it.author })
+        assertEquals(listOf("running", "declined", ""), live.messages.map { it.toolState(true) })
+        assertEquals(listOf("", "declined", ""), live.messages.map { it.toolState(false) })
+        assertNull(statusStyle(""))
+        for (state in listOf("running", "waiting", "done", "failed", "stopped", "declined")) assertNotNull(statusStyle(state))
         view.accept(view.host, live)
         val activity = assertNotNull(view.overview.progress)
         assertEquals("vibe.working", activity.phase)

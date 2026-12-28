@@ -240,7 +240,22 @@ def answer(key, result):
             assert allowed or result['outcome'] == dict(outcome='cancelled')
         if allowed:
             write()
+        if scenario != 'unreported':
+            end_tool(allowed)
         finish()
+
+
+def end_tool(allowed):
+    if exe == 'claude':
+        result = dict(type='tool_result', tool_use_id='write', content='redacted', is_error=not allowed)
+        repeat(type='user', message=dict(role='user', content=[result]), session_id=session)
+    elif exe == 'codex':
+        item = dict(id='write', type='commandExecution', command='write new.txt')
+        repeat(method='item/completed', params=dict(scope, item=dict(item, status='completed' if allowed else 'declined')))
+    else:
+        for status in ('in_progress', 'completed' if allowed else 'failed'):
+            repeat(method='session/update', params=dict(sessionId=session, update=dict(
+                sessionUpdate='tool_call_update', toolCallId='write', status=status)))
 
 
 def write():

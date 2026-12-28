@@ -673,7 +673,7 @@ def snapshot(db, q):
                 t['wait'] = 'writer'
     limit = 0
     before = q.get('before') or state['seq'] + 1
-    for e in db.execute("""SELECT e.seq,e.task,e.kind,e.body,e.time,e.agent,e.model,e.exchange,t.profile FROM event e
+    for e in db.execute("""SELECT e.seq,e.task,e.kind,e.body,e.time,e.agent,e.model,e.state,e.exchange,t.profile FROM event e
                          LEFT JOIN task t ON t.id=e.task WHERE e.conversation=? AND e.kind!='stream'
                          AND e.seq<? ORDER BY e.seq DESC LIMIT 301""", (cid,before)):
         limit += len(e['body'].encode()) + len((e['exchange'] or '').encode())
@@ -685,6 +685,7 @@ def snapshot(db, q):
         # An older entry can name an agent without its model. The task may have moved since.
         source = entry if entry['agent'] else profile
         entry.update(agent=source.get('agent') or '', model=source.get('model') or '')
+        entry['state'] = entry['state'] or ''
         entry['exchange'] = json.loads(entry['exchange'] or 'null')
         state['events'].append(entry)
     state['events'].reverse()

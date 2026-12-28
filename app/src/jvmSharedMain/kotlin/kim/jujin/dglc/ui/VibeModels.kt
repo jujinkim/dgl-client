@@ -168,6 +168,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val time: Double? = null,
     val agent: String = "",
     val model: String = "",
+    val state: String = "",
     val project: String = "",
     val conversation: String = "",
     val conversationName: String = "",
@@ -194,6 +195,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val body: String = "",
     val agent: String = "",
     val model: String = "",
+    val state: String = "",
     val time: Double? = null,
     val streaming: Boolean = false,
     val blocks: List<VibeBlock> = emptyList(),
@@ -208,6 +210,9 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
 
     /** Who did it. Entries of older runners lack the model. */
     val author: String get() = listOf(agentName(agent), model).filter(String::isNotEmpty).joinToString(" · ")
+
+    /** How far a tool is. Without a connection nobody knows whether it still runs. */
+    fun toolState(connected: Boolean) = if (!connected && state in listOf("running", "waiting")) "" else state
 }
 
 @Serializable internal data class VibeApproval(

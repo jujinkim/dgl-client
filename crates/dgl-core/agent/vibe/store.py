@@ -89,7 +89,9 @@ def open_store():
                                           # Who takes part in an instruction, report or discussion.
                                           ('event','exchange','TEXT'),
                                           # Known wherever the agent is. Otherwise both follow the task.
-                                          ('event','model','TEXT')):
+                                          ('event','model','TEXT'),
+                                          # How a tool ended, 'running' until then. NULL if nobody reported it.
+                                          ('event','state','TEXT')):
             if column not in {r[1] for r in db.execute('PRAGMA table_info(' + table + ')')}:
                 db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
         db.execute('CREATE INDEX IF NOT EXISTS event_conversation ON event(conversation, seq)')
@@ -110,12 +112,19 @@ def rows(db, sql, *args):
     return [dict(row) for row in db.execute(sql, args)]
 
 
-def event(db, conversation, task, kind, body, profile=None, exchange=None):
+def event(db, conversation, task, kind, body, profile=None, exchange=None, state=None):
     """Without a profile the entry belongs to whoever has the task."""
     profile = profile or {}
-    db.execute('INSERT INTO event(conversation, task, kind, body, time, agent, model, exchange) VALUES(?,?,?,?,?,?,?,?)',
-               (conversation, task, kind, body[:131072], now(), profile.get('agent'), profile.get('model'),
-                encode(exchange) if exchange else None))
+    return db.execute('INSERT INTO event(conversation, task, kind, body, time, agent, model, exchange, state) '
+                      'VALUES(?,?,?,?,?,?,?,?,?)',
+                      (conversation, task, kind, body[:131072], now(), profile.get('agent'), profile.get('model'),
+                       encode(exchange) if exchange else None, state)).lastrowid
+
+
+def close_tools(db, conversation, task, state=None):
+    """No tool outlives its agent's turn. Without a report from the CLI nobody knows how it ended."""
+    db.execute("UPDATE event SET state=? WHERE conversation=? AND task=? AND state='running'",
+               (state, conversation, task))
 
 
 def approval(db, run, task, kind, body):

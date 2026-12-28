@@ -45,6 +45,8 @@ USAGE_INTERVAL = 120
 # set for one session, an overloaded server and a lost connection are not a limit.
 CODEX_LIMITS = ('usageLimitExceeded', 'rateLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded',
                 'organizationSpendLimitExceeded', 'gatewaySpendLimitExceeded')
+# How Codex and ACP agents report the end of a tool.
+TOOL_ENDS = dict(completed='done', failed='failed', declined='declined', interrupted='stopped')
 CLAUDE_LIMITS = ('rate_limit', 'billing_error')
 # ACP has no code for it. Matched only against the error object of a refused prompt.
 ACP_LIMIT = re.compile(r'RESOURCE_EXHAUSTED|QuotaExhausted|quota (?:limit )?(?:reached|exhausted|exceeded)|'
@@ -601,7 +603,7 @@ class Protocol:
         self.session = identifier(self.rpc('session/new', cwd=self.cwd, mcpServers=[])['sessionId'])
         while 'usage' not in self.commands:
             self.handle(self.receive())
-        self.text, self.events, self.answer = '', lambda kind, value: None, None
+        self.text, self.events, self.answer = '', lambda *_: None, None
         self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text='/usage')])
         return agy_quota(self.text)
 
@@ -906,7 +908,14 @@ class Protocol:
     def tool(self, key, name):
         if self.first('tool', identifier(key), name):
             require(nonempty(name), 'protocol')
-            self.events('tool', name[:512])
+            self.events('tool', name[:512], key)
+
+    def end_tool(self, key, state):
+        """Only the CLI's own report or a refused approval ends a tool. The first of them counts.
+        Codex names a refusal itself, and may ask more than once for one command."""
+        if nonempty(key) and ('tool', key) in self.seen and ('end', key) not in self.seen:
+            self.first('end', key, state)
+            self.events('end', state, key)
 
     def ask(self, kind, details):
         require(self.answer is not None, 'inactive')
@@ -955,8 +964,12 @@ class Protocol:
             if update['sessionUpdate'] == 'agent_message_chunk':
                 if update['content']['type'] == 'text':
                     self.delta(update['content']['text'])
-            elif update['sessionUpdate'] == 'tool_call':
-                self.tool(update['toolCallId'], update['title'])
+            elif update['sessionUpdate'] in ('tool_call', 'tool_call_update'):
+                if update['sessionUpdate'] == 'tool_call':
+                    self.tool(update['toolCallId'], update['title'])
+                # Agents need not report an end, and an update can change anything else.
+                if update.get('status') in ('completed', 'failed'):
+                    self.end_tool(update.get('toolCallId'), TOOL_ENDS[update['status']])
             elif update['sessionUpdate'] == 'usage_update':
                 self.acp_tokens(update)
 
@@ -990,6 +1003,7 @@ class Protocol:
                 and nonempty(call.get('title')) and nonempty(call.get('toolCallId'))
                 and self.first('permission', call['toolCallId'], call) and self.ask('permission', call)):
             return dict(outcome=dict(outcome='selected', optionId=matches[0]['optionId']))
+        self.end_tool(call.get('toolCallId'), 'declined')
         return dict(outcome=dict(outcome='cancelled'))
 
     def codex_scope(self, p, completed=False):
@@ -1078,6 +1092,9 @@ class Protocol:
         elif method == 'item/completed' and p['item']['type'] == 'agentMessage':
             if p['item'].get('phase') == 'final_answer' or not self.text:
                 self.text = p['item']['text']
+        elif method == 'item/completed':
+            # Web searches and other items without a status only tell that they are over.
+            self.end_tool(p['item'].get('id'), TOOL_ENDS.get(p['item'].get('status'), 'done'))
         elif method == 'error':
             if p['error'].get('codexErrorInfo') == 'unauthorized':
                 raise Problem('login')
@@ -1148,6 +1165,8 @@ class Protocol:
                     values = dict(values, answers=replies)
                 elif nonempty(tool) and values and tool not in ('Agent', 'Task', 'TeamCreate', 'EnterWorktree'):
                     allowed = self.ask('permission', dict(tool=tool, input=values))
+            if not allowed:
+                self.end_tool(req.get('tool_use_id'), 'declined')
             result = dict(behavior='allow', updatedInput=values) if allowed else dict(behavior='deny', message='Declined')
             self.send(type='control_response', response=dict(subtype='success', request_id=key, response=result))
         elif self.events is None:
@@ -1162,6 +1181,11 @@ class Protocol:
             for item in m['message']['content']:
                 if item.get('type') == 'tool_use':
                     self.tool(item['id'], item['name'])
+        elif kind == 'user':
+            content = (m.get('message') or {}).get('content')
+            for item in content if isinstance(content, list) else ():
+                if isinstance(item, dict) and item.get('type') == 'tool_result':
+                    self.end_tool(item.get('tool_use_id'), 'failed' if item.get('is_error') is True else 'done')
         elif kind == 'result':
             usage = m.get('usage')
             if self.meter and isinstance(usage, dict):

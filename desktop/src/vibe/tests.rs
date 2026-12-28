@@ -1360,15 +1360,17 @@ fn chat_and_selected_result_share_table_scrolling_copy_and_file_actions(cx: &mut
 }
 
 #[gpui::test]
-fn tool_rows_name_the_agent_and_model_beside_the_command(cx: &mut TestAppContext) {
+fn tool_rows_stay_low_and_show_their_state_agent_and_model(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     let bounds = |ui: &mut VisualTestContext, id: &'static str| ui.debug_bounds(id).unwrap();
-    let tool = |seq, agent: &str, model: &str| super::VibeEvent {
+    let tool = |seq, agent: &str, model: &str, state: &str| super::VibeEvent {
         seq,
         kind: "tool".into(),
         body: "cargo test --workspace ".repeat(20),
         agent: agent.into(),
         model: model.into(),
+        state: state.into(),
+        task: "2".into(),
         ..Default::default()
     };
     view.update(ui, |s, cx| {
@@ -1376,11 +1378,22 @@ fn tool_rows_name_the_agent_and_model_beside_the_command(cx: &mut TestAppContext
         let mut state = s.vibe.state().clone();
         state.approvals.clear();
         state.events = vec![
-            tool(701, "Claude", "Sonnet"),
-            tool(702, "Codex", &"long-model".repeat(30)),
-            tool(703, "", ""),
+            tool(701, "Claude", "Sonnet", "running"),
+            tool(702, "Codex", &"long-model".repeat(30), "done"),
+            tool(703, "", "", ""),
         ];
         state.build_messages();
+        state.connected = false;
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    bounds(ui, "v-tool-701-author");
+    // Without a connection nobody knows whether it still runs. Bounds outlive
+    // their frame, so this must come before the row shows its state.
+    assert!(ui.debug_bounds("v-tool-701-status").is_none());
+    view.update(ui, |s, cx| {
+        let mut state = s.vibe.state().clone();
+        state.connected = true;
         s.vibe.accept("Mac Studio", state, cx);
     });
     for width in [420., 1240.] {
@@ -1392,14 +1405,19 @@ fn tool_rows_name_the_agent_and_model_beside_the_command(cx: &mut TestAppContext
         ] {
             let (row, author) = (bounds(ui, row), bounds(ui, author));
             assert!(author.size.width > px(40.), "{width}");
-            // The command keeps at least the other half.
+            // The command keeps more than half.
             assert!(
-                author.left() >= row.left() + row.size.width * 0.45,
+                author.left() >= row.left() + row.size.width * 0.55,
                 "{width}"
             );
+            assert!(row.size.height <= px(24.), "{width}");
             assert!(author.right() <= row.right(), "{width}");
         }
         assert!(ui.debug_bounds("v-tool-703-author").is_none());
+        // Only an unfinished tool spells its state out.
+        assert!(bounds(ui, "v-tool-701-status").right() <= bounds(ui, "v-tool-701-author").left());
+        assert!(ui.debug_bounds("v-tool-702-status").is_none());
+        assert!(ui.debug_bounds("v-tool-703-status").is_none());
     }
 }
 

@@ -137,8 +137,8 @@ impl VibeHostOverview {
             }
         }
 
-        // Tool events are starts only. Never claim the last tool is still running,
-        // and never copy earlier runs, tool output or approval payloads here.
+        // This is the latest start. Its row in the chat says whether it has ended.
+        // Never copy earlier runs, tool output or approval payloads here.
         if self.status == "running" && !active.is_empty() {
             let latest_tool = self
                 .events
@@ -338,6 +338,48 @@ mod tests {
         let prior = s.messages.clone();
         s.rebuild_messages(&prior);
         assert_eq!(s.messages[1].author(), "Claude · sonnet");
+    }
+
+    #[test]
+    fn a_tool_runs_only_with_its_task_and_waits_for_its_approval() {
+        let mut s = view();
+        for (seq, task, state) in [
+            (2, "a", "done"),
+            (3, "a", "running"),
+            (4, "old", "running"),
+            (5, "a", ""),
+        ] {
+            s.events.push(VibeEvent {
+                seq,
+                kind: "tool".into(),
+                task: task.into(),
+                state: state.into(),
+                ..Default::default()
+            });
+        }
+        let states = |s: &mut VibeHostOverview| {
+            // As on every poll, the parsed messages are reused where nothing changed.
+            let prior = s.messages.clone();
+            s.rebuild_messages(&prior);
+            let tools = s.messages.iter().filter(|m| m.role == "tool");
+            tools.map(|m| m.state.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(states(&mut s), ["done", "running", "", ""]);
+        assert_eq!(s.messages[2].tool_state(true), "running");
+        assert_eq!(s.messages[2].tool_state(false), "");
+        assert_eq!(s.messages[1].tool_state(false), "done");
+        s.approvals = vec![VibeApproval {
+            task: "a".into(),
+            kind: "permission".into(),
+            ..Default::default()
+        }];
+        assert_eq!(states(&mut s), ["done", "waiting", "", ""]);
+        s.approvals.clear();
+        s.events[2].state = "failed".into();
+        assert_eq!(states(&mut s), ["done", "failed", "", ""]);
+        s.events[2].state = "running".into();
+        s.tasks[0].status = "done".into();
+        assert_eq!(states(&mut s), ["done", "", "", ""]);
     }
 
     #[test]

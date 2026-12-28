@@ -889,42 +889,63 @@ impl Desktop {
                         .collect();
                     let target = key.to_owned();
                     let author = m.author();
-                    let mut tool = item.py(px(1.)).child(
+                    let status = m.tool_state(state.connected);
+                    let (mark, label, color) = status_style(p, status);
+                    // Finished tools stay in the background. Only their mark tells them apart.
+                    let done = status == "done";
+                    let spoken = [t("vibe.tools"), &summary, &author, label]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    let mut tool = item.py_0().child(
                         self.vbutton(
                             format!("v-tool-{seq}").into(),
-                            format!("{}  {summary}  {author}", t("vibe.tools")).into(),
+                            spoken.into(),
                             cx,
                             move |s, _, _| s.vibe.toggle_row(&target, seq),
                         )
                         .w_full()
-                        .h(px(30.))
-                        .bg(rgb(p.panel))
+                        .h(px(22.))
                         .child(
                             if opened {
                                 UiIcon::ChevronDown
                             } else {
                                 UiIcon::ChevronRight
                             }
-                            .render(p.muted),
+                            .render(p.muted)
+                            .size(px(12.)),
                         )
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!("{}  {summary}", t("vibe.tools"))),
+                                .debug_selector(move || format!("v-tool-{seq}-mark"))
+                                .flex_shrink_0()
+                                .w(px(12.))
+                                .text_color(rgb(if done { p.muted } else { color }))
+                                .when(!status.is_empty(), |d| d.child(mark)),
                         )
+                        .child(div().flex_1().min_w_0().truncate().child(summary))
+                        .when(!done && !status.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || format!("v-tool-{seq}-status"))
+                                    .flex_shrink_0()
+                                    .font_family(platform::UI_FONT)
+                                    .text_color(rgb(color))
+                                    .child(label),
+                            )
+                        })
                         .when(!author.is_empty(), |d| {
                             d.child(
                                 row()
                                     .debug_selector(move || format!("v-tool-{seq}-author"))
-                                    .max_w(relative(0.5))
+                                    .max_w(relative(0.4))
                                     .font_family(platform::UI_FONT)
-                                    .children(self.logo(&m.agent, 14.))
+                                    .children(self.logo(&m.agent, 12.))
                                     .child(div().min_w_0().truncate().child(author)),
                             )
                         })
-                        .text_size(px(12.))
+                        .text_size(px(11.))
                         .font_family(platform::TERMINAL_FONT)
                         .text_color(rgb(p.muted)),
                     );

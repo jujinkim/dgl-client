@@ -119,25 +119,29 @@ internal fun Modifier.activeTab(active: Boolean, accent: Color) = drawBehind {
     HorizontalDivider()
 }
 
+/** The mark of a status and the key of its name. */
+internal fun statusStyle(status: String): Pair<String, String>? = when (status) {
+    "failed" -> "×" to "vibe.failed"
+    "running","working","creating" -> "●" to "vibe.running"
+    "waiting" -> "◆" to "vibe.approval"
+    "review" -> "±" to "vibe.review"
+    "proposed" -> "◇" to "vibe.proposed"
+    "queued" -> "○" to "vibe.queued"
+    "done" -> "✓" to "vibe.done"
+    "stopped" -> "■" to "vibe.stopped"
+    "stopping" -> "■" to "vibe.stopping"
+    "applied" -> "✓" to "vibe.applied"
+    "clean" -> "✓" to "vibe.clean"
+    "declined" -> "–" to "vibe.declined"
+    else -> null
+}
+
 @Composable internal fun VStatus(status: String) {
-    val (mark, k) = when (status) {
-        "failed" -> "×" to "vibe.failed"
-        "running","working","creating" -> "●" to "vibe.running"
-        "waiting" -> "◆" to "vibe.approval"
-        "review" -> "±" to "vibe.review"
-        "proposed" -> "◇" to "vibe.proposed"
-        "queued" -> "○" to "vibe.queued"
-        "done" -> "✓" to "vibe.done"
-        "stopped" -> "■" to "vibe.stopped"
-        "stopping" -> "■" to "vibe.stopping"
-        "applied" -> "✓" to "vibe.applied"
-        "clean" -> "✓" to "vibe.clean"
-        else -> return
-    }
+    val (mark, k) = statusStyle(status) ?: return
     val p = MaterialTheme.colorScheme
     Text("$mark ${t(k)}",fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = when (mark) {
         "×" -> p.error
-        "✓","○" -> p.onSurfaceVariant
+        "✓","○","–" -> p.onSurfaceVariant
         else -> p.primary
     })
 }

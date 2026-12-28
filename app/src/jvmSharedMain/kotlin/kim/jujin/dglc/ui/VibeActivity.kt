@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
@@ -107,6 +108,39 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     }
 }
 
+/** Finished tools stay in the background. Only their mark tells them apart. */
+@Composable private fun ToolRow(
+    msg: VibeMessage, summary: String, state: String, expanded: Boolean, authorWidth: Dp, toggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val muted = colors.onSurfaceVariant
+    val status = statusStyle(state)
+    // The tab's shorter "Approval" would read as already approved here.
+    val label = if (state == "waiting") t("vibe.waiting") else status?.let { t(it.second) }.orEmpty()
+    val color = when (state) {
+        "failed" -> colors.error
+        "running", "waiting" -> colors.primary
+        else -> muted
+    }
+    val spoken = listOf(t("vibe.tools"), summary, msg.author, label).filter(String::isNotEmpty).joinToString("  ")
+    @Composable fun text(value: String, modifier: Modifier = Modifier, tint: Color = muted, font: FontFamily? = null) =
+        Text(value, modifier, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = tint, fontFamily = font)
+    Row(Modifier.fillMaxWidth().heightIn(min = 26.dp).clickable(role = Role.Button, onClick = toggle)
+        .semantics { contentDescription = spoken },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight, Modifier.requiredSize(14.dp), muted)
+        text(status?.first.orEmpty(), Modifier.width(12.dp), color)
+        text(summary, Modifier.weight(1f), font = FontFamily.Monospace)
+        if (state != "done" && label.isNotEmpty()) text(label, tint = color)
+        if (msg.author.isNotEmpty()) Row(Modifier.widthIn(max = authorWidth), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            AgentLogo(msg.agent, 12.dp)
+            text(msg.author)
+        }
+    }
+}
+
 @Composable private fun VibeMemory.ConversationContent(
     width: Dp, height: Dp, enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit, permission: @Composable () -> Unit,
 ) {
@@ -189,23 +223,8 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                 } else if (msg.role=="tool") {
                     val expanded = toolExpanded(msg.seq)
                     val summary = msg.body.lineSequence().first().take(180)
-                    Column(Modifier.fillMaxWidth().padding(VibeInset, 1.dp)
-                        .background(colors.surfaceContainer)) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
-                            .clickable(role = Role.Button) { toggleTool(msg.seq) }.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            UiGlyph(if (expanded) UiIcons.chevronDown else UiIcons.chevronRight)
-                            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-                                Text("${t("vibe.tools")}  $summary", fontSize = 12.sp, lineHeight = 17.sp,
-                                    fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    color = colors.onSurfaceVariant)
-                                if (msg.author.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    AgentLogo(msg.agent, 12.dp)
-                                    VLabel(msg.author)
-                                }
-                            }
-                        }
+                    Column(Modifier.fillMaxWidth().padding(horizontal = VibeInset)) {
+                        ToolRow(msg, summary, msg.toolState(s.connected), expanded, width * 0.4f) { toggleTool(msg.seq) }
                         if (expanded) OutputBlock(t("vibe.tools"), msg.body, tool = true)
                     }
                 } else {

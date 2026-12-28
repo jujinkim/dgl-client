@@ -5,7 +5,7 @@ import time
 
 import adapters
 import workspace as git
-from store import (Problem, approval, block, blocked, busy, encode, event, label, now, one, open_store,
+from store import (Problem, approval, block, blocked, busy, close_tools, encode, event, label, now, one, open_store,
                    require, rows, save_limits, save_tokens, uid)
 
 WORKER_TIMEOUT = 90
@@ -254,6 +254,7 @@ def fail(db, task, code):
     stopped = run['status'] in ('stopping', 'failed')
     db.execute('UPDATE task SET status=?,error=? WHERE id=?',
                ('stopped' if stopped else 'failed', '' if stopped else code, task))
+    close_tools(db, run['conversation'], task, 'stopped')
     if not stopped:
         event(db, run['conversation'], task, 'failed', code)
     stop(db, job['run'], not stopped)
@@ -447,6 +448,7 @@ class Worker:
         self.agent = None
         self.last = 0
         self.buffer = ''
+        self.tools = {}
         self.chosen = json.loads(job['profile'])
         self.profile = None
         self.tried = []
@@ -476,14 +478,20 @@ class Worker:
             with self.db:
                 self.checkpoint()
 
-    def emit(self, kind, value):
+    def emit(self, kind, value, key=None):
         if kind == 'delta':
             self.buffer += value
             self.check()
-        else:
-            with self.db:
-                self.checkpoint()
-                event(self.db, self.job['conversation'], self.job['id'], kind, value)
+            return
+        with self.db:
+            self.checkpoint()
+            if kind == 'end':
+                self.db.execute('UPDATE event SET state=? WHERE seq=?', (value, self.tools.pop(key, None)))
+                return
+            row = event(self.db, self.job['conversation'], self.job['id'], kind, value,
+                        state='running' if kind == 'tool' else None)
+            if kind == 'tool':
+                self.tools[key] = row
 
     def ask(self, kind, body, check_open):
         check_open()
@@ -546,6 +554,7 @@ class Worker:
                     # Log entries follow the task's agent. Keep the earlier ones with the agent that wrote them.
                     db.execute('UPDATE event SET agent=?,model=? WHERE conversation=? AND task=? AND agent IS NULL',
                                (source['agent'], source['model'], job['conversation'], job['id']))
+                    close_tools(db, job['conversation'], job['id'], 'stopped')
                     db.execute("""UPDATE task SET profile=?,origin=coalesce(origin,?),writer=?,result='',provider=''
                                   WHERE id=?""", (encode(target), encode(source), int(writer), job['id']))
                     event(db, job['conversation'], job['id'], 'fallback',
@@ -554,6 +563,7 @@ class Worker:
                     break
             time.sleep(.5)
         self.profile = target
+        self.tools = {}
         if self.sent:
             self.unfinished = partial[-8192:]
         if writer and not job['writer']:
@@ -681,6 +691,7 @@ class Worker:
                 git.review(db, one(db, 'SELECT * FROM workspace WHERE task=?', job['id']))
             db.execute("UPDATE task SET status='done',result=?,files=? WHERE id=? AND token=?",
                        (result[:131072], encode(files[:500]), job['id'], job['token']))
+            close_tools(db, job['conversation'], job['id'])
             if job['kind'] != 'work':
                 finish_main(db, job, result)
             else:

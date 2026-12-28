@@ -1001,6 +1001,64 @@ class HostTest(unittest.TestCase):
         self.assertEqual([(t['id'], t['error']) for t in state['tasks']], [(task, 'interrupted')])
         self.assertEqual([e['kind'] for e in state['events']], ['user', 'failed'])
 
+    def test_a_tool_keeps_the_first_report_and_closes_with_its_task(self):
+        scope = self.start_plan()
+        _, claim = jobs.schedule(self.db, scope['project'], '')
+        with patch.object(jobs.Worker, 'execute', autospec=True) as execute:
+            jobs.worker(*claim)
+            worker = jobs.Worker(self.db, execute.call_args.args[0].job)
+        states = lambda: [e['state'] for e in runner.snapshot(self.db, scope)['events'] if e['kind'] == 'tool']
+        for key in 'abc':
+            worker.emit('tool', 'Read', key)
+        worker.emit('end', 'done', 'b')
+        worker.emit('end', 'failed', 'b')
+        worker.emit('end', 'failed', 'unknown')
+        self.assertEqual(states(), ['running', 'done', 'running'])
+        # The next agent starts its own tools and may reuse the same IDs.
+        worker.profile = CODEX
+        worker.move(CODEX, CLAUDE, 'usage_limit')
+        self.assertEqual(states(), ['stopped', 'done', 'stopped'])
+        worker.emit('end', 'done', 'a')
+        worker.emit('tool', 'Read', 'a')
+        self.assertEqual(states(), ['stopped', 'done', 'stopped', 'running'])
+        with self.db:
+            jobs.fail(self.db, worker.job['id'], 'interrupted')
+        self.assertEqual(states(), ['stopped', 'done', 'stopped', 'stopped'])
+
+    def test_every_cli_reports_the_end_of_its_tools_once_and_only_for_known_ones(self):
+        scope = dict(threadId='thread', turnId='turn')
+        def codex(key, method='item/completed', **item):
+            return dict(method=method, params=dict(scope, item=dict(dict(type='commandExecution', command='test', id=key), **item)))
+        def claude(kind, *items):
+            return dict(type=kind, message=dict(content=list(items)))
+        def acp(kind, key, **update):
+            return dict(method='session/update', params=dict(sessionId='thread', update=dict(update, sessionUpdate=kind, toolCallId=key)))
+        def result(key, **item):
+            return claude('user', dict(item, type='tool_result', tool_use_id=key))
+        cases = dict(
+            Codex=[*(codex(key, 'item/started') for key in 'abcd'), codex('e', 'item/started', type='webSearch'),
+                   codex('a', status='completed'), codex('a', status='failed'), codex('b', status='failed'),
+                   codex('c', status='declined'), codex('d', status='interrupted'), codex('e', type='webSearch'),
+                   codex('other', status='completed'), codex('text', type='reasoning')],
+            Claude=[claude('assistant', *(dict(type='tool_use', id=key, name='Read') for key in 'abc')),
+                    result('a', is_error=False), result('a', is_error=True), result('b', is_error=True), result('c'),
+                    result('other'), dict(type='user', message=dict(content='text')), claude('user', 'text', dict(type='text'))],
+            Agy=[*(acp('tool_call', key, title='Read', status='pending') for key in 'ab'), acp('tool_call', 'c', title='Read', status='completed'),
+                 acp('tool_call_update', 'a', status='in_progress'), acp('tool_call_update', 'a'), acp('tool_call_update', 'a', status='completed'),
+                 acp('tool_call_update', 'a', status='failed'), acp('tool_call_update', 'b', status='failed'),
+                 acp('tool_call_update', 'other', status='completed')])
+        expected = dict(Codex=[('done', 'a'), ('failed', 'b'), ('declined', 'c'), ('stopped', 'd'), ('done', 'e')],
+                        Claude=[('done', 'a'), ('failed', 'b'), ('done', 'c')], Agy=[('done', 'c'), ('done', 'a'), ('failed', 'b')])
+        cases['Grok'], expected['Grok'] = cases['Agy'], expected['Agy']
+        for agent, messages in cases.items():
+            with self.subTest(agent=agent):
+                client, ends = adapters.Protocol(agent, self.path, session='thread'), []
+                client.turn = 'turn'
+                client.events = lambda kind, value, key=None: ends.append((value, key)) if kind == 'end' else None
+                for message in messages:
+                    client.handle(message)
+                self.assertEqual(ends, expected[agent])
+
     def test_provider_mismatches_and_ambiguous_permissions_never_grant_access(self):
         scope = dict(threadId='thread', turnId='turn', itemId='write')
         codex = adapters.Protocol('Codex', self.path, session='thread')
@@ -2015,6 +2073,7 @@ class LiveRunner(unittest.TestCase):
                     permission, = state['approvals']
                     self.assertEqual(permission['kind'], 'permission')
                     self.assertIn('new.txt', permission['body'])
+                    self.assertEqual([e['state'] for e in state['events'] if e['kind'] == 'tool'], ['done', 'running'][1 - turn:])
                     self.assertEqual(self.records('writes').count(exe), turn)
                     self.call('decide', approval=permission['id'], revision=0, answer=not turn)
                     state = self.wait(lambda s: s['status'] == 'done')
@@ -2024,6 +2083,8 @@ class LiveRunner(unittest.TestCase):
                     for kind in ('user', 'tool', 'question', 'answer', 'permission', 'assistant'):
                         self.assertEqual(kinds.count(kind), turn + 1, kinds)
                     self.assertEqual((kinds.count('approved'), kinds.count('declined')), (1, turn))
+                    self.assertEqual([e['state'] for e in state['events'] if e['kind'] == 'tool'], ['done', 'declined'][:turn + 1])
+                    self.assertEqual({e['state'] for e in state['events'] if e['kind'] != 'tool'}, {''})
                     self.assertEqual(self.records('writes').count(exe), 1)
                     self.assertEqual(self.records('prompts').count(exe), turn + 1)
                     for label in ('question', 'approval'):
@@ -2031,6 +2092,19 @@ class LiveRunner(unittest.TestCase):
                 self.assertEqual(self.records('sessions').count(exe + ' resume'), 1)
                 self.assertEqual(self.records('sessions').count(exe + ' new'), 2)  # probe and first turn
                 self.assertEqual(self.records('starts').count(exe), 2 if agent in ('Codex', 'Agy') else 3)
+
+    def test_a_tool_without_a_reported_end_never_counts_as_done(self):
+        self.call('register', text=str(self.path))
+        self.install('Claude')
+        self.scenario('unreported')
+        revision = self.call()['projects'][0]['revision']
+        self.assertNotIn('error', self.call('send', conversation='', projectRevision=revision, text='work',
+                                            initial=dict(profile=dict(effort='', **CLAUDE))))
+        states = lambda s: [e['state'] for e in s['events'] if e['kind'] == 'tool']
+        state = self.wait(lambda s: s['approvals'])
+        self.assertEqual(states(state), ['running'])
+        self.call('decide', approval=state['approvals'][0]['id'], revision=0, answer=True)
+        self.assertEqual(states(self.wait(lambda s: s['status'] == 'done')), [''])
 
     def test_every_provider_runs_new_and_resumed_turns_in_the_mode_of_each_request(self):
         self.call('register', text=str(self.path))

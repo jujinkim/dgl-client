@@ -299,12 +299,16 @@ mod tests {
             body: fixture.body.clone(),
             ..Default::default()
         });
-        state.tasks = vec![VibeTask {
-            kind: "main".into(),
-            status: "running".into(),
-            result: fixture.body.clone(),
-            ..Default::default()
-        }];
+        // The other tasks stay, because the state of their tools depends on them.
+        state.tasks.insert(
+            0,
+            VibeTask {
+                kind: "main".into(),
+                status: "running".into(),
+                result: fixture.body.clone(),
+                ..Default::default()
+            },
+        );
         state.build_messages();
         let stream = state.messages.pop().unwrap();
         assert_eq!(state.messages, expected);
