@@ -138,13 +138,16 @@ class VibeWorkspaceTest {
                         } else assertTrue(height < 460, size)
                     }
                     val controls = labels.map { nodes.vibeControl(it) }
-                    val all = controls.map { it.boundsInRoot } + field
+                    val expand = nodes.single {
+                        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t("vibe.expand_draft")) == true
+                    }
+                    val all = controls.map { it.boundsInRoot } + field + expand.boundsInRoot
                     all.forEachIndexed { i, bounds ->
                         assertTrue(bounds.width >= 48 && bounds.height >= 48 && bounds.right <= width && bounds.bottom <= height,
                             "$size ${labels.getOrNull(i)} $bounds")
                         assertTrue(all.drop(i + 1).none(bounds::overlaps), "$size ${labels.getOrNull(i)} $bounds")
                     }
-                    // A path suggestion takes half of what the controls leave.
+                    // With no path suggestion, leave room to type beside the expand button.
                     if ("@" !in draft) assertTrue(field.width >= 100, "$size $field")
                     assertEquals(rows && !running, has("${t("vibe.plan_mode")} ${t("vibe.off")}"))
                     val send = all.first()
@@ -162,6 +165,64 @@ class VibeWorkspaceTest {
                 }
             }
         }
+    }
+
+    @Test fun expandedDraftKeepsSelectionAndOnlySendsToItsOriginalChat() {
+        val view = VibeMemory()
+        val client = client()
+        view.host = client.host.id
+        view.bind(client)
+        val ready = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "a",
+            projects = listOf(VibeProject("p", settings = vibeJson.parseToJsonElement("""{"main":{"model":"test"}}"""))))
+        view.accept(view.host, ready)
+        view.go(VibeScreen.Chat)
+        val original = view.key
+        val draft = TextFieldValue("첫 줄\n둘째 줄", TextRange(6, 4))
+        view.editDraft(original, draft)
+        val content: @Composable () -> Unit = { view.Conversation(false) {} }
+        fun List<SemanticsNode>.button(key: String) = single {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t(key)) == true
+        }
+        fun SemanticsNode.press() = assertTrue(config[SemanticsActions.OnClick].action!!.invoke())
+        inspectVibePanel(360, 640, content = content) { it.button("vibe.expand_draft").press() }
+        assertTrue(view.draftExpanded)
+        assertTrue(view.readableChats(true, null, open = true).isEmpty())
+        for ((width, height, scale) in listOf(Triple(320, 480, 1.6f), Triple(640, 180, 1f), Triple(1000, 680, 1f))) {
+            inspectVibePanel(width, height, scale, content) { nodes ->
+                val field = nodes.single { it.config.contains(SemanticsActions.SetText) }
+                assertEquals(draft.selection, field.config[SemanticsProperties.TextSelectionRange])
+                assertTrue(field.boundsInRoot.height > height / 2, "$width x $height ${field.boundsInRoot}")
+                val close = nodes.button("common.close")
+                val send = nodes.vibeControl(t("vibe.send"))
+                assertTrue(close.boundsInRoot.width >= 48 && !close.boundsInRoot.overlaps(send.boundsInRoot))
+                close.press()
+            }
+            assertFalse(view.draftExpanded)
+            assertEquals(draft, view.drafts[original])
+            view.expandDraft(original)
+        }
+        view.back()
+        assertFalse(view.draftExpanded)
+        assertEquals(VibeScreen.Chat, view.screen)
+        view.expandDraft(original)
+        view.accept(view.host, ready.copy(busy = true))
+        view.send()
+        assertTrue(view.draftExpanded)
+        assertTrue(client.requests.isEmpty())
+        view.accept(view.host, ready.copy(conversation = "b"))
+        assertFalse(view.draftExpanded)
+        view.expandDraft(original)
+        assertFalse(view.draftExpanded)
+        assertEquals(draft, view.drafts[original])
+        assertNull(view.drafts[view.key])
+        view.accept(view.host, ready)
+        view.expandDraft(original)
+        inspectVibePanel(360, 640, content = content) { it.vibeControl(t("vibe.send")).press() }
+        assertFalse(view.draftExpanded)
+        assertEquals(command("send", "text" to draft.text, "yolo" to false).toString(), client.requests.single())
+        assertEquals(draft, view.drafts[original])
+        view.accept(view.host, ready.copy(ack = "request-1"))
+        assertNull(view.drafts[original])
     }
 
     @Test fun inactiveChatShowsItsOwnComposerAndOnlyActivatesItsGroup() {
@@ -1255,7 +1316,7 @@ class VibeWorkspaceTest {
             val scene = CanvasLayersComposeScene(size = IntSize(640, 240), coroutineContext = coroutineContext)
             try {
                 view.editDraft(view.key, draft)
-                scene.setContent { view.DraftField(focus, false, false, false, enabled, {}, {}, {}, {}) }
+                scene.setContent { view.DraftField(focus, false, false, false, enabled, {}, {}, {}, true, {}) }
                 val canvas = Canvas(ImageBitmap(640, 240))
                 scene.render(canvas, 0L)
                 focus.requestFocus()

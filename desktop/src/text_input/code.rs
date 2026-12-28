@@ -16,6 +16,7 @@ impl TextInput {
         let mut input = Self::new(value, "", false, cx);
         input.multiline = Some(Multiline::default());
         input.code = Some(Code::default());
+        input.fill_height = true;
         input.selected_range = 0..0;
         input
     }

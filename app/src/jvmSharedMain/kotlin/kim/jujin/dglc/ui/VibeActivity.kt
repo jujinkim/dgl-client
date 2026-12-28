@@ -124,7 +124,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
 }
 
 /** Shown while a side question is typed, because it goes somewhere else than every other message. */
-@Composable private fun VibeMemory.AsideHint() {
+@Composable internal fun VibeMemory.AsideHint() {
     if (asideQuestion(drafts[key]?.text.orEmpty()) == null) return
     Row(Modifier.fillMaxWidth().padding(8.dp, 6.dp, 8.dp, 0.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         UiGlyph(UiIcons.info, Modifier.requiredSize(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
@@ -313,7 +313,8 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             // Keep the field in the same composition slot across rotations and inset animations.
             key(key) {
                 if (!inline && available >= 280.dp * scale) AsideHint()
-                DraftField(focus, inline, available < 280.dp * scale, narrow, enterSends, onEnterSendsChange, primary, permission) {
+                DraftField(focus, inline, available < 280.dp * scale, narrow, enterSends, onEnterSendsChange,
+                    primary, permission, inlinePaths = width >= 320.dp) {
                     VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                         if (startReference()) focus.requestFocus()
                     }

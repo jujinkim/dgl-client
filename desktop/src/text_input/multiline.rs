@@ -106,7 +106,6 @@ impl TextInput {
     pub fn scroll_position(&self) -> Pixels {
         self.multiline.as_ref().unwrap().view.scroll
     }
-    #[cfg(test)]
     pub fn text_bounds(&self) -> Bounds<Pixels> {
         self.multiline.as_ref().unwrap().view.bounds
     }

@@ -46,6 +46,7 @@ enum Screen {
 use Screen::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Setup {
+    EditDraft,
     Settings,
     Projects,
     Switcher,
@@ -104,6 +105,8 @@ pub(super) struct Panel {
     home_tick: u64,
     progress_due: Option<u64>,
     drafts: HashMap<String, Entity<TextInput>>,
+    expanded_draft: Option<String>,
+    draft_drag: Option<activity::DraftDrag>,
     reference: Option<references::Search>,
     initial: HashMap<String, Value>,
     /// Chats whose next request stops after its plan.
@@ -1108,6 +1111,14 @@ impl Desktop {
         self.vibe.progress_due = None;
         self.vibe.prepare_tabs(width, height, w, cx);
         self.poll_vibe(cx);
+        if self.vibe.setup == Some(EditDraft)
+            && (self.vibe.expanded_draft.as_ref() != Some(&self.vibe.key())
+                || self.vibe.here.screen == Home
+                || self.vibe.switching_page()
+                || self.vibe.state().selected().is_none())
+        {
+            self.vibe.close_setup();
+        }
         if self.vibe.setup == Some(Requests) && self.vibe.state().approvals.is_empty() {
             self.vibe.close_setup();
         }
@@ -1594,6 +1605,11 @@ impl Desktop {
                 cx.stop_propagation();
             }))
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if s.vibe.draft_drag.is_some() {
+                    s.vibe.resize_draft(e);
+                    cx.notify();
+                    return;
+                }
                 if e.dragging()
                     && s.vibe
                         .tabs
@@ -1618,6 +1634,7 @@ impl Desktop {
                 }
             }))
             .capture_any_mouse_up(cx.listener(|s, e, w, cx| {
+                s.vibe.draft_drag = None;
                 s.vibe.drag = None;
                 s.finish_vibe_drag(e, w, cx);
             }))
@@ -1665,6 +1682,23 @@ impl Desktop {
                     cx.notify();
                     return;
                 }
+                // The inline and expanded editors share the same focus and shortcuts.
+                if key.modifiers == Modifiers::default()
+                    && matches!(key.key.as_str(), "escape" | "tab")
+                    && s.reference_key(&key.key, w, cx)
+                {
+                    return;
+                }
+                if key.key == "enter"
+                    && (key.modifiers.control || key.modifiers.platform)
+                    && s.composer_accepts_key(w, cx)
+                {
+                    s.send_vibe(cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if s.vibe.setup.is_some() {
                     match key.key.as_str() {
                         _ if s.vibe.setup == Some(ImportSettings)
@@ -1695,15 +1729,6 @@ impl Desktop {
                 }) {
                     return;
                 }
-                if key.modifiers == Modifiers::default()
-                    && matches!(key.key.as_str(), "escape" | "tab")
-                    && s.reference_key(&key.key, w, cx)
-                {
-                    w.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
                 if key.key == "tab"
                     && !key.modifiers.platform
                     && !key.modifiers.control
@@ -1732,7 +1757,6 @@ impl Desktop {
                     }
                 } else if key.modifiers.platform || key.modifiers.control {
                     match key.key.as_str() {
-                        "enter" if s.composer_accepts_key(w, cx) => s.send_vibe(cx),
                         "s" if s.vibe.here.screen == Files => s.save_vibe(cx),
                         "f" => {
                             s.vibe.search = true;

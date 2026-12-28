@@ -14,11 +14,16 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kim.jujin.dglc.core.t
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -211,7 +216,8 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
 @Composable internal fun VibeMemory.DraftField(
     focus: FocusRequester, inline: Boolean, short: Boolean, narrow: Boolean,
     enterSends: Boolean, onEnterSendsChange: (Boolean) -> Unit,
-    primary: @Composable () -> Unit, permission: @Composable () -> Unit, tools: @Composable RowScope.() -> Unit,
+    primary: @Composable () -> Unit, permission: @Composable () -> Unit,
+    inlinePaths: Boolean, tools: @Composable RowScope.() -> Unit,
 ) {
     val chatKey = key
     val draft = drafts[chatKey] ?: TextFieldValue()
@@ -251,8 +257,8 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
         held.add(key)
         return true
     }
-    VibeBack(search != null) { act(Key.Escape) }
-    if (search != null && !inline) {
+    @Composable fun suggestions() {
+        if (search == null) return
         if (result?.truncated == true) VLabel(t("vibe.reference_partial"), Modifier.padding(horizontal = 8.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -277,22 +283,52 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
             VAction(t("vibe.cancel")) { if (act(Key.Escape)) focus.requestFocus() }
         }
     }
-    // Consume Shift+Enter before the IME can turn it into an unmodified commitText("\n").
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
-        OutlinedTextField(draft, { next -> inputDraft(chatKey, next, enterSends) },
-            Modifier.weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLowest).focusRequester(focus)
+    val expanded = draftExpanded
+    @Composable fun editor(modifier: Modifier) {
+        // Consume Shift+Enter before the IME can turn it into an unmodified commitText("\n").
+        OutlinedTextField(draft, { next ->
+            // A field losing focus publishes a collapsed selection during disposal.
+            // Only the visible editor may move the caret or interpret a newline.
+            if (expanded == draftExpanded) inputDraft(chatKey, next, enterSends)
+            else if (draft.composition != null && next.composition == null && drafts[chatKey] == draft) {
+                editDraft(chatKey, next.copy(selection = draft.selection))
+            }
+        },
+            modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest).focusRequester(focus)
                 .onFocusChanged { if (!it.isFocused) held.clear() }
                 .onPreInterceptKeyBeforeSoftKeyboard(::handle).onPreviewKeyEvent(::handle),
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor=androidx.compose.ui.graphics.Color.Transparent,
                 unfocusedBorderColor=androidx.compose.ui.graphics.Color.Transparent),
-            maxLines = if (short) 1 else 4, placeholder = {
+            maxLines = if (expanded) Int.MAX_VALUE else if (short) 1 else 4, placeholder = {
                 Text(t(if (running) "vibe.message_running" else "vibe.message"), fontSize = 14.sp, maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
             })
+    }
+    // Only one field owns the IME. Both layouts edit the chat's original TextFieldValue.
+    var returnFocus by remember(chatKey) { mutableStateOf(false) }
+    if (expanded) {
+        Dialog(onDismissRequest = { if (!act(Key.Escape)) collapseDraft() },
+            properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            ExpandedDraftEditor(focus, { suggestions() }, { editor(it) })
+            LaunchedEffect(chatKey) {
+                focus.requestFocus()
+                returnFocus = true
+            }
+        }
+        return
+    }
+    if (returnFocus) LaunchedEffect(chatKey) {
+        returnFocus = false
+        if (popup == null && prompt == null) focus.requestFocus()
+    }
+    VibeBack(search != null) { act(Key.Escape) }
+    if (!inline) suggestions()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+        editor(Modifier.weight(1f))
+        VIcon(UiIcons.expand, t("vibe.expand_draft")) { expandDraft(chatKey) }
         if (inline) {
-            // Only the field and suggestions share the remaining width. A long
-            // path cannot shrink the checkbox or the send/stop touch target.
-            if (search != null) Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            // On very small splits the expanded editor has room for the path list.
+            if (search != null && inlinePaths) Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically) {
                 paths.getOrNull(search.index)?.let { path ->
                     VAction(path, true) {
@@ -318,6 +354,37 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
             // Send keeps its full width. The switch takes what the second row has left.
             if (narrow) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { permission() }
             primary()
+        }
+    }
+}
+
+@Composable private fun VibeMemory.ExpandedDraftEditor(
+    focus: FocusRequester, suggestions: @Composable () -> Unit, editor: @Composable (Modifier) -> Unit,
+) {
+    val chatKey = key
+    val draft = drafts[chatKey]
+    Surface(Modifier.imePadding().padding(8.dp).widthIn(max = 960.dp).fillMaxSize()) {
+        BoxWithConstraints {
+            val compact = maxHeight < 240.dp
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(start = VibeInset), verticalAlignment = Alignment.CenterVertically) {
+                    Text(chat?.name.orEmpty().ifBlank { t("vibe.new") }, Modifier.weight(1f),
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
+                        if (key == chatKey && startReference()) focus.requestFocus()
+                    }
+                    VAction(t("vibe.send"), modifier = Modifier.widthIn(min = 64.dp, max = 96.dp),
+                        style = VActionStyle.Primary, enabled = canSend && draft?.text?.isNotBlank() == true &&
+                            draft.composition == null) { if (key == chatKey) send() }
+                    VIcon(UiIcons.close, t("common.close")) { collapseDraft() }
+                }
+                if (!compact) AsideHint()
+                if (warning.isNotBlank()) Text(warning, Modifier.padding(horizontal = VibeInset), maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.error)
+                suggestions()
+                editor(Modifier.weight(1f).fillMaxWidth())
+            }
         }
     }
 }

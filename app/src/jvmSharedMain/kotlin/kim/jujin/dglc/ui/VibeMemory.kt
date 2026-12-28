@@ -78,6 +78,15 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     val docks = VibeDocks()
     var popup by mutableStateOf<VibeScreen?>(null)
         private set
+    private var expandedDraft by mutableStateOf<String?>(null)
+    val draftExpanded get() = expandedDraft == key && !loadingPage
+
+    fun expandDraft(chatKey: String) {
+        if (chatKey == key && !loadingPage && popup == null && prompt == null) expandedDraft = chatKey
+    }
+
+    fun collapseDraft() { expandedDraft = null }
+
     var category by mutableStateOf<VibeCategory?>(null)
     private var modelParent: VibeScreen? = null
     /** Lies over the Models & roles settings and ends with them. */
@@ -97,14 +106,14 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     @Volatile var chatsOnScreen = emptySet<String>()
     fun readableChats(center: Boolean, right: VibeScreen?, open: Boolean): Set<String> {
         val pages = listOf(VibeScreen.Chat, VibeScreen.Tasks)
-        if (prompt != null || popup != null && popup != VibeScreen.Approval) return emptySet()
+        if (draftExpanded || prompt != null || popup != null && popup != VibeScreen.Approval) return emptySet()
         return buildSet {
             if (open && (popup == VibeScreen.Approval || center && screen in pages || right in pages)) add(overview.conversation)
             if (center) tabs.background.filter { it.screen in pages }.mapNotNullTo(this) { it.conversation }
         }
     }
     val terminalVisible get() = (screen == VibeScreen.Terminal || dockedTerminal) &&
-        popup == null && prompt == null && !loadingPage
+        popup == null && prompt == null && !loadingPage && !draftExpanded
 
     fun closePopup() {
         popup = null
@@ -422,6 +431,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
      * another project takes the place of the open page, and an open page below is returned to.
      */
     fun go(to: VibeScreen, switching: Boolean = false, tab: Boolean = false) {
+        collapseDraft()
         if (to in listOf(VibeScreen.Projects,VibeScreen.Settings,VibeScreen.Approval,VibeScreen.Models,VibeScreen.Usage,
             VibeScreen.Team)) {
             if (to == VibeScreen.Models) modelParent = popup
@@ -488,6 +498,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     }
 
     fun back() {
+        if (draftExpanded) { collapseDraft(); return }
         if (popup != null) { dismissPopup(); return }
         if (docks.maximized != null) { docks.maximized = null; return }
         if (tabs.wide && docks.bottom != null) { docks.close(Dock.Bottom); return }
@@ -603,7 +614,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val aside = asideQuestion(draft.text)
         if (aside != null && chat == null) warning = t("vibe.aside_first")
         if (aside != null && (chat == null || aside.isEmpty())) return
-        submit(JsonObject(buildMap {
+        val receipt = submit(JsonObject(buildMap {
             putAll(command("send","text" to draft.text))
             if (running) {
                 // Every piece of a streaming answer changes the version. Name the chat instead.
@@ -611,6 +622,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                 put("conversation", JsonPrimitive(overview.conversation))
             } else if (aside == null && planning) put("plan", JsonPrimitive(true))
         }))
+        if (receipt != null) collapseDraft()
     }
     fun attach(value: String): Boolean {
         val old = drafts[key] ?: TextFieldValue()
@@ -680,6 +692,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             if (state.version < version || state.version == version && importRecheck(id) == null) return
         }
         val previous = hosts.put(id, state)
+        if (id == host && expandedDraft != key) collapseDraft()
         if (previous != null && (previous.project != state.project || previous.conversation != state.conversation))
             tabs.remember(id, previous)
         val deleted = if (!state.busy) pendingDeletes.remove(id) else null

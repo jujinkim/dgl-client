@@ -875,6 +875,7 @@
   "vibe.enter_send_hint": "Press Enter to send and Shift+Enter to start a new line.",
   "vibe.error": "Couldn’t complete the request. Check the host connection and agent settings.",
   "vibe.expand": "Maximize",
+  "vibe.expand_draft": "Expand message editor",
   "vibe.failed": "Failed",
   "vibe.fallback": "Fallback agents",
   "vibe.fallback_add": "＋ Fallback agent",

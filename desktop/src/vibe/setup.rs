@@ -32,12 +32,17 @@ impl Panel {
         self.import = None;
         self.restore_control = None;
         self.setup = Some(panel);
-        self.reference = None;
+        self.draft_drag = None;
+        self.expanded_draft = (panel == EditDraft).then(|| self.key());
+        if panel != EditDraft {
+            self.reference = None;
+        }
         self.tick = 0;
     }
 
     pub(super) fn close_setup(&mut self) {
         self.setup = None;
+        self.expanded_draft = None;
         self.category = None;
         self.restore_control = None;
         self.import = None;
@@ -201,6 +206,7 @@ impl Desktop {
         let inside_settings = matches!(panel, Settings | ImportSettings)
             || (panel == Models && v.picker != "chat" && !v.picker.starts_with("task:"));
         let (name, width, height, anchor): (&str, f32, f32, Option<&str>) = match panel {
+            EditDraft => ("vibe.expand_draft", 960., vh - 24., None),
             Projects => ("vibe.projects", 520., 480., None),
             Requests => ("vibe.approval", 560., 400., None),
             Switcher => ("vibe.projects", 340., 400., Some("v-switch")),
@@ -230,7 +236,11 @@ impl Desktop {
             ),
         };
         let width = width.min(vw - 24.);
-        let height = height.min(if inside_settings { vh - 24. } else { vh * 0.8 });
+        let height = height.min(if inside_settings || panel == EditDraft {
+            vh - 24.
+        } else {
+            vh * 0.8
+        });
         let pos = anchor.and_then(|id| v.navigation.anchor(id)).map(|b| {
             let x = f32::from(b.left()).clamp(8., (vw - width - 8.).max(8.));
             let y = if matches!(panel, Models | Team) {
@@ -243,7 +253,13 @@ impl Desktop {
         // A confirmation or the app's host editor owns focus while on top.
         let active = self.vibe.prompt.is_none() && self.dialog.is_none();
         if active {
-            self.vibe.setup_modal.begin(name, vec![], w, cx);
+            let input = (panel == EditDraft).then(|| self.composer(cx).focus_handle(cx));
+            self.vibe
+                .setup_modal
+                .begin(name, input.iter().cloned().collect(), w, cx);
+            if let Some(input) = input {
+                self.vibe.setup_modal.restore_to(input);
+            }
         }
         let state = self.vibe.target_state();
         let heading = match state.selected().filter(|_| panel != Projects) {
@@ -292,6 +308,7 @@ impl Desktop {
                 ))
         });
         let content = match panel {
+            EditDraft => self.draft_editor(cx),
             Projects => self.projects(cx),
             Models if !inside_settings => self.vibe_settings(cx),
             Team => column().flex_1().child(
@@ -331,6 +348,7 @@ impl Desktop {
                     ),
             ),
         };
+        let state = self.vibe.target_state();
         let popup = column()
             .debug_selector(|| "v-setup-panel".into())
             .w(px(width))

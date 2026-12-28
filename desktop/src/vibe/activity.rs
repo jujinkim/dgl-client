@@ -63,12 +63,35 @@ fn model_label(model: String) -> String {
 fn composer_panel(p: theme::Palette) -> Div {
     column()
         .w_full()
-        .flex_shrink_0()
         .bg(rgb(p.panel))
         .border_t_1()
         .border_color(rgb(p.line))
-        .pt_2()
         .px(px(GUTTER))
+}
+
+pub(super) const DRAFT_MIN: f32 = 34.;
+const DRAFT_DEFAULT: f32 = 62.;
+const HISTORY_MIN: f32 = 40.;
+
+pub(super) struct DraftDrag {
+    key: String,
+    start_y: f32,
+    height: f32,
+    max: f32,
+}
+
+impl Panel {
+    pub(super) fn resize_draft(&mut self, e: &MouseMoveEvent) {
+        let Some(drag) = &self.draft_drag else { return };
+        if !e.dragging() || drag.key != self.key() || self.switching_page() {
+            self.draft_drag = None;
+            return;
+        }
+        if let Some(chat) = self.chats.get_mut(&drag.key) {
+            chat.draft_height =
+                (drag.height + drag.start_y - f32::from(e.position.y)).clamp(DRAFT_MIN, drag.max);
+        }
+    }
 }
 
 /// A side question and its answer stand out from the work they run beside.
@@ -167,6 +190,7 @@ enum ChatRow {
 
 pub(super) struct ChatList {
     pub(super) scroll: ListState,
+    draft_height: f32,
     rows: Vec<ChatRow>,
     expanded: HashSet<u64>,
     unfolded: HashSet<u64>,
@@ -176,6 +200,7 @@ impl Default for ChatList {
     fn default() -> Self {
         Self {
             scroll: ListState::new(0, ListAlignment::Bottom, px(120.)),
+            draft_height: DRAFT_DEFAULT,
             rows: Vec::new(),
             expanded: HashSet::new(),
             unfolded: HashSet::new(),
@@ -849,7 +874,13 @@ impl Desktop {
     }
     pub(super) fn send_vibe(&mut self, cx: &mut Context<Self>) {
         let key = self.vibe.key();
-        if !self.vibe.can_send() {
+        if !self.vibe.can_send()
+            || self
+                .vibe
+                .expanded_draft
+                .as_ref()
+                .is_some_and(|pinned| pinned != &key)
+        {
             return;
         }
         let Some(i) = self.vibe.drafts.get(&key).map(|v| v.read(cx)) else {
@@ -876,7 +907,87 @@ impl Desktop {
         } else if aside.is_none() && self.vibe.plans.contains(&key) {
             q["plan"] = true.into();
         }
-        self.dispatch(state.version, q, cx);
+        if self.dispatch(state.version, q, cx).is_some() && self.vibe.setup == Some(EditDraft) {
+            self.vibe.close_setup();
+        }
+    }
+
+    pub(super) fn draft_editor(&mut self, cx: &mut Context<Self>) -> Div {
+        let draft = self.composer(cx);
+        let p = self.palette;
+        column()
+            .flex_1()
+            .px(px(GUTTER))
+            .pt_2()
+            .children(self.aside_hint(&draft, cx))
+            .child(self.reference_view(draft, None, cx))
+            .child(
+                row()
+                    .h(px(TOOLBAR_HEIGHT))
+                    .child(
+                        self.vbtn("v-draft-attach", "@", cx, Self::start_reference)
+                            .native_tooltip(t("vibe.reference")),
+                    )
+                    .child(title(profile(self.vibe.composer_profile())))
+                    .when(self.vibe.state().connected, |bar| {
+                        bar.child(
+                            self.vbtn("v-draft-send", t("vibe.send"), cx, |s, _, cx| {
+                                s.send_vibe(cx)
+                            })
+                            .bg(rgb(p.accent_fill))
+                            .text_color(rgb(p.on_accent)),
+                        )
+                    }),
+            )
+    }
+
+    fn draft_grip(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        div()
+            .debug_selector(|| "v-draft-resize".into())
+            .w_full()
+            .h(px(9.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(42.)).h(px(3.)).rounded_sm().bg(rgb(p.muted)))
+            .when(self.vibe.navigation.still.get().is_none(), |grip| {
+                grip.cursor_row_resize()
+                    .hover(move |d| d.bg(rgb(p.selection)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                            let v = &mut s.vibe;
+                            let key = v.key();
+                            if v.setup.is_some() || v.switching_page() {
+                                return;
+                            }
+                            let Some(chat) = v.chats.get_mut(&key) else {
+                                return;
+                            };
+                            w.prevent_default();
+                            cx.stop_propagation();
+                            if e.click_count == 2 {
+                                chat.draft_height = DRAFT_DEFAULT;
+                            } else {
+                                // Start at the actual size after a window or split resize,
+                                // including the input's 4px padding and 1px border on each edge.
+                                let height =
+                                    f32::from(v.drafts[&key].read(cx).text_bounds().size.height)
+                                        + 10.;
+                                let history = f32::from(chat.scroll.viewport_bounds().size.height);
+                                v.draft_drag = Some(DraftDrag {
+                                    key,
+                                    start_y: f32::from(e.position.y),
+                                    height,
+                                    max: (height + history - HISTORY_MIN).max(DRAFT_MIN),
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    )
+            })
     }
 
     /// Shown while a side question is typed, because it goes somewhere else than every other message.
@@ -1027,7 +1138,6 @@ impl Desktop {
         let running = self.vibe.state().running();
         draft.update(cx, |i, _| {
             i.palette = p;
-            i.compact_height = Some(if short { 32. } else { 60. });
             i.set_placeholder(if running {
                 "vibe.message_running"
             } else {
@@ -1191,6 +1301,7 @@ impl Desktop {
         let connected = state.connected;
         let chat = self.vibe.chats.entry(key.clone()).or_default();
         chat.sync(rows);
+        let draft_height = if short { DRAFT_MIN } else { chat.draft_height };
         // The rows are built while the list is laid out, after this page has been drawn.
         let still = self.vibe.navigation.still.get();
         let chat = div()
@@ -1198,7 +1309,7 @@ impl Desktop {
             .id(SharedString::from(format!("v-messages-{key}")))
             .w_full()
             .flex_1()
-            .min_h_0()
+            .min_h(px(if short { 0. } else { HISTORY_MIN }))
             .child(
                 gpui::list(
                     chat.scroll.clone(),
@@ -1209,6 +1320,28 @@ impl Desktop {
                 )
                 .size_full(),
             );
+        let editing = still.is_none() && self.vibe.setup == Some(EditDraft);
+        let input = if editing {
+            div().w_full().h(px(draft_height))
+        } else {
+            div()
+                .flex()
+                .w_full()
+                .min_h_0()
+                .gap_1()
+                .child(
+                    column()
+                        .flex_1()
+                        .child(self.reference_view(draft, Some(draft_height), cx)),
+                )
+                .child(self.vicon(
+                    "v-expand-draft",
+                    UiIcon::Expand,
+                    t("vibe.expand_draft"),
+                    cx,
+                    |s, _, _| s.vibe.open_setup(EditDraft),
+                ))
+        };
         column()
             .flex_1()
             .bg(rgb(p.bg))
@@ -1218,9 +1351,9 @@ impl Desktop {
             .children(progress)
             .child(
                 composer_panel(p)
-                    .when(short, |d| d.pt_0())
+                    .when(!short, |d| d.child(self.draft_grip(cx)))
                     .children(hint)
-                    .child(self.reference_view(draft, cx))
+                    .child(input)
                     .when(connected, |composer| {
                         composer.child(
                             row()

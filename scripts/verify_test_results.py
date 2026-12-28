@@ -18,6 +18,7 @@ TESTS = {
     'VibeWorkspaceTest': ['ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups',
                           'onlyChatsWhoseQuestionsAreDrawnCountAsSeen',
                           'composerReservesTouchTargetsInNarrowSplitAndInlineLayouts',
+                          'expandedDraftKeepsSelectionAndOnlySendsToItsOriginalChat',
                           'messagesDuringARequestNameTheirChatAndSideQuestionsStayApart',
                           'planCardStartsTheWorkAndSideAnswersRepeatTheirQuestion',
                           'inactiveChatShowsItsOwnComposerAndOnlyActivatesItsGroup',

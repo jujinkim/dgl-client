@@ -2496,6 +2496,82 @@ fn yolo_toggles_share_one_choice_that_is_sent_with_every_new_run(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn composer_resizes_within_its_chat_and_shares_the_dialog_draft(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1280.), px(800.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let draft = view.read_with(ui, |s, _| s.vibe.drafts[&s.vibe.key()].clone());
+    let bounds = |ui: &mut VisualTestContext| draft.read_with(ui, |i, _| i.text_bounds());
+    let resize = |ui: &mut VisualTestContext, dy: f32| {
+        let at = ui.debug_bounds("v-draft-resize").unwrap().center();
+        let to = point(at.x, at.y + px(dy));
+        ui.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        ui.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        ui.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        redraw(ui);
+    };
+    let base = bounds(ui);
+    assert!(base.size.height >= px(52.), "{base:?}");
+    resize(ui, -115.);
+    let grown = bounds(ui);
+    assert_eq!(grown.size.height, base.size.height + px(115.));
+    resize(ui, 150.);
+    assert_eq!(bounds(ui).size.height, px(24.));
+    resize(ui, -600.);
+    assert!(ui.debug_bounds("v-chat-body").unwrap().size.height >= px(40.));
+    ui.simulate_resize(size(px(400.), px(300.)));
+    redraw(ui);
+    let small = bounds(ui);
+    assert!(
+        small.size.height >= px(24.) && small.size.height < grown.size.height,
+        "{small:?}"
+    );
+    assert!(small.bottom() <= ui.debug_bounds("v-send").unwrap().top());
+    assert!(
+        ui.debug_bounds("v-send").unwrap().bottom() <= ui.debug_bounds("v-tray-1").unwrap().top()
+    );
+    draft.update(ui, |i, cx| {
+        i.set_content("기록\nnext", cx);
+        i.restore_selection(7..11, false, cx);
+    });
+    click(ui, "v-expand-draft");
+    assert!(bounds(ui).size.height > small.size.height);
+    ui.update(|w, cx| assert!(draft.focus_handle(cx).is_focused(w)));
+    assert_eq!(draft.read_with(ui, |i, _| i.selection_range()), 7..11);
+    ui.simulate_input("다음");
+    ui.simulate_keystrokes("shift-enter");
+    ui.simulate_input("줄");
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    assert_eq!(bounds(ui).size, small.size);
+    ui.update(|w, cx| assert!(draft.focus_handle(cx).is_focused(w)));
+    let written = "기록\n다음\n줄";
+    assert_eq!(
+        draft.read_with(ui, |i, _| i.content.clone()).as_ref(),
+        written
+    );
+    click(ui, "v-expand-draft");
+    click(ui, "v-draft-attach");
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    assert!(ui.debug_bounds("v-draft-send").is_some());
+    assert_eq!(
+        draft.read_with(ui, |i, _| i.content.clone()).as_ref(),
+        written
+    );
+    ui.update(|w, cx| assert!(view.read(cx).composer_accepts_key(w, cx)));
+    ui.simulate_keystrokes("ctrl-enter");
+    redraw(ui);
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.state().events.last().unwrap().body, written);
+        assert_eq!(s.vibe.setup, None);
+        assert!(draft.read(cx).content.is_empty());
+    });
+}
+
+#[gpui::test]
 fn composer_enter_setting_persists_and_keeps_both_send_shortcuts(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1440.), px(900.)));

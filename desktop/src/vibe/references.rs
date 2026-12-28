@@ -188,7 +188,7 @@ impl Desktop {
     pub(super) fn composer_accepts_key(&self, w: &Window, cx: &App) -> bool {
         self.dialog.is_none()
             && !self.vibe.switching_page()
-            && self.vibe.setup.is_none()
+            && matches!(self.vibe.setup, None | Some(EditDraft))
             && self.vibe.prompt.is_none()
             && self.vibe.drafts.get(&self.vibe.key()).is_some_and(|draft| {
                 draft.focus_handle(cx).is_focused(w) && !draft.read(cx).is_composing()
@@ -254,10 +254,19 @@ impl Desktop {
     pub(super) fn reference_view(
         &mut self,
         draft: Entity<TextInput>,
+        height: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Div {
         let live = self.vibe.navigation.still.get().is_none();
-        let mut area = column().flex_shrink_0();
+        // The same input occupies either the resizable inline row or the dialog.
+        let field = div()
+            .w_full()
+            .min_h(px(activity::DRAFT_MIN))
+            .child(self.page_input(&draft));
+        let (mut area, field) = match height {
+            Some(height) => (column().w_full(), field.h(px(height))),
+            None => (column().flex_1(), field.flex_1()),
+        };
         if live {
             area = area
                 .key_context("VibeComposer")
@@ -287,7 +296,7 @@ impl Desktop {
             .as_mut()
             .filter(|s| s.key == key && !draft.read(cx).is_composing())
         else {
-            return area.child(self.page_input(&draft));
+            return area.child(field);
         };
         let state = &self.vibe.hosts[&self.vibe.here.host];
         if live && search.id.is_none() && state.connected && !state.busy && state.installed {
@@ -373,6 +382,6 @@ impl Desktop {
                 s.reference_action("escape", w, cx);
             })),
         )
-        .child(self.page_input(&draft))
+        .child(field)
     }
 }

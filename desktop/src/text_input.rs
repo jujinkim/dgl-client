@@ -46,6 +46,7 @@ pub struct TextInput {
     strict_single_line: bool,
     pub read_only: bool,
     pub compact_height: Option<f32>,
+    fill_height: bool,
     secret: bool,
     secret_visible: bool,
     pub palette: crate::theme::Palette,
@@ -68,6 +69,7 @@ impl TextInput {
             strict_single_line: false,
             read_only: false,
             compact_height: None,
+            fill_height: false,
             secret,
             secret_visible: false,
             palette: crate::theme::Palette::new(true),
@@ -98,6 +100,7 @@ impl TextInput {
 
     pub fn vibe(cx: &mut Context<Self>) -> Self {
         let mut i = Self::multiline(cx);
+        i.fill_height = true;
         i.placeholder = "vibe.message".into();
         i.with_tab_stop()
     }
@@ -839,8 +842,9 @@ impl TextInput {
         div()
             .flex()
             .min_w_0()
+            .when(self.fill_height, |d| d.size_full())
             .when(self.code.is_some(), |d| {
-                d.size_full().font_family(crate::platform::TERMINAL_FONT)
+                d.font_family(crate::platform::TERMINAL_FONT)
             })
             .on_scroll_wheel(move |event, w, cx| {
                 scrolled.update(cx, |input, cx| input.scroll_multiline(drawn, event, w, cx))
@@ -859,7 +863,7 @@ impl TextInput {
                         30. + 4. * 2.
                     }))
                     .when_some(self.compact_height, |d, height| d.h(px(height)).py_0())
-                    .when(self.code.is_some(), |d| d.h_full())
+                    .when(self.fill_height, |d| d.h_full())
                     .w_full()
                     .p(px(4.))
                     .bg(rgb(self.palette.input))

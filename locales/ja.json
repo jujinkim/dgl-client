@@ -875,6 +875,7 @@
   "vibe.enter_send_hint": "Enterで送信し、Shift+Enterで改行します。",
   "vibe.error": "リクエストを処理できません。ホストへの接続とエージェントの設定を確認してください。",
   "vibe.expand": "最大化",
+  "vibe.expand_draft": "入力欄を拡大",
   "vibe.failed": "失敗",
   "vibe.fallback": "代替エージェント",
   "vibe.fallback_add": "＋ 代替エージェント",

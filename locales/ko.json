@@ -875,6 +875,7 @@
   "vibe.enter_send_hint": "Enter로 전송하고 Shift+Enter로 줄을 바꿉니다.",
   "vibe.error": "요청을 처리하지 못했습니다. 호스트 연결과 에이전트 설정을 확인하세요.",
   "vibe.expand": "최대화",
+  "vibe.expand_draft": "입력창 크게 열기",
   "vibe.failed": "실패",
   "vibe.fallback": "대체 에이전트",
   "vibe.fallback_add": "＋ 대체 에이전트",
