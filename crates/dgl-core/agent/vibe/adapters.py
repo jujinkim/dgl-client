@@ -1,4 +1,5 @@
 """Headless provider protocols. No CLI prompt, account or token goes in argv or stderr."""
+from abc import ABC, abstractmethod
 import hashlib
 import json
 import os
@@ -43,10 +44,6 @@ GROK_MODES = {'auto': dict(yoloMode=False, autoMode=True), 'yolo': dict(yoloMode
               'ask': dict(yoloMode=False, autoMode=False)}
 # Seconds between quota reads on a connection that is already open for a task.
 USAGE_INTERVAL = 120
-# These take in another message while they work. ACP only has a next turn.
-STEERABLE = ('Codex', 'Claude')
-# These can copy a session that is in use. The others get the chat as text.
-FORKABLE = ('Codex', 'Claude')
 # Only the provider's own refusal counts as a limit. A budget the user set for one
 # session, an overloaded server and a lost connection do not.
 CODEX_LIMITS = ('usageLimitExceeded', 'rateLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded',
@@ -376,11 +373,25 @@ def discovery(agent, cwd, mux, *, inspection=None, automatic=False):
     return detail
 
 
-class Protocol:
-    """One authenticated session and one single-use hook challenge per job."""
-    def __init__(self, agent, cwd, profile=None, session='', readonly=False, tick=lambda: None, mode=None,
+class Session(ABC):
+    """One authenticated CLI process and one single-use hook challenge per job.
+
+    What every agent shares. A subclass speaks one CLI's protocol and declares what callers may rely on.
+    """
+    agent = ''
+    # Takes in another message while it works. The others only have a next turn.
+    steerable = False
+    # Can copy a session that is in use. The others get the chat as text.
+    forkable = False
+    # The CLI itself keeps a read-only task from writing. The others need the project to themselves.
+    enforces_readonly = False
+    # Every model family has its own allowance. The other accounts have one.
+    quota_per_model = False
+    # Hooks that wait for the first prompt cannot be checked without one. The error if they did not run.
+    late_hook = ''
+
+    def __init__(self, cwd, profile=None, session='', readonly=False, tick=lambda: None, mode=None,
                  meter=None, idle=False, fork=False):
-        self.agent = agent
         self.cwd = str(cwd)
         self.profile = profile or {}
         self.session = session
@@ -395,7 +406,6 @@ class Protocol:
         self.messages = queue.Queue(128)
         self.deadline = time.monotonic() + 25
         self.hook_deadline = None
-        self.serial = 0
         self.proof = ROOT / 'probes' / uid()
         self.proc = None
         self.events = None
@@ -407,60 +417,79 @@ class Protocol:
         # What the user adds during the turn, and what the CLI has not confirmed yet.
         self.inbox = None
         self.outbox = {}
-        self.steerable = agent in STEERABLE
         self.seen = {}
-        self.items = {}
-        self.turn = ''
         # Quota and token readings go to the meter. They never decide the outcome of a task.
         self.meter = meter
         self.idle = idle
         self.reading = set()
         self.next_reading = None
-        self.buckets = {}
         self.spent = {}
-        self.spent_before = None
-        self.commands = set()
-        self.refused = False
         self.resets = 0
         if session:
             identifier(session)
 
+    # What a subclass provides.
+
+    @abstractmethod
+    def arguments(self):
+        """The command line of the CLI, without any prompt, account or token."""
+
+    @abstractmethod
+    def open(self, routes):
+        """Sign in and open or resume the session. Returns the models with their efforts."""
+
+    @abstractmethod
+    def submit(self, prompt):
+        """Hand over the prompt of the turn."""
+
+    @abstractmethod
+    def handle(self, m):
+        """One message of the CLI that is no reply to a request of this client."""
+
+    @abstractmethod
+    def read_quota(self):
+        """The whole purpose of an idle connection. It opens no session except for AGY's own command."""
+
+    # Only a steerable agent needs these two.
+
+    def steer(self, seq, text):
+        raise NotImplementedError
+
+    def receive_note(self, message):
+        """Settle a note once the CLI has taken or refused it. False for any other message."""
+        raise NotImplementedError
+
+    # Only an agent that calls start_meter needs these three.
+
+    def ask_quota(self, key):
+        raise NotImplementedError
+
+    def quota_reply(self, message):
+        """The key of the request that this message may answer, and the data."""
+        raise NotImplementedError
+
+    def parse_quota(self, data):
+        raise NotImplementedError
+
+    def challenge(self):
+        """What the hook of this very session replaces with its proof."""
+        return self.agent
+
+    def identity(self, message):
+        """The provider's own ID of a message, if it has one."""
+        if 'uuid' in message or 'eventId' in message:
+            return 'event', message.get('uuid', message.get('eventId'))
+
+    # What every agent shares.
+
     def __enter__(self):
         exe = shutil.which(self.agent.lower())
         require(exe, 'missing')
-        if self.agent == 'Codex':
-            args = ['app-server', '--disable', 'multi_agent', '-c', 'features.multi_agent_v2=false']
-        elif self.agent == 'Claude' and self.idle:
-            args = ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
-                    '--no-session-persistence', '--strict-mcp-config', '--tools', '',
-                    '--settings', '{"disableAllHooks":true}']
-        elif self.agent == 'Claude':
-            args = ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
-                    '--include-partial-messages', '--permission-mode', self.claude_mode(),
-                    # "stdio" makes this client the prompt host, as the Agent SDK does. Without it, print mode
-                    # denies whatever needs approval and removes AskUserQuestion.
-                    '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
-                    # Repeats each message at the moment the model takes it in.
-                    '--replay-user-messages',
-                    '--disallowedTools', 'Agent,Task,TeamCreate,EnterWorktree']
-            if self.readonly:
-                args += ['--strict-mcp-config', '--tools', 'Read,Grep,Glob']
-            if self.session:
-                args += ['--resume', self.session]
-            if self.fork:
-                args += ['--no-session-persistence', *(['--fork-session'] if self.session else [])]
-            if self.profile:
-                args += ['--model', self.profile['model']]
-                if self.profile.get('effort'):
-                    args += ['--effort', self.profile['effort']]
-        elif self.agent == 'Agy':
-            args = ['acp', '--dangerously-skip-permissions' if self.mode == 'yolo' else '--sandbox']
-        else:
-            args = ['--no-auto-update', 'agent', *(['--always-approve'] if self.mode == 'yolo' else []), 'stdio']
+        args = self.arguments()
         self.proof.parent.mkdir(mode=0o700, exist_ok=True)
         require(not self.proof.parent.is_symlink(), 'storage')
         with self.proof.open('x') as f:
-            f.write('Agy:resume' if self.agent == 'Agy' and self.session else self.agent)
+            f.write(self.challenge())
         env = dict(os.environ, DGL_VIBE_CHALLENGE=self.proof.name, DISABLE_AUTOUPDATER='1')
         for key in ('TMUX', 'TMUX_PANE', 'CLAUDECODE'):
             env.pop(key, None)
@@ -516,8 +545,6 @@ class Protocol:
         self.proc.stdout.close()
 
     def send(self, **message):
-        if self.agent in ('Agy', 'Grok'):
-            message.update(jsonrpc='2.0')
         try:
             self.proc.stdin.write((encode(message) + '\n').encode())
             self.proc.stdin.flush()
@@ -540,6 +567,11 @@ class Protocol:
         self.seen[token] = digest
         return True
 
+    def take(self):
+        message = self.messages.get(timeout=.2)
+        require(message is not None, self.failure or 'protocol')
+        return message
+
     def receive(self):
         while True:
             self.tick()
@@ -548,24 +580,17 @@ class Protocol:
             self.forward()
             require(not self.deadline or time.monotonic() < self.deadline, 'timeout')
             try:
-                message = self.messages.get(timeout=.2)
-                require(message is not None, self.failure or 'protocol')
-                if self.agent in ('Agy', 'Grok'):
-                    require(message.get('jsonrpc') == '2.0', 'protocol')
-                if self.reading and self.receive_quota(message):
-                    continue
-                if self.outbox and self.receive_note(message):
-                    continue
-                if self.agent != 'Claude' and 'id' in message:
-                    channel = 'request' if 'method' in message else 'response'
-                    if not self.first(channel, message['id'], message):
-                        continue
-                elif 'uuid' in message or 'eventId' in message:
-                    if not self.first('event', message.get('uuid', message.get('eventId')), message):
-                        continue
-                return message
+                message = self.take()
             except queue.Empty:
                 continue
+            if self.reading and self.receive_quota(message):
+                continue
+            if self.outbox and self.receive_note(message):
+                continue
+            identity = self.identity(message)
+            if identity and not self.first(*identity, message):
+                continue
+            return message
 
     def forward(self):
         """Hand over what the user added meanwhile. Never before the turn itself has proved its hooks."""
@@ -573,33 +598,11 @@ class Protocol:
             return
         note = self.inbox.take()
         if note:
-            seq, text = note
-            if self.agent == 'Claude':
-                key = str(uuid.uuid4())
-                self.outbox[key] = seq
-                self.send(type='user', uuid=key, message=dict(role='user', content=text))
-            else:
-                key = 'note-' + uid()
-                self.outbox[key] = seq
-                self.send(id=key, method='turn/steer', params=dict(
-                    threadId=self.session, expectedTurnId=self.turn, input=[dict(type='text', text=text, text_elements=[])]))
+            self.steer(*note)
 
-    def receive_note(self, message):
-        if self.agent == 'Claude':
-            # A turn that is just ending leaves the message to the next one. Both have a result.
-            if message.get('type') != 'user' or message.get('isReplay') is not True or message.get('uuid') not in self.outbox:
-                return False
-            self.inbox.settle(self.outbox.pop(message['uuid']), True)
-            self.deadline = None
-            return True
-        key = message.get('id')
-        if not isinstance(key, str) or key not in self.outbox or 'method' in message:
-            return False
-        # What Codex accepts, it answers within this turn. What it refuses, it has not read.
-        taken = 'result' in message
-        self.inbox.settle(self.outbox.pop(key), taken)
-        self.steerable = self.steerable and taken
-        return True
+    def start_meter(self):
+        if self.meter:
+            self.next_reading = time.monotonic()
 
     def request_quota(self):
         """Ask beside the running task. A CLI that never answers is not asked again."""
@@ -608,20 +611,15 @@ class Protocol:
         self.next_reading = time.monotonic() + USAGE_INTERVAL
         key = 'quota-' + uid()
         self.reading.add(key)
-        if self.agent == 'Claude':
-            self.send(type='control_request', request_id=key, request=dict(subtype='get_usage', skip_behaviors=True))
-        else:
-            self.send(id=key, method='account/rateLimits/read' if self.agent == 'Codex' else '_x.ai/billing', params={})
+        self.ask_quota(key)
 
     def receive_quota(self, message):
-        claude = self.agent == 'Claude'
-        reply = message.get('response') if claude and message.get('type') == 'control_response' else message
-        key = reply.get('request_id' if claude else 'id') if isinstance(reply, dict) else None
+        key, data = self.quota_reply(message)
         if not isinstance(key, str) or key not in self.reading or 'method' in message:
             return False
         self.reading.remove(key)
         try:
-            limits = self.parse_quota(reply['response' if claude else 'result'])
+            limits = self.parse_quota(data)
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             limits = []
         if limits:
@@ -630,81 +628,10 @@ class Protocol:
             self.next_reading = None
         return True
 
-    def parse_quota(self, data):
-        if self.agent == 'Claude':
-            return claude_quota(data)
-        if self.agent == 'Grok':
-            return grok_quota(data)
-        self.buckets = data.get('rateLimitsByLimitId') or {'codex': data['rateLimits']}
-        return codex_quota(self.buckets)
-
-    def read_quota(self):
-        """The whole purpose of an idle connection. It opens no session except for AGY's own command."""
-        if self.agent == 'Claude':
-            require(self.control('init', subtype='initialize', hooks={}).get('subtype') == 'success', 'protocol')
-            return self.parse_quota(self.control('usage', subtype='get_usage', skip_behaviors=True)['response'])
-        if self.agent == 'Codex':
-            self.rpc('initialize', clientInfo=dict(name='dgl', title='DGL', version='1'),
-                     capabilities=dict(experimentalApi=True))
-            self.send(method='initialized')
-            return self.parse_quota(self.rpc('account/rateLimits/read'))
-        self.rpc('initialize', protocolVersion=1, clientInfo=dict(name='dgl', title='DGL', version='1'),
-                 clientCapabilities={})
-        return self.agy_report() if self.agent == 'Agy' else self.parse_quota(self.rpc('_x.ai/billing'))
-
-    def agy_report(self):
-        """/usage runs inside the CLI and spends no model turn. Never send it as a prompt to one without it."""
-        self.session = identifier(self.rpc('session/new', cwd=self.cwd, mcpServers=[])['sessionId'])
-        while 'usage' not in self.commands:
-            self.handle(self.receive())
-        self.text, self.events, self.answer = '', lambda *_: None, None
-        self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text='/usage')])
-        return agy_quota(self.text)
-
-    def confirm_limit(self):
-        """An ACP prompt failed for an unnamed reason. Only a spent allowance makes it a limit."""
-        self.deadline, self.hook_deadline = time.monotonic() + 15, None
-        try:
-            limits = self.agy_report() if self.agent == 'Agy' else self.parse_quota(self.rpc('_x.ai/billing'))
-        except (Problem, KeyError, TypeError, ValueError, AttributeError, OverflowError):
-            return False
-        if limits:
-            self.meter('limits', limits)
-        resets = exhausted(limits, self.profile['model'])
-        self.resets = resets or 0
-        return resets is not None
-
     def count(self, spent):
         if spent != self.spent and any(spent.values()):
             self.spent = spent
             self.meter('tokens', spent)
-
-    def rpc(self, method, **params):
-        self.serial += 1
-        serial = self.serial
-        self.send(id=serial, method=method, params=params)
-        while True:
-            m = self.receive()
-            if 'method' not in m:
-                require(m.get('id') == serial and ('result' in m) != ('error' in m), 'protocol')
-                if 'error' in m:
-                    error = m['error']
-                    if method == 'session/prompt' and (error.get('code') == 429 or ACP_LIMIT.search(
-                            encode([error.get('message'), error.get('data')]))):
-                        raise Problem('usage_limit')
-                    if (error.get('code') == 401 or method == 'account/read' or
-                            (self.agent in ('Agy', 'Grok') and error.get('code') == -32000)):
-                        raise Problem('login')
-                    if method in ('session/load', 'thread/resume'):
-                        raise Problem('resume')
-                    raise Problem('provider')
-                require(isinstance(m['result'], dict), 'protocol')
-                return m['result']
-            self.handle(m)
-
-    def start_meter(self):
-        if self.meter:
-            self.next_reading = time.monotonic()
 
     def consume_start(self):
         if self.proof.read_text() != self.agent + ':active':
@@ -718,17 +645,12 @@ class Protocol:
         if self.consume_start():
             self.hook_deadline = None
         else:
-            require(not required and time.monotonic() < self.hook_deadline,
-                    'codex_session' if self.agent == 'Codex' else 'agy_session')
+            require(not required and time.monotonic() < self.hook_deadline, self.late_hook)
 
     def start(self, routes):
-        if self.agent == 'Codex':
-            models = self.codex_start(routes)
-        else:
-            models = self.claude_start() if self.agent == 'Claude' else self.acp_start()
-        # Codex and AGY defer their hooks until the first prompt. Discovery
-        # must never submit a turn just to trigger a hook.
-        if self.agent in ('Claude', 'Grok'):
+        models = self.open(routes)
+        # Discovery must never submit a turn just to trigger a late hook.
+        if not self.late_hook:
             end = time.monotonic() + 5
             while not self.consume_start():
                 self.check_open()
@@ -742,156 +664,6 @@ class Protocol:
             matching(self.profile, models)
         return models
 
-    def codex_start(self, routes):
-        self.rpc('initialize', clientInfo=dict(name='dgl', title='DGL', version='1'),
-                 capabilities=dict(experimentalApi=True))
-        self.send(method='initialized')
-        account = self.rpc('account/read', refreshToken=False).get('account')
-        require(isinstance(account, dict) and account.get('type'), 'login')
-        self.start_meter()
-        entries = self.rpc('hooks/list', cwds=[self.cwd])['data']
-        # Check the exact commands validated on disk. A different CLI's
-        # observer or an unrelated trusted SessionStart is not sufficient.
-        require(len(entries) == 1, 'codex_hooks')
-        enabled = set()
-        for hook in entries[0]['hooks']:
-            route = hook['eventName'], hook.get('command')
-            if hook.get('handlerType') == 'command' and route in routes:
-                require(hook.get('enabled') is True and hook.get('trustStatus') in ('trusted', 'managed'),
-                        'codex_hooks')
-                enabled.add(route)
-        require(routes and enabled == routes, 'codex_hooks')
-        models, cursor = {}, None
-        for _ in range(32):
-            page = self.rpc('model/list', **({'cursor': cursor} if cursor else {}))
-            models.update({x['model']: [e['reasoningEffort'] for e in x['supportedReasoningEfforts']]
-                           for x in page['data'] if not x.get('hidden')})
-            cursor = page.get('nextCursor')
-            if not cursor:
-                break
-        options = dict(cwd=self.cwd)
-        if self.profile:
-            matching(self.profile, models)
-            options.update(model=self.profile['model'])
-        thread = self.codex_thread(options)
-        session = identifier(thread['thread']['id'])
-        require(not self.session or self.fork or self.session == session, 'resume')
-        self.session = session
-        return models
-
-    def codex_thread(self, options):
-        modes = list(CODEX_MODES)
-        for mode in modes[modes.index(self.mode):]:
-            # Always name the reviewer. A resumed thread may have run in another mode.
-            options.update(CODEX_MODES[mode], **(dict(sandbox='read-only') if self.readonly else {}))
-            try:
-                if self.session and self.fork:
-                    thread = self.rpc('thread/fork', threadId=self.session, ephemeral=True, excludeTurns=True, **options)
-                elif self.session:
-                    thread = self.rpc('thread/resume', threadId=self.session, **options)
-                else:
-                    thread = self.rpc('thread/start', ephemeral=self.fork or not self.profile, **options)
-                break
-            except Problem as exc:
-                # An organization can refuse a mode. No input has been sent yet.
-                if mode is None or str(exc) not in ('provider', 'resume'):
-                    raise
-        if self.mode:
-            policy, reviewer = thread.get('approvalPolicy'), thread.get('approvalsReviewer')
-            if policy == 'never' and (thread.get('sandbox') or {}).get('type') == 'dangerFullAccess':
-                self.effective = 'yolo'
-            else:
-                self.effective = 'auto' if (policy, reviewer) == ('on-request', 'auto_review') else 'limited'
-        return thread
-
-    def claude_mode(self):
-        # Claude exits instead of bypassing permissions as root.
-        root = getattr(os, 'geteuid', lambda: 1)() == 0
-        return CLAUDE_MODES['auto' if self.mode == 'yolo' and root else self.mode]
-
-    def control(self, key, **request):
-        self.send(type='control_request', request_id=key, request=request)
-        while True:
-            m = self.receive()
-            if m.get('type') == 'control_response' and m['response'].get('request_id') == key:
-                return m['response']
-            self.handle(m)
-
-    def claude_start(self):
-        try:
-            auth = subprocess.run([shutil.which('claude'), 'auth', 'status', '--json'], stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.cwd, timeout=8)
-        except subprocess.TimeoutExpired:
-            raise Problem('timeout') from None
-        require(auth.returncode == 0 and json.loads(auth.stdout).get('loggedIn') is True, 'login')
-        reply = self.control('init', subtype='initialize', hooks={})
-        require(reply.get('subtype') == 'success', 'protocol')
-        self.start_meter()
-        data = reply['response']
-        current = data.get('current_permission_mode', 'manual')
-        if self.mode is None:
-            require(current in ('manual', 'default'), 'permission_mode')
-        elif self.mode == 'auto' or current != CLAUDE_MODES['yolo']:
-            # A refused bypass lands in the user's default mode, even plan, and a
-            # disabled auto mode is still reported as auto. Only this reply is proof.
-            for mode, effective in (('auto', 'auto'), ('default', 'limited')):
-                if self.control('mode-' + mode, subtype='set_permission_mode', mode=mode).get('subtype') == 'success':
-                    self.effective = effective
-                    break
-            else:
-                raise Problem('permission_mode')
-        return {x['value']: x.get('supportedEffortLevels', []) for x in data['models']}
-
-    def acp_start(self):
-        hello = self.rpc('initialize', protocolVersion=1, clientInfo=dict(name='dgl', title='DGL', version='1'),
-                         clientCapabilities=dict(elicitation=dict(form={})))
-        require(type(hello.get('protocolVersion')) is int and hello['protocolVersion'] == 1, 'protocol')
-        caps = hello['agentCapabilities']
-        require(caps.get('loadSession') is True, 'protocol')
-        if self.agent == 'Grok':
-            self.start_meter()
-        opts = dict(cwd=self.cwd, mcpServers=[])
-        if self.agent == 'Grok' and (self.mode or self.readonly):
-            opts['_meta'] = GROK_MODES[self.mode or 'ask']
-        if self.session:
-            data = self.rpc('session/load', sessionId=self.session, **opts)
-            require(data.get('sessionId', self.session) == self.session, 'resume')
-        else:
-            data = self.rpc('session/new', **opts)
-            self.session = identifier(data['sessionId'])
-        if self.agent == 'Agy' and (self.mode == 'auto' or self.readonly):
-            self.agy_mode(data)
-        config = next((x for x in data.get('configOptions', []) if x.get('category') == 'model'), None)
-        if config:
-            models = {v['value']: [] for x in config['options'] for v in x.get('options', [x])}
-        else:
-            models = {x['modelId']: [] for x in data.get('models', {}).get('availableModels', [])}
-        if self.profile:
-            matching(self.profile, models)
-            if config:
-                self.rpc('session/set_config_option', sessionId=self.session, configId=config['id'],
-                         value=self.profile['model'])
-            else:
-                self.rpc('session/set_model', sessionId=self.session, modelId=self.profile['model'])
-        return models
-
-    def agy_mode(self, data):
-        # Loading a session resets its mode, and some accounts have no auto mode.
-        offered = {x.get('id') for x in (data.get('modes') or {}).get('availableModes', [])}
-        # Its own plan mode is a help, not a promise. Whatever it still asks for is declined here.
-        modes = (('plan', None),) if self.readonly else (('auto', 'auto'), ('accept-edits', 'edits'))
-        self.effective = None if self.readonly else 'limited'
-        for mode, effective in modes:
-            if mode in offered:
-                try:
-                    self.rpc('session/set_mode', sessionId=self.session, modeId=mode)
-                except Problem as exc:
-                    if str(exc) != 'provider':
-                        raise
-                    continue
-                self.effective = effective
-                break
-
     def prompt(self, prompt, events, answer, save_session, inbox=None):
         """The answer to the last message of this turn. All of them are in self.answers."""
         require(self.events is None, 'stale')
@@ -899,34 +671,10 @@ class Protocol:
         self.save_session = save_session
         if self.session:
             save_session(self.session)
-        if self.agent == 'Claude':
-            self.send(type='user', message=dict(role='user', content=prompt))
-        elif self.agent == 'Codex':
-            result = self.rpc('turn/start', threadId=self.session,
-                              input=[dict(type='text', text=prompt, text_elements=[])],
-                              effort=self.profile.get('effort') or None)
-            self.turn = identifier(result['turn']['id'])
-            # Drain startup notices (including MCP) while waiting for the
-            # hook. The first turn item or request must already have proof.
-            self.hook_deadline = time.monotonic() + 25
-        else:
-            # ACP streams output and permission requests inside session/prompt.
-            if self.agent == 'Agy':
-                self.hook_deadline = time.monotonic() + 25
-            turns = self.grok_turns()
-            try:
-                result = self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text=prompt)])
-                self.check_turn_hook(required=True)
-                require(result.get('stopReason') == 'end_turn', 'provider')
-            except Problem as exc:
-                if str(exc) == 'provider' and self.meter and self.confirm_limit():
-                    raise Problem('usage_limit') from None
-                raise
-            self.acp_tokens(result)
-            self.grok_tokens(turns)
-            self.done = True
+        self.submit(prompt)
         self.inbox = inbox
-        while not self.done or (self.agent == 'Codex' and self.outbox):
+        # An answer can be complete before the CLI has confirmed the last note.
+        while not self.done or self.outbox:
             try:
                 self.handle(self.receive())
             except Problem as exc:
@@ -938,32 +686,6 @@ class Protocol:
         require(len(self.text) <= 131072, 'large')
         self.answers = self.answers or [self.text]
         return self.text
-
-    def acp_tokens(self, data):
-        """AGY reports the turn so far in its own metadata. Other agents may use the ACP draft's field."""
-        data = data if isinstance(data, dict) else {}
-        own = (data.get('_meta') or {}).get('antigravity') or {}
-        usage = own.get('turnUsage') or data.get('usage')
-        if self.meter and isinstance(usage, dict):
-            spent = tokens(usage, 'inputTokens', 'cachedReadTokens', 'outputTokens')
-            total = observer.count(usage.get('totalTokens')) or 0
-            # Reasoning and cached input are listed apart from the two sums in some versions.
-            thought = observer.count(usage.get('thoughtTokens')) or 0
-            if total >= spent['input'] + spent['output'] + thought:
-                spent['output'] += thought
-            spent['input'] = max(spent['input'], total - spent['output'])
-            self.count(spent)
-
-    def grok_turns(self):
-        usage = observer.grok_files(self.session)[1] if self.agent == 'Grok' and self.meter else None
-        turns = usage.get('turns') if isinstance(usage, dict) else None
-        return [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
-
-    def grok_tokens(self, before):
-        """Grok only writes its counts to the session's own files."""
-        found = [tokens(t, 'inputTokens', 'cachedReadTokens', 'outputTokens') for t in self.grok_turns()[len(before):]]
-        if found:
-            self.count({key: sum(t[key] for t in found) for key in found[0]})
 
     def delta(self, text):
         require(isinstance(text, str), 'protocol')
@@ -993,92 +715,411 @@ class Protocol:
             return value is True
         return value if nonempty(value) else None
 
+
+class ClaudeSession(Session):
+    """Claude Code's stream-json, with this client as the prompt host."""
+    agent = 'Claude'
+    steerable = True
+    forkable = True
+    enforces_readonly = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Tokens by model request, and the ID of the one being answered.
+        self.usage = {}
+        self.current = ''
+        self.refused = False
+
+    def arguments(self):
+        if self.idle:
+            return ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
+                    '--no-session-persistence', '--strict-mcp-config', '--tools', '',
+                    '--settings', '{"disableAllHooks":true}']
+        args = ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
+                '--include-partial-messages', '--permission-mode', self.claude_mode(),
+                # "stdio" makes this client the prompt host, as the Agent SDK does. Without it, print mode
+                # denies whatever needs approval and removes AskUserQuestion.
+                '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
+                # Repeats each message at the moment the model takes it in.
+                '--replay-user-messages',
+                '--disallowedTools', 'Agent,Task,TeamCreate,EnterWorktree']
+        if self.readonly:
+            args += ['--strict-mcp-config', '--tools', 'Read,Grep,Glob']
+        if self.session:
+            args += ['--resume', self.session]
+        if self.fork:
+            args += ['--no-session-persistence', *(['--fork-session'] if self.session else [])]
+        if self.profile:
+            args += ['--model', self.profile['model']]
+            if self.profile.get('effort'):
+                args += ['--effort', self.profile['effort']]
+        return args
+
+    def claude_mode(self):
+        # Claude exits instead of bypassing permissions as root.
+        root = getattr(os, 'geteuid', lambda: 1)() == 0
+        return CLAUDE_MODES['auto' if self.mode == 'yolo' and root else self.mode]
+
+    def control(self, key, **request):
+        self.send(type='control_request', request_id=key, request=request)
+        while True:
+            m = self.receive()
+            if m.get('type') == 'control_response' and m['response'].get('request_id') == key:
+                return m['response']
+            self.handle(m)
+
+    def open(self, routes):
+        try:
+            auth = subprocess.run([shutil.which('claude'), 'auth', 'status', '--json'], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.cwd, timeout=8)
+        except subprocess.TimeoutExpired:
+            raise Problem('timeout') from None
+        require(auth.returncode == 0 and json.loads(auth.stdout).get('loggedIn') is True, 'login')
+        reply = self.control('init', subtype='initialize', hooks={})
+        require(reply.get('subtype') == 'success', 'protocol')
+        self.start_meter()
+        data = reply['response']
+        current = data.get('current_permission_mode', 'manual')
+        if self.mode is None:
+            require(current in ('manual', 'default'), 'permission_mode')
+        elif self.mode == 'auto' or current != CLAUDE_MODES['yolo']:
+            # A refused bypass lands in the user's default mode, even plan, and a
+            # disabled auto mode is still reported as auto. Only this reply is proof.
+            for mode, effective in (('auto', 'auto'), ('default', 'limited')):
+                if self.control('mode-' + mode, subtype='set_permission_mode', mode=mode).get('subtype') == 'success':
+                    self.effective = effective
+                    break
+            else:
+                raise Problem('permission_mode')
+        return {x['value']: x.get('supportedEffortLevels', []) for x in data['models']}
+
+    def submit(self, prompt):
+        self.send(type='user', message=dict(role='user', content=prompt))
+
+    def steer(self, seq, text):
+        key = str(uuid.uuid4())
+        self.outbox[key] = seq
+        self.send(type='user', uuid=key, message=dict(role='user', content=text))
+
+    def receive_note(self, message):
+        # A turn that is just ending leaves the message to the next one. Both have a result.
+        if message.get('type') != 'user' or message.get('isReplay') is not True or message.get('uuid') not in self.outbox:
+            return False
+        self.inbox.settle(self.outbox.pop(message['uuid']), True)
+        self.deadline = None
+        return True
+
+    def ask_quota(self, key):
+        self.send(type='control_request', request_id=key, request=dict(subtype='get_usage', skip_behaviors=True))
+
+    def quota_reply(self, message):
+        reply = message.get('response') if message.get('type') == 'control_response' else message
+        return (reply.get('request_id'), reply.get('response')) if isinstance(reply, dict) else (None, None)
+
+    def parse_quota(self, data):
+        return claude_quota(data)
+
+    def read_quota(self):
+        require(self.control('init', subtype='initialize', hooks={}).get('subtype') == 'success', 'protocol')
+        return self.parse_quota(self.control('usage', subtype='get_usage', skip_behaviors=True)['response'])
+
+    def count_tokens(self, event):
+        """Each model request reports its input at the start and its output at the end."""
+        message = event.get('message') if event.get('type') == 'message_start' else None
+        if isinstance(message, dict):
+            usage = message.get('usage') or {}
+            values = [observer.count(usage.get(key)) or 0 for key in
+                      ('cache_read_input_tokens', 'input_tokens', 'cache_creation_input_tokens')]
+            self.usage[message.get('id')] = dict(input=sum(values), cached=values[0], output=0)
+            self.current = message.get('id')
+        elif event.get('type') == 'message_delta' and self.current in self.usage:
+            self.usage[self.current]['output'] = observer.count((event.get('usage') or {}).get('output_tokens')) or 0
+            self.count({key: sum(item[key] for item in self.usage.values()) for key in ('input', 'cached', 'output')})
+
+    def check_limit(self, m):
+        """A refused request can still be retried or covered by extra usage. Only a failed result is final."""
+        kind = m['type']
+        if kind == 'rate_limit_event':
+            info = m.get('rate_limit_info') or {}
+            self.refused = info.get('status') == 'rejected'
+            self.resets = observer.epoch_seconds(info.get('resetsAt')) or 0 if self.refused else 0
+        elif kind == 'assistant':
+            self.refused = m.get('error') in CLAUDE_LIMITS
+        elif kind == 'result' and m.get('is_error'):
+            require(not self.refused and m.get('api_error_status') != 429, 'usage_limit')
+
     def handle(self, m):
-        if self.agent == 'Claude':
-            return self.claude_event(m)
+        kind = m['type']
+        if m.get('error') == 'authentication_failed':
+            raise Problem('login')
+        self.check_limit(m)
+        if 'session_id' in m:
+            session = identifier(m['session_id'])
+            # A copy reports its own ID, from the first message on.
+            require(not self.session or self.fork or self.session == session, 'resume')
+            # The first session ID may arrive after the user message.
+            if not self.session and self.events is not None:
+                self.save_session(session)
+            self.session = session
+        if kind == 'control_request':
+            self.approve(m)
+        elif self.events is None:
+            return
+        elif kind == 'stream_event':
+            if self.meter:
+                self.count_tokens(m['event'])
+            delta = m['event'].get('delta', {})
+            if 'text' in delta:
+                self.delta(delta['text'])
+        elif kind == 'assistant':
+            for item in m['message']['content']:
+                if item.get('type') == 'tool_use':
+                    self.tool(item['id'], item['name'])
+        elif kind == 'user':
+            content = (m.get('message') or {}).get('content')
+            for item in content if isinstance(content, list) else ():
+                if isinstance(item, dict) and item.get('type') == 'tool_result':
+                    self.end_tool(item.get('tool_use_id'), 'failed' if item.get('is_error') is True else 'done')
+        elif kind == 'result':
+            self.finish(m)
+
+    def approve(self, m):
+        req = m['request']
+        key = identifier(m['request_id'])
+        if not self.first('request', key, req):
+            return
+        require(self.answer is not None and self.session, 'inactive')
+        allowed = False
+        values = req.get('input')
+        if req.get('subtype') == 'can_use_tool' and isinstance(values, dict):
+            tool = req['tool_name']
+            if 'tool_use_id' in req:
+                require(self.first('control', identifier(req['tool_use_id']), req), 'protocol')
+            if tool == 'AskUserQuestion':
+                items = questions(values['questions'], 'question')
+                replies = {q['question']: self.ask('question', q) for q in items}
+                allowed = all(replies.values())
+                values = dict(values, answers=replies)
+            elif nonempty(tool) and values and tool not in ('Agent', 'Task', 'TeamCreate', 'EnterWorktree'):
+                allowed = self.ask('permission', dict(tool=tool, input=values))
+        if not allowed:
+            self.end_tool(req.get('tool_use_id'), 'declined')
+        result = dict(behavior='allow', updatedInput=values) if allowed else dict(behavior='deny', message='Declined')
+        self.send(type='control_response', response=dict(subtype='success', request_id=key, response=result))
+
+    def finish(self, m):
+        usage = m.get('usage')
+        # Another result covers only its own turn. The stream above has counted both.
+        if self.meter and isinstance(usage, dict) and not self.answers:
+            spent = tokens(usage, 'input_tokens', 'cache_read_input_tokens', 'output_tokens')
+            spent['input'] += spent['cached'] + (observer.count(usage.get('cache_creation_input_tokens')) or 0)
+            self.count(spent)
+        require(not m.get('is_error') and m.get('subtype') == 'success', 'provider')
+        self.text = m.get('result') or self.text
+        if nonempty(self.text):
+            self.answers.append(self.text)
+        # A message that came as the turn ended gets a turn of its own.
+        self.done = not self.outbox
+        if self.outbox:
+            self.deadline = time.monotonic() + 30
+
+
+class RpcSession(Session):
+    """Requests with numbered replies, as Codex and the ACP agents exchange them."""
+    # What the CLI may ask of this client during a turn.
+    requests = ()
+    # Continues an earlier session. A refusal is about that session, not about the CLI.
+    resume_method = ''
+    quota_method = ''
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.serial = 0
+
+    @abstractmethod
+    def request(self, method, p):
+        """The user's decision on one of the requests above, in the CLI's own terms."""
+
+    @abstractmethod
+    def notice(self, method, p):
+        """A message that expects no reply."""
+
+    def identity(self, message):
+        if 'id' in message:
+            return 'request' if 'method' in message else 'response', message['id']
+        return super().identity(message)
+
+    def rpc(self, method, **params):
+        self.serial += 1
+        serial = self.serial
+        self.send(id=serial, method=method, params=params)
+        while True:
+            m = self.receive()
+            if 'method' not in m:
+                require(m.get('id') == serial and ('result' in m) != ('error' in m), 'protocol')
+                if 'error' in m:
+                    raise Problem(self.refusal(method, m['error']))
+                require(isinstance(m['result'], dict), 'protocol')
+                return m['result']
+            self.handle(m)
+
+    def refusal(self, method, error):
+        """What a refused request means for the task."""
+        if error.get('code') == 401:
+            return 'login'
+        return 'resume' if method == self.resume_method else 'provider'
+
+    def handle(self, m):
         method, p = m.get('method'), m.get('params', {})
         require(nonempty(method) and isinstance(p, dict) and 'result' not in m and 'error' not in m, 'protocol')
-        if method in CODEX_REQUESTS or method in ACP_REQUESTS:
-            require('id' in m, 'protocol')
-        if 'id' in m:
-            require(self.events is not None, 'inactive')
-            if self.agent == 'Codex' and method in CODEX_REQUESTS:
-                self.codex_scope(p)
-                result = self.codex_request(method, p)
-            elif self.agent in ('Agy', 'Grok') and method in ACP_REQUESTS:
-                require(p.get('sessionId') == self.session, 'protocol')
-                self.check_turn_hook(required=True)
-                result = self.acp_request(method, p)
-            else:
-                self.send(id=m['id'], error=dict(code=-32601, message='Unsupported'))
-                return
-            self.send(id=m['id'], result=result)
-        elif method == 'session/update' and p.get('update', {}).get('sessionUpdate') == 'available_commands_update':
-            self.commands = {c.get('name') for c in p['update'].get('availableCommands') or [] if isinstance(c, dict)}
-        elif self.events is None:
-            # Loading a session can replay its entire history before the RPC returns.
+        if 'id' not in m:
+            require(method not in self.requests, 'protocol')
+            self.notice(method, p)
             return
-        elif self.agent == 'Codex' and method in ('thread/tokenUsage/updated', 'account/rateLimits/updated'):
-            if self.meter:
-                self.codex_meter(method, p)
-        elif self.agent == 'Codex':
-            self.codex_event(method, p)
-        elif method == 'session/update':
-            require(p.get('sessionId') == self.session, 'protocol')
-            update = p['update']
-            if update['sessionUpdate'] in ('agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update'):
-                self.check_turn_hook(required=True)
-            if update['sessionUpdate'] == 'agent_message_chunk':
-                if update['content']['type'] == 'text':
-                    self.delta(update['content']['text'])
-            elif update['sessionUpdate'] in ('tool_call', 'tool_call_update'):
-                if update['sessionUpdate'] == 'tool_call':
-                    self.tool(update['toolCallId'], update['title'])
-                # Agents need not report an end, and an update can change anything else.
-                if update.get('status') in ('completed', 'failed'):
-                    self.end_tool(update.get('toolCallId'), TOOL_ENDS[update['status']])
-            elif update['sessionUpdate'] == 'usage_update':
-                self.acp_tokens(update)
+        require(self.events is not None, 'inactive')
+        if method in self.requests:
+            self.send(id=m['id'], result=self.request(method, p))
+        else:
+            self.send(id=m['id'], error=dict(code=-32601, message='Unsupported'))
 
-    def acp_request(self, method, p):
-        if method == 'elicitation/create':
-            # Only the single plain-text field that the question card can display and validate.
-            schema = p.get('requestedSchema', {})
-            fields = schema.get('properties', {})
-            if (p.get('mode') != 'form' or not nonempty(p.get('message')) or 'requestId' in p or
-                    schema.get('type') != 'object' or not isinstance(fields, dict) or len(fields) != 1):
-                return dict(action='decline')
-            name, field = next(iter(fields.items()))
-            if (not nonempty(name) or field.get('type') != 'string' or
-                    set(field) - {'type', 'title', 'description', 'enum'} or
-                    schema.get('required', [name]) != [name]):
-                return dict(action='decline')
-            choices = field.get('enum')
-            if choices is not None and not (isinstance(choices, list) and choices and all(map(nonempty, choices))):
-                return dict(action='decline')
-            value = self.ask('question', dict(question=p['message'], field=name, schema=field))
-            if value and (choices is None or value in choices):
-                return dict(action='accept', content={name: value})
-            return dict(action='decline')
+    def ask_quota(self, key):
+        self.send(id=key, method=self.quota_method, params={})
 
-        options, call = p['options'], p['toolCall']
-        require(isinstance(options, list) and isinstance(call, dict), 'protocol')
-        matches = [o for o in options if o.get('kind') == 'allow_once']
-        ids = [o.get('optionId') for o in options]
-        if (len(matches) == 1 and all(map(nonempty, ids)) and len(set(ids)) == len(ids)
-                and all(o.get('kind') in ('allow_once', 'allow_always', 'reject_once', 'reject_always') for o in options)
-                and nonempty(call.get('title')) and nonempty(call.get('toolCallId'))
-                and self.first('permission', call['toolCallId'], call) and self.ask('permission', call)):
-            return dict(outcome=dict(outcome='selected', optionId=matches[0]['optionId']))
-        self.end_tool(call.get('toolCallId'), 'declined')
-        return dict(outcome=dict(outcome='cancelled'))
+    def quota_reply(self, message):
+        return message.get('id'), message.get('result')
 
-    def codex_scope(self, p, completed=False):
+
+class CodexSession(RpcSession):
+    """The Codex app-server."""
+    agent = 'Codex'
+    steerable = True
+    forkable = True
+    enforces_readonly = True
+    late_hook = 'codex_session'
+    requests = CODEX_REQUESTS
+    resume_method = 'thread/resume'
+    quota_method = 'account/rateLimits/read'
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.turn = ''
+        # Commands and file changes of this turn, to compare with what an approval names.
+        self.items = {}
+        self.buckets = {}
+        self.spent_before = None
+
+    def arguments(self):
+        return ['app-server', '--disable', 'multi_agent', '-c', 'features.multi_agent_v2=false']
+
+    def hello(self):
+        self.rpc('initialize', clientInfo=dict(name='dgl', title='DGL', version='1'),
+                 capabilities=dict(experimentalApi=True))
+        self.send(method='initialized')
+
+    def open(self, routes):
+        self.hello()
+        account = self.rpc('account/read', refreshToken=False).get('account')
+        require(isinstance(account, dict) and account.get('type'), 'login')
+        self.start_meter()
+        entries = self.rpc('hooks/list', cwds=[self.cwd])['data']
+        # Check the exact commands validated on disk. A different CLI's
+        # observer or an unrelated trusted SessionStart is not sufficient.
+        require(len(entries) == 1, 'codex_hooks')
+        enabled = set()
+        for hook in entries[0]['hooks']:
+            route = hook['eventName'], hook.get('command')
+            if hook.get('handlerType') == 'command' and route in routes:
+                require(hook.get('enabled') is True and hook.get('trustStatus') in ('trusted', 'managed'),
+                        'codex_hooks')
+                enabled.add(route)
+        require(routes and enabled == routes, 'codex_hooks')
+        models, cursor = {}, None
+        for _ in range(32):
+            page = self.rpc('model/list', **({'cursor': cursor} if cursor else {}))
+            models.update({x['model']: [e['reasoningEffort'] for e in x['supportedReasoningEfforts']]
+                           for x in page['data'] if not x.get('hidden')})
+            cursor = page.get('nextCursor')
+            if not cursor:
+                break
+        options = dict(cwd=self.cwd)
+        if self.profile:
+            matching(self.profile, models)
+            options.update(model=self.profile['model'])
+        thread = self.thread(options)
+        session = identifier(thread['thread']['id'])
+        require(not self.session or self.fork or self.session == session, 'resume')
+        self.session = session
+        return models
+
+    def thread(self, options):
+        modes = list(CODEX_MODES)
+        for mode in modes[modes.index(self.mode):]:
+            # Always name the reviewer. A resumed thread may have run in another mode.
+            options.update(CODEX_MODES[mode], **(dict(sandbox='read-only') if self.readonly else {}))
+            try:
+                if self.session and self.fork:
+                    thread = self.rpc('thread/fork', threadId=self.session, ephemeral=True, excludeTurns=True, **options)
+                elif self.session:
+                    thread = self.rpc('thread/resume', threadId=self.session, **options)
+                else:
+                    thread = self.rpc('thread/start', ephemeral=self.fork or not self.profile, **options)
+                break
+            except Problem as exc:
+                # An organization can refuse a mode. No input has been sent yet.
+                if mode is None or str(exc) not in ('provider', 'resume'):
+                    raise
+        if self.mode:
+            policy, reviewer = thread.get('approvalPolicy'), thread.get('approvalsReviewer')
+            if policy == 'never' and (thread.get('sandbox') or {}).get('type') == 'dangerFullAccess':
+                self.effective = 'yolo'
+            else:
+                self.effective = 'auto' if (policy, reviewer) == ('on-request', 'auto_review') else 'limited'
+        return thread
+
+    def refusal(self, method, error):
+        code = super().refusal(method, error)
+        return 'login' if method == 'account/read' else code
+
+    def submit(self, prompt):
+        result = self.rpc('turn/start', threadId=self.session,
+                          input=[dict(type='text', text=prompt, text_elements=[])],
+                          effort=self.profile.get('effort') or None)
+        self.turn = identifier(result['turn']['id'])
+        # Drain startup notices (including MCP) while waiting for the
+        # hook. The first turn item or request must already have proof.
+        self.hook_deadline = time.monotonic() + 25
+
+    def steer(self, seq, text):
+        key = 'note-' + uid()
+        self.outbox[key] = seq
+        self.send(id=key, method='turn/steer', params=dict(
+            threadId=self.session, expectedTurnId=self.turn, input=[dict(type='text', text=text, text_elements=[])]))
+
+    def receive_note(self, message):
+        key = message.get('id')
+        if not isinstance(key, str) or key not in self.outbox or 'method' in message:
+            return False
+        # What Codex accepts, it answers within this turn. What it refuses, it has not read.
+        taken = 'result' in message
+        self.inbox.settle(self.outbox.pop(key), taken)
+        self.steerable = self.steerable and taken
+        return True
+
+    def parse_quota(self, data):
+        self.buckets = data.get('rateLimitsByLimitId') or {'codex': data['rateLimits']}
+        return codex_quota(self.buckets)
+
+    def read_quota(self):
+        self.hello()
+        return self.parse_quota(self.rpc(self.quota_method))
+
+    def check_scope(self, p, completed=False):
         turn = p['turn']['id'] if completed else p.get('turnId')
         require(self.turn and p.get('threadId') == self.session and turn == self.turn, 'protocol')
         self.check_turn_hook(required=True)
 
-    def codex_request(self, method, p):
+    def request(self, method, p):
+        self.check_scope(p)
         key = identifier(p['itemId'])
         if method == 'item/tool/requestUserInput':
             items = questions(p['questions'], 'id')
@@ -1116,7 +1157,17 @@ class Protocol:
         allow = valid and self.first(method, p.get('approvalId') or key, p) and self.ask('permission', details)
         return dict(decision='accept' if allow else 'decline')
 
-    def codex_meter(self, method, p):
+    def notice(self, method, p):
+        if self.events is None:
+            return
+        if method in ('thread/tokenUsage/updated', 'account/rateLimits/updated'):
+            if self.meter:
+                self.read_meter(method, p)
+        elif method in ('item/agentMessage/delta', 'item/started', 'item/completed', 'turn/completed', 'error'):
+            self.check_scope(p, method == 'turn/completed')
+            self.event(method, p)
+
+    def read_meter(self, method, p):
         try:
             if method == 'account/rateLimits/updated':
                 # A sparse update. A missing window means unchanged, not unlimited.
@@ -1136,16 +1187,13 @@ class Protocol:
         except (KeyError, TypeError, AttributeError):
             pass
 
-    def codex_limit(self, info):
+    def limited(self, info):
         if isinstance(info, dict):
             failed = info.get('responseTooManyFailedAttempts')
             return isinstance(failed, dict) and failed.get('httpStatusCode') == 429
         return info in CODEX_LIMITS
 
-    def codex_event(self, method, p):
-        if method not in ('item/agentMessage/delta', 'item/started', 'item/completed', 'turn/completed', 'error'):
-            return
-        self.codex_scope(p, method == 'turn/completed')
+    def event(self, method, p):
         if method == 'item/agentMessage/delta':
             self.delta(p['delta'])
         elif method == 'item/started':
@@ -1167,109 +1215,280 @@ class Protocol:
         elif method == 'error':
             if p['error'].get('codexErrorInfo') == 'unauthorized':
                 raise Problem('login')
-            require(p.get('willRetry') is not False or not self.codex_limit(p['error'].get('codexErrorInfo')),
+            require(p.get('willRetry') is not False or not self.limited(p['error'].get('codexErrorInfo')),
                     'usage_limit')
         elif method == 'turn/completed':
             turn = p['turn']
             if (turn.get('error') or {}).get('codexErrorInfo') == 'unauthorized':
                 raise Problem('login')
-            require(turn['status'] == 'completed' or not self.codex_limit((turn.get('error') or {}).get('codexErrorInfo')),
+            require(turn['status'] == 'completed' or not self.limited((turn.get('error') or {}).get('codexErrorInfo')),
                     'usage_limit')
             require(turn['status'] == 'completed', 'provider')
             self.done = True
             if self.outbox:
                 self.deadline = time.monotonic() + 10
 
-    def claude_tokens(self, event):
-        """Each model request reports its input at the start and its output at the end."""
-        message = event.get('message') if event.get('type') == 'message_start' else None
-        if isinstance(message, dict):
-            usage = message.get('usage') or {}
-            values = [observer.count(usage.get(key)) or 0 for key in
-                      ('cache_read_input_tokens', 'input_tokens', 'cache_creation_input_tokens')]
-            self.items[message.get('id')] = dict(input=sum(values), cached=values[0], output=0)
-            self.turn = message.get('id')
-        elif event.get('type') == 'message_delta' and self.turn in self.items:
-            self.items[self.turn]['output'] = observer.count((event.get('usage') or {}).get('output_tokens')) or 0
-            self.count({key: sum(item[key] for item in self.items.values()) for key in ('input', 'cached', 'output')})
 
-    def claude_limit(self, m):
-        """A refused request can still be retried or covered by extra usage. Only a failed result is final."""
-        kind = m['type']
-        if kind == 'rate_limit_event':
-            info = m.get('rate_limit_info') or {}
-            self.refused = info.get('status') == 'rejected'
-            self.resets = observer.epoch_seconds(info.get('resetsAt')) or 0 if self.refused else 0
-        elif kind == 'assistant':
-            self.refused = m.get('error') in CLAUDE_LIMITS
-        elif kind == 'result' and m.get('is_error'):
-            require(not self.refused and m.get('api_error_status') != 429, 'usage_limit')
+class AcpSession(RpcSession):
+    """The Agent Client Protocol. It has no portable read-only mode and only a next turn."""
+    requests = ACP_REQUESTS
+    resume_method = 'session/load'
 
-    def claude_event(self, m):
-        kind = m['type']
-        if m.get('error') == 'authentication_failed':
-            raise Problem('login')
-        self.claude_limit(m)
-        if 'session_id' in m:
-            session = identifier(m['session_id'])
-            # A copy reports its own ID, from the first message on.
-            require(not self.session or self.fork or self.session == session, 'resume')
-            # The first session ID may arrive after the user message.
-            if not self.session and self.events is not None:
-                self.save_session(session)
-            self.session = session
-        if kind == 'control_request':
-            req = m['request']
-            key = identifier(m['request_id'])
-            if not self.first('request', key, req):
-                return
-            require(self.answer is not None and self.session, 'inactive')
-            allowed = False
-            values = req.get('input')
-            if req.get('subtype') == 'can_use_tool' and isinstance(values, dict):
-                tool = req['tool_name']
-                if 'tool_use_id' in req:
-                    require(self.first('control', identifier(req['tool_use_id']), req), 'protocol')
-                if tool == 'AskUserQuestion':
-                    items = questions(values['questions'], 'question')
-                    replies = {q['question']: self.ask('question', q) for q in items}
-                    allowed = all(replies.values())
-                    values = dict(values, answers=replies)
-                elif nonempty(tool) and values and tool not in ('Agent', 'Task', 'TeamCreate', 'EnterWorktree'):
-                    allowed = self.ask('permission', dict(tool=tool, input=values))
-            if not allowed:
-                self.end_tool(req.get('tool_use_id'), 'declined')
-            result = dict(behavior='allow', updatedInput=values) if allowed else dict(behavior='deny', message='Declined')
-            self.send(type='control_response', response=dict(subtype='success', request_id=key, response=result))
-        elif self.events is None:
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.commands = set()
+
+    def session_options(self):
+        return dict(cwd=self.cwd, mcpServers=[])
+
+    def apply_mode(self, data):
+        """For an agent whose permission mode belongs to the open session."""
+
+    @abstractmethod
+    def fetch_quota(self):
+        """Read the limits now, on a connection that has said hello."""
+
+    def send(self, **message):
+        super().send(**message, jsonrpc='2.0')
+
+    def take(self):
+        message = super().take()
+        require(message.get('jsonrpc') == '2.0', 'protocol')
+        return message
+
+    def hello(self, **capabilities):
+        return self.rpc('initialize', protocolVersion=1, clientInfo=dict(name='dgl', title='DGL', version='1'),
+                        clientCapabilities=capabilities)
+
+    def open(self, routes):
+        hello = self.hello(elicitation=dict(form={}))
+        require(type(hello.get('protocolVersion')) is int and hello['protocolVersion'] == 1, 'protocol')
+        caps = hello['agentCapabilities']
+        require(caps.get('loadSession') is True, 'protocol')
+        self.start_meter()
+        opts = self.session_options()
+        if self.session:
+            data = self.rpc('session/load', sessionId=self.session, **opts)
+            require(data.get('sessionId', self.session) == self.session, 'resume')
+        else:
+            data = self.rpc('session/new', **opts)
+            self.session = identifier(data['sessionId'])
+        self.apply_mode(data)
+        config = next((x for x in data.get('configOptions', []) if x.get('category') == 'model'), None)
+        if config:
+            models = {v['value']: [] for x in config['options'] for v in x.get('options', [x])}
+        else:
+            models = {x['modelId']: [] for x in data.get('models', {}).get('availableModels', [])}
+        if self.profile:
+            matching(self.profile, models)
+            if config:
+                self.rpc('session/set_config_option', sessionId=self.session, configId=config['id'],
+                         value=self.profile['model'])
+            else:
+                self.rpc('session/set_model', sessionId=self.session, modelId=self.profile['model'])
+        return models
+
+    def refusal(self, method, error):
+        if method == 'session/prompt' and (error.get('code') == 429 or ACP_LIMIT.search(
+                encode([error.get('message'), error.get('data')]))):
+            return 'usage_limit'
+        return 'login' if error.get('code') == -32000 else super().refusal(method, error)
+
+    def submit(self, prompt):
+        """ACP streams output and permission requests inside session/prompt."""
+        if self.late_hook:
+            self.hook_deadline = time.monotonic() + 25
+        try:
+            result = self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text=prompt)])
+            self.check_turn_hook(required=True)
+            require(result.get('stopReason') == 'end_turn', 'provider')
+        except Problem as exc:
+            if str(exc) == 'provider' and self.meter and self.confirm_limit():
+                raise Problem('usage_limit') from None
+            raise
+        self.count_tokens(result)
+        self.done = True
+
+    def read_quota(self):
+        self.hello()
+        return self.fetch_quota()
+
+    def confirm_limit(self):
+        """An ACP prompt failed for an unnamed reason. Only a spent allowance makes it a limit."""
+        self.deadline, self.hook_deadline = time.monotonic() + 15, None
+        try:
+            limits = self.fetch_quota()
+        except (Problem, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            return False
+        if limits:
+            self.meter('limits', limits)
+        resets = exhausted(limits, self.profile['model'])
+        self.resets = resets or 0
+        return resets is not None
+
+    def count_tokens(self, data):
+        """AGY reports the turn so far in its own metadata. Other agents may use the ACP draft's field."""
+        data = data if isinstance(data, dict) else {}
+        own = (data.get('_meta') or {}).get('antigravity') or {}
+        usage = own.get('turnUsage') or data.get('usage')
+        if self.meter and isinstance(usage, dict):
+            spent = tokens(usage, 'inputTokens', 'cachedReadTokens', 'outputTokens')
+            total = observer.count(usage.get('totalTokens')) or 0
+            # Reasoning and cached input are listed apart from the two sums in some versions.
+            thought = observer.count(usage.get('thoughtTokens')) or 0
+            if total >= spent['input'] + spent['output'] + thought:
+                spent['output'] += thought
+            spent['input'] = max(spent['input'], total - spent['output'])
+            self.count(spent)
+
+    def notice(self, method, p):
+        if method != 'session/update':
             return
-        elif kind == 'stream_event':
-            if self.meter:
-                self.claude_tokens(m['event'])
-            delta = m['event'].get('delta', {})
-            if 'text' in delta:
-                self.delta(delta['text'])
-        elif kind == 'assistant':
-            for item in m['message']['content']:
-                if item.get('type') == 'tool_use':
-                    self.tool(item['id'], item['name'])
-        elif kind == 'user':
-            content = (m.get('message') or {}).get('content')
-            for item in content if isinstance(content, list) else ():
-                if isinstance(item, dict) and item.get('type') == 'tool_result':
-                    self.end_tool(item.get('tool_use_id'), 'failed' if item.get('is_error') is True else 'done')
-        elif kind == 'result':
-            usage = m.get('usage')
-            # Another result covers only its own turn. The stream above has counted both.
-            if self.meter and isinstance(usage, dict) and not self.answers:
-                spent = tokens(usage, 'input_tokens', 'cache_read_input_tokens', 'output_tokens')
-                spent['input'] += spent['cached'] + (observer.count(usage.get('cache_creation_input_tokens')) or 0)
-                self.count(spent)
-            require(not m.get('is_error') and m.get('subtype') == 'success', 'provider')
-            self.text = m.get('result') or self.text
-            if nonempty(self.text):
-                self.answers.append(self.text)
-            # A message that came as the turn ended gets a turn of its own.
-            self.done = not self.outbox
-            if self.outbox:
-                self.deadline = time.monotonic() + 30
+        if p.get('update', {}).get('sessionUpdate') == 'available_commands_update':
+            self.commands = {c.get('name') for c in p['update'].get('availableCommands') or [] if isinstance(c, dict)}
+            return
+        if self.events is None:
+            # Loading a session can replay its entire history before the RPC returns.
+            return
+        require(p.get('sessionId') == self.session, 'protocol')
+        update = p['update']
+        kind = update['sessionUpdate']
+        if kind in ('agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update'):
+            self.check_turn_hook(required=True)
+        if kind == 'agent_message_chunk':
+            if update['content']['type'] == 'text':
+                self.delta(update['content']['text'])
+        elif kind in ('tool_call', 'tool_call_update'):
+            if kind == 'tool_call':
+                self.tool(update['toolCallId'], update['title'])
+            # Agents need not report an end, and an update can change anything else.
+            if update.get('status') in ('completed', 'failed'):
+                self.end_tool(update.get('toolCallId'), TOOL_ENDS[update['status']])
+        elif kind == 'usage_update':
+            self.count_tokens(update)
+
+    def request(self, method, p):
+        require(p.get('sessionId') == self.session, 'protocol')
+        self.check_turn_hook(required=True)
+        if method == 'elicitation/create':
+            # Only the single plain-text field that the question card can display and validate.
+            schema = p.get('requestedSchema', {})
+            fields = schema.get('properties', {})
+            if (p.get('mode') != 'form' or not nonempty(p.get('message')) or 'requestId' in p or
+                    schema.get('type') != 'object' or not isinstance(fields, dict) or len(fields) != 1):
+                return dict(action='decline')
+            name, field = next(iter(fields.items()))
+            if (not nonempty(name) or field.get('type') != 'string' or
+                    set(field) - {'type', 'title', 'description', 'enum'} or
+                    schema.get('required', [name]) != [name]):
+                return dict(action='decline')
+            choices = field.get('enum')
+            if choices is not None and not (isinstance(choices, list) and choices and all(map(nonempty, choices))):
+                return dict(action='decline')
+            value = self.ask('question', dict(question=p['message'], field=name, schema=field))
+            if value and (choices is None or value in choices):
+                return dict(action='accept', content={name: value})
+            return dict(action='decline')
+
+        options, call = p['options'], p['toolCall']
+        require(isinstance(options, list) and isinstance(call, dict), 'protocol')
+        matches = [o for o in options if o.get('kind') == 'allow_once']
+        ids = [o.get('optionId') for o in options]
+        if (len(matches) == 1 and all(map(nonempty, ids)) and len(set(ids)) == len(ids)
+                and all(o.get('kind') in ('allow_once', 'allow_always', 'reject_once', 'reject_always') for o in options)
+                and nonempty(call.get('title')) and nonempty(call.get('toolCallId'))
+                and self.first('permission', call['toolCallId'], call) and self.ask('permission', call)):
+            return dict(outcome=dict(outcome='selected', optionId=matches[0]['optionId']))
+        self.end_tool(call.get('toolCallId'), 'declined')
+        return dict(outcome=dict(outcome='cancelled'))
+
+
+class AgySession(AcpSession):
+    agent = 'Agy'
+    quota_per_model = True
+    late_hook = 'agy_session'
+
+    def arguments(self):
+        return ['acp', '--dangerously-skip-permissions' if self.mode == 'yolo' else '--sandbox']
+
+    def challenge(self):
+        return 'Agy:resume' if self.session else self.agent
+
+    def apply_mode(self, data):
+        if self.mode != 'auto' and not self.readonly:
+            return
+        # Loading a session resets its mode, and some accounts have no auto mode.
+        offered = {x.get('id') for x in (data.get('modes') or {}).get('availableModes', [])}
+        # Its own plan mode is a help, not a promise. Whatever it still asks for is declined here.
+        modes = (('plan', None),) if self.readonly else (('auto', 'auto'), ('accept-edits', 'edits'))
+        self.effective = None if self.readonly else 'limited'
+        for mode, effective in modes:
+            if mode in offered:
+                try:
+                    self.rpc('session/set_mode', sessionId=self.session, modeId=mode)
+                except Problem as exc:
+                    if str(exc) != 'provider':
+                        raise
+                    continue
+                self.effective = effective
+                break
+
+    def start_meter(self):
+        """Its limits take a session of their own, so they are not read beside a task."""
+
+    def fetch_quota(self):
+        """/usage runs inside the CLI and spends no model turn. Never send it as a prompt to one without it."""
+        self.session = identifier(self.rpc('session/new', cwd=self.cwd, mcpServers=[])['sessionId'])
+        while 'usage' not in self.commands:
+            self.handle(self.receive())
+        self.text, self.events, self.answer = '', lambda *_: None, None
+        self.rpc('session/prompt', sessionId=self.session, prompt=[dict(type='text', text='/usage')])
+        return agy_quota(self.text)
+
+
+class GrokSession(AcpSession):
+    agent = 'Grok'
+    quota_method = '_x.ai/billing'
+
+    def arguments(self):
+        return ['--no-auto-update', 'agent', *(['--always-approve'] if self.mode == 'yolo' else []), 'stdio']
+
+    def session_options(self):
+        options = super().session_options()
+        if self.mode or self.readonly:
+            options['_meta'] = GROK_MODES[self.mode or 'ask']
+        return options
+
+    def submit(self, prompt):
+        """Grok only writes its counts to the session's own files."""
+        before = len(self.turns())
+        super().submit(prompt)
+        found = [tokens(t, 'inputTokens', 'cachedReadTokens', 'outputTokens') for t in self.turns()[before:]]
+        if found:
+            self.count({key: sum(t[key] for t in found) for key in found[0]})
+
+    def turns(self):
+        usage = observer.grok_files(self.session)[1] if self.meter else None
+        turns = usage.get('turns') if isinstance(usage, dict) else None
+        return [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+
+    def parse_quota(self, data):
+        return grok_quota(data)
+
+    def fetch_quota(self):
+        return self.parse_quota(self.rpc(self.quota_method))
+
+
+# A new agent needs a class here. Nothing falls back to another agent's protocol.
+SESSIONS = {kind.agent: kind for kind in (CodexSession, ClaudeSession, AgySession, GrokSession)}
+
+
+def traits(agent):
+    """What callers may rely on. An agent that this version does not know promises nothing."""
+    return SESSIONS.get(agent, Session)
+
+
+def Protocol(agent, *args, **kwargs):
+    """Open a session with this agent. The arguments are those of Session."""
+    require(agent in SESSIONS)
+    return SESSIONS[agent](*args, **kwargs)

@@ -92,7 +92,9 @@ GPUI 검사는 실제 OS 표시와 Windows MSVC 빌드를 대신하지 않습니
 ### 바이브 실행기와 클라이언트
 
 호스트 패키지는 `crates/dgl-core/agent/vibe/`에 있습니다. `store.py`는 SQLite, `runner.py`는 계정별 요청과 프로젝트 관리자,
-`jobs.py`는 계획·스케줄링·작업 프로세스, `workspace.py`는 파일·Git, `adapters.py`는 제공자별 프로토콜을 담당합니다.
+`jobs.py`는 계획·스케줄링·작업 프로세스, `workspace.py`는 파일·Git, `adapters.py`는 설치 확인과 에이전트별 프로토콜을 담당합니다.
+`adapters.py`의 `Session`은 프로세스·훅 확인·중복 제거·제한 시간처럼 공통인 부분을 맡습니다. CLI별 형식은 `CodexSession`, `ClaudeSession`과 `AcpSession` 아래의 `AgySession`·`GrokSession`에 있습니다.
+작업 중 메시지 전달(`steerable`), 세션 복제(`forkable`), 읽기 전용 보장(`enforces_readonly`), 모델별 한도(`quota_per_model`)는 각 클래스가 선언합니다. `jobs.py`에서는 에이전트 이름을 비교하지 말고 `adapters.traits(agent)`로 확인하세요. 세션 클래스는 `SESSIONS`에 등록해야 하며, 등록하지 않은 에이전트는 실행하지 않습니다.
 소스는 Rust 코어에 포함합니다. 파일을 추가할 때 `src/vibe.rs`와 `agent/observer.py`의 설치 목록과 번들 검사를 함께 바꾸세요.
 화면 변경은 [코어 API](CORE_API.md#바이브-채널), [사용 안내](VIBE.md)와 공통 번역을 함께 확인합니다.
 

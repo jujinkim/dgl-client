@@ -439,8 +439,7 @@ def assign(db, request, project):
 
 def readonly(kind, spec, profile):
     requested = kind in ('propose', 'plan', 'review') or (kind == 'work' and spec['access'] == 'read')
-    # ACP clients have no portable read-only capability.
-    return requested and profile['agent'] in ('Codex', 'Claude')
+    return requested and adapters.traits(profile['agent']).enforces_readonly
 
 
 def at_capacity(db, project_id, parallel):
@@ -657,8 +656,8 @@ class Metered:
         with self.db:
             self.db.execute('INSERT OR IGNORE INTO quota(agent) VALUES(?)', (agent,))
             limits = json.loads(one(self.db, 'SELECT limits FROM quota WHERE agent=?', agent)['limits'])
-            # Every AGY model family has its own allowance. The other accounts have one.
-            block(self.db, agent, model if agent == 'Agy' else '', resets or adapters.exhausted(limits, model))
+            scope = model if adapters.traits(agent).quota_per_model else ''
+            block(self.db, agent, scope, resets or adapters.exhausted(limits, model))
 
 
 class Worker(Metered):
@@ -1059,7 +1058,8 @@ class Aside(Metered):
         run = db.execute('SELECT settings FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1',
                          (item['conversation'],)).fetchone()
         path = str(git.target(item['path'], json.loads(run[0]).get('target', '.') if run else '.'))
-        session = json.loads(item['sessions']).get(encode([self.agent, path]), '') if self.agent in adapters.FORKABLE else ''
+        forkable = adapters.traits(self.agent).forkable
+        session = json.loads(item['sessions']).get(encode([self.agent, path]), '') if forkable else ''
         for source in dict.fromkeys((session, '')):
             try:
                 return self.attempt(path, source)

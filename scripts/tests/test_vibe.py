@@ -1225,6 +1225,23 @@ class HostTest(unittest.TestCase):
         git(self.path, 'checkout', '-q', '-b', 'other', base)
         self.assertEqual(workspace.committed(self.path, latest), [])
 
+    def test_every_agent_has_its_own_session_and_an_unknown_one_never_borrows_another(self):
+        self.assertEqual(set(adapters.SESSIONS), set(adapters.AGENTS))
+        for agent, kind in adapters.SESSIONS.items():
+            with self.subTest(agent=agent):
+                client = adapters.Protocol(agent, self.path)  # A class that lacks a required method cannot be created.
+                self.assertIs(type(client), kind)
+                self.assertEqual(client.agent, agent)
+        promised = {trait: {agent for agent in adapters.AGENTS if getattr(adapters.traits(agent), trait)}
+                    for trait in ('steerable', 'forkable', 'enforces_readonly', 'quota_per_model')}
+        both = {'Codex', 'Claude'}
+        self.assertEqual(promised, dict(steerable=both, forkable=both, enforces_readonly=both, quota_per_model={'Agy'}))
+        with self.assertRaisesRegex(Problem, 'invalid'):
+            adapters.Protocol('Other', self.path)
+        unknown = adapters.traits('Other')
+        self.assertFalse(any(getattr(unknown, trait) for trait in promised))
+        self.assertFalse(jobs.readonly('work', dict(access='read'), dict(agent='Other')))
+
     def test_root_and_read_only_tasks_never_request_a_bypass(self):
         def client(readonly=False, mode='yolo'):
             return adapters.Protocol('Claude', self.path, readonly=readonly, mode=mode)
