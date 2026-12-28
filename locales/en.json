@@ -1100,6 +1100,7 @@
   "vibe.title": "Vibe",
   "vibe.tool": "Tool",
   "vibe.tools": "Tools",
+  "vibe.tools_used": "Used {0} tools",
   "vibe.transport": "Couldn’t reach the DGL runner. Check the host connection and make sure Python 3.9 or later is installed.",
   "vibe.turn_hook": "DGL sent the request and stopped the task because it couldn’t confirm that the hook ran. Check Activity and file changes before resending.",
   "vibe.turn_ready": "Vibe is ready. The hook runs on your first request.",

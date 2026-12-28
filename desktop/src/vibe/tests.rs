@@ -1728,14 +1728,23 @@ fn paging_streaming_and_approvals_keep_the_same_chat_line_and_composer(cx: &mut 
             s.vibe.drafts[&key].clone(),
         )
     });
-    assert_eq!(scroll.item_count(), 1501);
+    // Header, five recent tools and a streaming response.
+    assert_eq!(scroll.item_count(), 7);
+    assert!(ui.debug_bounds("v-tool-1595").is_none());
+    assert!(ui.debug_bounds("v-tool-1596").is_some());
     assert!(ui.debug_bounds("v-tool-1600").is_some());
+    click(ui, "v-tools-101");
+    assert_eq!(scroll.item_count(), 1502);
+    assert!(ui.debug_bounds("v-tool-101").is_some());
+    click(ui, "v-tools-101");
+    assert_eq!(scroll.item_count(), 7);
+    click(ui, "v-tools-101");
     assert!(ui.debug_bounds("v-tool-501").is_none());
     assert!(
         ui.debug_bounds("v-model").unwrap().right() <= ui.debug_bounds("v-stop").unwrap().left()
     );
     scroll.scroll_to(gpui::ListOffset {
-        item_ix: 400,
+        item_ix: 401,
         offset_in_item: px(7.),
     });
     redraw(ui);
@@ -1776,7 +1785,7 @@ fn paging_streaming_and_approvals_keep_the_same_chat_line_and_composer(cx: &mut 
         assert_eq!(scroll.logical_scroll_top().offset_in_item, px(7.));
         assert_eq!(
             scroll.logical_scroll_top().item_ix,
-            if i == 0 { 400 } else { 500 }
+            if i == 0 { 401 } else { 501 }
         );
         assert_eq!(ui.debug_bounds("v-tool-502").unwrap().top(), y);
         assert!(ui.debug_bounds("v-tool-502-copy").is_some());
@@ -3859,7 +3868,8 @@ fn long_chat(state: &mut super::VibeHostOverview) {
     state.events = (1..=60)
         .map(|seq| super::VibeEvent {
             seq,
-            kind: "tool".into(),
+            // Work updates separate short runs so the list stays long enough to scroll.
+            kind: if seq % 5 == 1 { "assistant" } else { "tool" }.into(),
             body: format!("cargo test step {seq}"),
             state: "done".into(),
             ..Default::default()
@@ -4199,6 +4209,7 @@ fn focus_after_home_summary(cx: &mut TestAppContext, target: &str) {
     poll(ui);
     assert_eq!(view.read_with(ui, |s, _| s.vibe.state().messages.len()), 60);
 
+    click(ui, "v-tools-1");
     click(ui, "v-split-1-Horizontal");
     if target == "b" {
         view.update(ui, |s, _| {
@@ -4215,7 +4226,7 @@ fn focus_after_home_summary(cx: &mut TestAppContext, target: &str) {
     runner.preview(page("a", 90, 51..=90, true));
     poll(ui);
     let scroll = view.read_with(ui, |s, _| s.vibe.chats["lab:p:a"].scroll.clone());
-    assert_eq!(scroll.item_count(), 90);
+    assert_eq!(scroll.item_count(), 91); // Group heading and 90 tools
     let reading = gpui::ListOffset {
         item_ix: 52,
         offset_in_item: px(7.),
@@ -4236,7 +4247,7 @@ fn focus_after_home_summary(cx: &mut TestAppContext, target: &str) {
         let expected = (1..=90)
             .chain((!status.is_empty()).then_some(94))
             .collect::<Vec<_>>();
-        let rows = expected.len() + usize::from(status == "done"); // Finished row
+        let rows = 1 + expected.len() + usize::from(status == "done"); // Heading and finished row
         let pos = scroll.logical_scroll_top();
         assert_eq!(
             (scroll.item_count(), pos.item_ix, pos.offset_in_item),

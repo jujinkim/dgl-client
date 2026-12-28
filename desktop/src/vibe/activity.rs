@@ -1,4 +1,6 @@
 use super::*;
+mod tools;
+use tools::ToolRun;
 pub(super) fn stamp(time: Option<f64>) -> String {
     time.filter(|n| n.is_finite())
         .and_then(|n| jiff::Timestamp::from_second(n as i64).ok())
@@ -156,6 +158,7 @@ fn message(
 enum ChatRow {
     More,
     Start,
+    Tools(ToolRun),
     Message { seq: u64, index: usize },
     Approval(String),
     Finished,
@@ -166,6 +169,7 @@ pub(super) struct ChatList {
     pub(super) scroll: ListState,
     rows: Vec<ChatRow>,
     expanded: HashSet<u64>,
+    unfolded: HashSet<u64>,
 }
 
 impl Default for ChatList {
@@ -174,6 +178,7 @@ impl Default for ChatList {
             scroll: ListState::new(0, ListAlignment::Bottom, px(120.)),
             rows: Vec::new(),
             expanded: HashSet::new(),
+            unfolded: HashSet::new(),
         }
     }
 }
@@ -197,6 +202,7 @@ impl ChatList {
             && let Some(old) = self.rows.get(top.item_ix)
             && let Some(item_ix) = rows.iter().position(|new| match (old, new) {
                 (ChatRow::Message { seq: a, .. }, ChatRow::Message { seq: b, .. }) => a == b,
+                (ChatRow::Tools(a), ChatRow::Tools(b)) => a.anchor == b.anchor,
                 _ => old == new,
             })
         {
@@ -946,6 +952,7 @@ impl Desktop {
                     item
                 }
             }
+            ChatRow::Tools(run) => self.tool_group(item, key, run, cx),
             ChatRow::Message { seq, index } => {
                 let seq = *seq;
                 let m = &state.messages[*index];
@@ -986,88 +993,7 @@ impl Desktop {
                 } else if let Some(x) = m.exchange.as_ref().filter(|_| m.role != "reply") {
                     item.child(self.exchange_row(key, m, x, chat.expanded.contains(&seq), cx))
                 } else if m.role == "tool" {
-                    let opened = chat.expanded.contains(&seq);
-                    let summary: String = m
-                        .body
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(180)
-                        .collect();
-                    let target = key.to_owned();
-                    let author = m.author();
-                    let status = m.tool_state(state.connected);
-                    let (mark, label, color) = status_style(p, status);
-                    // Finished tools stay in the background. Only their mark tells them apart.
-                    let done = status == "done";
-                    let spoken = [t("vibe.tools"), &summary, &author, label]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("  ");
-                    let mut tool = item.py(px(1.)).child(
-                        self.vbutton(
-                            format!("v-tool-{seq}").into(),
-                            spoken.into(),
-                            cx,
-                            move |s, _, _| s.vibe.toggle_row(&target, seq),
-                        )
-                        .w_full()
-                        .h(px(24.))
-                        .gap_2()
-                        .child(
-                            if opened {
-                                UiIcon::ChevronDown
-                            } else {
-                                UiIcon::ChevronRight
-                            }
-                            .render(p.muted)
-                            .size(px(12.)),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(move || format!("v-tool-{seq}-mark"))
-                                .flex_shrink_0()
-                                .w(px(12.))
-                                .text_color(rgb(if done { p.muted } else { color }))
-                                .when(!status.is_empty(), |d| d.child(mark)),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(summary))
-                        .when(!done && !status.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .debug_selector(move || format!("v-tool-{seq}-status"))
-                                    .flex_shrink_0()
-                                    .font_family(platform::UI_FONT)
-                                    .text_color(rgb(color))
-                                    .child(label),
-                            )
-                        })
-                        .when(!author.is_empty(), |d| {
-                            d.child(
-                                row()
-                                    .debug_selector(move || format!("v-tool-{seq}-author"))
-                                    .max_w(relative(0.4))
-                                    .font_family(platform::UI_FONT)
-                                    .children(self.logo(&m.agent, 12.))
-                                    .child(div().min_w_0().truncate().child(author)),
-                            )
-                        })
-                        .text_size(px(12.))
-                        .font_family(platform::TERMINAL_FONT)
-                        .text_color(rgb(p.muted)),
-                    );
-                    if opened {
-                        tool = tool.child(self.output_block(
-                            &format!("v-tool-{seq}"),
-                            t("vibe.tools"),
-                            &m.body,
-                            true,
-                            cx,
-                        ));
-                    }
-                    tool
+                    self.tool_row(item, key, m, chat.expanded.contains(&seq), cx)
                 } else {
                     let body =
                         self.markdown(&format!("v-msg-{seq}"), &m.body, &m.blocks, &m.links, cx);
@@ -1185,11 +1111,7 @@ impl Desktop {
         if state.messages.is_empty() && !sending && !state.running() {
             rows.push(ChatRow::Start);
         }
-        for (index, m) in state.messages.iter().enumerate() {
-            if query.is_empty() || m.body.to_lowercase().contains(&query) {
-                rows.push(ChatRow::Message { seq: m.seq, index });
-            }
-        }
+        tools::append_messages(&mut rows, &state.messages, &query, v.chats.get(&key));
         rows.extend(
             state
                 .approvals

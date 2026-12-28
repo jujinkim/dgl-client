@@ -1100,6 +1100,7 @@
   "vibe.title": "바이브",
   "vibe.tool": "도구",
   "vibe.tools": "도구",
+  "vibe.tools_used": "도구 {0}개 사용",
   "vibe.transport": "DGL 실행기에 연결할 수 없습니다. 호스트 연결과 Python 3.9 이상이 설치돼 있는지 확인하세요.",
   "vibe.turn_hook": "요청은 보냈지만 훅이 실행됐는지 확인할 수 없어 작업을 중단했습니다. 다시 보내기 전에 실행 로그와 변경된 파일을 확인하세요.",
   "vibe.turn_ready": "바이브 사용 가능 · 첫 요청 때 훅 실행을 확인합니다.",
