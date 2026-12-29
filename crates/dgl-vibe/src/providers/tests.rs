@@ -10,8 +10,12 @@ struct Mock {
 }
 impl Mock {
     fn connect(&self, agent: &'static str) -> Session {
+        self.connect_in(agent, Mode::Ask)
+    }
+    fn connect_in(&self, agent: &'static str, mode: Mode) -> Session {
         let opts = Options {
             session: "thread".into(),
+            mode,
             ..Default::default()
         };
         let mut s = Session::connected(agent, Path::new("."), opts, Box::new(self.clone()));
@@ -269,10 +273,19 @@ fn codex_approvals_preserve_the_exact_file_and_permission_scope() -> Result<()> 
 
 #[test]
 fn acp_accepts_exactly_one_unambiguous_once_option_in_the_right_session() -> Result<()> {
+    check_agy_permission(Mode::Ask)?;
+    check_agy_permission(Mode::Yolo)
+}
+
+fn check_agy_permission(mode: Mode) -> Result<()> {
     let mock = Mock::default();
-    let mut s = mock.connect("Agy");
+    let mut s = mock.connect_in("Agy", mode);
     let mut cards = Cards::default();
-    let mut p = json!({"sessionId":"thread","toolCall":{"title":"example","toolCallId":"call"}});
+    let mut p = json!({"sessionId":"thread","toolCall":{"title":"Run manage_task","toolCallId":"call",
+        "kind":"other","name":"manage_task","status":"pending"}});
+    let allow = json!({"kind":"allow_once","optionId":"once"});
+    let valid = json!([allow,{"kind":"allow_always","optionId":"always"}]);
+    p["options"] = valid.clone();
     s.hook_deadline = Some(Instant::now() + Duration::from_secs(10));
     let request = acp::REQUESTS[0];
     assert_eq!(
@@ -280,7 +293,6 @@ fn acp_accepts_exactly_one_unambiguous_once_option_in_the_right_session() -> Res
         Err(Problem("agy_session"))
     );
     *mock.proof.borrow_mut() = Some("Agy");
-    let allow = json!({"kind":"allow_once","optionId":"once"});
     for options in [
         json!([]),
         json!([{"kind":"allow_always","optionId":"always"}]),
@@ -293,7 +305,7 @@ fn acp_accepts_exactly_one_unambiguous_once_option_in_the_right_session() -> Res
             "cancelled"
         );
     }
-    p["options"] = json!([allow,{"kind":"allow_always","optionId":"always"}]);
+    p["options"] = valid;
     p["sessionId"] = json!("other");
     assert_eq!(
         s.acp_request(request, &p, &mut cards),
@@ -309,7 +321,53 @@ fn acp_accepts_exactly_one_unambiguous_once_option_in_the_right_session() -> Res
         s.acp_request(request, &p, &mut cards)?["outcome"]["outcome"],
         "cancelled"
     );
-    assert_eq!(cards.0.len(), 1);
+    assert_eq!(cards.0.len(), usize::from(mode != Mode::Yolo));
+    Ok(())
+}
+
+#[test]
+fn only_an_active_agy_yolo_turn_may_skip_the_permission_card() -> Result<()> {
+    struct Stopped;
+    impl Sink for Stopped {
+        fn tick(&mut self, force: bool) -> Result<()> {
+            assert!(force);
+            Err(Problem("stale"))
+        }
+    }
+    let request = acp::REQUESTS[0];
+    let p = json!({"sessionId":"thread","toolCall":{"title":"Run update_steps","toolCallId":"steps",
+        "kind":"other","name":"update_steps","status":"pending"},
+        "options":[{"kind":"allow_once","optionId":"once"}]});
+    let mock = Mock::default();
+    let mut cards = Cards::default();
+    let agy = || mock.connect_in("Agy", Mode::Yolo);
+    assert_eq!(
+        agy().acp_request(request, &p, &mut cards)?["outcome"]["optionId"],
+        "once"
+    );
+    assert_eq!(
+        agy().acp_request(request, &p, &mut Stopped),
+        Err(Problem("stale"))
+    );
+    let mut idle = agy();
+    idle.opts.idle = true;
+    assert_eq!(
+        idle.acp_request(request, &p, &mut cards),
+        Err(Problem("inactive"))
+    );
+    let mut read = agy();
+    read.opts.read_only = true;
+    assert_eq!(
+        read.acp_request(request, &p, &mut cards)?["outcome"]["outcome"],
+        "cancelled"
+    );
+    assert!(cards.0.is_empty());
+    let mut limited = agy();
+    limited.effective = Mode::Limited;
+    for mut s in [limited, mock.connect_in("Grok", Mode::Yolo)] {
+        s.acp_request(request, &p, &mut cards)?;
+    }
+    assert_eq!(cards.0.len(), 2);
     Ok(())
 }
 

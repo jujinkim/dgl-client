@@ -287,6 +287,28 @@ class LiveRunner(unittest.TestCase):
                                  [exe + ' yolo', exe + ' auto', exe + ' yolo'])
                 self.assertEqual(self.records('sessions').count(exe + ' resume'), 2)
 
+    def test_agy_yolo_keeps_questions_but_answers_tool_permissions_once(self):
+        self.call('register', text=str(self.path))
+        self.install('Agy')
+        # The CLI repeats both an elicitation and a tool request despite the bypass flag.
+        self.scenario('contract')
+        self.begin(PROFILES[2], yolo=True)
+        for turn in range(2):
+            if turn:
+                self.more('send', 'continue', yolo=True)
+            question, = self.wait(lambda s: s['approvals'])['approvals']
+            self.assertEqual(question['kind'], 'question')
+            self.assertEqual(self.records('writes'), ['agy'] * turn)
+            self.assertNotIn('error', self.call('decide', approval=question['id'], revision=0, answer='new.txt'))
+            state = self.wait(lambda s: s['status'] == 'done' or s['approvals'])
+            self.assertFalse(state['approvals'])
+            self.assertFalse({'permission', 'approved'} & {e['kind'] for e in state['events']})
+            self.assertEqual([e['state'] for e in state['events'] if e['kind'] == 'tool'], ['done'] * (turn + 1))
+        self.assertEqual(self.records('modes'), ['agy yolo'] * 2)
+        self.assertEqual(self.records('sessions')[-2:], ['agy new', 'agy resume'])
+        self.assertEqual(self.records('answers'), ['agy question', 'agy approval'] * 2)
+        self.assertEqual(self.records('writes'), ['agy'] * 2)
+
     def test_refused_modes_step_down_and_leave_a_record(self):
         self.call('register', text=str(self.path))
         for agent in ('Codex', 'Claude', 'Agy'):

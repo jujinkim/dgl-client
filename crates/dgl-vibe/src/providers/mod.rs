@@ -474,8 +474,18 @@ impl Session {
     }
     fn permission(&mut self, details: &Value, sink: &mut dyn Sink) -> Result<bool> {
         require(self.started && !self.opts.idle, "inactive")?;
-        Ok(!self.opts.read_only
-            && sink.ask(Inquiry::Permission(details), &mut || self.wire.check_open())? == true)
+        if self.opts.read_only {
+            return Ok(false);
+        }
+        // Agy can still ask for tools such as manage_task even with the bypass flag.
+        // ACP has verified a unique allow_once. Recheck ownership and the CLI here
+        // because there will be no approval card to perform those checks.
+        if self.agent == "Agy" && self.effective == Mode::Yolo {
+            sink.tick(true)?;
+            self.wire.check_open()?;
+            return Ok(true);
+        }
+        Ok(sink.ask(Inquiry::Permission(details), &mut || self.wire.check_open())? == true)
     }
 }
 
