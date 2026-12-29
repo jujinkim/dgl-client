@@ -2,6 +2,7 @@ package kim.jujin.dglc
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Canvas
@@ -10,10 +11,16 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.scene.CanvasLayersComposeScene
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.CommitTextCommand
+import androidx.compose.ui.text.input.EditCommand
+import androidx.compose.ui.text.input.FinishComposingTextCommand
+import androidx.compose.ui.text.input.SetComposingRegionCommand
+import androidx.compose.ui.text.input.SetComposingTextCommand
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
@@ -21,25 +28,42 @@ import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.LocalRepository
 import kim.jujin.dglc.storage.MemoryCredentialStore
 import kim.jujin.dglc.ui.*
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
 // Render the shared UI into an in-memory canvas. No window or Android device is required.
-@OptIn(InternalComposeUiApi::class)
 internal fun inspectVibePanel(width: Int, height: Int, scale: Float = 1f, content: @Composable () -> Unit,
-                              check: (List<SemanticsNode>) -> Unit) = runTest {
-    lateinit var owner: SemanticsOwner
+                              check: (List<SemanticsNode>) -> Unit) = driveVibePanel(width, height, scale, content) { check(nodes()) }
+
+/** A rendered panel whose focused field takes the same edits as from an input method. */
+internal interface VibePanel {
+    fun nodes(): List<SemanticsNode>
+    fun render()
+    fun type(vararg edits: EditCommand)
+}
+
+@OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+internal fun driveVibePanel(width: Int, height: Int, scale: Float = 1f, content: @Composable () -> Unit,
+                            act: VibePanel.() -> Unit) = runTest {
+    // A dialog adds its own owner above the page.
+    val owners = mutableListOf<SemanticsOwner>()
+    var input: PlatformTextInputMethodRequest? = null
     val windowSize = IntSize(width, height)
     val platform = object : PlatformContext by PlatformContext.Empty {
         override val windowInfo = object : WindowInfo by PlatformContext.Empty.windowInfo {
             override val containerSize = windowSize
         }
         override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
-            override fun onSemanticsOwnerAppended(semanticsOwner: SemanticsOwner) { owner = semanticsOwner }
-            override fun onSemanticsOwnerRemoved(semanticsOwner: SemanticsOwner) = Unit
+            override fun onSemanticsOwnerAppended(semanticsOwner: SemanticsOwner) { owners += semanticsOwner }
+            override fun onSemanticsOwnerRemoved(semanticsOwner: SemanticsOwner) { owners -= semanticsOwner }
             override fun onSemanticsChange(semanticsOwner: SemanticsOwner) = Unit
             override fun onLayoutChange(semanticsOwner: SemanticsOwner, semanticsNodeId: Int) = Unit
+        }
+        override suspend fun startInputMethod(request: PlatformTextInputMethodRequest): Nothing {
+            input = request
+            try { awaitCancellation() } finally { if (input === request) input = null }
         }
     }
     // Run effects between frames, never synchronously inside a subcomposition's measure pass.
@@ -48,10 +72,21 @@ internal fun inspectVibePanel(width: Int, height: Int, scale: Float = 1f, conten
     try {
         scene.setContent(content)
         val canvas = Canvas(ImageBitmap(width, height))
-        scene.render(canvas, 0L)
-        testScheduler.runCurrent()
-        scene.render(canvas, 16_000_000L)
-        check(owner.getAllSemanticsNodes(true))
+        var frame = 0L
+        val panel = object : VibePanel {
+            override fun nodes() = owners.last().getAllSemanticsNodes(true)
+            override fun render() = repeat(2) {
+                scene.render(canvas, frame)
+                frame += 16_000_000L
+                testScheduler.runCurrent()
+            }
+            override fun type(vararg edits: EditCommand) {
+                checkNotNull(input) { "No field owns the input method" }.onEditCommand(edits.toList())
+                render()
+            }
+        }
+        panel.render()
+        panel.act()
     } finally { scene.close() }
 }
 
@@ -1527,6 +1562,108 @@ class VibeWorkspaceTest {
         }
     }
 
+    private val sendable = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "a",
+        projects = listOf(VibeProject("p", settings = vibeJson.parseToJsonElement("""{"main":{"model":"test"}}"""))))
+
+    private fun VibePanel.field() = nodes().single { it.config.contains(SemanticsActions.SetText) }
+    private fun VibePanel.focusField() {
+        assertTrue(field().config[SemanticsActions.RequestFocus].action!!.invoke())
+        render()
+    }
+    // A mouse press moves the focus to the button first, which ends the composition. A touch on Android
+    // leaves both in the field, like this action. AndroidVibeTest repeats it with real touches.
+    private fun VibePanel.pressSend() {
+        val button = nodes().vibeControl(t("vibe.send"))
+        if (SemanticsProperties.Disabled !in button.config) assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+    }
+
+    @Test fun firstSendPressDeliversTheTextTheKeyboardIsStillComposing() {
+        // The low panel is what the keyboard leaves of a phone. The last case is the enlarged editor.
+        for ((height, expanded) in listOf(132 to false, 300 to false, 640 to false, 360 to true)) for (running in listOf(false, true)) {
+            val case = "$height expanded=$expanded running=$running"
+            val client = client()
+            val view = VibeMemory()
+            view.host = client.host.id
+            view.bind(client)
+            val ready = if (running) sendable.copy(status = "running") else sendable
+            view.accept(view.host, ready)
+            view.go(VibeScreen.Chat)
+            val key = view.key
+            driveVibePanel(360, height, content = { view.Conversation(false) {} }) {
+                if (expanded) { view.expandDraft(key); render() }
+                focusField()
+                type(CommitTextCommand("안녕 ", 1))
+                type(SetComposingTextCommand("하", 1))
+                type(SetComposingTextCommand("한", 1))
+                assertEquals(TextRange(3, 4), view.drafts[key]?.composition, case)
+                pressSend()
+                assertEquals(1, client.requests.size, case)
+                assertEquals("안녕 한", vibeJson.parseToJsonElement(client.requests.single()).str("text"), case)
+                pressSend()
+                assertEquals(1, client.requests.size, case)
+                render()
+                // A keyboard may finish the word or mark it again while the request is on its way.
+                if (!expanded) type(FinishComposingTextCommand(), SetComposingRegionCommand(3, 4))
+                view.accept(view.host, ready.copy(ack = "request-1"))
+                assertNull(view.drafts[key], case)
+                assertFalse(view.draftExpanded, case)
+                render()
+                assertEquals("", field().config[SemanticsProperties.EditableText].text, case)
+                pressSend()
+                assertEquals(1, client.requests.size, case)
+            }
+        }
+    }
+
+    @Test fun blockedSendPressKeepsTheComposingDraftAndNeverSendsItLater() {
+        val client = client()
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        view.accept(view.host, sendable)
+        view.go(VibeScreen.Chat)
+        val key = view.key
+        driveVibePanel(360, 300, content = { view.Conversation(false) {} }) {
+            focusField()
+            type(SetComposingTextCommand("한", 1))
+            val draft = view.drafts[key]
+            assertNotNull(draft?.composition)
+            for (state in listOf(sendable.copy(connected = false), sendable.copy(busy = true), sendable.copy(status = "stopping"))) {
+                view.accept(view.host, state)
+                render()
+                pressSend()
+                view.send()
+                assertTrue(client.requests.isEmpty())
+                assertEquals(draft, view.drafts[key])
+            }
+            view.accept(view.host, sendable)
+            render()
+            assertTrue(client.requests.isEmpty())
+            pressSend()
+            assertEquals("한", vibeJson.parseToJsonElement(client.requests.single()).str("text"))
+        }
+    }
+
+    @Test fun receiptKeepsWhatWasTypedAfterSendingAComposingDraft() {
+        fun composing(text: String) = TextFieldValue(text, TextRange(text.length), TextRange(0, text.length))
+        // Typing on, and typing the same word anew, both belong to the next message.
+        for (edits in listOf(listOf("한글"), listOf("", "한"))) {
+            val client = client()
+            val view = VibeMemory()
+            view.host = client.host.id
+            view.bind(client)
+            view.accept(view.host, sendable)
+            view.go(VibeScreen.Chat)
+            view.editDraft(view.key, composing("한"))
+            view.send()
+            assertEquals(1, client.requests.size)
+            assertEquals(composing("한"), view.drafts[view.key])
+            edits.forEach { view.editDraft(view.key, composing(it)) }
+            view.accept(view.host, sendable.copy(ack = "request-1"))
+            assertEquals(composing(edits.last()), view.drafts[view.key])
+        }
+    }
+
     @Test fun softEnterRetainsCommittedTextAndIgnoresCompositionAndMultilinePastes() {
         val view = VibeMemory()
         view.host = "lab"
@@ -1645,7 +1782,6 @@ class VibeWorkspaceTest {
             assertFalse(view.cancelReference(search))
             assertFalse(view.startReference())
             assertFalse(view.attach("code"))
-            view.send()
             assertEquals(composing, view.drafts[key])
         }
         view.editDraft(key, typed)

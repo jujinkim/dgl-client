@@ -30,6 +30,7 @@ class AndroidVibeTest {
         override val host = HostProfile(id, alias, "example.test", username = "test")
         private val preview = fixture.getJSONObject("detail")
         @Volatile var lastSend: JSONObject? = null
+        @Volatile var sends = 0
         @Volatile var selection: JSONObject? = null
         @Volatile var file: String? = null
         @Volatile var selectedJob: String? = null
@@ -152,6 +153,7 @@ class AndroidVibeTest {
                 }
                 "send" -> {
                     lastSend = q
+                    sends++
                     fixture.put("status","running").put("run","first-run").put("progress", JSONObject()
                         .put("phase", "vibe.preparing").put("agents", "Codex").put("animated", true))
                     if (fixture.getString("conversation").isEmpty()) {
@@ -668,6 +670,122 @@ class AndroidVibeTest {
         assertTrue(sample.writes.isEmpty())
     }
 
+    private fun checkSend(scenario: ActivityScenario<MainActivity>, app: AppModel, sample: Sample) {
+        val automation = instrumentation.uiAutomation
+        val ime = android.view.WindowInsets.Type.ime()
+        // Buttons take the focus, and end the composition, only outside touch mode.
+        instrumentation.setInTouchMode(true)
+        fun <T : Any> await(label: String, value: () -> T?): T {
+            repeat(80) {
+                value()?.let { return it }
+                Thread.sleep(75)
+            }
+            error("Timed out: $label")
+        }
+        fun root(): AccessibilityNodeInfo? {
+            automation.clearCache()
+            return automation.rootInActiveWindow
+        }
+        fun keyboard(show: Boolean): android.graphics.Rect {
+            val area = await("keyboard shown=$show") {
+                var found: android.graphics.Rect? = null
+                scenario.onActivity {
+                    // Focusing the field shows the keyboard later, even after a request to hide it.
+                    it.window.insetsController?.run { if (show) show(ime) else hide(ime) }
+                    val decor = it.window.decorView
+                    val insets = decor.rootWindowInsets
+                    val bottom = insets.getInsets(ime).bottom
+                    if (insets.isVisible(ime) == show && (bottom > 0) == show) {
+                        val at = IntArray(2)
+                        decor.getLocationOnScreen(at)
+                        val end = at[1] + decor.height
+                        found = android.graphics.Rect(at[0], end - bottom, at[0] + decor.width, end)
+                    }
+                }
+                found
+            }
+            Thread.sleep(500) // Let the composer settle beside it.
+            return area
+        }
+        fun sendButton() = await("enabled Send") {
+            find(root(), t("vibe.send"), clickable = true)?.let { node ->
+                android.graphics.Rect().also { node.getBoundsInScreen(it) }
+            }
+        }
+        fun touches(x: Float, y: Float): List<android.view.MotionEvent> {
+            val now = android.os.SystemClock.uptimeMillis()
+            return listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP).mapIndexed { i, action ->
+                android.view.MotionEvent.obtain(now, now + i * 40L, action, x, y, 0).apply {
+                    source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                }
+            }
+        }
+        fun received(count: Int, text: String) {
+            await("message $count") { sample.lastSend?.takeIf { sample.sends >= count } }
+            await("empty draft") { editable(root())?.takeIf { it.text?.toString() == "" } }
+            Thread.sleep(300)
+            assertEquals(count, sample.sends)
+            assertEquals(text, sample.lastSend?.getString("text"))
+        }
+
+        var count = 0
+        fun sendComposing(prefix: String, shown: Boolean, taps: Int = 1) {
+            typeInEditor(prefix)
+            val area = keyboard(shown)
+            val button = sendButton()
+            if (shown) assertTrue(button.bottom <= area.top)
+            // One main-thread step, or the system keyboard could finish this composition first.
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                val input = checkNotNull(activity.currentFocus?.onCreateInputConnection(EditorInfo()))
+                assertTrue(input.setComposingText("확", 1))
+                assertTrue(input.setComposingText("확인", 1))
+                // Accessibility omits the composing range. The active draft is internal to :app.
+                val vibe = AppModel::class.java.getDeclaredField("vibe").apply { isAccessible = true }.get(app)
+                val drafts = vibe.javaClass.getMethod("getDrafts").invoke(vibe) as Map<*, *>
+                val draft = drafts[vibe.javaClass.getMethod("getKey").invoke(vibe)] as androidx.compose.ui.text.input.TextFieldValue
+                assertEquals(prefix + "확인", draft.text)
+                assertEquals(androidx.compose.ui.text.TextRange(prefix.length, prefix.length + 2), draft.composition)
+                assertEquals(shown, decor.rootWindowInsets.isVisible(ime))
+                assertEquals(count, sample.sends)
+                val at = IntArray(2)
+                decor.getLocationOnScreen(at)
+                repeat(taps) {
+                    touches(button.exactCenterX() - at[0], button.exactCenterY() - at[1]).forEach { event ->
+                        assertTrue(decor.dispatchTouchEvent(event))
+                        event.recycle()
+                    }
+                }
+            }
+            received(++count, prefix + "확인")
+            android.util.Log.i("AndroidVibeTest", "IME=$shown taps=$taps sends=$count text=${sample.lastSend?.getString("text")}")
+        }
+        sendComposing("재연결 ", shown = true)
+        sendComposing("숨김 ", shown = false)
+        // Test rapid double taps separately, after each single tap has been verified.
+        sendComposing("중복 ", shown = true, taps = 2)
+        sendComposing("중복 ", shown = false, taps = 2)
+
+        // Type G and H on the installed keyboard. Whether it leaves a composition depends on its language
+        // pack, so the cases above set one explicitly.
+        typeInEditor("a ")
+        val keys = keyboard(true)
+        fun touch(x: Float, y: Float) = touches(x, y).forEach { event ->
+            assertTrue(automation.injectInputEvent(event, true))
+            event.recycle()
+        }
+        repeat(2) { for (x in listOf(0.45f, 0.56f)) touch(keys.left + keys.width() * x, keys.top + keys.height() * 0.5f) }
+        capture("send-ime")
+        val typed = await("letters from the keyboard") {
+            editable(root())?.text?.toString()?.takeIf { it.length > 3 }
+        }
+        val send = sendButton()
+        assertTrue(send.bottom <= keys.top)
+        touch(send.exactCenterX(), send.exactCenterY())
+        received(++count, typed)
+        assertTrue(sample.writes.isEmpty())
+    }
+
     private fun checkTasks(sample: Sample) {
         awaitNode("${t("vibe.tasks")} 0/4", true)
         val graph = "${t("vibe.graph")}  ·  ${t("vibe.round")} 1"
@@ -850,12 +968,13 @@ class AndroidVibeTest {
     @Test fun messageAndTaskBlocksKeepScrollAndFocusDuringApproval() = runSample(logs = false, messages = true)
     @Test fun taskGraphAndListUseTheSameDetailsLogsAndApproval() = runSample(logs = false, tasks = true)
     @Test fun fileReferencesKeepTheDraftLocalAndRespectIme() = runSample(logs = false, references = true)
+    @Test fun sendTouchDeliversTheComposingWordOnceWithAndWithoutTheKeyboard() = runSample(logs = false, send = true)
     @Test fun homeLogsOpenTheSourceChatOnTwoHosts() = runSample(logs = true)
     @Test fun overviewApprovalAndReadOnlyEditor() = runSample(logs = false)
     @Test fun ideToolsKeepDraftAndEditorAcrossDialogs() = runSample(logs = false, ide = true)
 
     private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false, ide: Boolean = false,
-                          messages: Boolean = false, recovery: Boolean = false) {
+                          messages: Boolean = false, recovery: Boolean = false, send: Boolean = false) {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
         if (recovery) {
             data.getJSONArray("approvals").getJSONObject(0).put("kind", "question").put("body", "Which file?")
@@ -931,6 +1050,10 @@ class AndroidVibeTest {
                 }
                 if (tasks) {
                     checkTasks(sample)
+                    return@use
+                }
+                if (send) {
+                    checkSend(scenario, app, sample)
                     return@use
                 }
                 if (references) {

@@ -83,6 +83,9 @@ private fun TextFieldValue.token(key: String): ReferenceSearch? {
 internal fun VibeMemory.editDraft(chatKey: String, value: TextFieldValue) {
     if (chatKey != key || loadingPage) return
     drafts[chatKey] = value
+    pendingDrafts[host]?.let { sent ->
+        if (sent.untouched && sent.key == chatKey && sent.value != value.text) pendingDrafts[host] = sent.copy(untouched = false)
+    }
     // Leave composition and its selection entirely to the input method.
     if (value.composition != null) return
     val next = value.token(chatKey)
@@ -375,8 +378,9 @@ private fun VibeMemory.readReferences(search: ReferenceSearch) {
                         if (key == chatKey && startReference()) focus.requestFocus()
                     }
                     VAction(t("vibe.send"), modifier = Modifier.widthIn(min = 64.dp, max = 96.dp),
-                        style = VActionStyle.Primary, enabled = canSend && draft?.text?.isNotBlank() == true &&
-                            draft.composition == null) { if (key == chatKey) send() }
+                        style = VActionStyle.Primary, enabled = canSend && draft?.text?.isNotBlank() == true) {
+                        if (key == chatKey) send()
+                    }
                     VIcon(UiIcons.close, t("common.close")) { collapseDraft() }
                 }
                 if (!compact) AsideHint()

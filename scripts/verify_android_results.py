@@ -6,6 +6,7 @@ EXPECTED_ANDROID = {
     'kim.jujin.dglc.AndroidVibeTest.messageAndTaskBlocksKeepScrollAndFocusDuringApproval',
     'kim.jujin.dglc.AndroidVibeTest.taskGraphAndListUseTheSameDetailsLogsAndApproval',
     'kim.jujin.dglc.AndroidVibeTest.fileReferencesKeepTheDraftLocalAndRespectIme',
+    'kim.jujin.dglc.AndroidVibeTest.sendTouchDeliversTheComposingWordOnceWithAndWithoutTheKeyboard',
     'kim.jujin.dglc.AndroidVibeTest.homeLogsOpenTheSourceChatOnTwoHosts',
     'kim.jujin.dglc.AndroidVibeTest.overviewApprovalAndReadOnlyEditor',
     'kim.jujin.dglc.AndroidVibeTest.ideToolsKeepDraftAndEditorAcrossDialogs',

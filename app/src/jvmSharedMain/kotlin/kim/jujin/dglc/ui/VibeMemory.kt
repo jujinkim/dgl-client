@@ -47,8 +47,9 @@ internal data class VibePlace(
 ) {
     val onHome get() = screen == VibeScreen.Home || screen == VibeScreen.HomeLogs
 }
+/** While [untouched], the field still holds the text that was sent, even if a keyboard goes on composing it. */
 internal data class PendingDraft(val id: String, val key: String, val value: String?, val initial: JsonObject? = null,
-                                 val plan: Boolean = false)
+                                 val plan: Boolean = false, val untouched: Boolean = false)
 internal data class HomeLogRow(val host: String, val source: String, val event: VibeEvent) {
     val key get() = "$host:${event.seq}"
 }
@@ -575,7 +576,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (sending) {
             // A submodule prompt sends its own message and never consumes composer text.
             val text = q.str("text").takeUnless { "target" in q }
-            pendingDrafts[host] = PendingDraft(id, key, text, initial, plan = "plan" in q)
+            pendingDrafts[host] = PendingDraft(id, key, text, initial, plan = "plan" in q, untouched = text != null)
         }
         // Lock controls before the next frame can deliver another click.
         hosts[host] = overview.accepting(q)
@@ -611,7 +612,9 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     fun send() {
         if (!canSend) return
         val draft = drafts[key] ?: return
-        if (draft.composition != null || draft.text.isBlank()) return
+        // A touched button leaves the focus in the field, so Android keyboards keep composing the last word.
+        // The draft already includes that word. Enter stays with the keyboard, see draftEnter.
+        if (draft.text.isBlank()) return
         if (composerProfile.isEmpty()) {
             picker = "chat"
             go(VibeScreen.Models)
@@ -744,7 +747,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                     tabs.sent(sent.key, state.conversation)
                 val draft = drafts[sent.key]
                 if (sent.plan && state.connected && state.error.isEmpty() && sent.id == state.ack) plans.remove(sent.key)
-                if (state.connected && sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() && draft?.composition == null) {
+                if (state.connected && sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() &&
+                    (draft?.composition == null || sent.untouched)) {
                     if (sent.value != null) {
                         drafts.remove(sent.key)
                         if (reference?.key == sent.key) reference = null
