@@ -137,14 +137,15 @@ impl Session {
                 ) {
                     Ok(_) => {
                         self.effective = effective;
-                        break;
+                        return Ok(());
                     }
                     Err(Problem("provider")) => continue,
                     Err(err) => return Err(err),
                 }
             }
         }
-        Ok(())
+        // A loaded session could still be in an editing mode.
+        require(!self.opts.read_only, "permission_mode")
     }
 
     pub(super) fn acp_quota(&mut self, sink: &mut dyn Sink) -> Result<Value> {

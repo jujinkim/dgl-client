@@ -10,6 +10,7 @@ mod preview;
 mod progress;
 mod request;
 pub use request::{MAX_FALLBACKS, aside};
+mod timing;
 mod usage;
 use crate::i18n::t;
 
@@ -251,12 +252,33 @@ fn localize_event(kind: &str, state: &str, body: &mut String) {
 fn localize(state: &mut VibeHostOverview) {
     for task in &mut state.tasks {
         task.error = error(&task.error).into();
+        // Keep the durable stopped state for old clients and restart logic.
+        // The two views use this label only when the scheduler omitted a job.
+        task.skipped = match (task.status.as_str(), task.skipped.as_str()) {
+            ("stopped", "blocked") => format!("{} · blocked", t("vibe.parents")),
+            ("stopped", "agreement") => format!("{} · agreement", t("vibe.discussion")),
+            _ => String::new(),
+        };
     }
     for a in &mut state.approvals {
         localize_approval(&a.kind, &mut a.body);
     }
     for event in state.events.iter_mut().chain(&mut state.home_events) {
         localize_event(&event.kind, &event.state, &mut event.body);
+        if event.kind == "sequential" {
+            let label = t("vibe.sequential");
+            let reason = event
+                .exchange
+                .as_ref()
+                .map(|x| x.reason.as_str())
+                .unwrap_or_default();
+            let reason = if reason.is_empty() {
+                String::new()
+            } else {
+                format!(" · {reason}")
+            };
+            event.body = format!("{label}{reason}\n{}", event.body);
+        }
     }
     for message in &mut state.messages {
         localize_event(&message.role, &message.state, &mut message.body);
@@ -347,6 +369,7 @@ struct Board {
     folders: Option<VibeFolders>,
     summary: bool,
     detail_ready: bool,
+    clock_offset_ms: i64,
     reading_home: bool,
     home_error: String,
     busy: bool,
@@ -384,7 +407,13 @@ impl Board {
             .selected_tasks
             .get(&s.conversation)
             .map_or("", String::as_str);
-        json!({"op":"snapshot","project":s.project,"conversation":s.conversation,"task":task,"summary":self.summary})
+        let mut q = json!({"op":"snapshot","project":s.project,"conversation":s.conversation,"task":task,"summary":self.summary});
+        // Terminal measurements are immutable. A new run will opt in on the
+        // next poll, and explicit selections always request their own data.
+        if !s.timing.as_ref().is_some_and(|timing| timing.complete) {
+            timing::request(&mut q);
+        }
+        q
     }
     fn prepare(&self, input: &Value) -> Result<Value> {
         if input["op"] == "importSession" {
@@ -443,12 +472,14 @@ impl Board {
         {
             q["resultTask"] = task.clone().into();
         }
+        timing::request(&mut q);
         Ok(q)
     }
     fn invalidate(&mut self) {
         self.previews.clear();
         self.generation = None;
         self.detail_ready = false;
+        self.snapshot.timing = None;
         self.snapshot.ack.clear();
         self.snapshot.checking_agents.clear();
         self.snapshot.checking_usage.clear();
@@ -616,7 +647,7 @@ impl Board {
         }
         self.accept(reply, request, generation)
     }
-    fn accept(&mut self, reply: Value, request: &Value, generation: u64) -> Result<()> {
+    fn accept(&mut self, mut reply: Value, request: &Value, generation: u64) -> Result<()> {
         if matches!(request["op"].as_str(), Some("folders" | "sessionFolder")) {
             self.accept_folders(reply, request, generation);
             return Ok(());
@@ -650,6 +681,9 @@ impl Board {
         } else if action || matches!(self.error.as_str(), "transport" | "owner") {
             self.error.clear();
         }
+        // The optional extension must never make a valid chat fail to decode.
+        let metrics = reply.as_object_mut().and_then(|r| r.remove("metrics"));
+        let workspaces_known = reply["workspaces"].is_array();
         let mut state: VibeHostOverview =
             serde_json::from_value(reply).map_err(|_| Error::Protocol)?;
         if state.installed {
@@ -672,6 +706,26 @@ impl Board {
             None
         };
         let prior = &self.snapshot;
+        if detail_ready {
+            if request["metrics"] == true {
+                if let Some(metrics) = metrics {
+                    state.timing = timing::project(&state, &metrics, workspaces_known);
+                    self.clock_offset_ms = timing::clock_offset(&metrics);
+                }
+            } else if !moved
+                && prior.run == state.run
+                && prior.status == state.status
+                && prior.tasks.len() == state.tasks.len()
+                && prior
+                    .tasks
+                    .iter()
+                    .zip(&state.tasks)
+                    .all(|(a, b)| a.id == b.id && a.status == b.status)
+                && prior.workspaces == state.workspaces
+            {
+                state.timing.clone_from(&prior.timing);
+            }
+        }
         if !state.installed {
             self.selected_tasks.clear();
         } else if detail_ready {
@@ -869,7 +923,10 @@ impl Client {
         state.connected = b.generation.is_some();
         state.error = error(&b.error).into();
         if !summary && b.detail_ready {
+            state.prepare_timing(b.clock_offset_ms);
             state.update_progress(&b.busy_op);
+        } else {
+            state.timing = None;
         }
         for agent in &mut state.agents {
             localize_agent(agent);
@@ -883,6 +940,7 @@ impl Client {
 
     pub(crate) async fn serve(&self, transport: &Transport, state: impl Fn() -> Arc<State>) {
         let mut pipe: Option<Observer> = None;
+        let mut plain_snapshots = false;
         let mut absent = false;
         let interval = Duration::from_secs(5);
         let mut last_summary = Instant::now();
@@ -929,6 +987,7 @@ impl Client {
                 let install = request["op"] == "install";
                 let reply = tokio::time::timeout(Duration::from_secs(145), async {
                     if pipe.is_none() || install {
+                        plain_snapshots = false;
                         pipe = match open(transport, install).await {
                             Err(Error::LocalToolUnsupported) => {
                                 absent = true;
@@ -946,17 +1005,34 @@ impl Client {
                         return Ok(json!({"installed":false}));
                     };
                     absent = false;
-                    let latest = state();
-                    if latest.generation.connection != generation
-                        || !latest.browses_sessions()
-                        || latest.checking
-                    {
+                    let current = || {
+                        let latest = state();
+                        latest.generation.connection == generation && latest.browses_sessions()
+                            && !latest.checking
+                    };
+                    if !current() {
                         return Err(Error::StaleGeneration);
                     }
                     if install {
                         client
                             .exchange(&json!({"op":"snapshot","id":request["id"]}))
                             .await
+                    } else if request["metrics"] == true {
+                        if !plain_snapshots {
+                            let reply = client.exchange(&request).await?;
+                            if !timing::rejected(&request, &reply) {
+                                return Ok(reply);
+                            }
+                            // Older helpers may reject a new option. A large
+                            // response must not prevent access to the chat.
+                            if !current() {
+                                return Err(Error::StaleGeneration);
+                            }
+                            plain_snapshots = true;
+                        }
+                        let mut plain = request.clone();
+                        plain.as_object_mut().unwrap().remove("metrics");
+                        client.exchange(&plain).await
                     } else {
                         client.exchange(&request).await
                     }
@@ -1158,6 +1234,38 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduler_reasons_survive_the_desktop_and_mobile_view_conversion() {
+        let client = Client::default();
+        let mut board = client.board.lock().unwrap();
+        let reply = json!({"installed":true,"project":"p","conversation":"c","run":"r",
+            "tasks":[{"id":"b","status":"stopped","skipped":"blocked"},
+                {"id":"d","status":"stopped","skipped":"agreement"},
+                {"id":"s","status":"stopped"}],
+            "events":[{"seq":1,"kind":"sequential","exchange":{"reason":"sensitive"},"body":"/repo"},
+                      {"seq":2,"kind":"sequential","body":"/old"}]});
+        board.accept(reply, &json!({"op":"snapshot"}), 1).unwrap();
+        board.snapshot.home_events = board.snapshot.events.clone();
+        drop(board);
+        let view = client.overview(0, false).unwrap();
+        let wire = serde_json::to_value(&view).unwrap();
+        assert!(view.tasks[0].skipped.ends_with("blocked"));
+        assert_eq!(wire["tasks"][0]["skipped"], view.tasks[0].skipped);
+        assert!(view.tasks[1].skipped.ends_with("agreement"));
+        assert!(view.tasks[2].skipped.is_empty());
+        assert!(view.tasks.iter().all(|t| t.status == "stopped"));
+        assert!(view.events[0].body.ends_with("sensitive\n/repo"));
+        assert_eq!(wire["homeEvents"][0]["body"], view.events[0].body);
+        assert_eq!(
+            view.events[1].body,
+            format!("{}\n/old", t("vibe.sequential"))
+        );
+        assert_eq!(
+            client.board.lock().unwrap().snapshot.events[0].body,
+            "/repo"
+        );
+    }
 
     #[test]
     fn handoff_answers_and_decisions_keep_the_user_as_author_and_the_task_agent_in_logs() {

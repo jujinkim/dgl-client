@@ -114,7 +114,17 @@ python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux
 python3 scripts/integration.py --agent-home --tmux-login-path --tmux .tools/tmux-3.7c/tmux-3.7c/tmux --command cargo test --locked -p dgl-desktop vibe::tests::import_live_ssh_session -- --ignored --exact
 ```
 
-`cargo test`는 실행기 단위 검사를 수행합니다. `test_vibe`는 실행기를 빌드하고 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. `DGL_VIBE_TEST_BINARY`를 지정하면 해당 파일을 설치해 검사합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
+`cargo test`는 실행기 단위 검사와 Unix에서 모의 CLI를 쓰는 direct·Git 의존 그래프·20개 회귀 시나리오를 실행합니다. `test_vibe`는 실행기를 빌드하고 임시 HOME·저장소·모의 CLI와 독립 tmux 서버를 사용합니다. `DGL_VIBE_TEST_BINARY`를 지정하면 해당 파일을 설치해 검사합니다. tmux가 없으면 실제 tmux가 필요한 테스트는 skip입니다.
+
+[오케스트레이션 측정과 비교 조건](../crates/dgl-vibe/BASELINE.md)은 실행기 검사 뒤 다음 명령으로 재현합니다. `--before <이전 실행기>`를 더하면 같은 입력으로 번갈아 실행합니다. `--git`도 CLI 응답은 모의합니다. `metrics.version=1`에서 `elapsedMs`는 경과 시간, `sumMs`는 작업별 누적 시간, `overlapMs`는 둘 이상 겹친 시간입니다. 대기 사유별 합은 병렬 작업 때문에 전체 경과를 넘을 수 있습니다. `complete=false` 또는 null인 수치는 최종 합계에서 제외합니다.
+
+```sh
+python3 -I crates/dgl-vibe/tests/compare_bench.py target/debug/dgl-vibe --repeat 3
+python3 -I crates/dgl-vibe/tests/compare_bench.py target/debug/dgl-vibe --git --cases graph dirty followup --repeat 3
+python3 -I crates/dgl-vibe/tests/compare_bench.py target/debug/dgl-vibe --scaling --repeat 5 --delay 250
+python3 -I crates/dgl-vibe/src/jobs/worker/lifecycle.py target/debug/dgl-vibe --repeat 1
+```
+
 `scripts/tests/vibe_cli_fixture.py`는 [Codex App Server](https://developers.openai.com/codex/app-server/), [Claude Code의 질문과 권한](https://code.claude.com/docs/en/agent-sdk/user-input), ACP의 [도구 권한](https://agentclientprotocol.com/protocol/v1/tool-calls)과 [질문 양식](https://agentclientprotocol.com/protocol/v1/elicitation)을 모의합니다.
 `LiveRunner`는 네 실행 파일의 초기화·모델 선택·훅 실행 시점, 첫 요청과 세션 복원, 질문·권한·스트림의 중복과 실제 쓰기 횟수를 대조합니다. 질문 대기 중 클라이언트를 종료하고 다시 연결해 실행·작업·질문 ID가 유지되는지 확인합니다. 같은 답변을 원래 요청 ID로 다시 보내면 이전 결과가 돌아오고, 새 요청 ID로 중복 제출하면 거절돼야 합니다. AGY의 모델 설정 옵션과 Grok Build의 모델 목록 경로를 각각 검사합니다. 첫 질문에서 중지한 뒤 같은 세션을 명시적으로 다시 열어 인증 만료를 주입합니다. 손상된 메시지, CLI 종료, 세션 로드 거부와 계획 승인 중 관리자 교체도 재현합니다.
 모의 CLI는 받은 권한 모드를 기록합니다. 네 CLI의 새 대화와 복원에서 YOLO·자동 허용 인자를 대조하고, 읽기 전용 유지, root와 정책 거절 시 모드 강등, 계획 자동 시작과 한도 초과 승인, 실행 중 커밋한 파일의 보고를 검사합니다. 실제 CLI의 자동 검토 품질은 이 검사 범위에 포함되지 않습니다.

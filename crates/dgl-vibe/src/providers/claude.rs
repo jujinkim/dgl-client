@@ -99,6 +99,23 @@ pub(super) fn arguments(cmd: &mut Command, opts: &Options) {
     }
 }
 
+/// Who is signed in, in the CLI's own words. Compare it, never store or show it.
+pub(super) fn account(cwd: &Path) -> Result<String> {
+    let exe = process::executable("claude").ok_or(Problem("missing"))?;
+    let auth = process::run(
+        Command::new(exe)
+            .current_dir(cwd)
+            .args(["auth", "status", "--json"]),
+        None,
+        8,
+        1024 * 1024,
+    )?;
+    let mut status = wire::parse(&auth.stdout).map_err(|_| Problem("login"))?;
+    require(auth.code == Some(0) && status.flag("loggedIn"), "login")?;
+    status.sort_all_objects();
+    Ok(status.to_string())
+}
+
 fn model_tokens(usage: &Value) -> Tokens {
     Tokens::sum(
         usage
@@ -131,20 +148,19 @@ impl Session {
         Ok(reply)
     }
     pub(super) fn claude_open(&mut self, sink: &mut dyn Sink) -> Result<Value> {
-        let exe = process::executable("claude").ok_or(Problem("missing"))?;
-        let auth = process::run(
-            Command::new(exe)
-                .current_dir(&self.cwd)
-                .args(["auth", "status", "--json"]),
-            None,
-            8,
-            1024 * 1024,
-        )?;
-        require(
-            auth.code == Some(0) && wire::parse(&auth.stdout).is_ok_and(|a| a.flag("loggedIn")),
-            "login",
-        )?;
-        let reply = self.claude_init(sink)?;
+        // The session process is already starting. Ask for the login beside it.
+        let cwd = self.cwd.clone();
+        let (login, reply) = std::thread::scope(|scope| {
+            let login = scope.spawn(|| account(&cwd));
+            let reply = self.claude_init(sink);
+            (login.join().unwrap_or(Err(Problem("login"))), reply)
+        });
+        if reply == Err(Problem("stale")) {
+            return reply;
+        }
+        // Without a login, that is the reason for whatever else went wrong.
+        self.signed_in(login?)?;
+        let reply = reply?;
         self.start_meter();
         if self.opts.native && self.opts.metered {
             let ledger = self.control(
@@ -215,10 +231,12 @@ impl Session {
                     output: 0,
                 },
             );
+            self.context = input;
         } else if event["type"] == "message_delta"
             && let Some(total) = self.claude.usage.get_mut(&self.claude.current)
         {
             total.output = quota::count(&event["usage"]["output_tokens"]);
+            self.context = total.input + total.output;
             let spent = Tokens::sum(self.claude.usage.values().copied());
             self.count(
                 if self.opts.native {
@@ -515,6 +533,10 @@ impl Session {
                 ["input_tokens", "cache_read_input_tokens", "output_tokens"],
             );
             spent.input += spent.cached + quota::count(&m["usage"]["cache_creation_input_tokens"]);
+            if self.context == 0 {
+                // The sum of all requests is at least as large as the last one.
+                self.context = spent.input + spent.output;
+            }
             self.count(spent, sink)?;
         }
         require(!m.flag("is_error") && m["subtype"] == "success", "provider")?;

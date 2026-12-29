@@ -1,6 +1,14 @@
 //! Host Git review. Diffs use a temporary index and object store. Never stage
-//! into the user's index, commit, reset, switch branches or discard a tree.
-use crate::{common::*, process, store::busy};
+//! into the user's index, move a branch, reset, switch branches or discard a tree.
+mod moved;
+mod workspace;
+pub use moved::{Moved, basis};
+pub use workspace::{
+    CREATING, Snapshot, allocate, apply, automatic, check_tree, create, inspection, review,
+    snapshot, untouched,
+};
+
+use crate::{common::*, process};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Component;
@@ -26,15 +34,138 @@ pub fn inside(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// A private copy of an index. Neither its content nor its lock reaches the user's own.
 struct Index {
     dir: tempfile::TempDir,
-    alternate: PathBuf,
+    // Where the existing objects are, when new ones must not join them.
+    alternate: Option<PathBuf>,
+    /// The folder's own index refers to another repository.
+    modules: bool,
+}
+impl Index {
+    fn file(&self) -> PathBuf {
+        self.dir.path().join("index")
+    }
+    /// The state of `base`, with new objects kept out of the repository.
+    fn open(path: &Path, base: &str) -> Result<Self> {
+        private_dir(&ROOT)?;
+        let dir = tempfile::tempdir_in(&*ROOT)?;
+        fs::create_dir(dir.path().join("objects"))?;
+        let places = text(
+            path,
+            &["rev-parse", "--git-path", "objects", "--git-path", "index"],
+        )?;
+        let mut places = places.lines().map(|line| path.join(line));
+        let objects = places.next().ok_or(Problem("git"))?;
+        let listed = listing(path)?;
+        let index = Self {
+            dir,
+            alternate: Some(dunce::canonicalize(objects)?),
+            modules: path.join(".gitmodules").exists() || records(&listed).any(module),
+        };
+        // A flagged entry would hide a change, so only an ordinary index is reused.
+        let reused = match places.next() {
+            Some(real) if !base.is_empty() => {
+                records(&listed).all(|r| r.starts_with(b"H ")) && index.reuse(&real)?
+            }
+            _ => false,
+        };
+        let args: &[&str] = if reused {
+            &["read-tree", "--reset", base]
+        } else {
+            &["read-tree", if base.is_empty() { "--empty" } else { base }]
+        };
+        index.run(path, args, None)?;
+        Ok(index)
+    }
+    /// Take over the stat data, or Git would read every unchanged file again. False
+    /// if there is no index, or if it was replaced meanwhile.
+    fn reuse(&self, real: &Path) -> Result<bool> {
+        let Some(before) = stamp(real) else {
+            return Ok(false);
+        };
+        if !real.is_file() {
+            return Ok(false);
+        }
+        let copy = self.file();
+        fs::copy(real, &copy)?;
+        // Git reads files again that are as recent as their index.
+        let time = before.modified.ok_or(Problem("git"))?;
+        fs::File::options()
+            .write(true)
+            .open(&copy)?
+            .set_modified(time)?;
+        let same = stamp(real).as_ref() == Some(&before);
+        if !same {
+            fs::remove_file(&copy)?;
+        }
+        Ok(same)
+    }
+    fn run(&self, path: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+        execute(path, args, input, Some(self), 40)
+    }
+    /// Stage exactly these names. Plumbing takes them literally and starts no hook.
+    fn update<'a>(&self, path: &Path, names: impl IntoIterator<Item = &'a String>) -> Result<()> {
+        let mut input = Vec::new();
+        let mut directories = Vec::new();
+        for name in names {
+            // A directory has no blob at this exact name. Remove a possible
+            // old file there, leaving its children to their own literal entries.
+            let list = if path
+                .join(name)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && !linked(&m))
+            {
+                &mut directories
+            } else {
+                &mut input
+            };
+            list.extend(name.as_bytes());
+            list.push(0);
+        }
+        if !directories.is_empty() {
+            let args = ["update-index", "--force-remove", "-z", "--stdin"];
+            self.run(path, &args, Some(&directories))?;
+        }
+        let args = [
+            "update-index",
+            "--add",
+            "--remove",
+            "--replace",
+            "-z",
+            "--stdin",
+        ];
+        self.run(path, &args, Some(&input)).map(|_| ())
+    }
+    fn diff(&self, path: &Path, base: &str, names: &[&str], stats: bool) -> Result<Vec<u8>> {
+        let mut args = vec![
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+        ];
+        if stats {
+            args.extend(["--numstat", "-z"]);
+        } else {
+            args.push("--binary");
+        }
+        if !base.is_empty() {
+            args.push(base);
+        }
+        args.push("--");
+        args.extend(names);
+        let data = self.run(path, &args, None)?;
+        require(stats || data.len() <= 16 * 1024 * 1024, "large")?;
+        Ok(data)
+    }
 }
 fn execute(
     path: &Path,
     args: &[&str],
     input: Option<&[u8]>,
     index: Option<&Index>,
+    seconds: u64,
 ) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
     for (k, _) in std::env::vars_os() {
@@ -45,17 +176,27 @@ fn execute(
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_LITERAL_PATHSPECS", "1");
+    // Older versions ignore these. A split index would write a second file next to
+    // the user's index. Large trees are checked out on every core.
+    let config = [("core.splitIndex", "false"), ("checkout.workers", "0")];
+    cmd.env("GIT_CONFIG_COUNT", config.len().to_string());
+    for (i, (key, value)) in config.into_iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
     if let Some(idx) = index {
-        cmd.env("GIT_INDEX_FILE", idx.dir.path().join("index"))
-            .env("GIT_OBJECT_DIRECTORY", idx.dir.path().join("objects"))
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &idx.alternate);
+        cmd.env("GIT_INDEX_FILE", idx.file());
+        if let Some(objects) = &idx.alternate {
+            cmd.env("GIT_OBJECT_DIRECTORY", idx.dir.path().join("objects"))
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
+        }
     }
     let output = process::run(
         cmd.args(["-c", "core.fsmonitor=false", "-C"])
             .arg(path)
             .args(args),
         input,
-        40,
+        seconds,
         64 * 1024 * 1024,
     )
     .map_err(|_| Problem("git"))?;
@@ -63,7 +204,7 @@ fn execute(
     Ok(output.stdout)
 }
 fn git(path: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    execute(path, args, None, None)
+    execute(path, args, None, None, 40)
 }
 pub fn text(path: &Path, args: &[&str]) -> Result<String> {
     let data = git(path, args)?;
@@ -96,6 +237,14 @@ pub fn status(path: &Path) -> Result<Vec<u8>> {
 fn records(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     data.split(|b| *b == 0).filter(|r| !r.is_empty())
 }
+/// Every tracked file with its flag, mode, object and stage.
+fn listing(path: &Path) -> Result<Vec<u8>> {
+    git(path, &["ls-files", "-s", "-v", "-z"])
+}
+/// Whether a row of the listing is a repository of its own.
+fn module(row: &[u8]) -> bool {
+    row.get(2..).is_some_and(|r| r.starts_with(b"160000 "))
+}
 pub fn names(raw: &[u8]) -> impl Iterator<Item = String> + '_ {
     records(raw)
         .filter_map(|r| r.get(3..))
@@ -110,27 +259,31 @@ pub struct Stamp {
 }
 pub type Files = BTreeMap<String, Option<Stamp>>;
 
+fn stamp(path: &Path) -> Option<Stamp> {
+    path.symlink_metadata().ok().map(|m| {
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            (m.mode(), m.ino())
+        };
+        #[cfg(windows)]
+        let id = {
+            use std::os::windows::fs::MetadataExt;
+            (m.file_attributes(), m.creation_time())
+        };
+        Stamp {
+            modified: m.modified().ok(),
+            length: m.len(),
+            id,
+        }
+    })
+}
+
 pub fn changed_files(path: &Path) -> Result<Files> {
     const LIMIT: usize = 50_000;
     let mut files = Files::new();
     let mut track = |name: String| {
-        let stamp = path.join(&name).symlink_metadata().ok().map(|m| {
-            #[cfg(unix)]
-            let id = {
-                use std::os::unix::fs::MetadataExt;
-                (m.mode(), m.ino())
-            };
-            #[cfg(windows)]
-            let id = {
-                use std::os::windows::fs::MetadataExt;
-                (m.file_attributes(), m.creation_time())
-            };
-            Stamp {
-                modified: m.modified().ok(),
-                length: m.len(),
-                id,
-            }
-        });
+        let stamp = stamp(&path.join(&name));
         files.insert(name, stamp);
         files.len() < LIMIT
     };
@@ -194,7 +347,8 @@ fn committed(path: &Path, base: &str) -> Result<Vec<String>> {
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect())
 }
-pub fn changes(path: &Path, before: &Files, base: &str) -> Result<Vec<String>> {
+/// The files that changed since `before`, and the state they are in now.
+pub fn changes(path: &Path, before: &Files, base: &str) -> Result<(Vec<String>, Files)> {
     let after = changed_files(path)?;
     let mut names: BTreeSet<_> = before
         .keys()
@@ -203,7 +357,7 @@ pub fn changes(path: &Path, before: &Files, base: &str) -> Result<Vec<String>> {
         .cloned()
         .collect();
     names.extend(committed(path, base).unwrap_or_default());
-    Ok(names.into_iter().collect())
+    Ok((names.into_iter().collect(), after))
 }
 pub fn in_scope(files: &[String], paths: &Value) -> bool {
     files.iter().all(|file| {
@@ -311,29 +465,44 @@ pub fn inspect(path: &Path) -> Result<Value> {
     }
     let raw = status(path)?;
     let base = head(path);
-    let files: Vec<_> = names(&raw).take(500).collect();
-    let mut stats = BTreeMap::new();
-    if !files.is_empty() {
-        for row in records(&patch(path, &base, None, true)?) {
-            let mut columns = row.splitn(3, |b| *b == b'\t');
-            let mut count = || {
-                columns
-                    .next()
-                    .and_then(|v| std::str::from_utf8(v).ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0)
-            };
-            let pair = (count(), count());
-            let file = columns.next().ok_or(Problem("git"))?;
-            stats.insert(String::from_utf8_lossy(file).into_owned(), pair);
-        }
-    }
-    let changes: Vec<_> = files
-        .iter()
+    let paths = names(&raw)
         .zip(records(&raw))
-        .map(|(name, row)| {
-            let code = std::str::from_utf8(&row[..2]).unwrap_or("").trim();
-            let status = if matches!(code, "??" | "A") {
+        .take(500)
+        .map(|(name, row)| (name, String::from_utf8_lossy(&row[..2]).trim().to_owned()))
+        .collect::<Vec<_>>();
+    let stats = if paths.is_empty() {
+        Vec::new()
+    } else {
+        patch(path, &base, None, true)?
+    };
+    inspected(path, &base, paths, &stats)
+}
+
+fn inspected(
+    path: &Path,
+    base: &str,
+    paths: Vec<(String, String)>,
+    counts: &[u8],
+) -> Result<Value> {
+    let mut stats = BTreeMap::new();
+    for row in records(counts) {
+        let mut columns = row.splitn(3, |b| *b == b'\t');
+        let mut count = || {
+            columns
+                .next()
+                .and_then(|v| std::str::from_utf8(v).ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let pair = (count(), count());
+        let file = columns.next().ok_or(Problem("git"))?;
+        stats.insert(String::from_utf8_lossy(file).into_owned(), pair);
+    }
+    let files: Vec<_> = paths.iter().map(|(name, _)| name).collect();
+    let changes: Vec<_> = paths
+        .iter()
+        .map(|(name, code)| {
+            let status = if matches!(code.as_str(), "??" | "A") {
                 "A"
             } else if code.contains('D') {
                 "D"
@@ -347,201 +516,21 @@ pub fn inspect(path: &Path) -> Result<Value> {
     Ok(json!({"git":true,"base":base,"files":files,"changes":changes,"modules":modules(path)?}))
 }
 
-fn has_modules(path: &Path) -> Result<bool> {
-    Ok(path.join(".gitmodules").exists()
-        || records(&git(path, &["ls-files", "-s", "-z"])?).any(|s| s.starts_with(b"160000 ")))
-}
-pub fn isolatable(path: &Path) -> Result<bool> {
-    Ok(repo(path) && !head(path).is_empty() && !has_modules(path)? && status(path)?.is_empty())
-}
-pub fn allocate(db: &Db, task: &str, source: &Path) -> Result<PathBuf> {
-    let id = uid();
-    let dir = ROOT.join("trees");
-    let path = dir.join(&id);
-    require(
-        path.symlink_metadata().is_err() && !dir.symlink_metadata().is_ok_and(|m| linked(&m)),
-        "conflict",
-    )?;
-    db.execute(
-        "INSERT INTO workspace(id,task,source,path,base,status) VALUES(?,?,?,?,?,'creating')",
-        params![
-            id,
-            task,
-            path_text(source)?,
-            path_text(&path)?,
-            head(source)
-        ],
-    )?;
-    Ok(path)
-}
-pub fn create(work: &Value) -> Result<String> {
-    let source = Path::new(work.s("source"));
-    let path = Path::new(work.s("path"));
-    require(
-        valid_id(work.s("id"))
-            && path == ROOT.join("trees").join(work.s("id"))
-            && isolatable(source)?
-            && head(source) == work.s("base")
-            && path.symlink_metadata().is_err(),
-        "conflict",
-    )?;
-    private_dir(&ROOT.join("trees"))?;
-    git(
-        source,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            work.s("path"),
-            work.s("base"),
-        ],
-    )?;
-    text(path, &["rev-parse", "--absolute-git-dir"])
-}
-pub fn check_tree(work: &Value) -> Result<()> {
-    let path = Path::new(work.s("path"));
-    let marker = path.join(".git");
-    require(
-        valid_id(work.s("id"))
-            && path == ROOT.join("trees").join(work.s("id"))
-            && dunce::canonicalize(path)? == path
-            && marker.is_file()
-            && !linked(&marker.symlink_metadata()?)
-            && text(path, &["rev-parse", "--absolute-git-dir"])? == work.s("admin"),
-        "conflict",
-    )?;
-    // Also verify Git's reverse pointer. A moved tree may have been copied back.
-    let source = Path::new(work.s("source"));
-    let admin = Path::new(work.s("admin"));
-    let pointer = fs::read_to_string(admin.join("gitdir"))?;
-    let common = |p: &Path| -> Result<PathBuf> {
-        Ok(dunce::canonicalize(
-            p.join(text(p, &["rev-parse", "--git-common-dir"])?),
-        )?)
-    };
-    require(
-        dunce::canonicalize(admin.join(pointer.trim_end_matches('\n')))? == marker
-            && dunce::canonicalize(source)? == source
-            && repo(source)
-            && common(source)? == common(path)?
-            && head(path) == work.s("base")
-            && text(path, &["branch", "--show-current"])?.is_empty()
-            && git(path, &["ls-files", "-u"])?.is_empty(),
-        "conflict",
-    )
+pub fn diff_detail(name: &str, data: &[u8]) -> Result<Value> {
+    require(data.len() <= 262144, "large")?;
+    Ok(json!({"file":name,"text":String::from_utf8_lossy(data),"digest":digest(data)}))
 }
 
+/// Build the folder's current state in a private index and compare it with `base`.
 pub fn patch(path: &Path, base: &str, name: Option<&str>, stats: bool) -> Result<Vec<u8>> {
-    private_dir(&ROOT)?;
-    let dir = tempfile::tempdir_in(&*ROOT)?;
-    fs::create_dir(dir.path().join("objects"))?;
-    let alternate =
-        dunce::canonicalize(path.join(text(path, &["rev-parse", "--git-path", "objects"])?))?;
-    let index = Index { dir, alternate };
-    let run = |args: &[&str]| execute(path, args, None, Some(&index));
-    run(&["read-tree", if base.is_empty() { "--empty" } else { base }])?;
+    let index = Index::open(path, base)?;
     let target = name.unwrap_or(".");
-    run(&["add", "-A", "--", target])?;
-    let mut args = vec![
-        "diff",
-        "--cached",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-    ];
-    if stats {
-        args.extend(["--numstat", "-z"]);
-    } else {
-        args.push("--binary");
-    }
-    if !base.is_empty() {
-        args.push(base);
-    }
-    args.extend(["--", target]);
-    let data = run(&args)?;
-    require(stats || data.len() <= 16 * 1024 * 1024, "large")?;
-    Ok(data)
-}
-pub fn review(db: &Db, work: &Value) -> Result<()> {
-    check_tree(work)?;
-    let data = patch(Path::new(work.s("path")), work.s("base"), None, false)?;
-    db.execute(
-        "UPDATE workspace SET digest=?,status=? WHERE id=?",
-        params![
-            digest(&data),
-            if data.is_empty() { "clean" } else { "review" },
-            work.s("id")
-        ],
-    )?;
-    Ok(())
-}
-fn baseline(db: &Db, source: &Path, base: &str) -> Result<()> {
-    require(
-        head(source) == base && git(source, &["diff", "--cached", "--name-only"])?.is_empty(),
-        "conflict",
-    )?;
-    if !status(source)?.is_empty() {
-        let approved = db
-            .opt(
-                "SELECT digest FROM applied WHERE source=? AND base=?",
-                [path_text(source)?, base],
-            )?
-            .ok_or(Problem("conflict"))?;
-        require(
-            digest(patch(source, base, None, false)?) == approved.s("digest"),
-            "conflict",
-        )?;
-    }
-    Ok(())
-}
-pub fn apply(db: &Db, work: &Value, expected: &str) -> Result<()> {
-    require(
-        work["status"] == "review" && work["digest"] == expected,
-        "stale",
-    )?;
-    let source = Path::new(work.s("source"));
-    let path = Path::new(work.s("path"));
-    let base = work.s("base");
-    require(!busy(db, source)? && !busy(db, path)?, "busy")?;
-    check_tree(work)?;
-    let data = patch(path, base, None, false)?;
-    require(!data.is_empty() && digest(&data) == expected, "conflict")?;
-    baseline(db, source, base)?;
-    let existing: HashSet<_> = names(&status(source)?).collect();
-    require(
-        !names(&status(path)?).any(|f| existing.contains(&f)),
-        "conflict",
-    )?;
-    execute(
-        source,
-        &["apply", "--check", "--binary", "-"],
-        Some(&data),
-        None,
-    )?;
-    check_tree(work)?;
-    require(
-        !has_modules(source)?
-            && !has_modules(path)?
-            && digest(patch(path, base, None, false)?) == expected,
-        "conflict",
-    )?;
-    baseline(db, source, base)?;
-    execute(source, &["apply", "--binary", "-"], Some(&data), None)?;
-    db.execute(
-        "UPDATE workspace SET status='applied' WHERE id=?",
-        [work.s("id")],
-    )?;
-    db.execute(
-        "INSERT OR REPLACE INTO applied VALUES(?,?,?)",
-        params![
-            work.s("source"),
-            base,
-            digest(patch(source, base, None, false)?)
-        ],
-    )?;
-    Ok(())
+    index.run(path, &["add", "-A", "--", target], None)?;
+    index.diff(path, base, &[target], stats)
 }
 
+#[cfg(test)]
+pub mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,7 +544,7 @@ mod tests {
         fs::write(root.join(file), "sample\n")?;
         let before = changed_files(&root)?;
         fs::write(root.join("다음 file"), "one\ntwo\n")?;
-        assert_eq!(changes(&root, &before, "")?, ["다음 file"]);
+        assert_eq!(changes(&root, &before, "")?.0, ["다음 file"]);
         let original = status(&root)?;
         let objects = text(&root, &["count-objects", "-v"])?;
         let report = inspect(&root)?;

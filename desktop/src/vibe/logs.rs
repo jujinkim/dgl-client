@@ -20,15 +20,11 @@ fn log_columns(e: &VibeEvent) -> [String; 5] {
         } else {
             e.kind.clone()
         },
-        if e.kind == "sequential" {
-            t("vibe.sequential").into()
-        } else {
-            e.body
-                .chars()
-                .take(240)
-                .take_while(|c| *c != '\n')
-                .collect()
-        },
+        e.body
+            .chars()
+            .take(240)
+            .take_while(|c| *c != '\n')
+            .collect(),
     ]
 }
 
@@ -407,7 +403,7 @@ impl Desktop {
         }
     }
 
-    fn log_detail(&self, key: &LogKey, side: bool, cx: &mut Context<Self>) -> Div {
+    fn log_detail(&mut self, key: &LogKey, side: bool, cx: &mut Context<Self>) -> Div {
         let prefix = if side { "v-side-log" } else { "v-log" };
         let home = self.vibe.here.screen == Home;
         let s = self.vibe.hosts.get(&key.0);
@@ -423,6 +419,21 @@ impl Desktop {
         });
         let mut bar = toolbar(self.palette).child(title(t("vibe.log_full")));
         let mut content = t("vibe.stale").to_owned();
+        let timing = if !home && let (Some(s), Some(e)) = (s, event) {
+            s.log_timing(e).map(|lines| {
+                let now = dgl_core::agent::now_ms();
+                if lines.iter().any(|line| line.since_ms.is_some()) {
+                    self.vibe.progress_due.get_or_insert(now + 1000);
+                }
+                lines
+                    .iter()
+                    .map(|line| line.display(now))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        } else {
+            None
+        };
         if let Some(e) = event {
             if e.truncated {
                 content = t("vibe.log_loading").into();
@@ -467,6 +478,17 @@ impl Desktop {
                 key.0, key.1
             )))
             .px_2()
+            .when_some(timing, |body, text| {
+                body.child(
+                    div()
+                        .debug_selector(|| "v-log-timing".into())
+                        .flex_shrink_0()
+                        .py_2()
+                        .text_size(px(12.))
+                        .text_color(rgb(self.palette.muted))
+                        .child(text),
+                )
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -477,14 +499,14 @@ impl Desktop {
         )
     }
 
-    pub(super) fn event_view(&self, side: bool, wide: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn event_view(&mut self, side: bool, wide: bool, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let home = v.here.screen == Home;
         let prefix = if side { "v-side-log" } else { "v-log" };
         let p = self.palette;
         let state = &v.logs[&v.log_key(side)];
         if let Some(key) = &state.detail {
-            return self.log_detail(key, side, cx);
+            return self.log_detail(&key.clone(), side, cx);
         }
         let panel = column().flex_1().bg(rgb(p.input));
         let query = state.search(cx);

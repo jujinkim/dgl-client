@@ -1,9 +1,13 @@
 use super::*;
+use crate::metrics::Trace;
 use crate::providers::{
-    Effect, Mode, Options, Session, Sink,
+    Effect, Mode, Options, Session, Sink, check,
     quota::{self, Tokens},
 };
+use lineage::Kept;
 use std::thread;
+mod lineage;
+mod probe;
 
 const BROKEN: &[&str] = &[
     "login",
@@ -92,13 +96,22 @@ struct Worker<'a> {
     tools: BTreeMap<String, i64>,
     last: f64,
     asked: f64,
+    waits: BTreeMap<String, f64>,
     tried: Vec<Value>,
     reason: Option<Problem>,
     connecting: bool,
     sent: bool,
     unfinished: Option<String>,
+    isolated: bool,
     before: Option<git::Files>,
     base: String,
+    /// The folder as this task saw it, for whoever reads its report.
+    basis: Value,
+    probes: probe::Probes,
+    /// The predecessor's session was refused. It is not tried again.
+    renew: bool,
+    continuing: bool,
+    kept: Option<Kept>,
 }
 
 impl<'a> Worker<'a> {
@@ -115,13 +128,20 @@ impl<'a> Worker<'a> {
             tools: BTreeMap::new(),
             last: 0.,
             asked: 0.,
+            waits: BTreeMap::new(),
             tried: Vec::new(),
             reason: None,
             connecting: false,
             sent: false,
             unfinished: None,
+            isolated: false,
             before: None,
             base: String::new(),
+            basis: Value::Null,
+            probes: Default::default(),
+            renew: false,
+            continuing: false,
+            kept: None,
         })
     }
     fn id(&self) -> &str {
@@ -228,7 +248,8 @@ impl Sink for Worker<'_> {
             event(db, self.cid(), self.id(), kind, &encoded)?;
             Ok(key)
         })?;
-        loop {
+        let since = Instant::now();
+        let answer = (|| loop {
             open()?;
             self.tick(false)?;
             let answer = db.one("SELECT answer FROM approval WHERE id=?", [&key])?;
@@ -238,7 +259,9 @@ impl Sink for Worker<'_> {
                 return answer.decode("answer");
             }
             thread::sleep(Duration::from_millis(250));
-        }
+        })();
+        *self.waits.entry(kind.to_owned()).or_default() += since.elapsed().as_secs_f64() * 1000.;
+        answer
     }
     fn take(&mut self) -> Result<Option<(i64, String)>> {
         if now() - self.asked < 0.5 {
@@ -382,6 +405,7 @@ impl Worker<'_> {
     }
     fn broken(&mut self, settings: &Value, agent: &str, e: Problem) -> Result<Broken> {
         require(e.0 != "stale", "stale")?;
+        check::forget(agent, Path::new(self.job.s("path")));
         if BROKEN.contains(&e.0) {
             write(self.db, || {
                 self.checkpoint()?;
@@ -401,30 +425,6 @@ impl Worker<'_> {
         let mux = self.job.decode("mux")?;
         observer::routes(agent, mux[0].as_str().ok_or(Problem("mux"))?)
     }
-    fn probe(&mut self, settings: &mut Value) -> Result<()> {
-        let agents: BTreeSet<_> = settings["roles"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(_, p)| p.s("agent").to_owned())
-            .collect();
-        for agent in agents {
-            if agent == self.agent() {
-                continue;
-            }
-            let attempt = (|| {
-                let routes = self.routes(&agent)?;
-                Session::new(&agent, Path::new(self.job.s("path")), Options::default())?
-                    .start(&routes, self)
-            })();
-            let broken = match attempt {
-                Ok(models) => self.outdated(settings, &agent, &models),
-                Err(e) => self.broken(settings, &agent, e)?,
-            };
-            self.remove_roles(settings, broken)?;
-        }
-        Ok(())
-    }
 
     fn move_to(&mut self, target: Value, reason: Problem) -> Result<()> {
         let db = self.db;
@@ -434,7 +434,7 @@ impl Worker<'_> {
         let partial = loop {
             let result = write(db, || {
                 self.checkpoint()?;
-                if writer && !was_writer && store::busy(db, Path::new(self.job.s("cwd")))? {
+                if writer && !was_writer && store::writer_waits(db, Path::new(self.job.s("cwd")))? {
                     return Ok(None);
                 }
                 let partial: String =
@@ -479,18 +479,23 @@ impl Worker<'_> {
             self.base = git::head(path);
             git::changed_files(path)?
         } else {
+            // Others may write while this task reads, so only the start is certain.
+            if self.job["kind"] == "work" && self.job.decode("spec")?.get("turn").is_none() {
+                self.basis = git::changed_files(path)
+                    .map_or(Value::Null, |files| git::basis(&files, &git::head(path)));
+            }
             git::Files::new()
         });
         Ok(())
     }
-    fn prepare(&mut self) -> Result<()> {
-        if self.before.is_some() {
+    fn prepare(&mut self, trace: &mut Trace) -> Result<()> {
+        if self.isolated || self.before.is_some() {
             return Ok(());
         }
         let db = self.db;
         if let Some(work) = db.opt("SELECT * FROM workspace WHERE task=?", [self.id()])? {
             self.tick(true)?;
-            let admin = git::create(&work)?;
+            let admin = trace.measure("isolate", json!({}), || git::create(&work))?;
             write(db, || {
                 self.checkpoint()?;
                 db.execute(
@@ -499,23 +504,28 @@ impl Worker<'_> {
                 )?;
                 Ok(())
             })?;
+            // This copy already has an immutable baseline. The sealed diff
+            // supplies its file list even if the provider hid index entries.
+            self.isolated = true;
+            return Ok(());
         }
-        self.baseline()
+        trace.measure("baseline", json!({}), || self.baseline())
     }
-    fn attempt(&mut self, settings: &mut Value) -> Result<String> {
+    fn attempt(&mut self, settings: &mut Value, trace: &mut Trace) -> Result<String> {
         self.sent = false;
+        self.kept = None;
+        if self.probes.has(self.agent()) {
+            // A fallback to a role's CLI. Not every CLI can run twice at the same time.
+            self.collect_probes(settings, trace)?;
+        }
         self.connecting = true;
-        let routes = self.routes(self.agent())?;
+        let routes = trace.measure("routes", json!({"agent":self.agent()}), || {
+            self.routes(self.agent())
+        })?;
         self.connecting = false;
-        self.prepare()?;
+        self.prepare(trace)?;
         let main = self.main();
-        let session = if main {
-            self.sessions.s(&self.session_key()).to_owned()
-        } else {
-            String::new()
-        };
-        let read_only = self.job["kind"] == "propose"
-            || readonly(self.job.s("kind"), &self.job.decode("spec")?, &self.profile);
+        let read_only = requests_read(self.job.s("kind"), &self.job.decode("spec")?);
         let native = self.job["kind"] == "main"
             && level(settings) == 3
             && providers::capabilities(self.agent()).parallel;
@@ -526,54 +536,101 @@ impl Worker<'_> {
         } else {
             Mode::Auto
         };
+        let follow = if self.job["kind"] == "work" && self.job.i("round") > 1 {
+            trace.measure("lineage", json!({}), || {
+                lineage::follow(self.db, &self.job, &self.profile, mode.name())
+            })?
+        } else {
+            None
+        };
+        let (session, account) = match &follow {
+            _ if main => (
+                self.sessions.s(&self.session_key()).to_owned(),
+                String::new(),
+            ),
+            Some(f) if !self.renew => (f.session.clone(), f.account.clone()),
+            _ => Default::default(),
+        };
+        let resume = !session.is_empty();
+        self.continuing = resume && !main;
+        let kept = lineage::keep(self.db, &self.job, self.agent(), mode.name())?;
         self.connecting = true;
-        let mut client = Session::new(
-            self.agent(),
-            Path::new(self.job.s("cwd")),
-            Options {
-                profile: self.profile.clone(),
-                session,
-                read_only,
-                native,
-                mode,
-                metered: true,
-                inbox: main,
-                ..Default::default()
-            },
-        )?;
+        let mut client = trace.measure("spawn", json!({"agent":self.agent()}), || {
+            Session::new(
+                self.agent(),
+                Path::new(self.job.s("cwd")),
+                Options {
+                    profile: self.profile.clone(),
+                    session,
+                    read_only,
+                    native,
+                    mode,
+                    metered: true,
+                    inbox: main,
+                    account,
+                    ..Default::default()
+                },
+            )
+        })?;
         let db = self.db;
         let result = (|| {
-            let models = client.start(&routes, self)?;
+            let models = trace.measure(
+                "start",
+                json!({"agent":self.agent(),"resume":resume}),
+                || client.start(&routes, self),
+            )?;
             if client.effective != mode {
                 self.emit(Effect::Mode(client.effective))?;
             }
             self.connecting = false;
             if self.job["kind"] == "plan" {
+                self.collect_probes(settings, trace)?;
                 self.remove_roles(settings, self.outdated(settings, self.agent(), &models))?;
                 if settings["roles"].as_object().is_some_and(|m| m.is_empty()) {
                     return Ok(r#"{"direct":true}"#.into());
                 }
             }
-            let (mut request, turns) = write(db, || {
-                self.checkpoint()?;
-                let request = prompt::instruction(db, &self.job, native)?;
-                let turns = if main {
-                    prompt::missed(db, &self.job, self.agent(), self.profile != self.chosen)?
+            let (mut request, turns) = trace.measure("context", json!({}), || {
+                // Git may take long in a large folder. Nobody else waits for that.
+                let job = self.job.clone();
+                let held = if main && resume {
+                    self.sessions.s(&self.session_key()).to_owned()
                 } else {
-                    vec![]
+                    String::new()
                 };
-                if main {
-                    mark_notes(db, self.cid(), "sent", &["queued", "sending"])?;
-                }
-                Ok((request, turns))
+                let facts = prompt::Facts::gather(db, &job, &held, &mut || self.tick(true))?;
+                write(db, || {
+                    self.checkpoint()?;
+                    let request = prompt::instruction(db, &self.job, native, &facts)?;
+                    let turns = if main {
+                        prompt::missed(db, &self.job, self.agent(), self.profile != self.chosen)?
+                    } else {
+                        vec![]
+                    };
+                    if main {
+                        mark_notes(db, self.cid(), "sent", &["queued", "sending"])?;
+                    }
+                    Ok((request, turns))
+                })
             })?;
             if !turns.is_empty() || self.unfinished.is_some() {
                 let context =
                     json!({"turns":turns,"unfinished":self.unfinished.as_deref().unwrap_or("")});
                 request = format!("{}{context}\n\n{request}", rules::HANDOFF);
             }
+            let mut fields = json!({"agent":self.agent()});
+            if let Some(follow) = &follow {
+                request = follow.introduce(resume, request);
+                let why = if self.renew { "refused" } else { follow.why };
+                fields["follow"] = json!(if resume { "session" } else { "brief" });
+                fields["why"] = json!(why);
+            }
+            fields["bytes"] = json!(request.len());
             self.sent = true;
-            let last = client.prompt(&request, self)?;
+            let last = trace.measure("prompt", fields, || client.prompt(&request, self));
+            trace.sent(client.calls, client.steers, std::mem::take(&mut self.waits));
+            let last = last?;
+            self.kept = kept.map(|k| k.ended(client.identity(), client.context));
             Ok(if self.job["kind"] == "main" {
                 client.answers.join("\n\n")
             } else {
@@ -587,13 +644,30 @@ impl Worker<'_> {
             })?;
         }
         self.meter.save(db, &self.job, &self.profile)?;
+        trace.measure("close", json!({"agent":self.agent()}), || {
+            drop(client);
+            Ok(())
+        })?;
         result
     }
 
-    fn answer(&mut self, settings: &mut Value) -> Result<String> {
+    fn answer(&mut self, settings: &mut Value, trace: &mut Trace) -> Result<String> {
         loop {
-            let reason = match self.attempt(settings) {
+            let reason = match self.attempt(settings, trace) {
                 Ok(answer) => return Ok(answer),
+                // The earlier session cannot go on. Nothing of this task was sent to it, so
+                // the same agent starts over with the brief, once.
+                Err(Problem(code @ ("resume" | "provider" | "interrupted")))
+                    if self.continuing && !self.sent =>
+                {
+                    self.renew = true;
+                    trace.measure(
+                        "recover",
+                        json!({"agent":self.agent(),"reason":code}),
+                        || self.tick(true),
+                    )?;
+                    continue;
+                }
                 // Once input has left the host, only an explicit final provider
                 // refusal allows another attempt. Never replay an uncertain turn.
                 Err(e) if self.connecting || matches!(e.0, "usage_limit" | "login") => e,
@@ -610,11 +684,13 @@ impl Worker<'_> {
             if self.job["kind"] == "plan" && reason.0 != "usage_limit" {
                 self.remove_roles(settings, broken)?;
             }
-            self.move_to(target, reason)?;
+            trace.measure("fallback", json!({"reason":reason.0}), || {
+                self.move_to(target, reason)
+            })?;
         }
     }
 
-    fn execute(&mut self) -> Result<()> {
+    fn execute(&mut self, trace: &mut Trace) -> Result<()> {
         self.tick(true)?;
         let db = self.db;
         let mut settings = self.job.decode("settings")?;
@@ -626,35 +702,55 @@ impl Worker<'_> {
         )?);
         if target != self.chosen {
             self.reason = reason;
-            self.move_to(target, reason.unwrap_or(Problem("unchecked")))?;
+            let cause = reason.unwrap_or(Problem("unchecked"));
+            trace.measure("fallback", json!({"reason":cause.0}), || {
+                self.move_to(target, cause)
+            })?;
         }
         if self.job["kind"] == "plan" {
-            self.probe(&mut settings)?;
+            self.probes = self.start_probes(&settings)?;
         }
-        let answer = self.answer(&mut settings)?;
+        let answer = self.answer(&mut settings, trace)?;
         self.tick(true)?;
         let path = Path::new(self.job.s("cwd"));
-        let files = if self.job.i("writer") == 1 {
-            git::changes(
-                path,
-                self.before.as_ref().ok_or(Problem("stale"))?,
-                &self.base,
-            )?
+        let mut files = if !self.isolated && self.job.i("writer") == 1 {
+            let (files, after) = trace.measure("changes", json!({}), || {
+                git::changes(
+                    path,
+                    self.before.as_ref().ok_or(Problem("stale"))?,
+                    &self.base,
+                )
+            })?;
+            if !self.main() {
+                self.basis = git::basis(&after, &git::head(path));
+            }
+            files
         } else {
             Vec::new()
+        };
+        let kept = match &self.kept {
+            Some(kept) => kept.seal(Path::new(self.job.s("cwd")), &files),
+            None => Value::Null,
         };
         let work = write(db, || {
             self.checkpoint()?;
             let work = db.opt("SELECT * FROM workspace WHERE task=?", [self.id()])?;
+            require(self.isolated == work.is_some(), "stale")?;
             if let Some(ref work) = work {
-                git::review(db, work)?;
+                files = trace.measure("gitReview", json!({}), || git::review(db, work))?;
             }
             let answer = prefix(&answer, 131072);
             db.execute(
-                "UPDATE task SET status='done',result=?,files=? WHERE id=? AND token=?",
+                "UPDATE task SET status='done',result=?,files=?,basis=? WHERE id=? AND token=?",
                 params![
                     answer,
                     json!(&files[..files.len().min(500)]).to_string(),
+                    // A copy is compared with its own starting point instead.
+                    if work.is_some() || self.basis.is_null() {
+                        String::new()
+                    } else {
+                        self.basis.to_string()
+                    },
                     self.id(),
                     self.job.s("token")
                 ],
@@ -682,24 +778,25 @@ impl Worker<'_> {
                     state: None,
                 }
                 .emit(db, self.cid(), self.id(), kind, &report)?;
+                lineage::save(db, &self.job, kept)?;
             }
+            trace.save(db, self.id())?;
             Ok(work.is_some())
         })?;
-        if work
-            && settings.flag("autoApply")
-            && files.len() < 50000
-            && git::in_scope(&files, &self.job.decode("spec")?["paths"])
-        {
+        if work && settings.flag("autoApply") {
             write(db, || {
                 let work = db.one("SELECT * FROM workspace WHERE task=?", [self.id()])?;
-                if work["status"] == "review"
-                    && db.exists(
-                        "SELECT 1 FROM run WHERE id=? AND status='running'",
-                        [self.job.s("run")],
-                    )?
-                    && git::apply(db, &work, work.s("digest")).is_err()
-                {
-                    event(db, self.cid(), self.id(), "conflict", work.s("path"))?;
+                // Only the sealed diff decides eligibility. The reporting list
+                // is truncated and may omit paths hidden in the copy's index.
+                if work["status"] == "review" && work.f("pending") > 0. {
+                    match trace.measure("apply", json!({}), || git::automatic(db, &work, None)) {
+                        Ok(()) | Err(Problem("stale")) => (),
+                        Err(e) if db.is_autocommit() => return Err(e),
+                        Err(_) => {
+                            event(db, self.cid(), self.id(), "conflict", work.s("path"))?;
+                        }
+                    }
+                    trace.save(db, self.id())?;
                 }
                 Ok(())
             })?;
@@ -731,7 +828,11 @@ pub fn worker(db: &Db, task: &str, token: &str) -> Result<()> {
         return Ok(());
     };
     let mut owner = Worker::new(db, job)?;
-    if let Err(e) = owner.execute() {
+    let mut trace = Trace::default();
+    if let Err(e) = owner.execute(&mut trace) {
+        if e.0 != "stale" {
+            check::forget(owner.agent(), Path::new(owner.job.s("path")));
+        }
         write(db, || {
             if db.exists(
                 "SELECT 1 FROM task WHERE id=? AND token=? AND status='running'",
@@ -741,6 +842,7 @@ pub fn worker(db: &Db, task: &str, token: &str) -> Result<()> {
                     owner.invalidate(owner.agent(), e.0)?;
                 }
                 fail(db, task, e.0)?;
+                trace.save(db, task)?;
             }
             Ok(())
         })?;

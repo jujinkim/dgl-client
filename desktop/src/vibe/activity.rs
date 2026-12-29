@@ -1364,7 +1364,7 @@ impl Desktop {
                     }),
             )
     }
-    pub(super) fn bottom_panel(&self, height: f32, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn bottom_panel(&mut self, height: f32, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
         let compact = height < COMPACT_HEIGHT;

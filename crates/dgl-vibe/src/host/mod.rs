@@ -46,9 +46,16 @@ fn detail(db: &Db, q: &Value) -> Result<Value> {
     } else if !target.is_empty() {
         path = git::target(&path, target)?;
     }
-    let mut info = if q["op"] == "diff" {
+    let name = if q["op"] == "diff" {
         let name = q.required("name")?;
         git::inside(&path, name)?;
+        Some(name)
+    } else {
+        None
+    };
+    let mut info = if let Some(work) = work.as_ref().filter(|w| w["status"] == "review") {
+        git::inspection(work, name)?
+    } else if let Some(name) = name {
         require(
             git::names(&git::status(&path)?).any(|item| item == name),
             "stale",
@@ -60,8 +67,7 @@ fn detail(db: &Db, q: &Value) -> Result<Value> {
             )?;
         }
         let data = git::patch(&path, &git::head(&path), Some(name), false)?;
-        require(data.len() <= 262144, "large")?;
-        json!({"file":name,"text":String::from_utf8_lossy(&data),"digest":digest(&data)})
+        git::diff_detail(name, &data)?
     } else {
         git::inspect(&path)?
     };

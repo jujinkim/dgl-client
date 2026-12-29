@@ -357,3 +357,116 @@ fn mismatched_responses_and_reused_ids_are_never_reinterpreted_as_new_messages()
     assert_eq!(s.receive(&mut ()), Err(Problem("protocol")));
     Ok(())
 }
+
+#[test]
+fn sent_turns_exclude_steering_control_and_acp_quota_messages() -> Result<()> {
+    let mock = Mock::default();
+    let mut codex = mock.codex()?;
+    codex.codex_steer(1, "extra")?;
+    codex.send(json!({"method":"turn/start"}))?;
+    assert_eq!((codex.calls, codex.steers), (2, 1));
+    let mut claude = mock.connect("Claude");
+    claude.send(json!({"type":"control_request"}))?;
+    claude.send(json!({"type":"user"}))?;
+    claude.send(json!({"type":"user","uuid":"note"}))?;
+    assert_eq!((claude.calls, claude.steers), (1, 1));
+    let mut acp = mock.connect("Agy");
+    acp.send(json!({"method":"session/prompt"}))?;
+    acp.send(json!({"method":"session/prompt","params":{"prompt":[{"text":"/usage"}]}}))?;
+    assert_eq!((acp.calls, acp.steers), (1, 0));
+    Ok(())
+}
+
+#[test]
+fn a_session_continues_only_for_the_login_that_made_it() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.connect("Codex");
+    assert_eq!(s.identity(), "");
+    s.signed_in("me".into())?;
+    let mine = s.identity();
+    assert!(!mine.is_empty() && !mine.contains("me"));
+    s.signed_in("other".into())?;
+    s.opts.account = mine.clone();
+    assert_eq!(s.signed_in("other".into()), Err(Problem("resume")));
+    s.signed_in("me".into())?;
+    // The same login proves nothing about a different session.
+    s.opts.session = "another".into();
+    assert_eq!(s.signed_in("me".into()), Err(Problem("resume")));
+    Ok(())
+}
+
+#[test]
+fn context_is_the_last_request_and_not_the_sum_of_a_turn() -> Result<()> {
+    let mock = Mock::default();
+    let mut codex = mock.codex()?;
+    codex.opts.metered = true;
+    let usage = |n: i64| json!({"inputTokens":n,"cachedInputTokens":0,"outputTokens":1});
+    for (thread, last) in [("thread", 50), ("thread", 70), ("helper", 900)] {
+        let p = json!({"threadId":thread,"turnId":"turn","tokenUsage":{"total":usage(5000),"last":usage(last)}});
+        codex.codex_notice("thread/tokenUsage/updated", &p, &mut ())?;
+    }
+    assert_eq!(codex.context, 71);
+    let mut claude = mock.connect("Claude");
+    claude.opts.metered = true;
+    for (id, input) in [("a", 40), ("b", 60)] {
+        let start = json!({"type":"message_start","message":{"id":id,"usage":{"input_tokens":input,"cache_read_input_tokens":5}}});
+        let end = json!({"type":"message_delta","delta":{},"usage":{"output_tokens":3}});
+        for event in [start, end] {
+            claude.handle(&json!({"type":"stream_event","event":event}), &mut ())?;
+        }
+    }
+    assert_eq!(claude.context, 68);
+    // Without a report per request, the total is the safe side.
+    let mut claude = mock.connect("Claude");
+    claude.opts.metered = true;
+    let usage = json!({"input_tokens":10,"cache_read_input_tokens":20,"output_tokens":3});
+    let result = json!({"type":"result","subtype":"success","result":"ok","usage":usage});
+    claude.handle(&result, &mut ())?;
+    assert_eq!(claude.context, 33);
+    assert_eq!(mock.connect("Grok").context, 0);
+    Ok(())
+}
+
+#[test]
+fn restricted_acp_sessions_override_host_defaults_even_on_resume() -> Result<()> {
+    for (agent, offered) in [("Grok", false), ("Agy", true), ("Agy", false)] {
+        let mock = Mock::default();
+        let mut s = mock.connect(agent);
+        s.opts.read_only = true;
+        s.opts.mode = Mode::Yolo;
+        s.opts.restrict(&capabilities(agent));
+        let modes = if offered {
+            json!([{"id":"plan"}])
+        } else {
+            json!([])
+        };
+        for (i, result) in [
+            json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}),
+            json!({"sessionId":"thread","modes":{"availableModes":modes}}),
+            json!({}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            mock.input
+                .borrow_mut()
+                .push_back(json!({"id":i+1,"jsonrpc":"2.0","result":result}));
+        }
+        let answer = s.acp_open(&mut ());
+        let out = mock.output.borrow();
+        assert_eq!(out[1]["method"], "session/load");
+        if agent == "Grok" {
+            answer?;
+            assert_eq!(
+                out[1]["params"]["_meta"],
+                json!({"autoMode":false,"yoloMode":false})
+            );
+        } else if offered {
+            answer?;
+            assert_eq!(out[2]["params"]["modeId"], "plan");
+        } else {
+            assert_eq!(answer, Err(Problem("permission_mode")));
+        }
+    }
+    Ok(())
+}

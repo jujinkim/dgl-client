@@ -41,3 +41,9 @@ CREATE TABLE IF NOT EXISTS spend(
 CREATE TABLE IF NOT EXISTS aside(
   id TEXT PRIMARY KEY, conversation TEXT REFERENCES conversation ON DELETE CASCADE, question INTEGER,
   profile TEXT, status TEXT DEFAULT 'queued', token TEXT DEFAULT '', heartbeat REAL DEFAULT 0);
+-- Optional v1 timing data. Older runners may still insert tasks without these rows.
+CREATE TABLE IF NOT EXISTS run_timing(
+  run TEXT PRIMARY KEY REFERENCES run ON DELETE CASCADE, userSeq INTEGER, ended REAL);
+CREATE TABLE IF NOT EXISTS task_timing(
+  task TEXT PRIMARY KEY REFERENCES task ON DELETE CASCADE, created REAL, started REAL,
+  finished REAL, reason TEXT, since REAL, waits TEXT DEFAULT '{}', admitMs REAL, spans TEXT);

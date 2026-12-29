@@ -182,11 +182,18 @@ impl VibeHostOverview {
                 }
             }
         }
+        // Prefer the runner's measured age on the device clock. Older
+        // snapshots only have wall times from the host.
         let started = self
-            .summaries
-            .iter()
-            .find(|s| s.project == self.project && s.conversation == self.conversation)
-            .and_then(|s| s.started)
+            .run_timing()
+            .and_then(|m| m.summary.since_ms)
+            .map(|start| start as f64 / 1000.)
+            .or_else(|| {
+                self.summaries
+                    .iter()
+                    .find(|s| s.project == self.project && s.conversation == self.conversation)
+                    .and_then(|s| s.started)
+            })
             .or_else(|| {
                 self.events
                     .iter()

@@ -181,9 +181,17 @@ fn reports_and_workspace_review_both_gate_dependent_tasks() -> Result<()> {
         [a.s("id")],
     )?;
     assert!(schedule(db, "p", "manager")?.1.is_none());
+    assert_eq!(
+        f.count("SELECT count(*) FROM task_timing WHERE reason='review'")?,
+        1
+    );
     db.execute("UPDATE workspace SET status='applied'", [])?;
     let c = take(db)?;
-    let prompt = prompt::instruction(db, &c, false)?;
+    let waits = db
+        .one("SELECT waits FROM task_timing WHERE task=?", [c.s("id")])?
+        .decode("waits")?;
+    assert!(waits["depends"].is_number() && waits["review"].is_number());
+    let prompt = prompt::instruction(db, &c, false, &Default::default())?;
     assert!(prompt.contains("first") && prompt.contains("second"));
     finish(db, &c, "third")?;
     assert!(schedule(db, "p", "manager")?.1.is_none());
@@ -209,6 +217,10 @@ fn parallel_writers_are_serialized_even_across_conversations() -> Result<()> {
     )?;
     let owner = take(db)?;
     assert!(schedule(db, "p", "manager")?.1.is_none());
+    assert_eq!(
+        f.count("SELECT count(*) FROM task_timing WHERE reason='writer'")?,
+        1
+    );
     finish(db, &owner, "answer")?;
     assert_eq!(take(db)?["conversation"], "second");
     Ok(())
@@ -224,7 +236,10 @@ fn a_new_message_invalidates_plans_made_before_it_arrived() -> Result<()> {
     assert_eq!(f.count("SELECT count(*) FROM task WHERE kind='work'")?, 0);
     let next = take(db)?;
     assert_eq!(next["kind"], "plan");
-    assert!(prompt::instruction(db, &next, false)?.contains("also check the import"));
+    assert!(
+        prompt::instruction(db, &next, false, &Default::default())?
+            .contains("also check the import")
+    );
     Ok(())
 }
 
@@ -256,7 +271,9 @@ fn plan_mode_always_waits_and_revision_reopens_only_the_proposal() -> Result<()>
             }
         );
         assert_eq!(next.decode("settings")?["proposal"], "approved");
-        assert!(prompt::instruction(db, &next, false)?.contains("revised plan"));
+        assert!(
+            prompt::instruction(db, &next, false, &Default::default())?.contains("revised plan")
+        );
     }
     Ok(())
 }
@@ -275,7 +292,7 @@ fn discussion_requires_two_distinct_roles_and_one_barrier_per_turn() -> Result<(
     finish(db, &one, "opinion one")?;
     let reply = take(db)?;
     assert_eq!(reply.decode("spec")?["turn"], 2);
-    let text = prompt::instruction(db, &reply, false)?;
+    let text = prompt::instruction(db, &reply, false, &Default::default())?;
     assert!(text.contains("opinion one") && text.contains("opinion two"));
     let bad = start(2, true, false)?;
     assert_eq!(
@@ -463,5 +480,383 @@ fn a_duplicate_plan_field_cannot_bypass_approval_or_replace_the_task_list() -> R
         f.count("SELECT count(*) FROM task WHERE kind <> 'plan'")?,
         0
     );
+    Ok(())
+}
+
+#[test]
+fn approved_tasks_accumulate_approval_and_capacity_wait_separately() -> Result<()> {
+    let f = start(2, false, false)?;
+    let db = &f.db;
+    lead(db, &plan(1, 2))?;
+    decide(db, &decision(&f.pending()?, true))?;
+    let first = take(db)?;
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    finish(db, &first, "first")?;
+    let next = take(db)?;
+    let waits = db
+        .one("SELECT waits FROM task_timing WHERE task=?", [next.s("id")])?
+        .decode("waits")?;
+    assert!(waits["approval"].is_number() && waits["slots"].is_number());
+    Ok(())
+}
+
+fn reports(prompt: &str) -> Value {
+    let data: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    data["reports"].clone()
+}
+
+#[test]
+fn planning_can_answer_at_once_but_never_replaces_an_approved_plan() -> Result<()> {
+    let answer = json!({"complete":"It is in main.rs."});
+    let f = start(2, false, false)?;
+    lead(&f.db, &answer)?;
+    assert_eq!(f.status()?, "done");
+    assert_eq!(f.count("SELECT count(*) FROM task")?, 1);
+    let said =
+        f.db.one("SELECT body FROM event WHERE kind='assistant'", [])?;
+    assert_eq!(said["body"], "It is in main.rs.");
+
+    let f = start(2, true, true)?;
+    let db = &f.db;
+    finish(db, &take(db)?, "the plan")?;
+    write(db, || decide(db, &decision(&f.pending()?, true)))?;
+    let plan = take(db)?;
+    let prompt = prompt::instruction(db, &plan, false, &Default::default())?;
+    assert!(prompt.contains(r#"{"complete"} is not accepted now"#));
+    assert_eq!(finish(db, &plan, &answer.to_string()), Err(Problem("plan")));
+    Ok(())
+}
+
+#[test]
+fn a_blocked_task_stops_only_what_builds_on_it_and_the_lead_is_asked_once() -> Result<()> {
+    let f = start(1, true, false)?;
+    let db = &f.db;
+    // Listed before what they depend on.
+    let graph = json!({"tasks":[task("d",&["c"]),task("c",&["a"]),task("a",&[]),task("b",&[]),task("e",&["b"])]});
+    lead(db, &graph)?;
+    let (a, b) = (take(db)?, take(db)?);
+    finish(db, &a, "**blocked**\n\nThe interface is missing.")?;
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    let left = "SELECT count(*) FROM task WHERE status='stopped'";
+    assert_eq!(f.count(left)?, 2);
+    assert_eq!(
+        f.count("SELECT count(*) FROM task WHERE skipped='blocked'")?,
+        2
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM task_timing WHERE finished IS NOT NULL AND started IS NULL")?,
+        2
+    );
+    finish(db, &b, "completed")?;
+    finish(db, &take(db)?, "Blocked users can sign in again.")?;
+    assert_eq!(f.count("SELECT count(*) FROM task WHERE kind='review'")?, 0);
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    let review = take(db)?;
+    assert_eq!(review["kind"], "review");
+    let reports = reports(&prompt::instruction(
+        db,
+        &review,
+        false,
+        &Default::default(),
+    )?);
+    let view: Vec<_> = reports
+        .list()
+        .iter()
+        .map(|r| (r.s("id"), r.flag("skipped"), r.s("outcome")))
+        .collect();
+    assert_eq!(
+        view,
+        [
+            ("d", true, ""),
+            ("c", true, ""),
+            ("a", false, "blocked"),
+            ("b", false, "completed"),
+            ("e", false, "")
+        ]
+    );
+    // What never ran does not use up the limit of the request.
+    finish(db, &review, &plan(1, 13).to_string())?;
+    assert_eq!(f.status()?, "running");
+    Ok(())
+}
+
+#[test]
+fn only_a_clear_first_line_is_an_outcome() {
+    for (text, expected) in [
+        ("completed", "completed"),
+        ("**Blocked**: tests fail", "blocked"),
+        ("## partial\nmore", "partial"),
+        ("\nblocked — needs a decision", "blocked"),
+        ("completed.\nblocked", "completed"),
+        ("Blocked users can sign in", ""),
+        ("Blocked, suspended, and active are account states.", ""),
+        ("Blocked-user filtering is working.", ""),
+        ("Blocked (legacy) is a label.", ""),
+        ("Blocked.example is a host.", ""),
+        ("완료\nblocked", ""),
+        ("", ""),
+    ] {
+        assert_eq!(prompt::outcome(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn prose_about_blocked_accounts_does_not_skip_verification() -> Result<()> {
+    let f = start(1, true, false)?;
+    let db = &f.db;
+    let graph = json!({"tasks":[task("a",&[]),task("b",&["a"]),task("verify",&["b"])]});
+    lead(db, &graph)?;
+    finish(db, &take(db)?, "Blocked-user filtering is working.")?;
+    finish(
+        db,
+        &take(db)?,
+        &format!("Blocked{}accounts work.", " ".repeat(510)),
+    )?;
+    assert_eq!(take(db)?.decode("spec")?["id"], "verify");
+    Ok(())
+}
+
+#[test]
+fn a_second_turn_is_only_left_out_when_everybody_names_the_same_option() -> Result<()> {
+    assert!(!prompt::agreed(&json!(["C", "C#"]), &["C", "C#"]));
+    let choice =
+        json!({"discuss":{"topic":"q","roles":["reader","builder"],"options":["Tabs","Panes"]}});
+    for (said, replies) in [
+        (["Tabs\nbecause", "**Tabs**\nas well"], 0),
+        (["Tabs\nbecause", "Panes\nbecause"], 2),
+        (["I would take Tabs", "Tabs"], 2),
+        (["Both", "Both"], 2),
+    ] {
+        let f = start(2, true, false)?;
+        let db = &f.db;
+        lead(db, &choice)?;
+        let first = [take(db)?, take(db)?];
+        let prompt = prompt::instruction(db, &first[0], false, &Default::default())?;
+        assert!(prompt.contains(r#""options":["Tabs","Panes"]"#));
+        for (job, text) in first.iter().zip(said) {
+            assert_eq!(
+                f.count("SELECT count(*) FROM task WHERE status='stopped'")?,
+                0
+            );
+            finish(db, job, text)?;
+        }
+        if replies == 0 {
+            assert!(schedule(db, "p", "manager")?.1.is_none());
+        } else {
+            for _ in 0..replies {
+                let job = take(db)?;
+                assert_eq!(job.decode("spec")?["turn"], 2);
+                finish(db, &job, "Tabs")?;
+            }
+            assert!(schedule(db, "p", "manager")?.1.is_none());
+        }
+        let review = take(db)?;
+        assert_eq!(review["kind"], "review");
+        let prompt = prompt::instruction(db, &review, false, &Default::default())?;
+        assert_eq!(reports(&prompt).list().len(), 2 + replies);
+        assert_eq!(
+            f.count("SELECT count(*) FROM task WHERE skipped='agreement'")?,
+            if replies == 0 { 2 } else { 0 }
+        );
+    }
+    for options in [
+        json!(["one"]),
+        json!(["a", "a"]),
+        json!(["a", "b\nc"]),
+        json!("a"),
+    ] {
+        let f = start(2, true, false)?;
+        let mut bad = choice.clone();
+        bad["discuss"]["options"] = options;
+        assert_eq!(lead(&f.db, &bad), Err(Problem("plan")));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_known_session_keeps_the_entire_goal_when_rules_are_shortened() -> Result<()> {
+    let f = start(2, true, false)?;
+    let db = &f.db;
+    let goal = format!(
+        "Begin here. {} 두 차례 토론하고 통합 검사 필수. {} The end.",
+        "x".repeat(7500),
+        "끝".repeat(1500)
+    );
+    db.execute("UPDATE run SET goal=?", [&goal])?;
+    let first = take(db)?;
+    db.execute("UPDATE task SET provider='session'", [])?;
+    let text = |job: &Value, session: &str| -> Result<String> {
+        let mut ticks = 0;
+        let facts = prompt::Facts::gather(db, job, session, &mut || {
+            ticks += 1;
+            Ok(())
+        })?;
+        prompt::instruction(db, job, false, &facts)
+    };
+    // The lead itself has not finished yet, so its session does not know the goal.
+    assert!(text(&first, "session")?.contains("The end."));
+    finish(db, &first, &plan(1, 1).to_string())?;
+    let job = take(db)?;
+    let long = format!("completed\n{}", "y".repeat(REPORT));
+    db.execute(
+        "UPDATE task SET files='[\"new.txt\"]' WHERE id=?",
+        [job.s("id")],
+    )?;
+    store::Event {
+        state: Some("failed"),
+        ..Default::default()
+    }
+    .emit(db, "c", job.s("id"), "tool", "cargo test")?;
+    finish(db, &job, &long)?;
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    let review = take(db)?;
+    add_note(db, review.s("run"), "c", &json!("also this"))?;
+    let (known, new) = (text(&review, "session")?, text(&review, "other")?);
+    assert!(known.starts_with(rules::AGAIN) && new.starts_with(rules::PLAN));
+    for prompt in [&known, &new] {
+        // Whatever the session cannot know yet is always complete.
+        assert!(prompt.contains(&goal) && prompt.contains("also this"));
+        let report = &reports(prompt)[0];
+        assert_eq!(report["outcome"], "completed");
+        assert_eq!(report["report"], json!(prefix(&long, REPORT)));
+        assert_eq!(report["cut"], true);
+        assert_eq!(report["files"], json!(["new.txt"]));
+        assert_eq!(report["tools"], json!({"done":0,"failed":1}));
+        assert!(prompt.contains(r#""roles":{"builder""#));
+    }
+    assert!(reports(&known)[0].get("goal").is_none());
+    assert_eq!(reports(&new)[0]["goal"], "check");
+    assert!(known.len() < new.len());
+    // Another agent took over in between: its decision is unknown to the first session.
+    db.execute(
+        "UPDATE task SET profile=? WHERE kind='plan'",
+        [profile("Claude").to_string()],
+    )?;
+    assert_eq!(text(&review, "session")?, new);
+    db.execute(
+        "UPDATE task SET provider='other',profile=? WHERE kind='plan'",
+        [profile("Codex").to_string()],
+    )?;
+    assert_eq!(text(&review, "session")?, new);
+    Ok(())
+}
+
+#[test]
+fn direct_work_keeps_requirements_outside_the_ends_of_a_long_goal() -> Result<()> {
+    let f = start(2, true, false)?;
+    let db = &f.db;
+    let goal = format!(
+        "{} Run the integration tests. {}",
+        "가".repeat(6000),
+        "나".repeat(900)
+    );
+    db.execute("UPDATE run SET goal=?", [&goal])?;
+    let plan = take(db)?;
+    db.execute("UPDATE task SET provider='session'", [])?;
+    finish(db, &plan, r#"{"direct":true}"#)?;
+    let main = take(db)?;
+    let facts = prompt::Facts::gather(db, &main, "session", &mut || Ok(()))?;
+    assert!(facts.known);
+    assert!(prompt::instruction(db, &main, false, &facts)?.contains(&goal));
+    Ok(())
+}
+
+#[test]
+fn late_note_handoff_keeps_the_active_request_beyond_the_history_budget() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    let chat = f.chat("c", 0)?;
+    event(db, "c", "", "user", &"old ".repeat(2000))?;
+    let goal = format!("{} Verify the final files.", "가".repeat(25000));
+    submit(
+        db,
+        &f.project()?,
+        &chat,
+        &json!(goal),
+        Submission::default(),
+    )?;
+    let first = take(db)?;
+    let prior = format!("{} No publishing.", "b".repeat(5000));
+    add_note(db, first.s("run"), "c", &json!(prior))?;
+    mark_notes(db, "c", "sent", &["queued"])?;
+    add_note(db, first.s("run"), "c", &json!("and run tests"))?;
+    finish(db, &first, "initial answer")?;
+    let late = take(db)?;
+    assert!(prompt::missed(db, &late, "Codex", false)?.is_empty());
+    let turns = prompt::missed(db, &late, "Claude", true)?;
+    assert_eq!(turns[0].s("text").chars().count(), REPORT);
+    assert!(turns[1]["text"] == goal);
+    assert!(turns[2]["text"] == prior);
+    assert_eq!(turns.len(), 3);
+    for _ in 0..50 {
+        add_note(db, late.s("run"), "c", &json!("keep the scope"))?;
+    }
+    mark_notes(db, "c", "sent", &["queued"])?;
+    add_note(db, late.s("run"), "c", &json!("final note"))?;
+    finish(db, &late, "follow-up")?;
+    let turns = prompt::missed(db, &take(db)?, "Claude", true)?;
+    assert!(turns[0]["text"] == goal && turns[1]["text"] == prior);
+    assert_eq!(
+        turns
+            .iter()
+            .filter(|t| t["text"] == "keep the scope")
+            .count(),
+        50
+    );
+    Ok(())
+}
+
+#[test]
+fn a_report_names_what_changed_after_its_task_looked() -> Result<()> {
+    let f = start(1, true, false)?;
+    let db = &f.db;
+    lead(db, &plan(3, 3))?;
+    let state = |f: &Fixture| -> Result<String> {
+        Ok(git::basis(&git::changed_files(&f.path)?, "").to_string())
+    };
+    let jobs = [take(db)?, take(db)?, take(db)?];
+    let early = state(&f)?;
+    std::fs::write(f.path.join("api.rs"), "new")?;
+    let late = state(&f)?;
+    // An older runner left nothing to compare with.
+    for (job, basis) in jobs.iter().zip([early, late, String::new()]) {
+        db.execute("UPDATE task SET basis=? WHERE id=?", [&basis, job.s("id")])?;
+        finish(db, job, "completed\nAll tests pass.")?;
+    }
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    let review = take(db)?;
+    let facts = prompt::Facts::gather(db, &review, "", &mut || Ok(()))?;
+    let reports = reports(&prompt::instruction(db, &review, false, &facts)?);
+    let later: Vec<_> = reports.list().iter().map(|r| r["later"].clone()).collect();
+    assert_eq!(later, [json!(["api.rs"]), Value::Null, json!("unknown")]);
+    Ok(())
+}
+
+#[test]
+fn requested_permissions_are_independent_of_sharing_and_invalid_decisions_never_grant_work()
+-> Result<()> {
+    for agent in providers::AGENTS {
+        let profile = profile(agent);
+        for kind in ["plan", "review", "propose", "work"] {
+            let spec = json!({"access":"read"});
+            assert!(requests_read(kind, &spec));
+            assert_eq!(
+                readonly(kind, &spec, &profile),
+                matches!(agent, "Codex" | "Claude")
+            );
+        }
+    }
+    assert!(!requests_read("main", &json!({})));
+    assert!(!requests_read("work", &json!({"access":"write"})));
+    for extra in [json!({"complete":"done"}), json!({"direct":true})] {
+        let f = start(2, false, false)?;
+        let mut mixed = plan(1, 1);
+        mixed.merge(extra);
+        assert_eq!(lead(&f.db, &mixed), Err(Problem("plan")));
+        assert_eq!(
+            f.count("SELECT count(*) FROM task WHERE kind IN ('work','main')")?,
+            0
+        );
+    }
     Ok(())
 }

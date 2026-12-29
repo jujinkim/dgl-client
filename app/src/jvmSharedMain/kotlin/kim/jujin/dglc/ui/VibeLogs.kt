@@ -159,8 +159,17 @@ internal fun logBlocks(body: String): List<String> = buildList {
     }
 }
 
+internal fun VibeHostOverview.logTiming(event: VibeEvent): List<VibeTimeLine> {
+    val timing = runTiming ?: return emptyList()
+    if (event.kind == "user" && timing.userSeq == event.seq) return listOf(timing.summary)
+    val lines = timing.tasks[event.task] ?: return emptyList()
+    val task = tasks.find { it.id == event.task } ?: return emptyList()
+    val name = listOf(task.spec.role, task.profile.profile()).filter(String::isNotEmpty).joinToString("  ·  ")
+    return if (name.isEmpty()) lines else listOf(VibeTimeLine(name)) + lines
+}
+
 @Suppress("DEPRECATION")
-@Composable private fun LogDetail(row: HomeLogRow?, error: String, retry: () -> Unit, close: () -> Unit) {
+@Composable private fun LogDetail(row: HomeLogRow?, timing: List<VibeTimeLine>, error: String, retry: () -> Unit, close: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val body = row?.event?.takeUnless { it.truncated }?.body
     AlertDialog(onDismissRequest = close, title = { Text(t("vibe.log_full")) }, text = {
@@ -169,6 +178,7 @@ internal fun logBlocks(body: String): List<String> = buildList {
             body != null -> {
                 val blocks = remember(body) { logBlocks(body) }
                 LazyColumn {
+                    if (timing.isNotEmpty()) item { TimingLines(timing); HorizontalDivider() }
                     items(blocks) { block ->
                         SelectionContainer {
                             Text(block.removeSuffix("\n"), fontFamily = FontFamily.Monospace,
@@ -203,7 +213,8 @@ internal fun logBlocks(body: String): List<String> = buildList {
     SideEffect { state.updateAnchor(matches.map { it.key }) }
     if (state.detail != null) {
         val row = rows.find { it.key == state.detail }
-        LogDetail(row, hosts[row?.host]?.homeError.orEmpty(), { if (row != null) fetch(row.host) }) { state.detail = null }
+        val timing = if (home || row == null) emptyList() else overview.logTiming(row.event)
+        LogDetail(row, timing, hosts[row?.host]?.homeError.orEmpty(), { if (row != null) fetch(row.host) }) { state.detail = null }
     }
     val active = state.filter != LogFilter()
     val loading = sources.values.any { it.homeLoading }

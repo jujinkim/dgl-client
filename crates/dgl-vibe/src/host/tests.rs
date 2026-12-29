@@ -243,6 +243,15 @@ fn home_paging_keeps_archived_sources_and_does_not_return_stream_rows() -> Resul
     let body = snapshot::home_bodies(db, &json!([top["seq"], stream, 999]))?;
     assert_eq!(body["events"][0]["body"], text);
     assert_eq!(body["missing"], json!([stream, 999]));
+    let seq = store::event(db, "c1", "", "sequential", "/repo")?;
+    db.execute(
+        "UPDATE event SET exchange=? WHERE seq=?",
+        params![json!({"reason":"sensitive"}).to_string(), seq],
+    )?;
+    let home = snapshot::home_page(db, seq + 1)?;
+    let rows = home["events"].list();
+    assert_eq!(rows.last().unwrap()["exchange"]["reason"], "sensitive");
+    assert!(rows[0].get("exchange").is_none());
     assert_eq!(
         snapshot::home_bodies(db, &json!([true])),
         Err(Problem("invalid"))
@@ -365,7 +374,11 @@ printf '$17|dgl-vibe-{key}|42\r\n'
     assert_eq!(mux::ensure(&f.db, &key, &mux), Err(Problem("owner")));
     f.db.execute("UPDATE project SET heartbeat=?", [now()])?;
     mux::ensure(&f.db, &key, &mux)?;
-    assert_eq!(std::fs::read_to_string(log)?, "list-sessions\n".repeat(4));
+    // Each refusal was confirmed under the lock. The live manager needs none.
+    assert_eq!(std::fs::read_to_string(&log)?, "list-sessions\n".repeat(7));
+    let other = store::open_path(&f.db_path)?;
+    write(&other, || mux::ensure(&f.db, &key, &mux))?;
+    assert_eq!(std::fs::read_to_string(log)?, "list-sessions\n".repeat(8));
     Ok(())
 }
 
@@ -394,5 +407,38 @@ printf '$3\twork | dev\t123:45:%%6\t%s\n' "$1""#.to_owned(),
             Err(Problem("stale"))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn metrics_are_opt_in_and_old_runs_stay_unmeasured() -> Result<()> {
+    let f = Fixture::new()?;
+    f.chat("c", 0)?;
+    // Reopen the previous schema with existing events, tasks and receipts.
+    f.db.execute_batch(
+        "DROP TABLE task_timing; DROP TABLE run_timing;
+        INSERT INTO run(id,conversation,settings,status) VALUES('r','c','{}','done');
+        INSERT INTO task(id,run,kind,status,spec,profile) VALUES('t','r','main','done','{}','{}');
+        INSERT INTO event(conversation,kind,body) VALUES('c','user','old');
+        INSERT INTO request VALUES('id','hash','{}');",
+    )?;
+    let db = store::open_path(&f.db_path)?;
+    let old = snapshot(&db, "c")?;
+    assert!(old.get("metrics").is_none());
+    let mut opt = snapshot::snapshot(
+        &db,
+        &json!({"project":"p","conversation":"c","metrics":true}),
+    )?;
+    assert_eq!(
+        opt.as_object_mut().unwrap().remove("metrics"),
+        Some(Value::Null)
+    );
+    assert_eq!(old, opt);
+    assert_eq!(old["events"][0]["body"], "old");
+    assert_eq!(old["tasks"][0]["id"], "t");
+    assert_eq!(
+        db.scalar::<String>("SELECT fingerprint FROM request", [])?,
+        "hash"
+    );
     Ok(())
 }

@@ -13,7 +13,7 @@ pub use worker::worker;
 
 use crate::{
     common::*,
-    git, observer, providers,
+    git, metrics, observer, providers,
     store::{self, Event, event, mark_notes, notes},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -177,10 +177,11 @@ fn add(
     profile: &Value,
     status: &str,
 ) -> Result<()> {
+    let id = uid();
     db.execute(
         "INSERT INTO task(id,run,round,kind,spec,profile,status) VALUES(?,?,?,?,?,?,?)",
         params![
-            uid(),
+            id,
             run,
             round,
             kind,
@@ -189,7 +190,7 @@ fn add(
             status
         ],
     )?;
-    Ok(())
+    metrics::created(db, &id, status, spec)
 }
 fn first_step(settings: &Value) -> &'static str {
     if settings.flag("orchestrate") {
@@ -251,7 +252,8 @@ pub fn submit(
         "INSERT INTO run(id,conversation,goal,settings,status) VALUES(?,?,?,?,'running')",
         params![run, cid, label(goal, REQUEST)?, settings.to_string()],
     )?;
-    event(db, cid, "", "user", goal.as_str().unwrap_or_default())?;
+    let seq = event(db, cid, "", "user", goal.as_str().unwrap_or_default())?;
+    metrics::submitted(db, &run, seq)?;
     leave_out(db, &run, cid, "", &mut settings, broken)?;
     add(
         db,
@@ -316,16 +318,23 @@ pub fn add_note(db: &Db, run: &str, cid: &str, text: &Value) -> Result<()> {
     }
     Ok(())
 }
+// Always request the restriction. Only a CLI that can enforce it may share a
+// folder with writers without isolation.
+pub fn requests_read(kind: &str, spec: &Value) -> bool {
+    matches!(kind, "propose" | "plan" | "review") || (kind == "work" && spec["access"] == "read")
+}
 pub fn readonly(kind: &str, spec: &Value, profile: &Value) -> bool {
-    let requested = matches!(kind, "propose" | "plan" | "review")
-        || (kind == "work" && spec["access"] == "read");
-    requested && providers::capabilities(profile.s("agent")).read_only
+    requests_read(kind, spec) && providers::capabilities(profile.s("agent")).read_only
 }
 
 pub fn stop(db: &Db, run: &str, failed: bool) -> Result<()> {
     db.execute(
         "UPDATE run SET status=? WHERE id=? AND status IN ('running','waiting','stopping')",
         [if failed { "failed" } else { "stopping" }, run],
+    )?;
+    db.execute(
+        "UPDATE workspace SET pending=0 WHERE pending>0 AND task IN (SELECT id FROM task WHERE run=?)",
+        [run],
     )?;
     db.execute(
         "UPDATE task SET status='stopped' WHERE run=? AND status IN ('proposed','queued')",
@@ -343,7 +352,7 @@ pub fn stop(db: &Db, run: &str, failed: bool) -> Result<()> {
         AND NOT EXISTS(SELECT 1 FROM task WHERE run=?1 AND status='running')",
         [run],
     )?;
-    Ok(())
+    metrics::stopped(db, run)
 }
 fn fail(db: &Db, task: &str, code: &str) -> Result<()> {
     let job = db.one("SELECT run,status FROM task WHERE id=?", [task])?;

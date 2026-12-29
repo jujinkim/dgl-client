@@ -45,6 +45,14 @@ fn layout(tasks: &[VibeTask], round: u32) -> Vec<Node<'_>> {
     nodes
 }
 
+fn task_status(p: theme::Palette, job: &VibeTask) -> (&'static str, &str, u32) {
+    if job.skipped.is_empty() {
+        status_style(p, &job.status)
+    } else {
+        ("↷", &job.skipped, p.muted)
+    }
+}
+
 fn task_fields(task: &VibeTask, target: &str, successors: &[&str]) -> (String, String) {
     let spec = &task.spec;
     let mut info = Vec::new();
@@ -201,7 +209,7 @@ impl Desktop {
             let job = node.task;
             let id = job.id.clone();
             let selected = current == id;
-            let (mark, status, color) = status_style(p, &job.status);
+            let (mark, status, color) = task_status(p, job);
             body = body.child(
                 self.vbutton(
                     format!("v-node-{id}").into(),
@@ -255,9 +263,22 @@ impl Desktop {
             .child(body)
     }
 
-    pub(super) fn task_view(&self, compact: bool, wide: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn task_view(&mut self, compact: bool, wide: bool, cx: &mut Context<Self>) -> Div {
+        let now = dgl_core::agent::now_ms();
+        // Reuse the foreground clock. A hidden/read-only panel never wakes
+        // the window, and a chat animation may already have an earlier tick.
+        if self.vibe.navigation.still.get().is_none()
+            && self
+                .vibe
+                .state()
+                .run_timing()
+                .is_some_and(|m| m.summary.since_ms.is_some())
+        {
+            self.vibe.progress_due.get_or_insert(now + 1000);
+        }
         let v = &self.vibe;
         let state = v.state();
+        let timing = state.run_timing();
         let current = v.task();
         let p = self.palette;
         let mut header = column().flex_shrink_0().when(!compact, |h| {
@@ -271,6 +292,48 @@ impl Desktop {
                 ),
             ))
         });
+        if let Some(m) = timing {
+            let label = m.summary.display(now);
+            if m.steps.is_empty() {
+                header = header.child(section(p, &label));
+            } else {
+                let run = state.run.clone();
+                let open = v.timing_open.as_ref() == Some(&run);
+                let detail = if open {
+                    m.steps
+                        .iter()
+                        .map(|s| s.display(now))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    String::new()
+                };
+                header = header.child(
+                    self.vbutton(
+                        "v-timing-toggle".into(),
+                        format!("{label}\n{detail}").into(),
+                        cx,
+                        move |s, _, _| s.vibe.timing_open = (!open).then(|| run.clone()),
+                    )
+                    .w_full()
+                    .h_auto()
+                    .min_h(px(36.))
+                    .px(px(GUTTER))
+                    .text_color(rgb(p.accent))
+                    .child(format!("{} {label}", if open { "▾" } else { "▸" })),
+                );
+                if open {
+                    header = header.child(
+                        div()
+                            .debug_selector(|| "v-timing-steps".into())
+                            .px(px(GUTTER))
+                            .pb_2()
+                            .text_size(px(12.))
+                            .child(detail),
+                    );
+                }
+            }
+        }
         let mut next = HashMap::<_, Vec<&str>>::new();
         for task in &state.tasks {
             for name in &task.spec.depends {
@@ -352,11 +415,18 @@ impl Desktop {
             let successors = next
                 .get(&(task.round, task.spec.id.as_str()))
                 .map_or(&[][..], Vec::as_slice);
-            let (summary, detail) = task_fields(task, &state.target, successors);
+            let (mut summary, detail) = task_fields(task, &state.target, successors);
+            if selected && let Some(lines) = timing.and_then(|m| m.tasks.get(&id)) {
+                for line in lines {
+                    summary.push('\n');
+                    summary.push_str(&line.display(now));
+                }
+            }
             let wait = match task.wait.as_str() {
+                _ if !state.connected => "",
                 "depends" => t("vibe.depends"),
                 "writer" => t("vibe.writer"),
-                "review" => t("vibe.review"),
+                "review" => t("vibe.wait_review"),
                 "slots" => t("vibe.slots"),
                 "approval" => t("vibe.waiting"),
                 "question" => t("vibe.question"),
@@ -364,12 +434,8 @@ impl Desktop {
                 _ => &task.wait,
             };
             let label = task_name(task);
-            let mut spoken = vec![
-                label.clone(),
-                status_style(p, &task.status).1.into(),
-                summary.clone(),
-                wait.into(),
-            ];
+            let (mark, status, color) = task_status(p, task);
+            let mut spoken = vec![label.clone(), status.into(), summary.clone(), wait.into()];
             if selected {
                 spoken.extend([
                     t("vibe.selected").into(),
@@ -398,7 +464,14 @@ impl Desktop {
                     row()
                         .w_full()
                         .gap_2()
-                        .child(badge(p, &task.status).max_w(relative(0.45)))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .truncate()
+                                .text_color(rgb(color))
+                                .child(format!("{mark} {status}"))
+                                .max_w(relative(0.55)),
+                        )
                         .children(self.logo(text(&task.profile["agent"]), 16.))
                         .child(title(label)),
                 )

@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.*
 import kim.jujin.dglc.core.t
 import kim.jujin.dglc.core.tr
 import kim.jujin.dglc.ui.VibeScreen.*
+import kotlinx.coroutines.delay
 
 private const val nodeWidth = 136
 private const val nodeHeight = 52
@@ -50,7 +51,13 @@ private val VibeTask.label get() = when (kind) {
     else -> "${spec.id}  ${spec.goal}"
 }
 
-private fun VibeTask.summary(next: List<String>): String {
+@Composable private fun TaskStatus(job: VibeTask) {
+    if (job.skipped.isEmpty()) VStatus(job.status)
+    else Text("↷ ${job.skipped}", fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1,
+        overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private fun VibeTask.summary(next: List<String>, connected: Boolean): String {
     val fields = buildList {
         if (kind == "work") add("${t("vibe.round")} $round")
         add("${t("vibe.model")}  ${profile.profile()}")
@@ -63,16 +70,49 @@ private fun VibeTask.summary(next: List<String>): String {
         add(fields.joinToString("  ·  "))
         if (spec.depends.isNotEmpty()) add("${t("vibe.parents")}  ${spec.depends.joinToString()}")
         if (next.isNotEmpty()) add("${t("vibe.children")}  ${next.joinToString()}")
-        when (wait) {
+        if (connected) when (wait) {
             "depends" -> add(t("vibe.depends"))
             "writer" -> add(t("vibe.writer"))
-            "review" -> add(t("vibe.review"))
+            "review" -> add(t("vibe.wait_review"))
             "slots" -> add(t("vibe.slots"))
             "approval" -> add(t("vibe.waiting"))
             "question" -> add(t("vibe.question"))
             "permission" -> add(t("vibe.permission"))
+            else -> if (wait.isNotEmpty()) add(wait)
         }
     }.joinToString("\n")
+}
+
+// Only this text recomposes each second. The list, graph and log filters
+// retain their snapshot, and a finished or off-screen interval owns no clock.
+@Composable private fun VibeTimeLine.currentText(): String {
+    if (sinceMs == null) return text
+    val now by produceState(System.currentTimeMillis(), sinceMs) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    return display(now)
+}
+
+@Composable internal fun TimingLines(lines: List<VibeTimeLine>) {
+    Column(Modifier.fillMaxWidth()) {
+        for (line in lines) Text(line.currentText(), fontSize = 13.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable private fun TimingHeader(timing: VibeTiming) {
+    var expanded by remember(timing.run) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = VibeInset)) {
+        if (timing.steps.isEmpty()) {
+            Text(timing.summary.currentText(), Modifier.padding(vertical = 8.dp), fontSize = 13.sp)
+        } else {
+            val label = (if (expanded) "▾ " else "▸ ") + timing.summary.currentText()
+            VAction(label, expanded, Modifier.fillMaxWidth(), maxLines = 3) { expanded = !expanded }
+            if (expanded) TimingLines(timing.steps)
+        }
+    }
 }
 
 internal fun VibeTask.details(target: String) = buildList {
@@ -133,7 +173,7 @@ internal fun VibeTask.details(target: String) = buildList {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AgentLogo(job.profile.str("agent"), 14.dp)
                         VLabel(job.spec.id, Modifier.widthIn(max = 52.dp).padding(horizontal = 6.dp))
-                        VStatus(job.status)
+                        TaskStatus(job)
                     }
                     Text(job.spec.goal, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                         lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -165,6 +205,7 @@ internal fun VibeTask.details(target: String) = buildList {
         LazyColumn(Modifier.fillMaxSize(), state = list) {
             items(s.approvals, key = { it.id }) { ApprovalRequest(it) }
             item {
+                s.runTiming?.let { TimingHeader(it) }
                 if (round != null) {
                     val label = "${t("vibe.graph")}  ·  ${t("vibe.round")} $round"
                     VAction(label, open, Modifier.fillMaxWidth().padding(horizontal = VibeInset)) { open = !open }
@@ -183,11 +224,14 @@ internal fun VibeTask.details(target: String) = buildList {
                         .padding(VibeInset, 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             AgentLogo(job.profile.str("agent"))
-                            VStatus(job.status)
+                            TaskStatus(job)
                         }
                         Text(job.label, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
-                        if (active) Text(job.summary(next[job.round to job.spec.id].orEmpty()), fontSize = 13.sp,
-                            lineHeight = 18.sp, color = if (active) colors.onSurface else colors.onSurfaceVariant)
+                        if (active) {
+                            Text(job.summary(next[job.round to job.spec.id].orEmpty(), s.connected),
+                                fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurface)
+                            s.runTiming?.tasks?.get(job.id)?.let { TimingLines(it) }
+                        }
                     }
                     if (active) {
                         VStrip {

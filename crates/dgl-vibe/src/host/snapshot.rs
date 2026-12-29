@@ -43,6 +43,7 @@ pub(super) fn home_page(db: &Db, before: i64) -> Result<Value> {
     require(before > 0, "invalid")?;
     let mut rows = db.many(
         "SELECT e.seq,e.time,e.kind,e.task,coalesce(nullif(e.agent,''),json_extract(t.profile,'$.agent'),'') AS agent,
+         CASE WHEN e.kind='sequential' THEN e.exchange END AS exchange,
          coalesce(e.state,'') AS state,substr(e.body,1,240) body,length(e.body)>240 AS truncated,c.project,e.conversation,c.name AS conversationName
          FROM event e JOIN conversation c ON c.id=e.conversation LEFT JOIN task t ON e.task=t.id
          WHERE e.kind!='stream' AND e.seq<? ORDER BY e.seq DESC LIMIT 121",
@@ -52,6 +53,11 @@ pub(super) fn home_page(db: &Db, before: i64) -> Result<Value> {
     rows.truncate(120);
     for e in &mut rows {
         e["truncated"] = json!(e.i("truncated") != 0);
+        if e["exchange"].is_string() {
+            e["exchange"] = e.decode("exchange")?;
+        } else {
+            e.as_object_mut().unwrap().remove("exchange");
+        }
     }
     rows.reverse();
     result["events"] = Value::Array(rows);
@@ -211,7 +217,7 @@ fn tasks(db: &Db, q: &Value, state: &Value, run: &Value, root: &Path) -> Result<
         .or_else(|| q.get("resultTask"))
         .and_then(Value::as_str);
     let mut tasks = db.many(
-        "SELECT id,coalesce(round,0) AS round,kind,spec,profile,origin,status,error,files,cwd,
+        "SELECT id,coalesce(round,0) AS round,kind,spec,profile,origin,status,skipped,error,files,cwd,
         CASE WHEN status='running' THEN coalesce(crew,0) ELSE 0 END AS crew,
         CASE WHEN id=? OR (kind IN ('main','propose') AND status='running') OR length(result)<=8192
             THEN result ELSE '' END AS result
@@ -225,7 +231,7 @@ fn tasks(db: &Db, q: &Value, state: &Value, run: &Value, root: &Path) -> Result<
             task[field] = task.decode(field)?;
         }
         if task["kind"] == "work" {
-            task["access"] = json!(if jobs::readonly("work", &task["spec"], &task["profile"]) {
+            task["access"] = json!(if jobs::requests_read("work", &task["spec"]) {
                 "read"
             } else {
                 "write"
@@ -285,7 +291,10 @@ fn tasks(db: &Db, q: &Value, state: &Value, run: &Value, root: &Path) -> Result<
                 } else if full {
                     "slots"
                 } else if !jobs::readonly(task.s("kind"), spec, &task["profile"])
-                    && store::busy(db, &root.join(state.s("target")).join(spec.s("target")))?
+                    && store::writer_waits(
+                        db,
+                        &root.join(state.s("target")).join(spec.s("target")),
+                    )?
                 {
                     "writer"
                 } else {
@@ -382,6 +391,9 @@ pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
         [cid.as_str(), run.s("id")],
     )?);
     state["tasks"] = tasks(db, q, &state, &run, &root.ok_or(Problem("stale"))?)?;
+    if q.flag("metrics") {
+        state["metrics"] = crate::metrics::snapshot(db, &run, state["tasks"].list())?;
+    }
     events(
         db,
         &cid,

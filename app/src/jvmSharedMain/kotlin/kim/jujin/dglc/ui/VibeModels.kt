@@ -40,6 +40,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val run: String = "",
     val status: String = "",
     val progress: VibeProgress? = null,
+    val timing: VibeTiming? = null,
     val target: String = "",
     val seq: Long = 0,
     val git: JsonElement = JsonNull,
@@ -50,6 +51,24 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val older: Boolean = false,
 ) {
     val running: Boolean get() = status in listOf("running", "waiting", "stopping")
+    val runTiming get() = timing?.takeIf { connected && run.isNotEmpty() && it.run == run }
+}
+
+// The core validates the metrics version and converts only live clocks to device time.
+@Serializable internal data class VibeTiming(
+    val run: String,
+    val userSeq: Long? = null,
+    val summary: VibeTimeLine,
+    val steps: List<VibeTimeLine> = emptyList(),
+    val tasks: Map<String, List<VibeTimeLine>> = emptyMap(),
+)
+
+@Serializable internal data class VibeTimeLine(val text: String, val sinceMs: Long? = null) {
+    fun display(now: Long): String {
+        val seconds = (now - (sinceMs ?: return text)).coerceAtLeast(0) / 1000
+        return text + "  " + (seconds / 60).toString().padStart(2, '0') + ":" +
+            (seconds % 60).toString().padStart(2, '0')
+    }
 }
 
 @Serializable internal data class VibeProgress(
@@ -186,6 +205,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val cwd: String = "",
     val result: String = "",
     val wait: String = "",
+    val skipped: String = "",
     val crew: Int = 0,
     val links: List<String> = emptyList(),
     val blocks: List<VibeBlock> = emptyList(),

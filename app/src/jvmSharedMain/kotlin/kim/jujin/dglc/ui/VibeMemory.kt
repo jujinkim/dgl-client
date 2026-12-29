@@ -203,7 +203,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         generations.remove(id)
         val old = hosts[id] ?: return
         val error = t(if (old.busy) "vibe.uncertain" else "vibe.offline")
-        accept(id, old.copy(version = 0, connected = false, busy = false, progress = null, ack = "", error = error,
+        accept(id, old.copy(version = 0, connected = false, busy = false, progress = null, timing = null, ack = "", error = error,
             references = null, folders = null, imports = emptyList(), homeLoading = false, detail = null, checkingAgents = emptyList(),
             checkingUsage = emptyList()))
     }

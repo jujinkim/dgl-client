@@ -134,6 +134,7 @@ impl Session {
         self.codex_hello(sink)?;
         let account = self.rpc("account/read", json!({"refreshToken":false}), sink)?;
         require(nonempty(account["account"].s("type")), "login")?;
+        self.signed_in(account["account"].to_string())?;
         self.start_meter();
         let entries = self.rpc("hooks/list", json!({"cwds":[self.cwd]}), sink)?;
         require(
@@ -546,6 +547,9 @@ impl Session {
                     ["inputTokens", "cachedInputTokens", "outputTokens"],
                 )
             });
+            if !self.foreign(p) {
+                self.context = last.input + last.output;
+            }
             let before = self
                 .codex
                 .before

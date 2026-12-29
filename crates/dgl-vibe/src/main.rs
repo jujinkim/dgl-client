@@ -5,6 +5,7 @@ mod editor;
 mod git;
 mod host;
 mod jobs;
+mod metrics;
 mod observer;
 mod process;
 mod providers;

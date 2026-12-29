@@ -21,11 +21,20 @@ record!(VibeHostOverview {
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, progress:Option<VibeProgress>, target:String, seq:u64,
+    /// Derived locally from the runner's optional, versioned observations.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    timing:Option<VibeTiming>,
     /// A Home summary carries forward the last detail at its original sequence.
     #[serde(skip)] cached_detail_seq:Option<u64>,
     git:Value, detail:Option<VibeDetail>, older:bool, references:Option<VibeReferences>,
     folders:Option<VibeFolders>, imports:Vec<VibeImport>
 });
+record!(VibeTiming {
+    #[serde(skip)] complete:bool,
+    run:String, user_seq:Option<u64>, summary:VibeTimeLine,
+    steps:Vec<VibeTimeLine>, tasks:BTreeMap<String,Vec<VibeTimeLine>>
+});
+record!(VibeTimeLine { text:String, since_ms:Option<i64> });
 record!(VibeProgress {
     phase:String, agents:String, detail:String, started:Option<f64>, animated:bool
 });
@@ -117,6 +126,8 @@ impl VibeAgent {
 record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, paths:Vec<String>,
     access:String, target:String, done:String, turn:u32 });
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, origin:Value, access:String, status:String, error:String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    skipped:String,
     files:Vec<String>, cwd:String, result:String, wait:String, crew:u32, blocks:Vec<VibeBlock>, links:Vec<String> });
 impl VibeTask {
     /// Its words go straight to the chat. The other steps of the main agent only write JSON.
@@ -132,7 +143,9 @@ record!(VibeMember {
 // its members and their statements. The event's agent is the sender.
 // The answer to a side question repeats that question.
 record!(VibeExchange { peer:String, name:String, role:String, done:String, depends:Vec<String>, turn:u32,
-    members:Vec<VibeMember>, excerpt:String, question:String });
+    members:Vec<VibeMember>, excerpt:String, question:String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    reason:String });
 record!(VibeEvent { seq:u64, task:String, kind:String, body:String, time:Option<f64>, agent:String, model:String, state:String,
     exchange:Option<VibeExchange>, truncated:bool, more_before:bool,
     project:String, conversation:String, conversation_name:String });

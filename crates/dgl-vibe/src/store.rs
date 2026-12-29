@@ -37,9 +37,17 @@ pub fn open_path(path: &Path) -> Result<Db> {
             ("event", "agent", "TEXT"),
             ("task", "origin", "TEXT"),
             ("task", "crew", "INTEGER DEFAULT 0"),
+            // The state of the folder that a task without a copy reported on.
+            ("task", "basis", "TEXT DEFAULT ''"),
+            ("task", "skipped", "TEXT DEFAULT ''"),
             ("event", "exchange", "TEXT"),
             ("event", "model", "TEXT"),
             ("event", "state", "TEXT"),
+            // The user's commit under a snapshot, the process that made the tree,
+            // and when its automatic apply was last seen alive.
+            ("workspace", "head", "TEXT DEFAULT ''"),
+            ("workspace", "owner", "TEXT DEFAULT ''"),
+            ("workspace", "pending", "REAL DEFAULT 0"),
         ] {
             if !db.exists(
                 "SELECT 1 FROM pragma_table_info(?) WHERE name=?",
@@ -67,6 +75,26 @@ pub fn write<T>(db: &Db, op: impl FnOnce() -> Result<T>) -> Result<T> {
     let value = op()?;
     tx.commit()?;
     Ok(value)
+}
+
+/// Let every other process write during slow host work inside `write`. This commits
+/// what the caller did so far, so call it only where that part stands on its own,
+/// and check every row again afterwards.
+pub fn unlocked<T>(db: &Db, op: impl FnOnce() -> Result<T>) -> Result<T> {
+    if db.is_autocommit() {
+        return op();
+    }
+    db.execute_batch("COMMIT")?;
+    let result = op();
+    let mut lock = db.execute_batch("BEGIN IMMEDIATE");
+    for _ in 0..3 {
+        if lock.is_ok() {
+            break;
+        }
+        lock = db.execute_batch("BEGIN IMMEDIATE");
+    }
+    lock?;
+    result
 }
 
 pub fn read<T>(db: &Db, op: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -184,19 +212,47 @@ pub fn approval(db: &Db, run: &str, task: &str, kind: &str, body: &Value) -> Res
     )?;
     Ok(id)
 }
-pub fn busy(db: &Db, path: &Path) -> Result<bool> {
+fn overlaps(rows: &[Value], path: &Path) -> bool {
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    for row in db.many(
-        "SELECT cwd FROM task WHERE writer=1 AND status='running'",
+    rows.iter().any(|row| {
+        let used = Path::new(row.s("path"));
+        let used = dunce::canonicalize(used).unwrap_or_else(|_| used.to_owned());
+        path.starts_with(&used) || used.starts_with(&path)
+    })
+}
+/// A task may write anywhere in its folder. The paths in its plan are a model's
+/// promise, so they never allow a second writer in the same or a nested folder.
+pub fn busy(db: &Db, path: &Path) -> Result<bool> {
+    let rows = db.many(
+        "SELECT cwd AS path FROM task WHERE writer=1 AND status='running'",
         [],
-    )? {
-        let cwd = Path::new(row.s("cwd"));
-        let cwd = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        if path.starts_with(&cwd) || cwd.starts_with(&path) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    )?;
+    Ok(overlaps(&rows, path))
+}
+
+/// An automatic apply that has not been seen for this long lost its worker.
+pub const INTEGRATION: f64 = 60.;
+/// Finished work is on its way into this folder and goes before the next writer.
+pub fn integrating(db: &Db, path: &Path) -> Result<bool> {
+    let rows = db.many(
+        "SELECT w.source AS path FROM workspace w JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run
+         WHERE w.status='review' AND w.pending>=? AND r.status='running'",
+        [now() - INTEGRATION],
+    )?;
+    Ok(overlaps(&rows, path))
+}
+/// Admission and fallback must give a pending integration the same priority.
+pub fn writer_waits(db: &Db, path: &Path) -> Result<bool> {
+    Ok(busy(db, path)? || integrating(db, path)?)
+}
+/// Changes with every apply. Whatever was read from the folder before is outdated.
+pub fn epoch(db: &Db, source: &Path) -> Result<String> {
+    Ok(db
+        .opt(
+            "SELECT digest FROM applied WHERE source=?",
+            [path_text(source)?],
+        )?
+        .map_or_else(String::new, |row| row.s("digest").to_owned()))
 }
 
 pub fn blocked(db: &Db, agent: &str, model: &str) -> Result<f64> {
@@ -271,6 +327,64 @@ mod tests {
         assert_eq!(blocked(db, "Agy", "basic")?, 0.);
         save_limits(db, "Agy", &json!([{"scope":"pro","used":10.0}]))?;
         assert_eq!(blocked(db, "Agy", "pro")?, 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn unlocked_work_keeps_what_came_before_and_takes_the_lock_again() -> Result<()> {
+        let f = crate::test_support::Fixture::new()?;
+        let other = open_path(&f.db_path)?;
+        let add = |db: &Db, id: &str| db.execute("INSERT INTO request(id) VALUES(?)", [id]);
+        let result = write(&f.db, || {
+            add(&f.db, "before")?;
+            unlocked(&f.db, || {
+                assert!(other.exists("SELECT 1 FROM request WHERE id='before'", [])?);
+                write(&other, || Ok(add(&other, "meanwhile")?))
+            })?;
+            assert!(!f.db.is_autocommit());
+            add(&f.db, "after")?;
+            Err::<(), _>(Problem("stale"))
+        });
+        assert_eq!(result, Err(Problem("stale")));
+        assert_eq!(f.count("SELECT count(*) FROM request")?, 2);
+        assert!(!f.db.exists("SELECT 1 FROM request WHERE id='after'", [])?);
+        // An error of the work itself still leaves the caller under the lock.
+        write(&f.db, || {
+            let failed = unlocked(&f.db, || Err::<(), _>(Problem("git")));
+            assert_eq!(failed, Err(Problem("git")));
+            assert!(!f.db.is_autocommit());
+            Ok(())
+        })?;
+        assert_eq!(unlocked(&f.db, || Ok(f.db.is_autocommit())), Ok(true));
+        Ok(())
+    }
+
+    #[test]
+    fn a_writer_owns_its_folder_and_every_folder_inside_and_around_it() -> Result<()> {
+        let f = crate::test_support::Fixture::new()?;
+        let used = f.path.join("a/b");
+        std::fs::create_dir_all(&used)?;
+        std::fs::create_dir(f.path.join("a/bc"))?;
+        f.db.execute(
+            "INSERT INTO task(id,status,writer,cwd) VALUES('t','running',1,?)",
+            [path_text(&used)?],
+        )?;
+        for (path, blocked) in [
+            ("a/b", true),
+            ("a", true),
+            ("", true),
+            ("a/b/new", true),
+            ("a/bc", false),
+        ] {
+            assert_eq!(busy(&f.db, &f.path.join(path))?, blocked, "{path}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&used, f.path.join("alias"))?;
+            assert!(busy(&f.db, &f.path.join("alias"))?);
+        }
+        f.db.execute("UPDATE task SET writer=0", [])?;
+        assert!(!busy(&f.db, &used)?);
         Ok(())
     }
 

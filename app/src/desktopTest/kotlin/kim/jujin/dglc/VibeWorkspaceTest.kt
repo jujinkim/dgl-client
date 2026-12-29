@@ -1112,12 +1112,14 @@ class VibeWorkspaceTest {
         val view = VibeMemory()
         view.host = "lab"
         val draft = VibeHostOverview(project = "p", connected = true, installed = true)
+        assertNull(draft.runTiming)
         assertNull(draft.accepting(command("file")).progress)
         val sending = draft.accepting(command("send"))
         assertEquals(VibeProgress("vibe.sending", animated = true), sending.progress)
         view.accept(view.host, sending)
         val live = vibeJson.decodeFromString<VibeHostOverview>("""{
-            "project":"p","conversation":"new","status":"running","connected":true,"installed":true,
+            "project":"p","conversation":"new","status":"running","connected":true,"installed":true,"run":"r",
+            "timing":{"run":"r","userSeq":3,"summary":{"text":"max 2","sinceMs":10500}},
             "progress":{"phase":"vibe.working","agents":"Codex","detail":"Read file","started":10.5,"animated":true},
             "messages":[{"seq":1,"role":"tool","agent":"Agy","model":"Gemini Pro","state":"running","body":"Read file"},
                         {"seq":2,"role":"tool","agent":"Codex","state":"declined","body":"Read file"},{"seq":3,"role":"user"}]
@@ -1137,11 +1139,18 @@ class VibeWorkspaceTest {
         assertNull(elapsedTurn(start, 9000))
         assertEquals("00:00", elapsedTurn(start, 10500))
         assertEquals("01:03", elapsedTurn(start, 74000))
+        val timer = assertNotNull(view.overview.runTiming).summary
+        assertEquals("max 2  01:03", timer.display(74000))
+        assertEquals(listOf(timer), live.logTiming(VibeEvent(seq = 3, kind = "user")))
+        assertTrue(live.logTiming(VibeEvent(seq = 1, kind = "user")).isEmpty())
+        assertNull(live.copy(run = "next").runTiming)
+        assertNull(live.copy(connected = false).runTiming)
         assertEquals(activity, live.accepting(command("older")).progress)
         assertEquals("vibe.stopping", live.accepting(command("stop")).progress?.phase)
         assertEquals(activity, live.accepting(command("send")).progress, "Another message does not hide the work")
         view.unbind(view.host)
         assertNull(view.overview.progress)
+        assertNull(view.overview.timing)
         view.accept(view.host, draft)
         assertNull(view.overview.progress)
     }
@@ -1388,10 +1397,13 @@ class VibeWorkspaceTest {
         val view = VibeMemory()
         val host = vibeJson.decodeFromString<VibeHostOverview>("""{
             "connected":true, "installed":true, "project":"p", "conversation":"c", "run":"r",
+            "timing":{"run":"r","summary":{"text":"max 3  ·  12.34 s"},
+              "steps":[{"text":"prompt  2.34 s"}],
+              "tasks":{"a":[{"text":"Git worktree  ✓"},{"text":"⏳  —"}]}},
             "tasks":[
-              {"id":"old","kind":"work","round":1,"spec":{"id":"a"}},
-              {"id":"a","kind":"work","round":2,"stage":2,"wait":"depends",
-               "spec":{"id":"join","depends":["b","c"],"paths":["tests"],"done":"All tests pass"}},
+              {"id":"old","kind":"work","round":1,"status":"stopped","skipped":"Parents · blocked","spec":{"id":"a"}},
+              {"id":"a","kind":"work","round":2,"stage":2,"wait":"depends","profile":{"agent":"Claude","model":"sonnet"},
+               "spec":{"id":"join","role":"reviewer","depends":["b","c"],"paths":["tests"],"done":"All tests pass"}},
               {"id":"b","kind":"work","round":2,"spec":{"id":"a"}},
               {"id":"c","kind":"work","round":2,"stage":1,"spec":{"id":"b","depends":["a"]}},
               {"id":"d","kind":"work","round":2,"stage":1,"spec":{"id":"c","depends":["a"]}},
@@ -1418,6 +1430,29 @@ class VibeWorkspaceTest {
         assertEquals("join", selected.spec.id)
         assertTrue(selected.details(".").contains("All tests pass"))
         assertEquals("depends", selected.wait)
+        val timing = assertNotNull(host.runTiming)
+        assertEquals("max 3  ·  12.34 s", timing.summary.display(Long.MAX_VALUE))
+        assertEquals("Parents · blocked", host.tasks.first().skipped)
+        assertTrue(selected.skipped.isEmpty())
+        driveVibePanel(360, 960, content = { view.TaskList() }) {
+            assertTrue(nodes().withText("prompt  2.34 s").isEmpty())
+            assertEquals(1, nodes().withText("↷ Parents · blocked").size)
+            val header = nodes().vibeControl("▸ " + timing.summary.text)
+            assertTrue(header.config[SemanticsActions.OnClick].action!!.invoke())
+            render()
+            assertEquals(1, nodes().withText("prompt  2.34 s").size)
+            assertEquals(1, nodes().withText("Git worktree  ✓").size)
+            assertEquals(1, nodes().withText("⏳  —").size)
+        }
+        assertEquals(1, requests.size, "Expanding timings must not send another request")
+        assertTrue(host.logTiming(host.events.last()).isEmpty())
+        assertEquals("reviewer  ·  Claude · sonnet", host.logTiming(host.events.first()).first().text)
+        view.logState.detail = "lab:7"
+        inspectVibePanel(390, 720, content = { view.LogView() }) { nodes ->
+            assertEquals(1, nodes.withText("Git worktree  ✓").size)
+            assertEquals(1, nodes.withText("tests").size)
+        }
+        view.logState.detail = null
         assertNull(view.logState.detail)
         assertEquals(listOf(7L), host.events.filter { view.logState.filter.matches(HomeLogRow("lab","",it),0) }.map { it.seq })
         assertFalse(view.logState.filter.matches(HomeLogRow("other","",host.events.first()),0))

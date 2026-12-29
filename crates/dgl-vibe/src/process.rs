@@ -68,11 +68,15 @@ pub fn terminate(child: &mut Child) {
         use rustix::process::{Pid, Signal, kill_process_group};
         if let Some(pid) = Pid::from_raw(child.id() as i32) {
             let _ = kill_process_group(pid, Signal::TERM);
-            for _ in 0..100 {
+            // Most CLIs end within a few milliseconds. Every job waits here once.
+            let end = Instant::now() + Duration::from_secs(2);
+            let mut pause = Duration::from_millis(1);
+            while Instant::now() < end {
                 if matches!(child.try_wait(), Ok(Some(_))) {
                     return;
                 }
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(20));
             }
             let _ = kill_process_group(pid, Signal::KILL);
         }
@@ -151,4 +155,33 @@ pub fn run(cmd: &mut Command, input: Option<&[u8]>, seconds: u64, limit: usize) 
         let _ = child.wait();
     }
     result
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ending_a_session_reaps_its_whole_group_without_a_fixed_pause() -> Result<()> {
+        let mut cmd = Command::new("/bin/sh");
+        isolate(quiet(&mut cmd).args(["-c", "/bin/sleep 20 & echo $!; wait"]));
+        let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+        let mut line = [0; 16];
+        let n = child.stdout.take().unwrap().read(&mut line)?;
+        let helper: i32 = std::str::from_utf8(&line[..n])
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let start = Instant::now();
+        terminate(&mut child);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(child.try_wait()?.is_some());
+        let helper = rustix::process::Pid::from_raw(helper).unwrap();
+        while rustix::process::test_kill_process(helper).is_ok() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
 }

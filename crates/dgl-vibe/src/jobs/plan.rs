@@ -76,7 +76,7 @@ fn validate_plan(mut plan: Value, settings: &Value, path: &Path) -> Result<(Vec<
 
 fn discussion(talk: &Value, settings: &Value) -> Result<Vec<Value>> {
     require(
-        settings.flag("discuss") && talk.only(&["topic", "roles", "turns"]),
+        settings.flag("discuss") && talk.only(&["topic", "roles", "turns", "options"]),
         "plan",
     )?;
     let topic = label(&talk["topic"], 8192)?;
@@ -90,6 +90,17 @@ fn discussion(talk: &Value, settings: &Value) -> Result<Vec<Value>> {
         (2..=4).contains(&roles.len()) && (1..=2).contains(&turns),
         "plan",
     )?;
+    let options = &talk["options"];
+    if !options.is_null() {
+        require((2..=4).contains(&options.list().len()), "plan")?;
+        for (i, name) in options.list().iter().enumerate() {
+            let text = label(name, 120).map_err(|_| Problem("plan"))?;
+            require(
+                !text.contains('\n') && !options.list()[..i].contains(name),
+                "plan",
+            )?;
+        }
+    }
     let mut tasks = Vec::new();
     for turn in 1..=turns {
         let mut seen = HashSet::new();
@@ -104,10 +115,12 @@ fn discussion(talk: &Value, settings: &Value) -> Result<Vec<Value>> {
                 seen.insert(role) && settings["roles"].get(role).is_some(),
                 "plan",
             )?;
-            tasks.push(
-                json!({"id":format!("{role} {turn}"),"role":role,"turn":turn,"goal":topic,
-                "access":"read","paths":["."],"target":".","done":"","depends":deps}),
-            );
+            let mut spec = json!({"id":format!("{role} {turn}"),"role":role,"turn":turn,"goal":topic,
+                "access":"read","paths":["."],"target":".","done":"","depends":deps});
+            if !options.is_null() {
+                spec["options"] = options.clone();
+            }
+            tasks.push(spec);
         }
     }
     Ok(tasks)
@@ -127,9 +140,11 @@ fn finish_plan(db: &Db, job: &Value, answer: &str, settings: &Value) -> Result<O
     let plan = providers::parse(input.strip_suffix(fence).unwrap_or(input).as_bytes())
         .map_err(|_| Problem("plan"))?;
     let past = db.many(
-        "SELECT round,spec FROM task WHERE run=? AND kind='work'",
+        "SELECT round,spec,status FROM task WHERE run=? AND kind='work'",
         [run],
     )?;
+    // What was left out never cost an agent run.
+    let spent = past.iter().filter(|t| t["status"] != "stopped").count();
     let mut talked = BTreeSet::new();
     let mut delegated = false;
     for t in &past {
@@ -139,7 +154,9 @@ fn finish_plan(db: &Db, job: &Value, answer: &str, settings: &Value) -> Result<O
             delegated = true;
         }
     }
-    if plan.flag("direct") && !delegated {
+    // A final answer or direct action must not swallow a conflicting task list
+    // or discussion that would have required approval.
+    if plan.flag("direct") && !delegated && plan.exact(&["direct"]) {
         add(
             db,
             run,
@@ -152,16 +169,22 @@ fn finish_plan(db: &Db, job: &Value, answer: &str, settings: &Value) -> Result<O
         event(db, cid, task, "plan", "0")?;
         return Ok(None);
     }
-    if job["kind"] == "review" && !plan.s("complete").is_empty() {
+    // Planning can already have answered. An approved plan still has to be carried out.
+    let answers = job["kind"] == "review" || settings["proposal"] != "approved";
+    if answers && plan.exact(&["complete"]) && !plan.s("complete").is_empty() {
         return Ok(Some(label(&plan["complete"], 131072)?.to_owned()));
     }
+    require(
+        plan.only(&["tasks", "parallel"]) || plan.exact(&["discuss"]),
+        "plan",
+    )?;
     let talk = plan["discuss"].clone();
     let (tasks, parallel) = if talk.is_null() {
         validate_plan(plan, settings, Path::new(job.s("path")))?
     } else {
         (discussion(&talk, settings)?, 3)
     };
-    let total = past.len() as i64 + settings.i("previousTasks") + tasks.len() as i64;
+    let total = spent as i64 + settings.i("previousTasks") + tasks.len() as i64;
     let over = parallel > 3 || total > 16 || (!talk.is_null() && talked.len() >= 2);
     let waiting = over
         || !(settings.flag("autoPlan")
@@ -274,6 +297,7 @@ pub(super) fn finish_main(db: &Db, job: &Value, answer: &str, files: &[String]) 
         again(note.i("seq"))?;
     } else {
         db.execute("UPDATE run SET status='done' WHERE id=?", [run])?;
+        metrics::ended(db, run)?;
     }
     Ok(())
 }
@@ -339,6 +363,7 @@ pub fn decide(db: &Db, q: &Value) -> Result<()> {
         )?;
     } else if matches!(kind, "plan" | "limit" | "proposal") {
         if answer == true {
+            metrics::approved(db, run)?;
             db.execute(
                 "UPDATE task SET status='queued' WHERE run=? AND status='proposed'",
                 [run],

@@ -133,6 +133,7 @@ pub(super) struct Panel {
     /// Where each chat's task list was left.
     task_scrolls: std::cell::RefCell<HashMap<String, ScrollHandle>>,
     graph_open: Option<bool>,
+    timing_open: Option<String>,
     assignment: Option<VibeApproval>,
     picker: String,
     /// The search and the agent shown in the model picker. Both start over each time it opens.
@@ -410,6 +411,7 @@ impl Panel {
                     connected: false,
                     busy: false,
                     progress: None,
+                    timing: None,
                     checking_agents: vec![],
                     imports: vec![],
                     ack: String::new(),

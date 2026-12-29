@@ -1,6 +1,7 @@
 //! Headless CLI protocols. Sessions share framing, one-use hook checks, limits,
 //! account metering and the journal. The scheduler uses capabilities only.
 mod acp;
+pub mod check;
 mod claude;
 mod codex;
 pub mod quota;
@@ -20,6 +21,8 @@ pub struct Capabilities {
     pub parallel: bool,
     pub forkable: bool,
     pub per_model: bool,
+    /// A finished session can take another turn from a new process of the same account.
+    pub continuable: bool,
     steerable: bool,
     late_hook: Option<&'static str>,
 }
@@ -29,6 +32,7 @@ pub fn capabilities(agent: &str) -> Capabilities {
             read_only: true,
             parallel: true,
             forkable: true,
+            continuable: true,
             steerable: true,
             late_hook: (agent == "Codex").then_some("codex_session"),
             ..Default::default()
@@ -119,6 +123,8 @@ pub struct Options {
     pub idle: bool,
     pub metered: bool,
     pub inbox: bool,
+    /// Continue `session` only for the login that made it, as `identity` returned it.
+    pub account: String,
 }
 impl Options {
     fn restrict(&mut self, caps: &Capabilities) {
@@ -189,6 +195,8 @@ pub struct Session {
     text: String,
     text_length: usize,
     pub answers: Vec<String>,
+    pub calls: usize,
+    pub steers: usize,
     seen: HashMap<(String, String), [u8; 32]>,
     crew: HashSet<String>,
     outbox: HashMap<String, i64>,
@@ -196,6 +204,9 @@ pub struct Session {
     reading: Option<String>,
     spent: Tokens,
     pub resets: f64,
+    /// Size of the last request with its answer. 0 if the CLI never reported one.
+    pub context: i64,
+    account: String,
     serial: i64,
     claude: claude::State,
     codex: codex::State,
@@ -220,6 +231,15 @@ impl Session {
                 "model",
             )?;
         }
+        // Claude receives --resume at process launch. Check the login before
+        // handing it a worker's session ID, then verify again during startup.
+        if agent == "Claude" && !opts.account.is_empty() {
+            let login = claude::account(path)?;
+            require(
+                opts.account == digest(format!("{}\n{login}", opts.session)),
+                "resume",
+            )?;
+        }
         let wire = wire::Wire::new(agent, path, &opts)?;
         Ok(Self::connected(agent, path, opts, Box::new(wire)))
     }
@@ -239,6 +259,8 @@ impl Session {
             text: String::new(),
             text_length: 0,
             answers: Vec::new(),
+            calls: 0,
+            steers: 0,
             seen: HashMap::new(),
             crew: HashSet::new(),
             outbox: HashMap::new(),
@@ -246,11 +268,30 @@ impl Session {
             reading: None,
             spent: Tokens::default(),
             resets: 0.,
+            context: 0,
+            account: String::new(),
             serial: 0,
             claude: Default::default(),
             codex,
             commands: HashSet::new(),
         }
+    }
+    fn signed_in(&mut self, account: String) -> Result<()> {
+        self.account = account;
+        require(
+            self.opts.account.is_empty() || self.opts.account == self.identity(),
+            "resume",
+        )
+    }
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+    /// Ties a session to its login without saying whose login it is.
+    pub fn identity(&self) -> String {
+        if self.account.is_empty() || self.opts.session.is_empty() {
+            return String::new();
+        }
+        digest(format!("{}\n{}", self.opts.session, self.account))
     }
     fn acp(&self) -> bool {
         matches!(self.agent, "Agy" | "Grok")
@@ -259,7 +300,19 @@ impl Session {
         if self.acp() {
             message["jsonrpc"] = json!("2.0");
         }
-        self.wire.send(&message)
+        self.wire.send(&message)?;
+        // A completed pipe write counts even when the CLI subsequently refuses.
+        // ACP can issue a separate /usage query after the one submitted prompt.
+        if self.started {
+            match (self.agent, message.s("method"), message.s("type")) {
+                ("Codex", "turn/start", _) => self.calls += 1,
+                ("Agy" | "Grok", "session/prompt", _) if self.calls == 0 => self.calls += 1,
+                ("Claude", _, "user") if self.calls == 0 => self.calls += 1,
+                ("Codex", "turn/steer", _) | ("Claude", _, "user") => self.steers += 1,
+                _ => (),
+            }
+        }
+        Ok(())
     }
     fn first(&mut self, channel: &str, key: &Value, message: &Value) -> Result<bool> {
         require(
@@ -307,7 +360,7 @@ impl Session {
                 self.wire.check_open()?;
                 require(Instant::now() < end, "startup_hook")?;
                 sink.tick(false)?;
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
         let map = models.as_object_mut().ok_or(Problem("protocol"))?;

@@ -1840,6 +1840,51 @@ fn selected_task_keeps_the_reading_offset_when_a_permission_arrives(cx: &mut Tes
 }
 
 #[gpui::test]
+fn timings_expand_locally_and_follow_only_the_current_task_in_logs(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1520.), px(1080.)));
+    view.update(ui, |s, cx| {
+        s.preview_vibe("tasks", cx);
+        let mut state = s.vibe.state().clone();
+        state.run = "measured".into();
+        state.timing = Some(
+            serde_json::from_value(serde_json::json!({
+                "run":"measured", "summary":{"text":"max 3  ·  12.34 s"},
+                "steps":[{"text":"probe  12 ms"}],
+                "tasks":{"1":[{"text":"Git worktree  ✓"}]}
+            }))
+            .unwrap(),
+        );
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    redraw(ui);
+    assert!(ui.debug_bounds("v-timing-steps").is_none());
+    click(ui, "v-timing-toggle");
+    assert!(ui.debug_bounds("v-timing-steps").is_some());
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.sample_request.is_null());
+        assert!(s.vibe.progress_due.is_none());
+    });
+    click(ui, "v-node-1");
+    click(ui, "v-side-log-full-Mac Studio-5");
+    assert!(ui.debug_bounds("v-log-timing").is_some());
+    let expanded = ui.debug_bounds("v-graph-toggle").unwrap().top();
+    view.update(ui, |s, cx| {
+        let mut next = s.vibe.state().clone();
+        next.run = "replacement".into();
+        s.vibe.accept("Mac Studio", next, cx);
+        let state = s.vibe.state();
+        assert!(state.run_timing().is_none());
+        assert!(state.events.iter().all(|e| state.log_timing(e).is_none()));
+        cx.notify();
+    });
+    redraw(ui);
+    // GPUI retains debug bounds for previously painted elements. Check the
+    // still-visible graph's position after the old run header is gone.
+    assert!(ui.debug_bounds("v-graph-toggle").unwrap().top() < expanded);
+}
+
+#[gpui::test]
 fn task_graph_list_tree_and_both_logs_select_the_same_job(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1520.), px(1160.)));
