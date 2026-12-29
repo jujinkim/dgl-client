@@ -22,11 +22,58 @@ import kotlinx.coroutines.delay
 
 private const val nodeWidth = 136
 private const val nodeHeight = 52
-private const val columnStep = nodeWidth + 44
+private const val columnGap = 44
+private const val columnStep = nodeWidth + columnGap
 private const val rowStep = nodeHeight + 12
+private const val laneStep = 8
 
 internal data class TaskNode(val job: VibeTask, val x: Int, val y: Int)
-internal data class TaskGraph(val nodes: List<TaskNode>, val edges: List<Pair<TaskNode, TaskNode>>)
+internal data class TaskLane(val y: Int, val port: Int, val bend: Int)
+internal data class TaskEdge(val from: TaskNode, val to: TaskNode, val lane: TaskLane?)
+internal data class TaskGraph(
+    val nodes: List<TaskNode>,
+    val edges: List<TaskEdge>,
+    val top: Int,
+    val height: Int,
+    val viewport: Int,
+)
+
+// Destinations arrive left to right. Reuse a lane after its last arrow ends.
+// Cap the margins so even a dense plan leaves room for the cards.
+private class TaskLanes(private val gridHeight: Int) {
+    private val above = IntArray(6)
+    private val below = IntArray(6)
+    var top = 16
+    var bottom = 8
+
+    fun route(from: TaskNode, to: TaskNode): TaskLane? {
+        if (to.x - from.x <= columnStep) return null
+        val up = above.indexOfFirst { it <= from.x }
+        val down = below.indexOfFirst { it <= from.x }
+        val middle = (from.y + to.y + nodeHeight) / 2
+        val over = when {
+            up == down -> middle <= gridHeight / 2
+            up < 0 -> false
+            down < 0 -> true
+            else -> middle + up * laneStep <= gridHeight - middle + down * laneStep
+        }
+        val ends = if (over) above else below
+        val next = if (over) up else down
+        val index = if (next < 0) ends.lastIndex else next
+        ends[index] = to.x
+        val distance = 12 + index * laneStep
+        if (over) top = maxOf(top, distance + 6) else bottom = maxOf(bottom, distance + 6)
+
+        // Keep the center for adjacent arrows. Let the outer curves turn
+        // closer to the card so parallel approaches stay apart.
+        val offset = if (index == 0) 10 else 19
+        return TaskLane(
+            y = if (over) -distance else gridHeight + distance,
+            port = if (over) -offset else offset,
+            bend = maxOf(12, 26 - 6 * index),
+        )
+    }
+}
 
 // Names in depends are local to this proposal. All actions use the durable job ID instead.
 internal fun taskGraph(tasks: List<VibeTask>, round: Int): TaskGraph {
@@ -35,12 +82,20 @@ internal fun taskGraph(tasks: List<VibeTask>, round: Int): TaskGraph {
     val rows = stages.maxOfOrNull { it.size } ?: 0
     val nodes = stages.flatMapIndexed { column, jobs ->
         val offset = (rows - jobs.size) * rowStep / 2
-        jobs.mapIndexed { row, job -> TaskNode(job, 8 + column * columnStep, 16 + offset + row * rowStep) }
+        jobs.mapIndexed { row, job -> TaskNode(job, 8 + column * columnStep, offset + row * rowStep) }
     }
     val byName = nodes.associateBy { it.job.spec.id }
-    return TaskGraph(nodes, nodes.flatMap { node ->
-        node.job.spec.depends.mapNotNull { name -> byName[name]?.let { it to node } }
-    })
+    val gridHeight = (nodes.maxOfOrNull { it.y } ?: 0) + nodeHeight
+    val lanes = TaskLanes(gridHeight)
+    val edges = nodes.flatMap { node ->
+        // Route the innermost span first when several arrows end together.
+        node.job.spec.depends.mapNotNull(byName::get).sortedByDescending { it.x }
+            .map { from -> TaskEdge(from, node, lanes.route(from, node)) }
+    }
+    val padding = lanes.top + lanes.bottom
+    // Keep three rows and their outermost curves visible before scrolling.
+    val viewport = maxOf(224, padding + nodeHeight + 2 * rowStep)
+    return TaskGraph(nodes, edges.sortedBy { it.lane != null }, lanes.top, padding + gridHeight, viewport)
 }
 
 private val VibeTask.label get() = when (kind) {
@@ -130,25 +185,32 @@ internal fun VibeTask.details(target: String) = buildList {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(6.dp)
     val width = graph.nodes.maxOf { it.x } + nodeWidth + 8
-    val height = graph.nodes.maxOf { it.y } + nodeHeight + 8
-    Box(Modifier.fillMaxWidth().heightIn(max = 224.dp)
+    Box(Modifier.fillMaxWidth().heightIn(max = graph.viewport.dp)
         .horizontalScroll(rememberScrollState()).verticalScroll(rememberScrollState())) {
-        Box(Modifier.size(width.dp, height.dp).drawBehind {
-            // Paint the selected branch last. Long edges pass above intervening stages.
+        Box(Modifier.size(width.dp, graph.height.dp).drawBehind {
+            val path = Path()
+            val separation = Stroke(5.dp.toPx())
+            // Paint the selected branch last. Bend only in the gaps between cards.
             for (active in listOf(false, true)) {
-                val path = Path()
-                for ((from, node) in graph.edges) {
+                val stroke = Stroke(if (active) 2.dp.toPx() else 1.25.dp.toPx())
+                for ((from, node, lane) in graph.edges) {
                     if ((from.job.id == current || node.job.id == current) != active) continue
+                    path.rewind()
+                    val center = graph.top + nodeHeight / 2 + (lane?.port ?: 0)
                     val x = (from.x + nodeWidth).dp.toPx()
-                    val y = (from.y + nodeHeight / 2).dp.toPx()
+                    val y = (from.y + center).dp.toPx()
                     val end = node.x.dp.toPx()
-                    val to = (node.y + nodeHeight / 2).dp.toPx()
+                    val to = (node.y + center).dp.toPx()
                     path.moveTo(x, y)
-                    if (node.x - from.x > columnStep) {
-                        path.lineTo(x + 10.dp.toPx(), y)
-                        path.lineTo(x + 10.dp.toPx(), 6.dp.toPx())
-                        path.lineTo(end - 14.dp.toPx(), 6.dp.toPx())
-                        path.lineTo(end - 14.dp.toPx(), to)
+                    if (lane != null) {
+                        val via = (graph.top + lane.y).dp.toPx()
+                        val gap = columnGap.dp.toPx()
+                        val bend = lane.bend.dp.toPx()
+                        path.cubicTo(x + bend, y, x + bend, via, x + gap, via)
+                        path.lineTo(end - gap, via)
+                        path.cubicTo(end - bend, via, end - bend, to, end - 6.dp.toPx(), to)
+                        // A small break in the line underneath distinguishes a crossing from a join.
+                        drawPath(path, colors.surface, style = separation)
                     } else {
                         path.cubicTo(x + 22.dp.toPx(), y, end - 22.dp.toPx(), to, end - 6.dp.toPx(), to)
                     }
@@ -156,15 +218,14 @@ internal fun VibeTask.details(target: String) = buildList {
                     path.moveTo(end - 7.dp.toPx(), to - 4.dp.toPx())
                     path.lineTo(end - 2.dp.toPx(), to)
                     path.lineTo(end - 7.dp.toPx(), to + 4.dp.toPx())
+                    drawPath(path, if (active) colors.primary else colors.outline, style = stroke)
                 }
-                drawPath(path, if (active) colors.primary else colors.outline,
-                    style = Stroke(if (active) 2.dp.toPx() else 1.25.dp.toPx()))
             }
         }) {
             for (node in graph.nodes) key(node.job.id) {
                 val job = node.job
                 val active = current == job.id
-                Column(Modifier.offset(node.x.dp, node.y.dp).size(nodeWidth.dp, nodeHeight.dp)
+                Column(Modifier.offset(node.x.dp, (graph.top + node.y).dp).size(nodeWidth.dp, nodeHeight.dp)
                     .background(if (active) colors.secondaryContainer else colors.surfaceContainer, shape)
                     .border(1.dp, if (active) colors.primary else colors.outlineVariant, shape)
                     .semantics { selected = active; contentDescription = "${t("vibe.graph")} · ${job.label}" }

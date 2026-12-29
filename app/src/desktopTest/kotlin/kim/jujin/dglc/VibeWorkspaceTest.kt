@@ -1529,6 +1529,41 @@ class VibeWorkspaceTest {
         assertFalse(view.toolExpanded(401))
     }
 
+    @Test fun taskGraphSeparatesLongArrowsAndReusesClearLanes() {
+        fun job(id: String, stage: Int, vararg depends: String) = VibeTask(
+            id = id, kind = "work", round = 1, stage = stage, spec = VibePlan(id = id, depends = depends.toList()))
+        val jobs = listOf(
+            job("a", 0), job("b", 0), job("c", 0), job("d", 1, "b"),
+            job("e", 2, "a", "b", "c", "d"), job("f", 3, "a", "c", "e"), job("g", 4, "e", "f"))
+        val graph = taskGraph(jobs, 1)
+        fun lane(from: String, to: String) = graph.edges.single { it.from.job.id == from && it.to.job.id == to }.lane
+        assertNull(lane("d", "e"))
+        val shortcuts = graph.edges.mapNotNull { it.lane }
+        val join = listOf("a", "b", "c").map { assertNotNull(lane(it, "e")) }
+        assertTrue(join.first().port < 0 && join.last().port > 0)
+        assertEquals(4, (join.map { it.port } + 0).distinct().size)
+        assertEquals(5, shortcuts.map { it.y }.distinct().size)
+        assertEquals(lane("a", "e"), lane("e", "g"))
+        assertTrue(graph.height <= graph.viewport)
+        assertTrue(shortcuts.all { graph.top + it.y in 1 until graph.height })
+
+        val view = VibeMemory()
+        view.host = "lab"
+        view.accept("lab", VibeHostOverview(connected = true, installed = true, project = "p",
+            conversation = "c", run = "r", tasks = jobs))
+        view.go(VibeScreen.Tasks)
+        assertTrue(view.selectTask("e") { "ok" })
+        inspectVibePanel(900, 520, content = { view.TaskList() }) { nodes ->
+            val cards = nodes.filter { node ->
+                node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it.startsWith(t("vibe.graph")) } == true
+            }
+            assertEquals(jobs.size, cards.size)
+            val top = cards.minOf { it.boundsInRoot.top }
+            val bottom = cards.maxOf { it.boundsInRoot.bottom }
+            assertTrue(shortcuts.all { top + it.y < top || top + it.y > bottom })
+        }
+    }
+
     @Test fun taskGraphMapsPlanNamesWithinOneRoundAndFiltersByJobId() {
         val view = VibeMemory()
         val host = vibeJson.decodeFromString<VibeHostOverview>("""{

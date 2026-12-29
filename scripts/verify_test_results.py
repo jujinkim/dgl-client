@@ -53,6 +53,7 @@ TESTS = {
                           'toolGroupButtonRevealsEarlierOutputAndOnlyKnownEffort',
                           'historyUpdatesKeepTheReaderDraftAndExpandedToolsScoped',
                           'homeLogsUseHostScopedSequencesAndOpenTheRecordedChat',
+                          'taskGraphSeparatesLongArrowsAndReusesClearLanes',
                           'taskGraphMapsPlanNamesWithinOneRoundAndFiltersByJobId',
                           'taskModelPickerPinsTheApprovalAndRevisionWhileOpen',
                           'phoneBackLeavesTabsAndProjectsByDepthOnly',

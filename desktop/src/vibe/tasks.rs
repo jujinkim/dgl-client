@@ -3,8 +3,10 @@ use super::*;
 
 const WIDTH: f32 = 136.;
 const HEIGHT: f32 = 48.;
-const DX: f32 = WIDTH + 44.;
+const GAP: f32 = 44.;
+const DX: f32 = WIDTH + GAP;
 const DY: f32 = HEIGHT + 12.;
+const LANE_STEP: f32 = 8.;
 
 pub(super) fn task_name(task: &VibeTask) -> String {
     if task.spec.id.is_empty() {
@@ -22,7 +24,100 @@ struct Node<'a> {
     y: f32,
 }
 
-fn layout(tasks: &[VibeTask], round: u32) -> Vec<Node<'_>> {
+struct Lane {
+    y: f32,
+    port: f32,
+    bend: f32,
+}
+
+// Destinations arrive left to right. Reuse a lane after its last arrow ends.
+// Cap the margins so even a dense plan leaves room for the cards.
+#[derive(Default)]
+struct Lanes {
+    above: [f32; 6],
+    below: [f32; 6],
+    top: f32,
+    bottom: f32,
+}
+
+impl Lanes {
+    fn route(&mut self, from: &Node, to: &Node, grid_height: f32) -> Option<Lane> {
+        if to.x - from.x <= DX {
+            return None;
+        }
+        let up = self.above.iter().position(|&end| end <= from.x);
+        let down = self.below.iter().position(|&end| end <= from.x);
+        let middle = (from.y + to.y + HEIGHT) / 2.;
+        let over = match (up, down) {
+            (Some(a), Some(b)) => {
+                middle + a as f32 * LANE_STEP <= grid_height - middle + b as f32 * LANE_STEP
+            }
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => middle <= grid_height / 2.,
+        };
+        let (ends, margin, next) = if over {
+            (&mut self.above, &mut self.top, up)
+        } else {
+            (&mut self.below, &mut self.bottom, down)
+        };
+        let index = next.unwrap_or(ends.len() - 1);
+        ends[index] = to.x;
+        let distance = 12. + index as f32 * LANE_STEP;
+        *margin = margin.max(distance + 6.);
+
+        // Keep the center for adjacent arrows. Let the outer curves turn
+        // closer to the card so parallel approaches stay apart.
+        let offset = if index == 0 { 10. } else { 19. };
+        Some(Lane {
+            y: if over {
+                -distance
+            } else {
+                grid_height + distance
+            },
+            port: if over { -offset } else { offset },
+            bend: (26. - 6. * index as f32).max(12.),
+        })
+    }
+}
+
+struct Edge {
+    active: bool,
+    start: Point<f32>,
+    end: Point<f32>,
+    lane: Option<Lane>,
+}
+
+impl Edge {
+    fn shaft(&self, origin: Point<Pixels>, width: f32) -> PathBuilder {
+        let at = |x, y| origin + point(px(x), px(y));
+        let (x, y) = (self.start.x, self.start.y);
+        let (end, to) = (self.end.x, self.end.y);
+        let mut path = PathBuilder::stroke(px(width));
+        path.move_to(at(x, y));
+        if let Some(lane) = &self.lane {
+            // Bend only in the gaps between cards.
+            let (via, bend) = (lane.y, lane.bend);
+            path.cubic_bezier_to(at(x + GAP, via), at(x + bend, y), at(x + bend, via));
+            path.line_to(at(end - GAP, via));
+            path.cubic_bezier_to(at(end - 6., to), at(end - bend, via), at(end - bend, to));
+        } else {
+            path.cubic_bezier_to(at(end - 6., to), at(x + 22., y), at(end - 22., to));
+        }
+        path
+    }
+}
+
+struct TaskGraph<'a> {
+    nodes: Vec<Node<'a>>,
+    edges: Vec<Edge>,
+    top: f32,
+    width: f32,
+    height: f32,
+    viewport: f32,
+}
+
+fn layout<'a>(tasks: &'a [VibeTask], round: u32, current: &str) -> TaskGraph<'a> {
     let mut stages = BTreeMap::new();
     for task in tasks
         .iter()
@@ -38,11 +133,48 @@ fn layout(tasks: &[VibeTask], round: u32) -> Vec<Node<'_>> {
             nodes.push(Node {
                 task,
                 x: 8. + i as f32 * DX,
-                y: 16. + (offset + j as f32) * DY,
+                y: (offset + j as f32) * DY,
             });
         }
     }
-    nodes
+    let width = nodes.last().map_or(0., |node| node.x + WIDTH + 8.);
+    let grid_height = HEIGHT + rows.saturating_sub(1) as f32 * DY;
+    let by_name: HashMap<_, _> = nodes.iter().map(|n| (n.task.spec.id.as_str(), n)).collect();
+    let mut lanes = Lanes::default();
+    let mut edges = Vec::new();
+    for node in &nodes {
+        let mut parents: Vec<_> = node
+            .task
+            .spec
+            .depends
+            .iter()
+            .filter_map(|name| by_name.get(name.as_str()).copied())
+            .collect();
+        // Route the innermost span first when several arrows end together.
+        parents.sort_by_key(|from| std::cmp::Reverse(from.task.stage));
+        for from in parents {
+            let lane = lanes.route(from, node, grid_height);
+            let center = HEIGHT / 2. + lane.as_ref().map_or(0., |l| l.port);
+            edges.push(Edge {
+                active: current == node.task.id || current == from.task.id,
+                start: point(from.x + WIDTH, from.y + center),
+                end: point(node.x, node.y + center),
+                lane,
+            });
+        }
+    }
+    edges.sort_by_key(|edge| (edge.active, edge.lane.is_some()));
+    let top = lanes.top.max(16.);
+    let padding = top + lanes.bottom.max(8.);
+    // Keep three rows and their outermost curves visible before scrolling.
+    TaskGraph {
+        nodes,
+        edges,
+        top,
+        width,
+        height: padding + grid_height,
+        viewport: (padding + HEIGHT + 2. * DY).max(218.),
+    }
 }
 
 fn task_status(p: theme::Palette, job: &VibeTask) -> (&'static str, &str, u32) {
@@ -146,55 +278,28 @@ impl Desktop {
 
     fn task_graph(&self, round: u32, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
-        let nodes = layout(&self.vibe.state().tasks, round);
         let current = self.vibe.task();
-        let by_name: HashMap<_, _> = nodes.iter().map(|n| (n.task.spec.id.as_str(), n)).collect();
-        let mut edges = Vec::new();
-        let mut width = 0f32;
-        let mut height = 0f32;
-        for node in &nodes {
-            width = width.max(node.x + WIDTH + 8.);
-            height = height.max(node.y + HEIGHT + 8.);
-            for parent in &node.task.spec.depends {
-                if let Some(from) = by_name.get(parent.as_str()) {
-                    let active = current == node.task.id || current == from.task.id;
-                    edges.push((
-                        active,
-                        from.x + WIDTH,
-                        from.y + HEIGHT / 2.,
-                        node.x,
-                        node.y + HEIGHT / 2.,
-                    ));
-                }
-            }
-        }
-        edges.sort_by_key(|e| e.0);
+        let graph = layout(&self.vibe.state().tasks, round, current);
         let lines = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let at = |x, y| bounds.origin + point(px(x), px(y));
-                for (active, x, y, end, to) in edges {
-                    let mut path = PathBuilder::stroke(px(if active { 2. } else { 1.25 }));
-                    path.move_to(at(x, y));
-                    if end - x > DX {
-                        // A shortcut must pass above intervening columns.
-                        for (a, b) in [
-                            (x + 10., y),
-                            (x + 10., 6.),
-                            (end - 14., 6.),
-                            (end - 14., to),
-                        ] {
-                            path.line_to(at(a, b));
-                        }
-                    } else {
-                        path.cubic_bezier_to(at(end - 6., to), at(x + 22., y), at(end - 22., to));
+                let origin = bounds.origin + point(px(0.), px(graph.top));
+                let at = |x, y| origin + point(px(x), px(y));
+                for edge in graph.edges {
+                    // A small break in the line underneath distinguishes a crossing from a join.
+                    if edge.lane.is_some()
+                        && let Ok(path) = edge.shaft(origin, 5.).build()
+                    {
+                        window.paint_path(path, rgb(p.bg));
                     }
+                    let mut path = edge.shaft(origin, if edge.active { 2. } else { 1.25 });
+                    let (end, to) = (edge.end.x, edge.end.y);
                     path.line_to(at(end - 2., to));
                     path.move_to(at(end - 7., to - 4.));
                     path.line_to(at(end - 2., to));
                     path.line_to(at(end - 7., to + 4.));
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(if active { p.accent } else { p.muted }));
+                        window.paint_path(path, rgb(if edge.active { p.accent } else { p.muted }));
                     }
                 }
             },
@@ -202,10 +307,10 @@ impl Desktop {
         let mut body = div()
             .relative()
             .flex_shrink_0()
-            .w(px(width))
-            .h(px(height))
+            .w(px(graph.width))
+            .h(px(graph.height))
             .child(lines.absolute().size_full());
-        for node in nodes {
+        for node in graph.nodes {
             let job = node.task;
             let id = job.id.clone();
             let selected = current == id;
@@ -219,7 +324,7 @@ impl Desktop {
                 )
                 .absolute()
                 .left(px(node.x))
-                .top(px(node.y))
+                .top(px(graph.top + node.y))
                 .w(px(WIDTH))
                 .h(px(HEIGHT))
                 .flex_col()
@@ -257,7 +362,7 @@ impl Desktop {
                 self.vibe.state().run
             )))
             .w_full()
-            .h(px(height.min(218.)))
+            .h(px(graph.height.min(graph.viewport)))
             .flex_shrink_0()
             .overflow_scroll()
             .child(body)
@@ -589,4 +694,65 @@ impl Desktop {
                 ),
         )
     }
+}
+
+#[::core::prelude::v1::test]
+fn task_graph_separates_long_arrows_and_reuses_clear_lanes() {
+    fn job(id: &str, stage: u32, parents: &[&str]) -> VibeTask {
+        VibeTask {
+            id: id.into(),
+            kind: "work".into(),
+            round: 1,
+            stage,
+            spec: VibePlan {
+                id: id.into(),
+                depends: parents.iter().map(|name| name.to_string()).collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    let tasks = [
+        job("a", 0, &[]),
+        job("b", 0, &[]),
+        job("c", 0, &[]),
+        job("d", 1, &["b"]),
+        job("e", 2, &["a", "b", "c", "d"]),
+        job("f", 3, &["a", "c", "e"]),
+        job("g", 4, &["e", "f"]),
+    ];
+    let graph = layout(&tasks, 1, "e");
+    assert_eq!(graph.edges.len(), 10);
+    assert!(graph.edges.is_sorted_by_key(|e| e.active));
+    assert!(graph.height <= graph.viewport);
+    let mut occupied = Vec::new();
+    let mut reused = None;
+    let mut incoming = Vec::new();
+    for edge in &graph.edges {
+        assert!(edge.shaft(point(px(0.), px(graph.top)), 2.).build().is_ok());
+        if edge.end.x == graph.nodes[4].x {
+            assert!(edge.active);
+            assert!(!incoming.contains(&edge.end.y));
+            incoming.push(edge.end.y);
+        }
+        if let Some(lane) = &edge.lane {
+            assert!(lane.y < 0. || lane.y > 2. * DY + HEIGHT);
+            assert!((0.0..graph.height).contains(&(graph.top + lane.y)));
+            if edge.end.x == graph.nodes[6].x {
+                reused = Some(lane.y);
+            } else {
+                // The five shortcuts to e and f all overlap.
+                assert!(!occupied.contains(&lane.y));
+                occupied.push(lane.y);
+            }
+        } else {
+            assert_eq!(edge.end.x - edge.start.x, GAP);
+        }
+    }
+    assert_eq!(incoming.len(), 4);
+    assert_eq!(occupied.len(), 5);
+    // e -> g can reuse the lane of a -> e.
+    assert!(graph.edges.iter().any(|edge| {
+        edge.end.x == graph.nodes[4].x && edge.lane.as_ref().is_some_and(|l| Some(l.y) == reused)
+    }));
 }
