@@ -52,6 +52,8 @@ pub struct TextInput {
     pub palette: crate::theme::Palette,
     focus_handle: FocusHandle,
     pub content: SharedString,
+    // An edit followed by undo or identical input still supersedes a pending send.
+    edit_revision: u64,
     placeholder: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -75,6 +77,7 @@ impl TextInput {
             palette: crate::theme::Palette::new(true),
             focus_handle: cx.focus_handle(),
             content: value.to_string().into(),
+            edit_revision: 0,
             placeholder: placeholder.to_string().into(),
             selected_range: value.len()..value.len(),
             selection_reversed: false,
@@ -118,7 +121,12 @@ impl TextInput {
         input
     }
 
+    pub(crate) fn edit_revision(&self) -> u64 {
+        self.edit_revision
+    }
+
     pub fn set_content(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.edit_revision += 1;
         self.content = value.to_string().into();
         self.selected_range = value.len()..value.len();
         self.selection_reversed = false;

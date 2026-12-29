@@ -1,5 +1,6 @@
 //! A dock changes the visible tools, never the page, tab groups or subscription.
 use super::*;
+use crate::rail_order::{RailGroup, RailIcon};
 
 /// Opening a side tool explicitly can reveal it even when the automatic layout
 /// would hide it. Only the bottom tray can replace the workspace.
@@ -214,69 +215,60 @@ impl Desktop {
     pub(super) fn rails(&self, width: f32, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette;
         let v = &self.vibe;
-        let mut left = rail(p).border_r_1();
-        for (tool, icon, id, label) in [
-            (Explorer::Files, UiIcon::Folder, "v-nav-Files", "vibe.files"),
-            (
-                Explorer::Projects,
-                UiIcon::Projects,
-                "v-nav-List",
-                "vibe.projects",
-            ),
-            (
-                Explorer::Changes,
-                UiIcon::Changes,
-                "v-nav-Changes",
-                "vibe.diff",
-            ),
-        ] {
-            left = left.child(
-                self.vicon(id, icon, t(label), cx, move |s, _, cx| {
+        let left = self
+            .rail_group(RailGroup::VibeLeft, cx, |icon, glyph, cx| {
+                let (tool, id, label) = match icon {
+                    RailIcon::Files => (Explorer::Files, "v-nav-Files", "vibe.files"),
+                    RailIcon::Projects => (Explorer::Projects, "v-nav-List", "vibe.projects"),
+                    RailIcon::Changes => (Explorer::Changes, "v-nav-Changes", "vibe.diff"),
+                    RailIcon::Home => {
+                        return self
+                            .vicon("v-nav-Home", glyph, t("vibe.home"), cx, |s, _, cx| {
+                                if s.vibe.here.screen != Home {
+                                    s.navigate(Home, cx)
+                                } else {
+                                    s.vibe.raised = None;
+                                }
+                            })
+                            .when(v.here.screen == Home, |d| d.bg(rgb(p.selection)));
+                    }
+                    RailIcon::ManageProjects => {
+                        return self.vicon(
+                            "v-nav-Projects",
+                            glyph,
+                            t("vibe.manage_projects"),
+                            cx,
+                            |s, _, _| s.vibe.open_setup(Projects),
+                        );
+                    }
+                    _ => unreachable!("not a left rail icon"),
+                };
+                self.vicon(id, glyph, t(label), cx, move |s, _, cx| {
                     s.explore(tool, width, cx)
                 })
                 .when(v.left_visible(width) && v.explorer() == tool, |d| {
                     d.bg(rgb(p.selection))
-                }),
-            );
-        }
-        left = left
-            .child(div().flex_1())
-            .child(
-                self.vicon(
-                    "v-nav-Home",
-                    UiIcon::Home,
-                    t("vibe.home"),
-                    cx,
-                    |s, _, cx| {
-                        if s.vibe.here.screen != Home {
-                            s.navigate(Home, cx)
-                        } else {
-                            s.vibe.raised = None;
-                        }
-                    },
-                )
-                .when(v.here.screen == Home, |d| d.bg(rgb(p.selection))),
-            )
-            .child(self.vicon(
-                "v-nav-Projects",
-                UiIcon::Plus,
-                t("vibe.manage_projects"),
-                cx,
-                |s, _, _| s.vibe.open_setup(Projects),
-            ));
-        let mut right = rail(p).border_l_1();
-        for (tool, id, icon, label) in [
-            (Inspector::Chat, "v-nav-Chat", UiIcon::Response, "vibe.chat"),
-            (Inspector::Tasks, "v-nav-Tasks", UiIcon::Tasks, "vibe.tasks"),
-            (Inspector::Usage, "v-nav-Usage", UiIcon::Usage, "vibe.usage"),
-        ] {
-            let page = match tool {
-                Inspector::Tasks => Some(Tasks),
-                Inspector::Usage => None,
-                _ => Some(Chat),
-            };
-            right = right.child(
-                self.vicon(id, icon, t(label), cx, move |s, _, cx| {
+                })
+            })
+            .border_r_1();
+        let right = self
+            .rail_group(RailGroup::VibeRight, cx, |icon, glyph, cx| {
+                let (tool, id, label, page) = match icon {
+                    RailIcon::Chat => (Inspector::Chat, "v-nav-Chat", "vibe.chat", Some(Chat)),
+                    RailIcon::Tasks => (Inspector::Tasks, "v-nav-Tasks", "vibe.tasks", Some(Tasks)),
+                    RailIcon::Usage => (Inspector::Usage, "v-nav-Usage", "vibe.usage", None),
+                    RailIcon::Settings => {
+                        return self.vicon(
+                            "v-nav-Settings",
+                            glyph,
+                            t("vibe.setup"),
+                            cx,
+                            |s, _, _| s.vibe.open_setup(Settings),
+                        );
+                    }
+                    _ => unreachable!("not a right rail icon"),
+                };
+                self.vicon(id, glyph, t(label), cx, move |s, _, cx| {
                     let page = page.unwrap_or(s.vibe.here.screen);
                     if tool == Inspector::Usage && s.vibe.here.screen == Home {
                         // Home lists the usage of every connected host itself.
@@ -298,16 +290,9 @@ impl Desktop {
                 })
                 .when(v.right_visible(width) && v.inspector() == Some(tool), |d| {
                     d.bg(rgb(p.selection))
-                }),
-            );
-        }
-        right = right.child(div().flex_1()).child(self.vicon(
-            "v-nav-Settings",
-            UiIcon::Sliders,
-            t("vibe.setup"),
-            cx,
-            |s, _, _| s.vibe.open_setup(Settings),
-        ));
+                })
+            })
+            .border_l_1();
         (left, right)
     }
 }

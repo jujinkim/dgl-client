@@ -113,9 +113,58 @@ fn propose(state: &mut VibeHostOverview) {
     state.build_messages();
 }
 
+const DAY: f64 = 86_400.;
+
+/// The archived chats of each project: a recent one, a long name from another year and one
+/// that never finished.
+fn archived_chats(project: &str) -> Vec<VibeConversation> {
+    let now = dgl_core::agent::now_ms() as f64 / 1000.;
+    let chats: &[(&str, &str, &str, Option<f64>)] = match project {
+        "0" => &[
+            ("a0", "Host key warnings", "done", Some(8.)),
+            (
+                "a1",
+                "Compare every reconnection strategy for hosts that sleep, change networks or replace their keys",
+                "stopped",
+                Some(400.),
+            ),
+            ("a2", "Notes for a later release", "stopped", None),
+        ],
+        "1" => &[("a3", "Dashboard layout", "failed", Some(12.))],
+        _ => &[],
+    };
+    chats
+        .iter()
+        .map(|&(id, name, status, days)| VibeConversation {
+            id: id.into(),
+            name: name.into(),
+            status: Some(status.into()),
+            orchestrate: 1,
+            archived: 1,
+            last_completed_at: days.map(|days| now - days * DAY),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// When the chats that are still listed last finished. One runs again since then, one failed
+/// after an answer and another one has not finished yet.
+fn last_completed(id: &str) -> Option<f64> {
+    let ago = match id {
+        "0" => 3. * 3600.,
+        "1" => 26. * 3600.,
+        "4" => 5. * DAY,
+        "5" => 370. * DAY,
+        _ => return None,
+    };
+    Some(dgl_core::agent::now_ms() as f64 / 1000. - ago)
+}
+
 impl Desktop {
     pub(crate) fn preview_vibe(&mut self, screen: &str, cx: &mut Context<Self>) {
         self.vibe.sample = true;
+        // No sample draft may reach the store of this account.
+        self.vibe.keeper.use_vault(drafts::Memory::default());
         self.local.preferences.vibe_mode = true;
         self.local.preferences.vibe_yolo = (screen != "intro").then_some(true);
         self.vibe.here.host = "Mac Studio".into();
@@ -126,6 +175,10 @@ impl Desktop {
         if let Some(d) = &mut state.detail {
             d.lines = diff_lines(&d.text);
         }
+        for chat in &mut state.conversations {
+            chat.last_completed_at = last_completed(&chat.id);
+        }
+        state.conversations.extend(archived_chats(&state.project));
         // The settings demo includes a different setup to compare. Other demos
         // rely on the shared projects starting with identical defaults.
         if matches!(screen, "settings" | "roles")
@@ -176,6 +229,26 @@ impl Desktop {
                 self.vibe.inspect(Inspector::Usage, 1240.)
             }
             "projects" => self.vibe.open_setup(Projects),
+            "project-menu" | "archived" | "auto-archive" => {
+                self.preview_project_menu(screen, cx);
+            }
+            "archived-chat" => {
+                self.open_vibe("Mac Studio".into(), "0".into(), Some("a1".into()), cx);
+                self.draft("Mac Studio:0:a1".into(), cx)
+                    .update(cx, |i, cx| {
+                        i.set_content("Continue with the second strategy.", cx)
+                    });
+            }
+            "drafts" => {
+                self.vibe.open_setup(Projects);
+                for (project, text) in [
+                    ("0", "Check the recovery after a network change."),
+                    ("2", "Test the connection limit."),
+                ] {
+                    self.draft(format!("Mac Studio:{project}:"), cx)
+                        .update(cx, |i, cx| i.set_content(text, cx));
+                }
+            }
             "settings" => self.vibe.open_setup(Settings),
             "roles" | "collaboration" => {
                 self.vibe.open_setup(Settings);
@@ -206,7 +279,7 @@ impl Desktop {
         let mut state = self.vibe.target_state().clone();
         state.version += 1;
         let id = state.version.to_string();
-        if !matches!(text(&q["op"]), "references" | "folders") {
+        if !matches!(text(&q["op"]), "references" | "folders" | "archivedChats") {
             state.ack = id.clone();
             state.folders = None;
         }
@@ -276,8 +349,10 @@ impl Desktop {
                             id: r.conversation.clone(),
                             name: r.name.clone(),
                             status: Some(r.status.clone()),
+                            last_completed_at: last_completed(&r.conversation),
                             ..Default::default()
                         })
+                        .chain(archived_chats(&state.project))
                         .collect();
                 }
                 if state.conversation.is_empty()
@@ -290,7 +365,49 @@ impl Desktop {
                     state.messages.clear();
                     state.approvals.clear();
                     state.tasks.clear();
+                    // An archived chat keeps what it was asked and how it ended.
+                    if let Some(chat) = state.chat().filter(|c| c.archived != 0).cloned() {
+                        state.status = chat.status.unwrap_or_default();
+                        state.events.push(VibeEvent {
+                            seq: 1,
+                            kind: "user".into(),
+                            body: chat.name,
+                            ..Default::default()
+                        });
+                        state.build_messages();
+                    }
                 }
+            }
+            "archivedChats" => {
+                let project = text(&q["project"]);
+                let mut chats = if project == state.project {
+                    state.conversations.clone()
+                } else {
+                    archived_chats(project)
+                };
+                chats.retain(|c| c.archived != 0);
+                state.archived_chats = Some(VibeArchivedChats {
+                    id: id.clone(),
+                    project: project.into(),
+                    conversations: chats,
+                    ..Default::default()
+                });
+            }
+            "archive" => {
+                state.archived_chats = None;
+                let id = state.conversation.clone();
+                let chat = state.conversations.iter_mut().find(|c| c.id == id)?;
+                chat.archived = 1 - chat.archived.min(1);
+                if chat.archived != 0 {
+                    state.summaries.retain(|r| r.conversation != id);
+                }
+            }
+            "autoArchive" => {
+                let days = q["days"].as_u64().filter(|days| *days <= 15)?;
+                let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
+                project.settings["autoArchiveDays"] = days.into();
+                project.revision += 1;
+                self.vibe.hosts.get_mut(&host)?.busy = true;
             }
             "decide" => state
                 .approvals

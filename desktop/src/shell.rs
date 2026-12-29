@@ -1,11 +1,14 @@
 //! The frame both modes share: one toolbar with the mode button at its left end, icon rails
 //! beside the workspace, and the sizes and plain pieces they are built from.
 use super::*;
+use rail_order::{RailGroup, RailIcon};
 
 pub(crate) const TOOLBAR_HEIGHT: f32 = 42.;
 pub(crate) const CONTROL_HEIGHT: f32 = 30.;
 pub(crate) const GUTTER: f32 = 16.;
 pub(crate) const RAIL: f32 = 44.;
+/// Space between two icons of a rail.
+pub(crate) const RAIL_GAP: f32 = 6.;
 pub(crate) const STATUS_HEIGHT: f32 = 28.;
 /// Space before the first control of a toolbar that starts with an icon. It centres the
 /// mode button over the rail below it.
@@ -65,7 +68,7 @@ pub(crate) fn rail(p: theme::Palette) -> Div {
         .border_color(rgb(p.line))
         .items_center()
         .py(px(EDGE))
-        .gap(px(6.))
+        .gap(px(RAIL_GAP))
 }
 /// The mode button's icon and description. It names the mode a click leads to.
 pub(crate) fn mode_target(vibe: bool) -> (UiIcon, &'static str) {
@@ -164,13 +167,11 @@ impl Desktop {
         let remote = self
             .active_source()
             .is_some_and(|(host, _)| host.id != local_host::ID);
-        rail(p)
-            .debug_selector(|| "manual-rail".into())
-            .border_r_1()
-            .child(
-                self.tool_icon(
+        self.rail_group(RailGroup::Manual, cx, |icon, glyph, cx| match icon {
+            RailIcon::Explorer => self
+                .tool_icon(
                     "nav-explorer",
-                    UiIcon::Hosts,
+                    glyph,
                     t(if shown {
                         "workspace.hide_explorer"
                     } else {
@@ -180,11 +181,10 @@ impl Desktop {
                     |s, _, _| s.chrome.explorer_hidden = !s.chrome.explorer_hidden,
                 )
                 .when(shown, |d| d.bg(rgb(p.selection))),
-            )
-            .child(
-                self.tool_icon(
+            RailIcon::Sftp => self
+                .tool_icon(
                     "nav-sftp",
-                    UiIcon::Folder,
+                    glyph,
                     t("workspace.open_sftp"),
                     cx,
                     |s, _, cx| {
@@ -197,6 +197,9 @@ impl Desktop {
                 )
                 .when(self.active_files().is_some(), |d| d.bg(rgb(p.selection)))
                 .when(!remote, |d| d.opacity(0.35).cursor_default()),
-            )
+            _ => unreachable!("not a manual rail icon"),
+        })
+        .debug_selector(|| "manual-rail".into())
+        .border_r_1()
     }
 }

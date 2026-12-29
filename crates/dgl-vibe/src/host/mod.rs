@@ -1,4 +1,5 @@
 //! Line-delimited client protocol, shared by local and SSH sessions.
+mod archive;
 mod discovery;
 mod mutation;
 mod mux;
@@ -151,6 +152,15 @@ fn handle(
             out.merge(json!({"installed":true,"project":p["id"]}));
             return Ok(out);
         }
+        "archivedChats" => {
+            require(q.only(&["op", "id", "project"]), "invalid")?;
+            return store::read(db, || {
+                let (p, _) = context(db, q)?;
+                let mut out = json!({"installed":true,"project":p["id"]});
+                out["conversations"] = Value::Array(snapshot::chats(db, p.s("id"), true)?);
+                Ok(out)
+            });
+        }
         "homeOlder" => return snapshot::home_page(db, q.i("before")),
         "homeBody" => return snapshot::home_bodies(db, &q["seqs"]),
         "questions" => {
@@ -257,6 +267,8 @@ pub fn serve(mux: Vec<String>, session_mux: Vec<String>) -> Result<()> {
         "DELETE FROM spend WHERE time<? AND conversation NOT IN (SELECT id FROM conversation)",
         [now() - snapshot::WEEK],
     )?;
+    let mut keeper = archive::Keeper::default();
+    keeper.tick(&db);
     let mut client = Client {
         db,
         mux,
@@ -284,6 +296,8 @@ pub fn serve(mux: Vec<String>, session_mux: Vec<String>) -> Result<()> {
         }
         writeln!(output, "\x1e{}", client.reply(&line))?;
         output.flush()?;
+        // After the reply, so that no request waits for it.
+        keeper.tick(&client.db);
     }
     Ok(())
 }

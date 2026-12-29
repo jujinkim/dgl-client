@@ -8,6 +8,7 @@ pub(crate) struct PointerState {
     pub dragging_tab: Option<TabId>,
     pub dragging_host: Option<String>,
     pub host_drop: Option<Option<String>>,
+    pub rail_drag: Option<crate::rail_order::RailDrag>,
     pub resizing: Option<Vec<bool>>,
     pub resizing_agent_panel: bool,
     pub agent_panel_percent: Option<u8>,
@@ -296,11 +297,13 @@ impl Desktop {
         if !cx.has_active_drag()
             && (self.pointer.dragging_tab.is_some()
                 || self.pointer.dragging_host.is_some()
-                || self.pointer.host_drop.is_some())
+                || self.pointer.host_drop.is_some()
+                || self.pointer.rail_drag.is_some())
         {
             self.pointer.dragging_tab = None;
             self.pointer.dragging_host = None;
             self.pointer.host_drop = None;
+            self.pointer.rail_drag = None;
             // Cleared here without a notification: the chrome must not reuse its paint.
             self.chrome.stale = true;
         }
@@ -389,6 +392,9 @@ impl Desktop {
             .capture_any_mouse_down(|_, _, _| crate::cadence::wake())
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 crate::cadence::wake();
+                if e.keystroke.key == "escape" && s.cancel_rail_drag(w, cx) {
+                    return;
+                }
                 if e.keystroke.key == "escape"
                     && (s.pointer.dragging_tab.is_some() || s.pointer.dragging_host.is_some())
                     && cx.has_active_drag()

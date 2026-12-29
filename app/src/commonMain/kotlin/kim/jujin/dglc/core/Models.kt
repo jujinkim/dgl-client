@@ -2,9 +2,12 @@ package kim.jujin.dglc.core
 
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.*
 
 @Serializable
 data class HostProfile(
@@ -37,6 +40,17 @@ private object ComposerHistoryLimitSerializer : KSerializer<Int> {
     override fun deserialize(decoder: Decoder) = decoder.decodeLong()
         .coerceIn(composerHistoryRange.first.toLong(), composerHistoryRange.last.toLong()).toInt()
     override fun serialize(encoder: Encoder, value: Int) = encoder.encodeInt(value.coerceIn(composerHistoryRange))
+}
+
+// Keep valid IDs (including future tools) without letting a malformed layout prevent startup.
+private object SidebarOrderSerializer : JsonTransformingSerializer<Map<String, List<String>>>(
+    MapSerializer(String.serializer(), ListSerializer(String.serializer()))
+) {
+    override fun transformDeserialize(element: JsonElement) = buildJsonObject {
+        if (element is JsonObject) for ((rail, ids) in element) {
+            if (ids is JsonArray) put(rail, JsonArray(ids.filter { it is JsonPrimitive && it.isString }))
+        }
+    }
 }
 
 @Serializable data class RecentProject(val id: String, val name: String)
@@ -94,6 +108,11 @@ private object ComposerHistoryLimitSerializer : KSerializer<Int> {
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val vibeAuto: List<String> = emptyList(),
     val accent: AccentSettings = AccentSettings(),
+    /** Device-local icon IDs per wide Android sidebar. Missing rails use their built-in order. */
+    @Serializable(with = SidebarOrderSerializer::class)
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val androidSidebarOrder: Map<String, List<String>> = emptyMap(),
 ) {
     val effectiveAndroidInputCorrection: String get() = when (androidInputCorrection) {
         "boundary", "edit" -> androidInputCorrection

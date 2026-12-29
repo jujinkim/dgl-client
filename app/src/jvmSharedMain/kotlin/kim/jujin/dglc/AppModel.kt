@@ -24,6 +24,12 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
         if (tabs.any { it.host.id == id }) return tabs.any { it === client }
         return hostProbes.value[id]?.let { it.live && it.client === client } == true
     }
+    /** Created with the hosts it may keep drafts for. Any credential store without device protection offers no copy. */
+    internal val vibeDrafts by lazy {
+        kim.jujin.dglc.ui.VibeDraftStore(credentials as? kim.jujin.dglc.storage.ProtectedTexts, vibe) {
+            local.value.hosts.mapTo(mutableSetOf()) { it.id }
+        }
+    }
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile var foreground = false
         set(value) { synchronized(this) {
@@ -199,6 +205,11 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     var chooseSettingsFile: (SettingsFileAction) -> Unit = {}
     var languageChanged: (String) -> Unit = {}
     init {
+        if (vibeDrafts.available) {
+            vibeDrafts.restore()
+            agentScope.launch { vibeDrafts.follow() }
+            agentScope.launch { appVisible.collect { if (!it) vibeDrafts.save() } }
+        }
         agentScope.launch {
             while (isActive) {
                 val visible = (visibleConnections + listOfNotNull(visibleConnection)).filter { foreground && it.status.value.phase == Phase.Ready }
@@ -622,6 +633,8 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     }
     fun close() {
         var probes = emptyList<ClientConnection>()
+        // The task can be removed right after the last edit.
+        vibeDrafts.save()
         val (drafts, clients) = synchronized(this) {
             appVisible.value = false
             agentScope.cancel()

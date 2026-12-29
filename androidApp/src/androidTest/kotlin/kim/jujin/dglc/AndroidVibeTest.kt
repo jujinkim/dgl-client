@@ -44,6 +44,14 @@ class AndroidVibeTest {
         @Volatile var edits = 0
         @Volatile var referenceReads = 0
         @Volatile var delayList = false
+        @Volatile var archiveReads = 0
+        @Volatile var resumed = 0
+        /** Chats the host has put away. Only a list request or an opened chat shows them. */
+        private val away = mutableMapOf<String, JSONObject>()
+        @Synchronized fun putAway(project: String, id: String, name: String, completed: Double) {
+            away[project] = JSONObject().put("id", id).put("name", name).put("archived", 1).put("revision", 3)
+                .put("status", "done").put("lastCompletedAt", completed)
+        }
         @Synchronized fun publish(change: JSONObject.() -> Unit) {
             fixture.change()
             fixture.put("version", fixture.getLong("version") + 1)
@@ -64,13 +72,27 @@ class AndroidVibeTest {
             val q = JSONObject(command)
             val id = (version + 1).toString()
             fixture.put("version",version+1)
-            if (q.getString("op") != "references") fixture.put("ack",id)
+            if (q.getString("op") !in setOf("references", "archivedChats")) fixture.put("ack",id)
             when (q.getString("op")) {
                 "references" -> {
                     assertEquals(setOf("op"),q.keys().asSequence().toSet())
                     fixture.put("references",JSONObject().put("id",id).put("loading",delayList)
                         .put("paths",org.json.JSONArray(listOf("src/alpha.rs","src/한글 日本語.rs","docs/start.md"))))
                     referenceReads++
+                }
+                "archivedChats" -> {
+                    assertEquals(setOf("op", "project"), q.keys().asSequence().toSet())
+                    val project = q.getString("project")
+                    fixture.put("archivedChats", JSONObject().put("id", id).put("project", project)
+                        .put("conversations", org.json.JSONArray(listOfNotNull(away[project]))))
+                    archiveReads++
+                }
+                "archive" -> {
+                    val chat = checkNotNull(away.remove(fixture.getString("project")))
+                    assertEquals(chat.getString("id"), fixture.getString("conversation"))
+                    chat.put("archived", 0)
+                    fixture.remove("archivedChats")
+                    resumed++
                 }
                 "homeBody" -> {
                     assertEquals(setOf("op","seqs"),q.keys().asSequence().toSet())
@@ -126,7 +148,7 @@ class AndroidVibeTest {
                         ticket.put("revision", ticket.getInt("revision") + 1)
                     }
                 }
-                "orchestrate" -> edits++
+                "orchestrate", "autoArchive" -> edits++
                 "importSettings" -> {
                     imported = q
                     val projects = fixture.getJSONArray("projects")
@@ -145,6 +167,12 @@ class AndroidVibeTest {
                     if (delayList) fixture.optJSONObject("references")?.put("loading", false)
                     else fixture.remove("references")
                     fixture.put("project", project).put("conversation", chat)
+                    away[project]?.takeIf { it.getString("id") == chat }?.let { old ->
+                        // The runner sends an opened chat with the others, still marked as archived.
+                        fixture.put("conversations", org.json.JSONArray().put(old)).put("status", "done").put("run", "")
+                        fixture.remove("progress")
+                        for (key in listOf("approvals", "tasks", "messages")) fixture.put(key, org.json.JSONArray())
+                    }
                     if (fixture.getString("conversation").isEmpty()) {
                         fixture.put("status","").put("run","")
                         fixture.remove("progress")
@@ -310,10 +338,122 @@ class AndroidVibeTest {
             val project = bounds(label)
             val start = bounds("$newChat · $label")
             assertTrue(project.right <= start.left && start.centerY() in project.top..project.bottom)
+            assertTrue(start.right <= bounds("${t("vibe.project_actions")} · $label").left)
         }
         assertTrue(bounds("DGL · Mac Studio").bottom <= bounds("Reconnect after sleep").top)
         automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         awaitNode(t("vibe.approval") + " 1")
+    }
+
+    private fun writeAndHideKeyboard(scenario: ActivityScenario<MainActivity>, value: String) {
+        typeInEditor(value)
+        awaitNode(value)
+        Thread.sleep(400)
+        scenario.onActivity { it.window.insetsController?.hide(android.view.WindowInsets.Type.ime()) }
+        Thread.sleep(400)
+    }
+
+    private fun checkProjectDraft(scenario: ActivityScenario<MainActivity>, sample: Sample) {
+        val wide = wideWorkspace
+        val automation = instrumentation.uiAutomation
+        val project = "DGL · Mac Studio"
+        fun openProjectList() {
+            val menu = "${t("vibe.project_actions")} · $project"
+            automation.clearCache()
+            if (find(automation.rootInActiveWindow, menu, true) == null)
+                awaitNode(if (wide) t("vibe.projects") else project, true)
+            awaitNode(menu)
+        }
+        fun selectName(from: String, to: String) {
+            awaitNode(from, true)
+            awaitNode(if (wide) t("vibe.manage_projects") else "${t("vibe.new")} · $to")
+            awaitNode(to, true)
+        }
+        openProjectList()
+        awaitNode(if (wide) "＋ ${t("vibe.new")}" else "${t("vibe.new")} · $project", true)
+        awaitNode(t("vibe.first_message"))
+        val first = "작성 중인 첫 요청 · 下書き"
+        writeAndHideKeyboard(scenario, first)
+        openProjectList()
+        awaitNode("Improve login errors", true)
+        awaitNode(t("vibe.expand_draft"))
+        assertEquals("1", sample.selection?.getString("conversation"))
+        assertFalse(checkNotNull(sample.selection).getBoolean("latest"))
+        automation.clearCache()
+        assertNotEquals(first, checkNotNull(editable(automation.rootInActiveWindow)).text?.toString())
+        val other = "Dashboard · Mac Studio"
+        selectName(project, other)
+        awaitNode(other)
+        assertEquals("1", sample.selection?.getString("project"))
+        assertTrue(checkNotNull(sample.selection).getBoolean("latest"))
+        selectName(other, project)
+        awaitNode(first)
+        val request = checkNotNull(sample.selection)
+        assertEquals("0", request.getString("project"))
+        assertEquals("", request.getString("conversation"))
+        assertFalse(request.getBoolean("latest"))
+        assertEquals(0, sample.sends)
+    }
+
+    /** Another project's archive is only a page over the open chat until one of its chats is chosen. */
+    private fun checkArchive(scenario: ActivityScenario<MainActivity>, sample: Sample) {
+        val automation = instrumentation.uiAutomation
+        val phone = !wideWorkspace
+        val back = { automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) }
+        fun visible(label: String): Boolean {
+            automation.clearCache()
+            return find(automation.rootInActiveWindow, label) != null
+        }
+        val draft = "보관 전 초안 · 下書き"
+        writeAndHideKeyboard(scenario, draft)
+        fun openMenu(label: String) {
+            if (!visible("${t("vibe.project_actions")} · $label"))
+                awaitNode(if (phone) "DGL · Mac Studio" else t("vibe.projects"), true)
+            awaitNode("${t("vibe.project_actions")} · $label", true)
+        }
+        val opened = sample.selection
+        openMenu("Dashboard · Mac Studio")
+        awaitNode(t("vibe.auto_archive"), true)
+        awaitNode(t("common.cancel"), true)
+        assertSame(opened, sample.selection)
+        assertEquals(0, sample.edits)
+        openMenu("Dashboard · Mac Studio")
+        awaitNode(t("vibe.archived_chats"), true)
+        awaitNode("Old release notes")
+        capture("archive")
+        scenario.recreate()
+        awaitNode("Old release notes")
+        assertTrue(sample.archiveReads >= 1)
+        assertSame("Listing archived chats must not open their project", opened, sample.selection)
+        assertEquals(0, sample.sends)
+        val row = android.graphics.Rect()
+        automation.clearCache()
+        checkNotNull(find(automation.rootInActiveWindow, "Old release notes", true)).getBoundsInScreen(row)
+        assertTrue("$row", row.height() >= (48 * instrumentation.targetContext.resources.displayMetrics.density).toInt())
+        awaitNode(t("common.close"), true)
+        if (phone && visible("${t("vibe.new")} · Dashboard · Mac Studio")) back()
+        awaitNode(draft)
+
+        openMenu("Dashboard · Mac Studio")
+        awaitNode(t("vibe.archived_chats"), true)
+        awaitNode("Old release notes", true)
+        awaitNode(t("vibe.resume"))
+        assertEquals("1", sample.selection?.getString("project"))
+        assertEquals("old", sample.selection?.getString("conversation"))
+        capture("archived-chat")
+        automation.clearCache()
+        assertNull(editable(automation.rootInActiveWindow))
+        assertNull(find(automation.rootInActiveWindow, t("vibe.expand_draft"), true))
+        assertNull("An archived chat offers no send", find(automation.rootInActiveWindow, t("vibe.send"), true))
+        awaitNode(t("vibe.resume"), true)
+        repeat(50) { if (sample.resumed == 0 || visible(t("vibe.resume"))) Thread.sleep(70) }
+        assertEquals(1, sample.resumed)
+        awaitNode(t("vibe.expand_draft"))
+        writeAndHideKeyboard(scenario, "이어 쓸 내용")
+        automation.clearCache()
+        assertNull(find(automation.rootInActiveWindow, t("vibe.resume")))
+        assertNotNull(find(automation.rootInActiveWindow, t("vibe.send"), true))
+        assertEquals(0, sample.sends)
     }
 
     private fun checkPhoneNavigation() {
@@ -1018,9 +1158,12 @@ class AndroidVibeTest {
     @Test fun homeLogsOpenTheSourceChatOnTwoHosts() = runSample(logs = true)
     @Test fun overviewApprovalAndReadOnlyEditor() = runSample(logs = false)
     @Test fun ideToolsKeepDraftAndEditorAcrossDialogs() = runSample(logs = false, ide = true)
+    @Test fun archivedChatsOpenFromTheirProjectAndResumeWithoutTouchingTheDraft() = runSample(logs = false, archive = true)
+    @Test fun projectNamesReopenFirstMessagesWithoutRedirectingExplicitChats() = runSample(logs = false, projectDraft = true)
 
     private fun runSample(logs: Boolean, references: Boolean = false, tasks: Boolean = false, ide: Boolean = false,
-                          messages: Boolean = false, recovery: Boolean = false, send: Boolean = false) {
+                          messages: Boolean = false, recovery: Boolean = false, send: Boolean = false, archive: Boolean = false,
+                          projectDraft: Boolean = false) {
         val data = instrumentation.context.assets.open("vibe.json").bufferedReader().use { JSONObject(it.readText()) }
         if (recovery) {
             data.getJSONArray("approvals").getJSONObject(0).put("kind", "question").put("body", "Which file?")
@@ -1035,6 +1178,7 @@ class AndroidVibeTest {
         }
         if (messages) prepareMessages(data)
         val sample = Sample(data)
+        if (archive) sample.putAway("1", "old", "Old release notes", 1_700_000_000.0)
         // File responses arrive only after a file is opened. Keep the Git preview for the review test.
         data.put("detail",JSONObject(data.getJSONObject("detail").toString()).apply {
             remove("document")
@@ -1098,6 +1242,14 @@ class AndroidVibeTest {
                 awaitNode(t("vibe.approval")+" 1")
                 if (recovery) {
                     checkRecovery(sample)
+                    return@use
+                }
+                if (archive) {
+                    checkArchive(scenario, sample)
+                    return@use
+                }
+                if (projectDraft) {
+                    checkProjectDraft(scenario, sample)
                     return@use
                 }
                 if (tasks) {

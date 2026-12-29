@@ -80,6 +80,15 @@ impl VibeHostOverview {
             require(self.selected().is_some() && input.as_object().is_some_and(|q| q.len() == 1))?;
             return Ok(json!({"op":op,"project":self.project}));
         }
+        if op == "archivedChats" {
+            let project = string(&input["project"])?;
+            require(
+                input.as_object().is_some_and(|q| q.len() == 2)
+                    && !project.is_empty()
+                    && self.projects.iter().any(|p| p.id == project),
+            )?;
+            return Ok(json!({"op":op,"project":project}));
+        }
         if op == "homeOlder" {
             return Ok(json!({"op":op,"before":super::cursor(&self.home_events)?}));
         }
@@ -182,7 +191,11 @@ impl VibeHostOverview {
                 q["task"] = id.into();
             }
             "register" | "new" | "renameProject" | "terminal" | "usage" => (),
-            "rename" | "archive" | "delete" => require(chat.is_some())?,
+            "rename" | "delete" => require(chat.is_some())?,
+            // An archive list row never authorizes toggling the open conversation.
+            "archive" => {
+                require(chat.is_some() && input.as_object().is_some_and(|q| q.len() == 1))?
+            }
             "orchestrate" => {
                 require(chat.is_some())?;
                 q["level"] = level(&input["level"])?.into();
@@ -281,8 +294,8 @@ impl VibeHostOverview {
                     self.imported(string(&input["source"])?, string(&input["token"])?)?;
                 q["op"] = "settings".into();
             }
-            "toggle" | "collaborate" | "removeRole" | "model" | "removeFallback"
-            | "raiseFallback" => {
+            "toggle" | "collaborate" | "autoArchive" | "removeRole" | "model"
+            | "removeFallback" | "raiseFallback" => {
                 let mut config = project.ok_or(Error::NotReady)?.settings.clone();
                 require(config.is_object())?;
                 q["op"] = "settings".into();
@@ -294,6 +307,12 @@ impl VibeHostOverview {
                     }
                     "collaborate" => {
                         set_level(&mut config, level(&input["level"])?);
+                    }
+                    "autoArchive" => {
+                        require(input.as_object().is_some_and(|q| q.len() == 2))?;
+                        config["autoArchiveDays"] = model::archive_days(&input["days"])
+                            .ok_or(Error::InvalidArgument)?
+                            .into();
                     }
                     "removeRole" => {
                         config["roles"]
@@ -406,6 +425,13 @@ impl VibeHostOverview {
                 }
             }
             _ => return Err(Error::InvalidArgument),
+        }
+        // Check the final operation, including /btw and approvals that can resume work.
+        if matches!(
+            q["op"].as_str(),
+            Some("send" | "aside" | "restart" | "decide" | "revise" | "assign")
+        ) {
+            require(chat.is_none_or(|c| c.archived == 0))?;
         }
         Ok(q)
     }

@@ -34,6 +34,7 @@ mod pane_toolbar;
 mod platform;
 mod power;
 mod preview;
+mod rail_order;
 mod resume;
 #[cfg(debug_assertions)]
 mod sample;
@@ -218,6 +219,7 @@ struct Desktop {
     windows_file_drag: files::WindowsDrag,
     workspace: Workspace,
     host_order: host_order::HostOrder,
+    rail_order: rail_order::RailOrder,
     recent_local: local_host::Recent,
     recent_save: session_tabs::RecentSave,
     last_host_tab: HashMap<String, Vec<TabId>>,
@@ -302,6 +304,7 @@ impl Desktop {
         let recent_local = local_host::Recent::load(&path.with_file_name("local-session.json"));
         let host_order =
             host_order::HostOrder::load(&path.with_file_name("host-order.json"), &local.hosts);
+        let rail_order = rail_order::RailOrder::load(&path.with_file_name(rail_order::FILE));
         let mut cloud_sync = cloud_sync::CloudSync::load(&path.with_file_name("cloud-sync.json"));
         if error.is_some() {
             cloud_sync.block_invalid_local();
@@ -324,12 +327,17 @@ impl Desktop {
         ));
         let window_size = window_size::Tracker::new(path.with_file_name("window.json"));
         #[cfg(not(windows))]
-        cx.on_app_quit(|s, _| {
-            s.close_file_browsers();
-            s.flush_recent();
-            async {}
-        })
-        .detach();
+        {
+            cx.on_app_quit(|s, cx| {
+                s.close_file_browsers();
+                s.flush_recent();
+                s.flush_drafts(cx);
+                async {}
+            })
+            .detach();
+            // The window can also close before the app quits. Drop can't read the inputs.
+            cx.on_release(|s, cx| s.flush_drafts(cx)).detach();
+        }
         let mut snackbar = SnackbarState::default();
         if let Some(error) = error {
             snackbar.show_snackbar_with_duration(error, SnackbarDuration::Long);
@@ -350,6 +358,7 @@ impl Desktop {
             windows_file_drag: Default::default(),
             workspace,
             host_order,
+            rail_order,
             recent_local,
             recent_save: Default::default(),
             last_host_tab: HashMap::new(),
@@ -455,6 +464,7 @@ impl Desktop {
     /// Returns (activity that keeps the frame rate, whether a window is active).
     fn tick(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
         self.poll_vibe(cx);
+        self.tick_drafts(std::time::Instant::now(), cx);
         let foreground = cx.windows().into_iter().any(|h| {
             cx.update_window(h, |_, w, _| w.is_window_active())
                 .unwrap_or(false)

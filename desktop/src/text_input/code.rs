@@ -63,6 +63,7 @@ impl TextInput {
             }
             self.remember_change();
         }
+        self.edit_revision += 1;
         true
     }
 
@@ -97,6 +98,7 @@ impl TextInput {
             code.redo.push(current);
             previous
         };
+        self.edit_revision += 1;
         (self.content, self.selected_range) = previous;
         code.too_large = false;
         self.selection_reversed = false;
@@ -142,6 +144,7 @@ impl TextInput {
                 }
                 let new = self.content.replace(query, replace);
                 self.remember_change();
+                self.edit_revision += 1;
                 self.content = new.into();
                 self.move_to(0, cx);
                 return Ok(());

@@ -83,7 +83,10 @@ pub(super) struct Search {
 
 impl Desktop {
     pub(super) fn composer(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
-        let key = self.vibe.key();
+        self.draft(self.vibe.key(), cx)
+    }
+
+    pub(super) fn draft(&mut self, key: String, cx: &mut Context<Self>) -> Entity<TextInput> {
         self.vibe
             .drafts
             .entry(key.clone())

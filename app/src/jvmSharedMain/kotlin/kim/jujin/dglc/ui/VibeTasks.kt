@@ -303,7 +303,7 @@ internal fun VibeTask.details(target: String) = buildList {
                                 }
                             }
                             if (job.status == "proposed" && planApproval != null) {
-                                VAction(t("vibe.choose")) { pickTaskModel() }
+                                VAction(t("vibe.choose"), enabled = canSubmit && !archived) { pickTaskModel() }
                             }
                         }
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {

@@ -179,11 +179,11 @@ mod tests {
                 {"id":"target","name":"Target","path":"/t","revision":7,"settings":{
                     "main":claude, "roles":{"docs":claude,"review":claude}, "fallback":[claude],
                     "orchestrate":false, "discuss":false, "native":true,
-                    "isolate":true, "autoPlan":true, "autoApply":false}},
+                    "isolate":true, "autoPlan":true, "autoApply":false, "autoArchiveDays":7}},
                 {"id":"source","name":"Source","path":"/s","revision":2,"settings":{
                     "main":codex, "roles":{"review":codex,"test":claude}, "fallback":[codex,claude],
                     "orchestrate":true, "discuss":true, "native":false,
-                    "isolate":false, "autoPlan":false, "autoApply":true}},
+                    "isolate":false, "autoPlan":false, "autoApply":true, "autoArchiveDays":1}},
                 {"id":"empty","name":"Empty","path":"/e","settings":{"main":null,"roles":{},"fallback":[]}}],
             "agents":[{"agent":"Codex","active":true,"models":{"gpt":["high"]}},
                       {"agent":"Claude","active":true,"models":{"sonnet":["high"]}}]
@@ -251,6 +251,7 @@ mod tests {
         assert_eq!(request["settings"]["isolate"], true);
         assert_eq!(request["settings"]["autoPlan"], true);
         assert_eq!(request["settings"]["autoApply"], false);
+        assert_eq!(request["settings"]["autoArchiveDays"], 7);
         assert!(request.get("profile").is_none() && request.get("level").is_none());
     }
 
@@ -286,9 +287,12 @@ mod tests {
         newer.projects[0].revision = 9;
         newer.projects[1].revision = 5;
         newer.projects[0].settings["isolate"] = false.into();
+        newer.projects[0].settings["autoArchiveDays"] = 0.into();
+        newer.projects[1].settings["autoArchiveDays"] = 15.into();
         let q = newer.prepare(&request).unwrap();
         assert_eq!(q["projectRevision"], 9);
         assert_eq!(q["settings"]["isolate"], false);
+        assert_eq!(q["settings"]["autoArchiveDays"], 0);
         for (project, key, value) in [
             (0, "main", profile("Codex", "gpt", "")),
             (0, "roles", json!({})),

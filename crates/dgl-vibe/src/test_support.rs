@@ -47,6 +47,20 @@ impl Fixture {
         )?;
         self.db.one("SELECT * FROM conversation WHERE id=?", [id])
     }
+    /// The newest run of a chat. Without a time it is one of an older runner.
+    pub fn finished(&self, chat: &str, id: &str, status: &str, ended: Option<f64>) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO run(id,conversation,goal,settings,status) VALUES(?,?,'','{}',?)",
+            [id, chat, status],
+        )?;
+        if ended.is_some() {
+            self.db.execute(
+                "INSERT INTO run_timing(run,ended) VALUES(?,?)",
+                params![id, ended],
+            )?;
+        }
+        Ok(())
+    }
     pub fn project(&self) -> Result<Value> {
         self.db.one("SELECT * FROM project WHERE id='p'", [])
     }

@@ -153,9 +153,9 @@ private data class EditorTool(
         } else key(editor) { VibeCodeField(buffer,Modifier.weight(1f).fillMaxWidth(),!buffer.editing || editor.saving) }
         val chatKey = key
         VStrip {
-            VAction(t("vibe.reference_lines")) { attachLines(chatKey, buffer, code = false) }
+            VAction(t("vibe.reference_lines"), enabled = canEditDraft) { attachLines(chatKey, buffer, code = false) }
             if (!editor.value.selection.collapsed) {
-                VAction(t("vibe.attach")) { attachLines(chatKey, buffer, code = true) }
+                VAction(t("vibe.attach"), enabled = canEditDraft) { attachLines(chatKey, buffer, code = true) }
             }
         }
     }
@@ -187,7 +187,9 @@ private data class EditorTool(
                 VStrip {
                     if (m.str("initialized")=="true") {
                         VAction(t("vibe.changes")) { submit(command("git","target" to path)) }
-                        VAction(t("vibe.target")) { confirm("vibe.target",command("send","target" to path),hint=t("vibe.message")) }
+                        VAction(t("vibe.target"), enabled = canEditDraft) {
+                            confirm("vibe.target", command("send", "target" to path), hint = t("vibe.message"))
+                        }
                     }
                     if (m.str("dirty")!="true" && m.str("conflict")!="true" && (m.str("initialized")!="true" || m.str("mismatch")=="true"))
                         VAction(t("vibe.checkout")) { confirm("vibe.checkout",command("module","target" to path,
@@ -241,7 +243,7 @@ private data class EditorTool(
             }
         }
         from?.let { start -> VAction("${t("vibe.comment")}  ${start.new ?: start.old} · ${t("vibe.range")}") { annotate(start) } }
-        if (notes.isNotEmpty()) VAction("${t("vibe.feedback")}  ${notes.size}",true) {
+        if (notes.isNotEmpty()) VAction("${t("vibe.feedback")}  ${notes.size}", true, enabled = canEditDraft) {
             if (attach(notes.joinToString("\n") { c ->
                 val outdated=if(c.file==d.file && c.workspace==d.workspace && c.digest!=d.digest) t("vibe.outdated") else ""
                 "$outdated ${c.file}:${c.start}-${c.end} (${c.side} ${c.task} ${c.digest})\n${c.context}\n${c.body}\n"

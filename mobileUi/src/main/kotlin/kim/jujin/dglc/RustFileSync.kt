@@ -97,7 +97,7 @@ class RustFileSync(context: Context, private val directory: File, private val mo
         status.update { it.copy(busy = true) }
         scope.launch { mutex.withLock {
             try {
-                model.modify { current -> json.decodeFromString<LocalState>(importSettings(encoded(current), document)) }
+                model.applyFileSettings { current -> json.decodeFromString<LocalState>(importSettings(encoded(current), document)) }
                 status.update { it.copy(message = "sync.import_complete") }
             } catch (_: Exception) { status.update { it.copy(message = "sync.import_save_failed") } }
             finally {
@@ -210,7 +210,7 @@ class RustFileSync(context: Context, private val directory: File, private val mo
             // Include local edits made during provider I/O and preserve local-only
             // fields. A checkpoint retained before apply permits safe retry.
             var applied: LocalState? = null
-            model.modify { current ->
+            model.applyFileSettings { current ->
                 val final = exchange(requireNotNull(config), current, out.document, null)
                 save(requireNotNull(config).copy(cache = final.cache))
                 status.value = status.value.copy(conflicts = final.conflicts,

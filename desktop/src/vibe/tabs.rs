@@ -423,6 +423,7 @@ impl Panel {
     pub(crate) fn with_layout(path: &std::path::Path) -> Self {
         Self {
             tabs: Tabs::new(Layout::load(&path.with_file_name(LAYOUT_FILE))),
+            keeper: drafts::Keeper::load(path),
             ..Self::default()
         }
     }

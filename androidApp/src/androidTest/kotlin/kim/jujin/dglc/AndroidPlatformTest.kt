@@ -37,6 +37,25 @@ class AndroidPlatformTest {
         } finally { store.delete(reference) }
     }
 
+    @Test fun protectedDraftDeletionPreservesTheCredentialWithTheSameName() {
+        val context = instrumentation.targetContext
+        val store = AndroidCredentialStore(context)
+        val reference = "drafts-test-" + UUID.randomUUID()
+        val draft = "작성 중인 메시지 · 下書き"
+        val file = File(context.noBackupFilesDir, "credentials/text.$reference.sealed")
+        try {
+            store.write(reference, Credential(password = "existing"))
+            assertFalse(store.contains(reference))
+            store.writeText(reference, draft)
+            assertEquals(draft, AndroidCredentialStore(context).readText(reference))
+            assertFalse(file.readBytes().toString(Charsets.UTF_8).contains(draft))
+            store.deleteText(reference)
+            assertFalse(store.contains(reference))
+            assertFalse(file.exists())
+            assertEquals("existing", store.read(reference)?.password)
+        } finally { store.delete(reference); store.deleteText(reference) }
+    }
+
     @Test fun bundledRendererImeBridgeResizeAndNavigationIsolation() = runBlocking<Unit> {
         val input = Channel<ByteArray>(32)
         val sizes = Channel<Size>(32)

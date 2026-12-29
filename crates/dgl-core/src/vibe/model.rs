@@ -27,7 +27,8 @@ record!(VibeHostOverview {
     /// A Home summary carries forward the last detail at its original sequence.
     #[serde(skip)] cached_detail_seq:Option<u64>,
     git:Value, detail:Option<VibeDetail>, older:bool, references:Option<VibeReferences>,
-    folders:Option<VibeFolders>, imports:Vec<VibeImport>
+    folders:Option<VibeFolders>, imports:Vec<VibeImport>,
+    archived_chats:Option<VibeArchivedChats>
 });
 record!(VibeTiming {
     #[serde(skip)] complete:bool,
@@ -80,6 +81,13 @@ record!(VibeReferences {
     paths: Vec<String>,
     truncated: bool
 });
+record!(VibeArchivedChats {
+    id: String,
+    project: String,
+    loading: bool,
+    failed: bool,
+    conversations: Vec<VibeConversation>
+});
 record!(VibeProject {
     id: String,
     name: String,
@@ -87,6 +95,19 @@ record!(VibeProject {
     revision: u64,
     settings: Value
 });
+impl VibeProject {
+    /// Older projects without this setting have automatic archiving turned off.
+    pub fn auto_archive_days(&self) -> u8 {
+        archive_days(&self.settings["autoArchiveDays"]).unwrap_or_default()
+    }
+}
+
+pub(super) fn archive_days(value: &Value) -> Option<u8> {
+    value
+        .as_u64()
+        .filter(|&days| days <= 15)
+        .map(|days| days as u8)
+}
 // What the open project would take over from another project of this host account.
 // `token` names the compared state of both, `ready` allows to apply it and `notice` says why not.
 record!(VibeImport { project:String, name:String, path:String, token:String, ready:bool, notice:String,
@@ -115,7 +136,9 @@ impl VibeSummary {
     }
 }
 record!(VibeConversation { id:String, name:String, archived:u8, revision:u64, orchestrate:u8,
-    status:Option<String>, profile:Value });
+    status:Option<String>, profile:Value,
+    /// Unix seconds of the last completed response, if known to the runner.
+    last_completed_at:Option<f64> });
 record!(VibeAgent { agent:String, active:bool, version:String, path:String, installed:bool,
     config:Value, can_install:bool, token:Option<String>, installer:Option<String>, error:Option<String>, models:BTreeMap<String,Vec<String>> });
 impl VibeAgent {

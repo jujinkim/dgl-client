@@ -442,3 +442,60 @@ fn metrics_are_opt_in_and_old_runs_stay_unmeasured() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn archiving_by_hand_keeps_the_chat_readable_and_refuses_an_old_revision_or_active_work()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    f.chat("c", 0)?;
+    f.finished("c", "r", "done", Some(1000.))?;
+    f.chat("other", 0)?;
+    let seq = store::event(db, "c", "", "assistant", "answer")?;
+    let toggle = |revision: i64| {
+        change(
+            db,
+            json!({"op":"archive","conversation":"c","conversationRevision":revision}),
+        )
+    };
+    let summaries = || -> Result<Vec<String>> {
+        Ok(snapshot::summaries(db)?
+            .iter()
+            .map(|s| s.s("conversation").to_owned())
+            .collect())
+    };
+    assert_eq!(summaries()?.len(), 2);
+    db.execute("UPDATE run SET status='waiting'", [])?;
+    assert_eq!(toggle(0), Err(Problem("busy")));
+    db.execute("UPDATE run SET status='done'", [])?;
+    toggle(0)?;
+    // The same tap on a second device must not bring it back.
+    assert_eq!(toggle(0), Err(Problem("stale")));
+    assert_eq!(summaries()?, ["other"]);
+    let state = snapshot(db, "c")?;
+    assert_eq!(state["events"][0]["seq"], seq);
+    let chats = state["conversations"].list();
+    assert_eq!(chats.len(), 2);
+    let chat = &chats[1]; // Archived chats follow the others.
+    for (field, value) in [
+        ("id", json!("c")),
+        ("name", json!("Chat")),
+        ("archived", json!(1)),
+        ("revision", json!(1)),
+        ("orchestrate", json!(0)),
+        ("profile", Value::Null),
+        ("status", json!("done")),
+    ] {
+        assert_eq!(chat[field], value, "{field}");
+    }
+    let latest = snapshot::snapshot(db, &json!({"project":"p","latest":true}))?;
+    assert_eq!(latest["conversation"], "other");
+    let send = json!({"op":"send","conversation":"c","conversationRevision":1,"text":"more"});
+    assert_eq!(change(db, send), Err(Problem("stale")));
+    toggle(1)?;
+    assert_eq!(summaries()?.len(), 2);
+    assert_eq!(snapshot(db, "c")?["conversations"][0]["revision"], 2);
+    // Neither way is an entry in the log.
+    assert_eq!(f.count("SELECT count(*) FROM event")?, 1);
+    Ok(())
+}

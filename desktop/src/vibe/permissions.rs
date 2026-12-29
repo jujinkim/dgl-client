@@ -66,6 +66,7 @@ impl Desktop {
             cx,
             |s, _, _| {
                 let key = s.vibe.key();
+                s.vibe.mark_options_edited(&key);
                 if !s.vibe.plans.remove(&key) {
                     s.vibe.plans.insert(key);
                 }
@@ -91,6 +92,7 @@ impl Desktop {
                     |s, _, _| s.set_yolo(!s.yolo()),
                 )
                 .into_any_element(),
+                self.draft_restore_setting(cx).into_any_element(),
             ],
         )
     }

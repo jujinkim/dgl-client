@@ -265,6 +265,7 @@ impl Desktop {
         let prefix = if popup { "v-setup" } else { "v" };
         let query = if popup { String::new() } else { v.query(cx) };
         let mut tree = column().flex_shrink_0();
+        let now = jiff::ZonedDateTime::now();
         let mut sources: Vec<_> = v
             .hosts
             .keys()
@@ -302,18 +303,28 @@ impl Desktop {
                         .sum::<u32>()
                 });
                 let alias = self.host_label(host);
-                tree = tree.child(
-                    self.vbutton(
+                let draft = v.has_new_draft(host, id, cx);
+                let mut spoken = format!("{name} · {alias}");
+                if draft {
+                    spoken.push_str(&format!(" · {}", t("vibe.draft")));
+                }
+                let marker = format!("{prefix}-draft-{host}-{id}");
+                let project = self
+                    .vbutton(
                         format!("{prefix}-project-{host}-{id}").into(),
-                        format!("{name} · {alias}").into(),
+                        spoken.into(),
                         cx,
-                        move |s, _, cx| s.open_vibe(h.clone(), k.clone(), None, cx),
+                        move |s, _, cx| {
+                            // Only a click on the project name prefers an unsent first message.
+                            let chat = s.vibe.has_new_draft(&h, &k, cx).then(String::new);
+                            s.open_vibe(h.clone(), k.clone(), chat, cx)
+                        },
                     )
-                    .w_full()
-                    .h(px(52.))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .px(px(EDGE))
                     .gap(px(6.))
-                    .when(active, |d| d.bg(rgb(p.selection)))
                     .child(
                         if active {
                             UiIcon::ChevronDown
@@ -332,11 +343,26 @@ impl Desktop {
                                     .child(name.clone()),
                             )
                             .child(
-                                div()
-                                    .truncate()
+                                row()
                                     .text_size(px(12.))
-                                    .text_color(rgb(p.muted))
-                                    .child(alias),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(rgb(p.muted))
+                                            .child(alias),
+                                    )
+                                    // A folded project shows it as well.
+                                    .when(draft, |d| {
+                                        d.child(
+                                            div()
+                                                .debug_selector(move || marker)
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .text_color(rgb(p.accent))
+                                                .child(t("vibe.draft")),
+                                        )
+                                    }),
                             ),
                     )
                     .when(n > 0, |d| {
@@ -346,33 +372,31 @@ impl Desktop {
                                 .text_color(rgb(p.caution))
                                 .child(format!("◆ {n}")),
                         )
-                    }),
+                    });
+                tree = tree.child(
+                    row()
+                        .w_full()
+                        .h(px(52.))
+                        .pr(px(EDGE))
+                        .gap_0()
+                        .when(active, |d| d.bg(rgb(p.selection)))
+                        .child(project)
+                        .child(self.project_menu_button(prefix, host, id, name, cx)),
                 );
-                if active && let Some(s) = s {
-                    for c in &s.conversations {
+                if active && let Some(s) = s.filter(|s| s.project == *id) {
+                    for c in s.conversations.iter().filter(|c| c.archived == 0) {
                         let (h, k, cid) = (host.clone(), id.clone(), c.id.clone());
                         tree = tree.child(
-                            self.vrow(
+                            self.conversation_row(
                                 format!("{prefix}-c-{cid}"),
-                                format!(
-                                    "{}  {}",
-                                    if c.archived != 0 {
-                                        t("vibe.archived")
-                                    } else if c.status.as_deref() == Some("running") {
-                                        "●"
-                                    } else {
-                                        "○"
-                                    },
-                                    c.name
-                                ),
+                                c,
+                                &now,
                                 cx,
                                 move |s, _, cx| {
                                     s.open_vibe(h.clone(), k.clone(), Some(cid.clone()), cx)
                                 },
                             )
-                            .pl(px(32.))
-                            .h(px(32.))
-                            .w_full()
+                            .pl(px(28.))
                             .when(c.id == s.conversation, |d| {
                                 d.text_color(rgb(p.accent))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -381,9 +405,13 @@ impl Desktop {
                         );
                     }
                     let (h, k) = (host.clone(), id.clone());
+                    let mut label = format!("＋ {}", t("vibe.new"));
+                    if draft {
+                        label.push_str(&format!(" · {}", t("vibe.draft")));
+                    }
                     tree = tree.child(row().pl(px(22.)).py_1().child(self.vbtn(
                         format!("{prefix}-new"),
-                        format!("＋ {}", t("vibe.new")),
+                        label,
                         cx,
                         move |s, _, cx| s.open_vibe(h.clone(), k.clone(), Some(String::new()), cx),
                     )));
@@ -780,6 +808,14 @@ impl Desktop {
             )
         });
         let card = self.approval_card(a, state, expand);
+        let body = div()
+            .font_family(platform::TERMINAL_FONT)
+            .text_size(px(12.))
+            .child(a.body.clone());
+        // It can still be read there, but an answer would continue the work.
+        if self.vibe.archived() {
+            return card.child(body);
+        }
         if a.kind == "question"
             && let Some(form) = &a.form
         {
@@ -828,13 +864,8 @@ impl Desktop {
                 cx,
             ));
         }
-        card.child(
-            div()
-                .font_family(platform::TERMINAL_FONT)
-                .text_size(px(12.))
-                .child(a.body.clone()),
-        )
-        .children(state.connected.then_some(buttons))
+        card.child(body)
+            .children(state.connected.then_some(buttons))
     }
 
     pub(super) fn approval_card(
@@ -931,13 +962,13 @@ impl Desktop {
                     )
                     .child(title(profile(self.vibe.composer_profile())))
                     .when(self.vibe.state().connected, |bar| {
-                        bar.child(
+                        bar.child(self.resume_button("v-draft-resume", cx).unwrap_or_else(|| {
                             self.vbtn("v-draft-send", t("vibe.send"), cx, |s, _, cx| {
                                 s.send_vibe(cx)
                             })
                             .bg(rgb(p.accent_fill))
-                            .text_color(rgb(p.on_accent)),
-                        )
+                            .text_color(rgb(p.on_accent))
+                        }))
                     }),
             )
     }
@@ -1232,48 +1263,9 @@ impl Desktop {
         if !sending && query.is_empty() && matches!(state.status.as_str(), "done" | "stopped") {
             rows.push(ChatRow::Finished);
         }
-        if !sending && matches!(state.status.as_str(), "failed" | "stopped") {
+        if !sending && !v.archived() && matches!(state.status.as_str(), "failed" | "stopped") {
             rows.push(ChatRow::Restart);
         }
-        let controls = self
-            .vstrip("v-compose-controls")
-            .when(compact, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
-            .px_0()
-            .border_b_0()
-            .child(
-                self.vbtn("v-attach", "@", cx, Self::start_reference)
-                    .native_tooltip(t("vibe.reference"))
-                    .w(px(30.))
-                    .px_0(),
-            )
-            .child(
-                self.vbtn("v-model", model.clone(), cx, |s, _, _| {
-                    s.vibe.picker = "chat".into();
-                    s.vibe.open_setup(Models);
-                })
-                .child(UiIcon::ChevronDown.render(p.muted))
-                .native_tooltip(model)
-                .max_w(relative(0.48)),
-            )
-            .child(self.team_chip(width >= 560., cx))
-            .child(self.yolo_chip(cx))
-            // It decides how the next request starts, so it has no meaning during one.
-            .when(!running, |controls| controls.child(self.plan_chip(cx)))
-            .child(
-                self.vcheckbox(
-                    "v-enter-send",
-                    t("vibe.enter_send"),
-                    self.local.preferences.vibe_enter_sends,
-                    cx,
-                    |s, _, _| {
-                        s.local.preferences.vibe_enter_sends =
-                            !s.local.preferences.vibe_enter_sends;
-                        s.save();
-                    },
-                )
-                .whitespace_nowrap()
-                .native_tooltip(t("vibe.enter_send_hint")),
-            );
         let prominent = |button: Stateful<Div>| {
             button
                 .flex_shrink_0()
@@ -1293,11 +1285,72 @@ impl Desktop {
                 .bg(rgb(p.input)),
             )
         });
-        let send = prominent(
-            self.vbtn("v-send", t("vibe.send"), cx, |s, _, cx| s.send_vibe(cx))
-                .bg(rgb(p.accent_fill))
-                .text_color(rgb(p.on_accent)),
-        );
+        // The unsent message stays above. Only resuming the chat brings its controls back.
+        let resume = self.resume_button("v-resume-chat", cx).map(prominent);
+        let (controls, send) = match resume {
+            Some(resume) => (
+                row()
+                    .debug_selector(|| "v-archived-note".into())
+                    .h(px(if compact {
+                        COMPACT_TOOLBAR_HEIGHT
+                    } else {
+                        TOOLBAR_HEIGHT
+                    }))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child(UiIcon::Info.render(p.muted))
+                    .child(div().flex_1().min_w_0().child(t("vibe.archived_note")))
+                    .into_any_element(),
+                resume,
+            ),
+            None => {
+                let controls = self
+                    .vstrip("v-compose-controls")
+                    .when(compact, |bar| bar.h(px(COMPACT_TOOLBAR_HEIGHT)))
+                    .px_0()
+                    .border_b_0()
+                    .child(
+                        self.vbtn("v-attach", "@", cx, Self::start_reference)
+                            .native_tooltip(t("vibe.reference"))
+                            .w(px(30.))
+                            .px_0(),
+                    )
+                    .child(
+                        self.vbtn("v-model", model.clone(), cx, |s, _, _| {
+                            s.vibe.picker = "chat".into();
+                            s.vibe.open_setup(Models);
+                        })
+                        .child(UiIcon::ChevronDown.render(p.muted))
+                        .native_tooltip(model)
+                        .max_w(relative(0.48)),
+                    )
+                    .child(self.team_chip(width >= 560., cx))
+                    .child(self.yolo_chip(cx))
+                    // It decides how the next request starts, so it has no meaning during one.
+                    .when(!running, |controls| controls.child(self.plan_chip(cx)))
+                    .child(
+                        self.vcheckbox(
+                            "v-enter-send",
+                            t("vibe.enter_send"),
+                            self.local.preferences.vibe_enter_sends,
+                            cx,
+                            |s, _, _| {
+                                s.local.preferences.vibe_enter_sends =
+                                    !s.local.preferences.vibe_enter_sends;
+                                s.save();
+                            },
+                        )
+                        .whitespace_nowrap()
+                        .native_tooltip(t("vibe.enter_send_hint")),
+                    );
+                let send = prominent(
+                    self.vbtn("v-send", t("vibe.send"), cx, |s, _, cx| s.send_vibe(cx))
+                        .bg(rgb(p.accent_fill))
+                        .text_color(rgb(p.on_accent)),
+                );
+                (controls.into_any_element(), send)
+            }
+        };
         let hint = self.aside_hint(&draft, cx);
         let connected = state.connected;
         let chat = self.vibe.chats.entry(key.clone()).or_default();

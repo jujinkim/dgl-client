@@ -127,6 +127,10 @@ impl Monitor {
     }
 
     pub fn collect(&mut self, db: &Db, q: &Value) -> Result<()> {
+        // A separate archive read must not wait for a writer to save probe results.
+        if q["op"] == "archivedChats" {
+            return Ok(());
+        }
         let wait = if q["op"] == "update" {
             q.s("agent")
         } else {
@@ -369,6 +373,26 @@ mod tests {
             1
         );
         assert_eq!(f.count("SELECT count(*) FROM maintenance")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_archive_read_leaves_completed_quota_checks_for_the_next_poll() -> Result<()> {
+        let f = Fixture::new()?;
+        let mut monitor = Monitor::default();
+        let done = thread::spawn(|| Ok(json!([{"scope":"fixture","used":10.0}])));
+        while !done.is_finished() {
+            thread::yield_now();
+        }
+        monitor.quotas.insert("Codex", done);
+        let before = f.db.total_changes();
+        monitor.collect(&f.db, &json!({"op":"archivedChats","project":"p"}))?;
+        assert_eq!(f.db.total_changes(), before);
+        monitor.collect(&f.db, &json!({"op":"snapshot","project":"p"}))?;
+        assert_eq!(
+            f.count("SELECT count(*) FROM quota WHERE agent='Codex'")?,
+            1
+        );
         Ok(())
     }
 

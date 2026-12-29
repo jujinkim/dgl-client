@@ -81,11 +81,8 @@ private fun TextFieldValue.token(key: String): ReferenceSearch? {
 }
 
 internal fun VibeMemory.editDraft(chatKey: String, value: TextFieldValue) {
-    if (chatKey != key || loadingPage) return
-    drafts[chatKey] = value
-    pendingDrafts[host]?.let { sent ->
-        if (sent.untouched && sent.key == chatKey && sent.value != value.text) pendingDrafts[host] = sent.copy(untouched = false)
-    }
+    if (chatKey != key || !canEditDraft) return
+    updateDraft(value)
     // Leave composition and its selection entirely to the input method.
     if (value.composition != null) return
     val next = value.token(chatKey)
@@ -99,7 +96,7 @@ internal fun VibeMemory.editDraft(chatKey: String, value: TextFieldValue) {
 
 internal fun VibeMemory.startReference(): Boolean {
     val old = drafts[key] ?: TextFieldValue()
-    if (old.composition != null || loadingPage) return false
+    if (old.composition != null || !canEditDraft) return false
     if (old.token(key) != null) editDraft(key, old)
     else {
         val marker = if (old.text.getOrNull(old.selection.min - 1)?.boundary() == false) " @" else "@"
@@ -110,7 +107,7 @@ internal fun VibeMemory.startReference(): Boolean {
 }
 
 private fun VibeMemory.currentSearch(search: ReferenceSearch): TextFieldValue? {
-    if (reference !== search || search.key != key || loadingPage) return null
+    if (reference !== search || search.key != key || !canEditDraft) return null
     val draft = drafts[key] ?: return null
     val active = draft.token(key) ?: return null
     return draft.takeIf { active.query == search.query && active.range == search.range }
@@ -118,7 +115,7 @@ private fun VibeMemory.currentSearch(search: ReferenceSearch): TextFieldValue? {
 
 internal fun VibeMemory.cancelReference(search: ReferenceSearch): Boolean {
     currentSearch(search) ?: return false
-    search.restore?.let { drafts[key] = it }
+    search.restore?.let(::updateDraft)
     reference = null
     return true
 }
@@ -128,7 +125,7 @@ internal fun VibeMemory.pickReference(search: ReferenceSearch, path: String): Bo
     val result = overview.references ?: return false
     if (!overview.connected || result.id != search.id || result.loading || result.failed ||
         path !in result.paths || !path.contains(search.query, ignoreCase = true)) return false
-    drafts[key] = draft.insertDraft(reference(path) + " ", search.range)
+    updateDraft(draft.insertDraft(reference(path) + " ", search.range))
     reference = null
     return true
 }
@@ -159,6 +156,7 @@ internal fun VibeMemory.draftEnter(
     chatKey: String, pressed: Key, enterSends: Boolean, shift: Boolean = false, shortcut: Boolean = false,
 ): Boolean {
     if (chatKey != key || (pressed != Key.Enter && pressed != Key.NumPadEnter)) return false
+    if (archived) return true
     val draft = drafts[chatKey] ?: TextFieldValue()
     if (draft.composition != null) return false
     if (loadingPage) return true
@@ -178,7 +176,7 @@ internal fun VibeMemory.draftEnter(
 }
 
 internal fun VibeMemory.inputDraft(chatKey: String, next: TextFieldValue, enterSends: Boolean) {
-    if (chatKey != key || loadingPage) return
+    if (chatKey != key || !canEditDraft) return
     val draft = drafts[chatKey] ?: TextFieldValue()
     val committed = draft.beforeSoftEnter(next)
     if (committed != null) {

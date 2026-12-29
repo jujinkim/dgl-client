@@ -3,6 +3,7 @@ package kim.jujin.dglc.ui
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kim.jujin.dglc.*
 import kim.jujin.dglc.core.*
@@ -32,6 +33,13 @@ internal fun command(op: String, vararg params: Pair<String, Any?>) = buildJsonO
     }
 }
 
+/** A late click cannot start work or change the archived chat's composer. Project settings stay independent. */
+private fun JsonObject.blockedWhileArchived() = when (str("op")) {
+    "send", "aside", "restart", "decide", "revise", "assign", "orchestrate" -> true
+    "model" -> str("picker") == "chat" || str("picker").startsWith("task:")
+    else -> false
+}
+
 internal fun JsonElement?.getField(key: String) = (this as? JsonObject)?.get(key)
 internal fun JsonElement?.str(key: String) = (getField(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 internal fun JsonElement?.profile() = listOf("agent","model","effort").map(::str).filter(String::isNotEmpty).joinToString(" · ")
@@ -47,9 +55,10 @@ internal data class VibePlace(
 ) {
     val onHome get() = screen == VibeScreen.Home || screen == VibeScreen.HomeLogs
 }
-/** While [untouched], the field still holds the text that was sent, even if a keyboard goes on composing it. */
+/** The keyboard may still be composing a sent word. Retyping the same word starts a new draft. */
 internal data class PendingDraft(val id: String, val key: String, val value: String?, val initial: JsonObject? = null,
-                                 val plan: Boolean = false, val untouched: Boolean = false)
+                                 val plan: Boolean = false, val consumePlan: Boolean = plan,
+                                 val composition: TextRange? = null, val edited: Boolean = false)
 internal data class HomeLogRow(val host: String, val source: String, val event: VibeEvent) {
     val key get() = "$host:${event.seq}"
 }
@@ -68,6 +77,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             if (request["latest"] == JsonPrimitive(true)) null else request.str("conversation"))
     } ?: selecting?.page
     private val pendingDeletes = mutableMapOf<String, Pair<String, String>>()
+    private val pendingResumes = mutableMapOf<String, PageSelection>()
     val loadingPage get() = pending != null || selecting != null ||
         (screen in listOf(VibeScreen.Chat, VibeScreen.Code, VibeScreen.Files, VibeScreen.Changes,
             VibeScreen.Diff, VibeScreen.Tasks, VibeScreen.Logs) &&
@@ -80,14 +90,16 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     var popup by mutableStateOf<VibeScreen?>(null)
         private set
     private var expandedDraft by mutableStateOf<String?>(null)
-    val draftExpanded get() = expandedDraft == key && !loadingPage
+    val draftExpanded get() = expandedDraft == key && canEditDraft
 
     fun expandDraft(chatKey: String) {
-        if (chatKey == key && !loadingPage && popup == null && prompt == null) expandedDraft = chatKey
+        if (chatKey == key && canEditDraft && popup == null && prompt == null) expandedDraft = chatKey
     }
 
     fun collapseDraft() { expandedDraft = null }
 
+    /** Opened from the menu of a listed project. It lies over everything and never belongs to the open chat. */
+    var sheet by mutableStateOf<ProjectSheet?>(null)
     var category by mutableStateOf<VibeCategory?>(null)
     private var modelParent: VibeScreen? = null
     /** Lies over the Models & roles settings and ends with them. */
@@ -107,14 +119,14 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     @Volatile var chatsOnScreen = emptySet<String>()
     fun readableChats(center: Boolean, right: VibeScreen?, open: Boolean): Set<String> {
         val pages = listOf(VibeScreen.Chat, VibeScreen.Tasks)
-        if (draftExpanded || prompt != null || popup != null && popup != VibeScreen.Approval) return emptySet()
+        if (draftExpanded || prompt != null || sheet != null || popup != null && popup != VibeScreen.Approval) return emptySet()
         return buildSet {
             if (open && (popup == VibeScreen.Approval || center && screen in pages || right in pages)) add(overview.conversation)
             if (center) tabs.background.filter { it.screen in pages }.mapNotNullTo(this) { it.conversation }
         }
     }
     val terminalVisible get() = (screen == VibeScreen.Terminal || dockedTerminal) &&
-        popup == null && prompt == null && !loadingPage && !draftExpanded
+        popup == null && prompt == null && sheet == null && !loadingPage && !draftExpanded
 
     fun closePopup() {
         popup = null
@@ -204,7 +216,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val old = hosts[id] ?: return
         val error = t(if (old.busy) "vibe.uncertain" else "vibe.offline")
         accept(id, old.copy(version = 0, connected = false, busy = false, progress = null, timing = null, ack = "", error = error,
-            references = null, folders = null, imports = emptyList(), homeLoading = false, detail = null, checkingAgents = emptyList(),
+            references = null, folders = null, archivedChats = null, imports = emptyList(), homeLoading = false, detail = null, checkingAgents = emptyList(),
             checkingUsage = emptyList()))
     }
 
@@ -243,12 +255,18 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     val running get() = overview.running
     val canSubmit get() = overview.connected && !overview.busy && !loadingPage
     /** During a request the main agent gets it as soon as it can. One that is stopping takes nothing in. */
-    val canSend get() = canSubmit && overview.status != "stopping"
+    val canSend get() = canSubmit && !archived && overview.status != "stopping"
+    /** An archived chat can be read, and its draft stays, but nothing runs in it until it is resumed. */
+    val archived get() = overview.let { state ->
+        state.conversation.isNotEmpty() && state.conversations.any { it.id == state.conversation && it.archived != 0 }
+    }
+    val canEditDraft get() = !loadingPage && !archived
     val project get() = overview.projects.find { it.id == overview.project }
     val chat get() = if (loadingPage) null else overview.conversations.find { it.id == overview.conversation }
     val scope get() = "$host:${overview.project}"
     val key get() = "$scope:${overview.conversation}"
     val drafts = mutableStateMapOf<String, TextFieldValue>()
+    fun hasDraft(chatKey: String) = drafts[chatKey]?.text?.isNotBlank() == true
     var reference by mutableStateOf<ReferenceSearch?>(null)
     val pendingDrafts = mutableMapOf<String, PendingDraft>()
     // Only explicit overrides travel with the first send. Empty fields keep tracking
@@ -257,10 +275,56 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     val initialOptions get() = if (overview.conversation.isEmpty()) overrides[key] else null
     /** Chats whose next request stops after its plan. */
     private val plans = mutableStateMapOf<String, Unit>()
+    // A plan switched back off and a successfully sent first message both leave an empty slot.
+    // While the protected copy is unreadable, remember that these slots were deliberately cleared.
+    internal var editsBeforeRestore by mutableStateOf<Set<String>?>(null)
+    private fun recordDraftChange(chatKey: String) {
+        editsBeforeRestore?.let { if (isNewChatKey(chatKey)) editsBeforeRestore = it + chatKey }
+    }
+    fun savedDrafts(): Map<String, SavedDraft> {
+        val fields = drafts.toMap()
+        val options = overrides.toMap()
+        val planned = plans.toMap()
+        return (fields.keys + options.keys + planned.keys).filter(::isNewChatKey).associateWith { key ->
+            val field = fields[key] ?: TextFieldValue()
+            SavedDraft(field.text, field.selection.start, field.selection.end, options[key], key in planned)
+        }.filterValues { it.text.isNotEmpty() || it.initial != null || it.plan }
+    }
+    /** What is already being written wins over the copy from an earlier session. */
+    fun restoreDrafts(saved: Map<String, SavedDraft>) {
+        for ((key, draft) in saved) {
+            if (!isNewChatKey(key) || key in editsBeforeRestore.orEmpty() ||
+                key in drafts || key in overrides || key in plans) continue
+            if (draft.text.isNotEmpty()) drafts[key] = draft.field()
+            if (draft.initial != null) overrides[key] = draft.initial
+            if (draft.plan) plans[key] = Unit
+        }
+        editsBeforeRestore = null
+    }
     val choices = mutableStateMapOf<QuestionKey, Set<Int>>()
     var planning: Boolean
         get() = key in plans
-        set(on) { if (on) plans[key] = Unit else plans.remove(key) }
+        set(on) {
+            if (!canEditDraft || on == planning) return
+            markDraftEdited()
+            if (on) plans[key] = Unit else plans.remove(key)
+        }
+
+    // A round trip back to the same text or options is still a new edit.
+    private fun markDraftEdited() {
+        recordDraftChange(key)
+        val sent = pendingDrafts[host] ?: return
+        if (sent.key == key && !sent.edited) pendingDrafts[host] = sent.copy(edited = true)
+    }
+
+    fun updateDraft(value: TextFieldValue) {
+        if (!canEditDraft) return
+        val sent = pendingDrafts[host]
+        if (sent != null && (sent.value != value.text ||
+                value.composition != null && value.composition != sent.composition)) markDraftEdited()
+        drafts[key] = value
+    }
+
     val composerChoice get() = chat?.profile as? JsonObject ?: initialOptions?.get("profile")
         ?: project?.settings.getField("main")
     val composerProfile get() = composerChoice.profile()
@@ -287,6 +351,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
 
     private fun setInitialOption(name: String, value: JsonElement) {
         if (project == null || loadingPage || overview.conversation.isNotEmpty()) return
+        if (initialOptions?.get(name) == value) return
+        markDraftEdited()
         overrides[key] = JsonObject(initialOptions.orEmpty() + (name to value))
     }
     fun chooseLevel(level: Int, version: Long = overview.version) {
@@ -345,11 +411,11 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     val selectedTask get() = overview.tasks.find { it.id == task }
     val planApproval get() = overview.approvals.singleOrNull { it.kind == "plan" || it.kind == "limit" }
     val staleAssignment get() = picker.startsWith("task:") &&
-        (assignment == null || assignment != planApproval || overview.status != "waiting" ||
+        (archived || assignment == null || assignment != planApproval || overview.status != "waiting" ||
             picker != "task:$task" || selectedTask?.status != "proposed")
 
     fun pickTaskModel() {
-        if (selectedTask?.status != "proposed") return
+        if (archived || selectedTask?.status != "proposed") return
         assignment = planApproval ?: return
         picker = "task:$task"
         go(VibeScreen.Models)
@@ -554,7 +620,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                rejected: (String?) -> Unit = { warning = t("vibe.stale") }): String? {
         val client = source(host)
         if (client == null || !overview.connected || overview.busy || pending != null || expected != overview.version ||
-            (q.str("op") != "snapshot" && loadingPage)) {
+            (q.str("op") != "snapshot" && loadingPage) || archived && q.blockedWhileArchived()) {
             rejected("StaleGeneration")
             return null
         }
@@ -574,10 +640,13 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         }
         warning = ""
         if (q.str("op") == "delete") pendingDeletes[host] = id to key
+        if (q.str("op") == "archive" && archived)
+            pendingResumes[host] = PageSelection(VibeTab(screen, host, overview.project, overview.conversation), id)
         if (sending) {
             // A submodule prompt sends its own message and never consumes composer text.
             val text = q.str("text").takeUnless { "target" in q }
-            pendingDrafts[host] = PendingDraft(id, key, text, initial, plan = "plan" in q, untouched = text != null)
+            pendingDrafts[host] = PendingDraft(id, key, text, initial, plan = planning,
+                consumePlan = q["plan"] == JsonPrimitive(true), composition = drafts[key]?.composition)
         }
         // Lock controls before the next frame can deliver another click.
         hosts[host] = overview.accepting(q)
@@ -641,9 +710,9 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     }
     fun attach(value: String): Boolean {
         val old = drafts[key] ?: TextFieldValue()
-        if (loadingPage || old.composition != null) return false
+        if (!canEditDraft || old.composition != null) return false
         reference = null
-        drafts[key] = old.insertDraft(value)
+        updateDraft(old.insertDraft(value))
         if (screen == VibeScreen.Code || screen == VibeScreen.Diff) docks.revealChat()
         else go(VibeScreen.Chat)
         return true
@@ -715,13 +784,26 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             prompt = null
             response = TextFieldValue()
         }
+        if (!state.connected && sheet?.host == id) sheet?.disconnected()
         val previous = hosts.put(id, state)
-        if (id == host && expandedDraft != key) collapseDraft()
+        if (id == host && (expandedDraft != key || archived)) collapseDraft()
         if (previous != null && (previous.project != state.project || previous.conversation != state.conversation))
             tabs.remember(id, previous)
         val deleted = if (!state.busy) pendingDeletes.remove(id) else null
+        val resume = if (!state.busy) pendingResumes.remove(id) else null
+        if (deleted != null && state.connected && state.error.isEmpty() && state.ack == deleted.first) {
+            // No row leads to this draft any more.
+            drafts.remove(deleted.second)
+            plans.remove(deleted.second)
+        }
         if (id == host && pending == null && !onHome && registration?.first != id && prompt?.sessions == null) {
             if (selecting != null) acceptSelection(id, state)
+            else if (resume != null && state.connected && (!state.installed || !resume.page.matches(state) ||
+                    state.ack != resume.receipt || state.error.isNotEmpty() || chat?.archived != 0)) {
+                // An archive command toggles state. Never retry it automatically on an ambiguous reply.
+                warning = state.error.ifEmpty { t("vibe.uncertain") }
+                if (!resume.page.matches(state) || !archived) selecting = resume.copy(receipt = null)
+            }
             else if (deleted != null && state.connected && state.error.isEmpty() && state.ack == deleted.first &&
                 state.conversation.isEmpty()) tabs.deleted(deleted.second, state.project)
         }
@@ -753,21 +835,26 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
                 lists.remove("tasks:$chatKey")
             }
         }
-        if (id == host && (!state.connected || !state.installed || reference?.key != chatKey)) reference = null
+        if (id == host && (!state.connected || !state.installed || reference?.key != chatKey || archived)) reference = null
         if (!state.busy) {
             pendingDrafts.remove(id)?.let { sent ->
-                if (state.connected && state.error.isEmpty() && sent.id == state.ack && sent.key == "$projectKey:")
-                    tabs.sent(sent.key, state.conversation)
-                val draft = drafts[sent.key]
-                if (sent.plan && state.connected && state.error.isEmpty() && sent.id == state.ack) plans.remove(sent.key)
-                if (state.connected && sent.id == state.ack && draft?.text.orEmpty() == sent.value.orEmpty() &&
-                    (draft?.composition == null || sent.untouched)) {
-                    if (sent.value != null) {
-                        drafts.remove(sent.key)
-                        if (reference?.key == sent.key) reference = null
-                    }
-                    if (overrides[sent.key] == sent.initial) overrides.remove(sent.key)
-                }
+                if (sent.value == null || !state.connected || !state.installed || state.error.isNotEmpty() || state.ack != sent.id ||
+                    state.conversation.isBlank()) return@let
+                // A first send creates a conversation. Every later send must name the original one.
+                if (sent.key == "$projectKey:") tabs.sent(sent.key, state.conversation)
+                else if (sent.key != chatKey) return@let
+
+                val draft = drafts[sent.key] ?: return@let
+                if (sent.edited || draft.text != sent.value || overrides[sent.key] != sent.initial ||
+                    (sent.key in plans) != sent.plan ||
+                    (draft.composition != null && draft.composition != sent.composition)) return@let
+
+                recordDraftChange(sent.key)
+                drafts.remove(sent.key)
+                overrides.remove(sent.key)
+                // Side questions and messages during a run leave the next run's plan switch alone.
+                if (sent.consumePlan) plans.remove(sent.key)
+                if (reference?.key == sent.key) reference = null
             }
             documents.filterKeys { it.first.startsWith("$id:") }.forEach { (key, b) ->
                 val doc = state.detail?.document

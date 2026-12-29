@@ -255,8 +255,8 @@ internal val LocalTerminalOcclusion = staticCompositionLocalOf<WindowInsets> { W
                 } else Box(Modifier.weight(1f)) {
                     val wide = workspaceMode
                     Row(Modifier.fillMaxSize()) {
-                        if (wide) ManualRail(wideExplorer, selectedFiles != null, client != null && files != null,
-                            { wideExplorer = !wideExplorer }, { if (selectedFiles != null) terminal() else openFiles() })
+                        if (wide) ManualRail(model, wideExplorer, selectedFiles != null, client != null && files != null,
+                            { wideExplorer = !wideExplorer }, { if (selectedFiles != null) terminal() else openFiles() }) { error = it }
                         val showExplorer = if (wide) wideExplorer else showingHosts
                         if (showExplorer) {
                             Column(if (wide) Modifier.width(272.dp).fillMaxHeight() else Modifier.fillMaxSize()) {

@@ -6,7 +6,12 @@ use std::fmt::Write;
 
 pub(super) fn defaults() -> Value {
     json!({"main":null,"roles":{},"orchestrate":true,"discuss":false,"native":false,"isolate":false,
-        "autoPlan":false,"autoApply":false,"fallback":[]})
+        "autoPlan":false,"autoApply":false,"fallback":[],"autoArchiveDays":0})
+}
+/// What the settings column holds. The archive interval has a column of its own.
+fn stored(mut settings: Value) -> String {
+    settings.as_object_mut().unwrap().remove("autoArchiveDays");
+    settings.to_string()
 }
 
 fn fingerprint(q: &Value) -> String {
@@ -156,7 +161,7 @@ fn register(db: &Db, q: &Value, mux: &[String]) -> Result<Value> {
             key,
             name,
             path,
-            defaults().to_string(),
+            stored(defaults()),
             serde_json::to_string(mux)?
         ],
     )?;
@@ -165,10 +170,12 @@ fn register(db: &Db, q: &Value, mux: &[String]) -> Result<Value> {
 
 fn update_settings(db: &Db, q: &Value, project: &Value) -> Result<()> {
     let mut settings = q["settings"].clone();
-    let previous = project.decode("settings")?;
+    let mut previous = project.decode("settings")?;
+    let days = project.i("archiveDays");
+    previous["autoArchiveDays"] = json!(days);
     let defaults = defaults();
     let fields = settings.as_object_mut().ok_or(Problem("invalid"))?;
-    for field in ["fallback", "discuss", "native"] {
+    for field in ["fallback", "discuss", "native", "autoArchiveDays"] {
         fields
             .entry(field)
             .or_insert_with(|| previous.get(field).unwrap_or(&defaults[field]).clone());
@@ -179,9 +186,16 @@ fn update_settings(db: &Db, q: &Value, project: &Value) -> Result<()> {
         "invalid",
     )?;
     jobs::validate_settings(db, project.s("id"), &settings, &previous)?;
+    // Turning it on starts a fresh period for every chat. Changing the days does not.
+    let next = settings.i("autoArchiveDays");
+    let since = match (days, next) {
+        (_, 0) => None,
+        (0, _) => Some(now()),
+        _ => project["archiveSince"].as_f64(),
+    };
     db.execute(
-        "UPDATE project SET settings=? WHERE id=?",
-        params![settings.to_string(), project.s("id")],
+        "UPDATE project SET settings=?,archiveDays=?,archiveSince=? WHERE id=?",
+        params![stored(settings), next, since, project.s("id")],
     )?;
     Ok(())
 }

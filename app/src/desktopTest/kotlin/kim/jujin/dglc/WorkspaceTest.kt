@@ -3,7 +3,10 @@ package kim.jujin.dglc
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.*
 import kim.jujin.dglc.ui.*
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -18,6 +21,8 @@ class WorkspaceTest {
     @Test fun emptyManualWorkspaceKeepsModeAndSettingsInTheDesktopCorners() = runBlocking {
         withModel { model, created ->
             val host = HostProfile("lab", "Lab", "example.test", username = "me")
+            checkClippedManualRail(model)
+            checkManualRail(model)
             for ((width, height) in listOf(320 to 640, 844 to 390, 840 to 600, 1200 to 800)) {
                 model.modify { it.copy(hosts = listOf(host), preferences = it.preferences.copy(vibeMode = false)) }
                 inspectVibePanel(width, height, content = { App(model) }) { nodes ->
@@ -31,9 +36,14 @@ class WorkspaceTest {
                     assertEquals(mode.boundsInRoot.top, settings.boundsInRoot.top)
                     assertTrue(named(tr("common.label_state", host.alias, t("common.expand"))).isNotEmpty())
                     if (height >= 440 && width >= 840) {
-                        assertEquals(0f, named(t("workspace.hide_explorer")).single().boundsInRoot.left)
-                        assertTrue(named(t("workspace.open_sftp")).single().config.contains(SemanticsProperties.Disabled))
+                        val hosts = named(t("workspace.hide_explorer")).single()
+                        val sftp = named(t("workspace.open_sftp")).single()
+                        assertEquals(0f, hosts.boundsInRoot.left)
+                        assertTrue(sftp.boundsInRoot.top < hosts.boundsInRoot.top)
+                        assertTrue(sftp.config.contains(SemanticsProperties.Disabled))
                     } else {
+                        assertTrue(named(t("workspace.hide_explorer")).isEmpty())
+                        assertTrue(named(t("workspace.open_sftp")).isEmpty())
                         assertTrue(named(t("mobile.manage_tmux")).single().config.contains(SemanticsProperties.Disabled))
                     }
                     assertTrue(mode.config[SemanticsActions.OnClick].action!!.invoke())
@@ -42,6 +52,102 @@ class WorkspaceTest {
                 }
             }
         }
+    }
+
+    // The IME can leave less space than the scrollable rail's content.
+    private fun checkClippedManualRail(model: AppModel) = driveVibePanel(840, 60, content = {
+        ManualRail(model, true, false, true, { fail("unexpected hosts click") }, { fail("unexpected SFTP click") }, { fail(it) })
+    }) {
+        fun center(label: String) = nodes().single {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t(label)) == true
+        }.boundsInRoot.center
+        val hosts = center("workspace.hide_explorer")
+        val below = hosts.copy(y = 72f)
+        pointer(PointerEventType.Press, hosts, PointerType.Touch, holdMillis = 700)
+        pointer(PointerEventType.Move, below, PointerType.Touch)
+        pointer(PointerEventType.Release, below, PointerType.Touch)
+        assertTrue(model.repository.read().preferences.androidSidebarOrder.isEmpty())
+
+        // A quick swipe scrolls. Both centres are now within the first 48 pixels of the viewport.
+        pointer(PointerEventType.Press, hosts.copy(y = 58f), PointerType.Touch)
+        pointer(PointerEventType.Move, hosts.copy(y = 1f), PointerType.Touch)
+        pointer(PointerEventType.Release, hosts.copy(y = 1f), PointerType.Touch)
+        val first = center("workspace.hide_explorer")
+        val second = center("workspace.open_sftp")
+        assertTrue(first.y < second.y && second.y < 48f)
+        pointer(PointerEventType.Press, second, PointerType.Mouse)
+        pointer(PointerEventType.Move, first, PointerType.Mouse)
+        assertEquals(first, center("workspace.open_sftp"))
+        cancelPointer()
+        assertEquals(second, center("workspace.open_sftp"))
+        assertTrue(model.repository.read().preferences.androidSidebarOrder.isEmpty())
+    }
+
+    private fun checkManualRail(model: AppModel) = driveVibePanel(840, 600, content = { App(model) }) {
+        fun icon(label: String) = nodes().single {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t(label)) == true
+        }
+        fun checkDropEdge(label: String, upwards: Boolean) {
+            val bounds = icon(label).boundsInRoot
+            val pixels = image.toPixelMap()
+            val x = bounds.center.x.toInt()
+            val top = bounds.top.toInt()
+            val bottom = bounds.bottom.toInt() - 1
+            val outline = pixels[x, top]
+            assertEquals(outline, pixels[x, bottom])
+            assertEquals(outline, pixels[x, if (upwards) top + 3 else bottom - 3])
+            assertNotEquals(outline, pixels[x, if (upwards) bottom - 3 else top + 3])
+        }
+        val hosts = icon("workspace.hide_explorer").boundsInRoot.center
+        val files = icon("workspace.open_sftp").boundsInRoot.center
+        assertTrue(hosts.y < files.y)
+        pointer(PointerEventType.Press, hosts, PointerType.Touch, holdMillis = 700)
+        pointer(PointerEventType.Release, hosts, PointerType.Touch)
+        assertEquals(hosts, icon("workspace.hide_explorer").boundsInRoot.center)
+        // Tiny finger drift across the boundary during a hold must not swap the buttons.
+        val boundary = icon("workspace.open_sftp").boundsInRoot.top
+        val above = hosts.copy(y = boundary - 1f)
+        val below = hosts.copy(y = boundary + 1f)
+        pointer(PointerEventType.Press, above, PointerType.Touch)
+        pointer(PointerEventType.Move, below, PointerType.Touch, holdMillis = 700)
+        assertEquals(hosts, icon("workspace.hide_explorer").boundsInRoot.center)
+        pointer(PointerEventType.Release, below, PointerType.Touch)
+        assertTrue(model.repository.read().preferences.androidSidebarOrder.isEmpty())
+        // A short mouse drag across the same boundary needs no hold or finger-sized movement.
+        pointer(PointerEventType.Press, above, PointerType.Mouse)
+        pointer(PointerEventType.Move, below.copy(y = boundary + 4f), PointerType.Mouse)
+        assertEquals(files, icon("workspace.hide_explorer").boundsInRoot.center)
+        checkDropEdge("workspace.hide_explorer", upwards = false)
+        cancelPointer()
+        assertEquals(hosts, icon("workspace.hide_explorer").boundsInRoot.center)
+        pointer(PointerEventType.Press, hosts, PointerType.Touch)
+        pointer(PointerEventType.Move, files, PointerType.Touch)
+        pointer(PointerEventType.Release, files, PointerType.Touch)
+        val outside = files.copy(x = files.x + 100)
+        pointer(PointerEventType.Press, hosts, PointerType.Mouse)
+        pointer(PointerEventType.Move, files, PointerType.Mouse)
+        pointer(PointerEventType.Move, outside, PointerType.Mouse)
+        pointer(PointerEventType.Release, outside, PointerType.Mouse)
+        assertEquals(hosts, icon("workspace.hide_explorer").boundsInRoot.center)
+        assertTrue(model.local.value.preferences.androidSidebarOrder.isEmpty())
+
+        // Disabling SFTP without a connection only disables opening it.
+        pointer(PointerEventType.Press, files, PointerType.Mouse)
+        pointer(PointerEventType.Move, hosts, PointerType.Mouse)
+        checkDropEdge("workspace.open_sftp", upwards = true)
+        assertTrue(model.repository.read().preferences.androidSidebarOrder.isEmpty())
+        pointer(PointerEventType.Release, hosts, PointerType.Mouse)
+        assertEquals(listOf("sftp", "hosts"), model.repository.read().preferences.androidSidebarOrder["manual"])
+        assertEquals(files, icon("workspace.hide_explorer").boundsInRoot.center)
+        assertTrue(icon("workspace.hide_explorer").config[SemanticsProperties.Selected])
+        pointer(PointerEventType.Press, files, PointerType.Touch)
+        pointer(PointerEventType.Release, files, PointerType.Touch)
+        assertEquals(files, icon("workspace.explorer_title").boundsInRoot.center)
+        pointer(PointerEventType.Press, files, PointerType.Mouse)
+        val jitter = files.copy(y = files.y + 1f)
+        pointer(PointerEventType.Move, jitter, PointerType.Mouse)
+        pointer(PointerEventType.Release, jitter, PointerType.Mouse)
+        assertEquals(files, icon("workspace.hide_explorer").boundsInRoot.center)
     }
 
     @Test fun imeProjectionKeepsEveryGroupAndLogicalTerminalSize() {

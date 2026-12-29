@@ -36,7 +36,7 @@ impl Desktop {
             .chain(self.local.hosts.clone())
             .collect()
     }
-    fn source_vibe(&self, id: &str) -> Option<Arc<Connection>> {
+    pub(super) fn source_vibe(&self, id: &str) -> Option<Arc<Connection>> {
         let last = self.vibe.connections.get(id);
         self.tabs
             .iter()
@@ -207,6 +207,7 @@ impl Desktop {
             }
             if selected {
                 self.advance_session_import(&conn, cx);
+                self.load_archived_chats(cx);
             }
             if selected
                 && let Some((target, request)) = &self.vibe.requested
@@ -243,6 +244,10 @@ impl Desktop {
         mut q: Value,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.vibe.archived() && archive::starts_work(&q) {
+            self.snackbar.show_snackbar(t("vibe.archived_note"));
+            return None;
+        }
         let v = &mut self.vibe;
         let choosing = q["op"] == "model" && q["picker"] == "chat";
         if v.here.conversation.is_empty() && (choosing || q["op"] == "orchestrate") {
@@ -265,6 +270,7 @@ impl Desktop {
                 ("orchestrate", q["level"].take())
             };
             let key = v.key();
+            v.mark_options_edited(&key);
             v.initial.entry(key).or_insert_with(|| json!({}))[field] = value;
             cx.notify();
             return None;
@@ -277,10 +283,7 @@ impl Desktop {
             }
             return Some(id);
         }
-        let host = v.here.host.clone();
-        let key = v.key();
-        let initial = v.initial_options().cloned();
-        if let Some(options) = &initial {
+        if let Some(options) = v.initial_options() {
             q["initial"] = options.clone();
         }
         // A submodule request uses a separate prompt, never the composer's text.
@@ -290,16 +293,7 @@ impl Desktop {
             .then(|| text(&q["text"]).to_string());
         let plan = q["plan"] == true;
         let id = self.dispatch_host(version, q, cx)?;
-        self.vibe.sent.insert(
-            host,
-            PendingDraft {
-                id: id.clone(),
-                key,
-                text,
-                initial,
-                plan,
-            },
-        );
+        self.vibe.remember_send(id.clone(), text, plan, cx);
         Some(id)
     }
     fn dispatch_host(&mut self, version: u64, q: Value, cx: &mut Context<Self>) -> Option<String> {

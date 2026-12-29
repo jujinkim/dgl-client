@@ -310,14 +310,34 @@ fn tasks(db: &Db, q: &Value, state: &Value, run: &Value, root: &Path) -> Result<
     Ok(Value::Array(tasks))
 }
 
+/// The chats of a project, or only the archived ones. The time belongs to the newest
+/// answered request, whatever happened since. It is null if that one was not timed.
+pub(super) fn chats(db: &Db, key: &str, archived: bool) -> Result<Vec<Value>> {
+    let mut chats = db.many(
+        "SELECT c.id,c.name,c.archived,c.revision,c.orchestrate,c.profile,
+        (SELECT status FROM run WHERE conversation=c.id ORDER BY rowid DESC LIMIT 1) AS status,
+        (SELECT CASE WHEN typeof(m.ended)='real' AND m.ended>0 THEN m.ended END
+            FROM run r LEFT JOIN run_timing m ON m.run=r.id WHERE r.conversation=c.id AND r.status='done'
+            ORDER BY r.rowid DESC LIMIT 1) AS lastCompletedAt
+        FROM conversation c WHERE c.project=? AND (c.archived<>0 OR NOT ?) ORDER BY c.archived,
+        (SELECT max(seq) FROM event WHERE conversation=c.id) DESC,c.rowid DESC",
+        params![key, archived],
+    )?;
+    for c in &mut chats {
+        c["profile"] = c.decode("profile")?;
+    }
+    Ok(chats)
+}
+
 pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
     let mut projects = db.many(
-        "SELECT id,name,path,settings,revision FROM project ORDER BY name",
+        "SELECT id,name,path,settings,revision,archiveDays FROM project ORDER BY name",
         [],
     )?;
     for p in &mut projects {
         let mut settings = mutation::defaults();
         settings.merge(p.decode("settings")?);
+        settings["autoArchiveDays"] = p.as_object_mut().unwrap().remove("archiveDays").unwrap();
         p["settings"] = settings;
     }
     let selected = projects.iter().find(|p| p["id"] == q["project"]);
@@ -344,16 +364,7 @@ pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
         return Ok(state);
     }
     state["agents"] = checked_agents(db, key)?;
-    let mut chats = db.many(
-        "SELECT c.id,c.name,c.archived,c.revision,c.orchestrate,c.profile,
-        (SELECT status FROM run WHERE conversation=c.id ORDER BY rowid DESC LIMIT 1) AS status
-        FROM conversation c WHERE c.project=? ORDER BY c.archived,
-        (SELECT max(seq) FROM event WHERE conversation=c.id) DESC,c.rowid DESC",
-        [key],
-    )?;
-    for c in &mut chats {
-        c["profile"] = c.decode("profile")?;
-    }
+    let chats = chats(db, key, false)?;
     if q.flag("latest") {
         cid = chats
             .iter()

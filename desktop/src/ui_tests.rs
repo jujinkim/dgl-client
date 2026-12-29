@@ -10,7 +10,10 @@ use gpui::{
     TestAppContext, TouchPhase, VisualTestContext, point, px,
 };
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -39,10 +42,13 @@ pub(super) fn setup_with_runtime(
     runtime: Arc<tokio::runtime::Runtime>,
 ) -> (Entity<Desktop>, &mut VisualTestContext) {
     cx.update(text_input::bind_keys);
+    // Parallel windows can read the same timestamp and share a rail-order.json.
+    static NEXT_WINDOW: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir()
         .join(format!(
-            "dgl-ui-{}-{}",
+            "dgl-ui-{}-{}-{}",
             std::process::id(),
+            NEXT_WINDOW.fetch_add(1, Ordering::Relaxed),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -279,7 +285,7 @@ fn is_focused(view: &Entity<Desktop>, cx: &mut VisualTestContext, id: &str) -> b
     cx.update(|w, cx| view.update(cx, |s, cx| s.modal.button(id, cx).is_focused(w)))
 }
 /// Scrolls the settings detail so `id` ends inside it and returns the offset.
-fn scroll_detail_to(
+pub(super) fn scroll_detail_to(
     view: &Entity<Desktop>,
     cx: &mut VisualTestContext,
     id: &'static str,

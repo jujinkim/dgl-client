@@ -1,5 +1,6 @@
 package kim.jujin.dglc
 
+import kim.jujin.dglc.core.LocalState
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
@@ -14,6 +15,13 @@ data class CloudSyncStatus(
     val conflicts: List<SyncConflict> = emptyList(),
 )
 enum class SettingsFileAction { Export, Import, OpenSync, CreateSync }
+
+/** Rust only returns fields in its own settings schema. Keep the Android-only rail order on this device. */
+fun AppModel.applyFileSettings(transform: (LocalState) -> LocalState) = modify { current ->
+    val next = transform(current)
+    next.copy(preferences = next.preferences.copy(androidSidebarOrder = current.preferences.androidSidebarOrder))
+}
+
 interface CloudSyncController {
     val status: StateFlow<CloudSyncStatus>
     fun confirmImport()

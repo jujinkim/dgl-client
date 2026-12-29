@@ -6,7 +6,15 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-abstract class ProtectedFileStore(private val directory: File) : CredentialStore {
+/** Whole texts sealed by this device. An implementation without device protection must not exist. */
+interface ProtectedTexts {
+    fun contains(reference: String): Boolean
+    fun readText(reference: String): String?
+    fun writeText(reference: String, text: String)
+    fun deleteText(reference: String)
+}
+
+abstract class ProtectedFileStore(private val directory: File) : CredentialStore, ProtectedTexts {
     protected abstract fun protect(plain: ByteArray): ByteArray
     protected abstract fun unprotect(ciphertext: ByteArray): ByteArray
     private fun path(reference: String): File {
@@ -29,6 +37,10 @@ abstract class ProtectedFileStore(private val directory: File) : CredentialStore
         val bytes = buildJsonObject {
             put("password", credential.password); put("privateKey", credential.privateKey); put("passphrase", credential.passphrase)
         }.toString().encodeToByteArray()
+        replace(file, bytes)
+    }
+    /** Seals [bytes] and clears them. Only the sealed form ever reaches the disk. */
+    private fun replace(file: File, bytes: ByteArray) {
         val sealed = try { protect(bytes) } finally { bytes.fill(0) }
         directory.mkdirs()
         val temporary = File(directory, file.name + ".tmp")
@@ -40,4 +52,27 @@ abstract class ProtectedFileStore(private val directory: File) : CredentialStore
         val file = path(reference)
         check(!file.exists() || file.delete()) { "Credential deletion failed" }
     }
+    // Credential references cannot contain a dot. Even identical IDs use separate files.
+    private fun textPath(reference: String) = File(directory, "text." + path(reference).name)
+    @Synchronized override fun contains(reference: String) = textPath(reference).exists()
+    @Synchronized override fun readText(reference: String): String? {
+        val file = textPath(reference)
+        if (!file.exists()) return null
+        check(file.length() <= MAX_TEXT_BYTES + 64) { "Protected text size limit exceeded" }
+        val bytes = unprotect(file.readBytes())
+        return try { bytes.decodeToString() } finally { bytes.fill(0) }
+    }
+    @Synchronized override fun writeText(reference: String, text: String) {
+        val file = textPath(reference)
+        val bytes = text.encodeToByteArray()
+        if (bytes.size > MAX_TEXT_BYTES) { bytes.fill(0); error("Protected text size limit exceeded") }
+        replace(file, bytes)
+    }
+    @Synchronized override fun deleteText(reference: String) {
+        // An interrupted write can leave a sealed temporary file behind.
+        val file = textPath(reference)
+        Files.deleteIfExists(File(directory, file.name + ".tmp").toPath())
+        Files.deleteIfExists(file.toPath())
+    }
+    private companion object { const val MAX_TEXT_BYTES = 4 * 1024 * 1024 }
 }

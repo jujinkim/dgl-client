@@ -103,6 +103,12 @@ pub fn validate_settings(db: &Db, key: &str, settings: &Value, previous: &Value)
     ] {
         require(settings[field].is_boolean(), "invalid")?;
     }
+    require(
+        settings["autoArchiveDays"]
+            .as_i64()
+            .is_some_and(|days| (0..=15).contains(&days)),
+        "invalid",
+    )?;
     Ok(())
 }
 

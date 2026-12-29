@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
@@ -32,6 +33,11 @@ internal fun VibeSummary.priority() = when {
     status in listOf("running","waiting","stopping") -> 3
     else -> 4
 }
+/** Only a tap on the project name prefers an unfinished first message over the host's latest chat. */
+internal fun VibeMemory.openProjectByName(id: String, project: String) {
+    openProject(id, project, if (hasDraft(draftScope(id, project))) "" else null)
+}
+
 internal fun VibeMemory.openProject(id: String, project: String, conversation: String? = null) {
     if (!tabs.wide && popup == Projects) {
         search = false
@@ -48,6 +54,7 @@ internal fun VibeMemory.openProject(id: String, project: String, conversation: S
 internal fun AppModel.openVibeChat(host: String, chat: VibeChat) {
     if (!local.value.preferences.vibeMode) modify { it.copy(preferences = it.preferences.copy(vibeMode = true)) }
     vibe.prompt = null
+    vibe.sheet = null
     val here = vibe.host == host && !vibe.onHome && !vibe.loadingPage &&
         vibe.overview.project == chat.project && vibe.overview.conversation == chat.conversation
     if (here) vibe.go(Chat) else vibe.openProject(host, chat.project, chat.conversation)
@@ -73,7 +80,7 @@ internal fun VibeMemory.showScreen(target: VibeScreen, tab: Boolean = false) {
 // A host opened only for setup must not replace the selected terminal.
 // The existing probe can be promoted when a session is explicitly opened.
 internal fun AppModel.connectVibeHost(profile: HostProfile) {
-    if (vibe.popup == Projects && vibe.browseHost == profile.id) expandHost(profile)
+    if (vibe.sheet?.host == profile.id || vibe.popup == Projects && vibe.browseHost == profile.id) expandHost(profile)
     else open(profile.copy(lastSession = null, lastPane = null))
 }
 
@@ -84,8 +91,8 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
     val visible by model.appVisible.collectAsState()
     val editHost by rememberUpdatedState(edit)
     // Keep polling the active project while a different host is open in the picker.
-    val browsing = popup == Projects
-    val target = projectHost
+    val browsing = popup == Projects || sheet != null
+    val target = sheet?.host ?: projectHost
     val onHome = this.onHome && !browsing && !(screen == Home && this.tabs.multiple && this.tabs.selected == null)
     LaunchedEffect(tabs) {
         for ((scope, previous) in terminals.toMap()) {
@@ -117,7 +124,7 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
         val h = saved[target] ?: return@LaunchedEffect
         if (connections[target]==null) {
             val missing = withContext(Dispatchers.IO) { runCatching { model.credentials.read(h.credentialRef)==null }.getOrDefault(true) }
-            if (!model.appVisible.value || !model.local.value.preferences.vibeMode || h.id != projectHost ||
+            if (!model.appVisible.value || !model.local.value.preferences.vibeMode || h.id != (sheet?.host ?: projectHost) ||
                 model.connections.value.any { it.host.id == h.id } || model.hostProbes.value[h.id]?.live == true) return@LaunchedEffect
             if (missing) editHost(h) else model.connectVibeHost(h)
         }
@@ -161,6 +168,7 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
                 }
                 if (selected && source(id) === client && overview.connected && !overview.busy) submitSelection()
                 if (id == projectHost) advanceSessionImport(model)
+                if (id == sheet?.host) advanceProjectSheet()
                 if (watching && source(id) === client) this@Subscribe.tabs.refresh(this@Subscribe, client)
             }
             delay(250)
@@ -180,7 +188,7 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
     m.LogFilters()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val exit = rememberVibeExit()
-    VibeBack(m.prompt == null && m.popup == null && (m.screen != Home || m.dirty || m.docks.bottom!=null || m.docks.trayMaximized || m.search)) {
+    VibeBack(m.prompt == null && m.popup == null && m.sheet == null && (m.screen != Home || m.dirty || m.docks.bottom!=null || m.docks.trayMaximized || m.search)) {
         if (m.search) { m.query="";m.search=false }
         else if (m.screen != Home || m.docks.bottom!=null || m.docks.trayMaximized) { focus.clearFocus(); m.back() }
         else m.ask(t("editor.discard"),context=t("editor.discard_note")) {
@@ -258,17 +266,41 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
     }
 }
 
-@Composable private fun VibeMemory.ProjectHeader(p: ListedProject, mobile: Boolean) {
+@Composable private fun VibeMemory.ProjectMenu(p: ListedProject, label: String) {
+    var open by remember(p.hostId, p.id) { mutableStateOf(false) }
+    Box {
+        VIcon(UiIcons.more, "${t("vibe.project_actions")} · $label", open) { open = true }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text(t("vibe.archived_chats")) }, onClick = {
+                open = false
+                showProjectSheet(ArchiveSheet(p.hostId, p.id, p.name))
+            })
+            DropdownMenuItem(text = { Text(t("vibe.auto_archive")) }, onClick = {
+                open = false
+                showProjectSheet(AutoArchiveSheet(p.hostId, p.id, p.name))
+            }, trailingIcon = hosts[p.hostId]?.projects?.find { it.id == p.id }?.let { project -> {
+                val days = project.autoArchiveDays
+                VLabel(if (days == 0) t("vibe.off") else tr("vibe.auto_archive_days", days))
+            } })
+        }
+    }
+}
+
+@Composable private fun VibeMemory.ProjectHeader(p: ListedProject, mobile: Boolean, drafting: Set<String>) {
     val colors = MaterialTheme.colorScheme
     val label = "${p.name} · ${p.alias}"
+    // An open project marks its chats one by one.
+    val writing = !p.active && drafting.any { it.startsWith(draftScope(p.hostId, p.id)) }
+    val draftLabel = t("vibe.draft")
     Row(Modifier.fillMaxWidth().background(if (p.active) colors.surfaceContainer else colors.surface),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).heightIn(min = VibeTarget)
             .semantics {
                 selected = p.active
                 if (mobile) contentDescription = label
+                if (writing) stateDescription = draftLabel
             }
-            .clickable(role = Role.Button) { openProject(p.hostId, p.id) }
+            .clickable(role = Role.Button) { openProjectByName(p.hostId, p.id) }
             .padding(horizontal = VibeInset, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 UiGlyph(if (p.active) UiIcons.chevronDown else UiIcons.chevronRight)
@@ -276,19 +308,40 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             VLabel(p.alias, Modifier.padding(start = 16.dp))
+            if (writing) VLabel(draftLabel, Modifier.padding(start = 16.dp), accent = true)
         }
         if (mobile) {
             val newChat = t("vibe.new")
             VerticalDivider(Modifier.height(22.dp))
-            VAction("＋ $newChat", maxLines = 2, modifier = Modifier.widthIn(max = 144.dp)
-                .semantics { contentDescription = "$newChat · $label" }) {
-                openProject(p.hostId, p.id, "")
-            }
+            NewChat(p, drafting, Modifier.widthIn(max = 144.dp), "$newChat · $label")
         }
+        ProjectMenu(p, label)
     }
 }
 
+/** The first message of a new chat can wait here while other chats are open. */
+@Composable private fun VibeMemory.NewChat(p: ListedProject, drafting: Set<String>, modifier: Modifier, spoken: String? = null) {
+    val writing = draftScope(p.hostId, p.id) in drafting
+    val draftLabel = t("vibe.draft")
+    VAction("＋ ${t("vibe.new")}" + if (writing) "\n$draftLabel" else "", maxLines = if (writing) 3 else 2,
+        modifier = modifier.semantics {
+            if (spoken != null) contentDescription = spoken
+            if (writing) stateDescription = draftLabel
+        }) { openProject(p.hostId, p.id, "") }
+}
+
 @Composable internal fun VibeMemory.ProjectList(model: AppModel, edit: (HostProfile?) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val scale = LocalDensity.current.fontScale
+        // Let the smallest tablet panel give the title the usual indentation space at large font sizes.
+        val indent = if (maxWidth < 220.dp && scale > 1.3f) VibeGap else VibeInset + 16.dp
+        ProjectListContent(model, edit, stacksCompletedAt(maxWidth, scale), indent)
+    }
+}
+
+@Composable private fun VibeMemory.ProjectListContent(
+    model: AppModel, edit: (HostProfile?) -> Unit, stacked: Boolean, indent: Dp,
+) {
     val local by model.local.collectAsState()
     val state = overview
     val target = projectHost
@@ -298,18 +351,19 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
     val status = client?.status?.collectAsState()?.value
     val colors = MaterialTheme.colorScheme
     val mobile = !tabs.wide
+    // Typing changes a draft all the time, but rarely which chats have one.
+    val drafting by remember(this) { derivedStateOf { drafts.keys.filterTo(mutableSetOf(), ::hasDraft).toSet() } }
     LazyColumn(Modifier.fillMaxSize().background(colors.surface)) {
         if (mobile) item { VHeading(t("vibe.projects")) }
         for (p in listedProjects(local, mobile)) {
-            item { ProjectHeader(p, mobile) }
+            item { ProjectHeader(p, mobile, drafting) }
             if (!p.active) continue
-            items(state.conversations) { c ->
-                ProjectRow((if (c.archived > 0) "◌  " else "") + c.name, c.id == state.conversation,
-                    Modifier.fillMaxWidth(), indent = VibeInset + 16.dp) { openProject(p.hostId, p.id, c.id) }
+            items(state.conversations.filter { it.archived == 0 }) { c ->
+                ChatRow(c, c.id == state.conversation, draftScope(p.hostId, p.id) + c.id in drafting, state.connected, stacked,
+                    indent = indent) { openProject(p.hostId, p.id, c.id) }
             }
             if (!mobile) item {
-                VAction("＋ ${t("vibe.new")}", modifier = Modifier.fillMaxWidth()
-                    .padding(start = VibeInset + 16.dp, end = VibeInset)) { openProject(p.hostId, p.id, "") }
+                NewChat(p, drafting, Modifier.fillMaxWidth().padding(start = indent, end = VibeInset))
             }
         }
         if (popup != Projects && !mobile) {

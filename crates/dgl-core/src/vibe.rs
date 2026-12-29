@@ -1,4 +1,5 @@
 //! Per-connection, opt-in Vibe channel. Chat never enters State, completions or sync.
+mod archive;
 mod import;
 mod markdown;
 pub use markdown::{VibeAlignment, VibeBlock, VibeColumn, VibeSpan};
@@ -371,6 +372,7 @@ struct Board {
     pending: Option<Value>,
     references: Option<VibeReferences>,
     folders: Option<VibeFolders>,
+    archived_chats: Option<VibeArchivedChats>,
     summary: bool,
     detail_ready: bool,
     clock_offset_ms: i64,
@@ -385,6 +387,10 @@ struct Board {
 impl Board {
     fn changed(&mut self) {
         self.version += 1;
+    }
+    fn subscribed(&self) -> bool {
+        self.requested
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(if self.summary { 7 } else { 4 }))
     }
     /// Whether the request was made for what is here now. A streaming answer changes the version
     /// every second, which says nothing about a message to that same chat or about stopping that run.
@@ -420,6 +426,17 @@ impl Board {
         q
     }
     fn prepare(&self, input: &Value) -> Result<Value> {
+        if input["op"] == "archivedChats" {
+            // Home and detail both know the projects of this host. Neither
+            // needs to select the target or request a chat snapshot.
+            if !self.subscribed() || self.generation.is_none() {
+                return Err(Error::NotReady);
+            }
+            return self.snapshot.prepare(input);
+        }
+        if self.summary && matches!(input["op"].as_str(), Some("autoArchive" | "archive")) {
+            return Err(Error::NotReady);
+        }
         if input["op"] == "importSession" {
             // Only accept a path offered by this connection's last tmux lookup.
             let page = self
@@ -496,6 +513,7 @@ impl Board {
         self.pending = None;
         self.references = None;
         self.folders = None;
+        self.archived_chats = None;
         self.changed();
     }
     fn accept_folders(&mut self, reply: Value, request: &Value, generation: u64) {
@@ -636,6 +654,11 @@ impl Board {
         {
             return Err(Error::StaleGeneration);
         }
+        if request["op"] == "archivedChats" {
+            // A bad receipt fails only this read. It cannot invalidate a draft's ack.
+            self.accept_archived_chats(reply, request);
+            return Ok(());
+        }
         if reply.get("requestId") != request.get("id") {
             return Err(Error::Protocol);
         }
@@ -709,6 +732,14 @@ impl Board {
         } else {
             None
         };
+        if self.archived_chats.as_ref().is_some_and(|page| {
+            !state.installed
+                || !state.projects.iter().any(|p| p.id == page.project)
+                || (request["project"] == page.project
+                    && matches!(request["op"].as_str(), Some("archive" | "delete")))
+        }) {
+            self.clear_archived_chats();
+        }
         let prior = &self.snapshot;
         if detail_ready {
             if request["metrics"] == true {
@@ -829,6 +860,7 @@ impl Board {
         state.version = 0;
         state.references = None;
         state.folders = None;
+        state.archived_chats = None;
         state.imports.clear();
         state.connected = false;
         state.busy = false;
@@ -899,6 +931,9 @@ impl Client {
     /// A short subscription lease. Hidden workspaces have no client helper.
     pub fn overview(&self, after: u64, summary: bool) -> Option<VibeHostOverview> {
         let mut b = self.board.lock().unwrap();
+        if b.summary != summary || !b.subscribed() {
+            b.clear_archived_chats();
+        }
         if b.requested.replace(Instant::now()).is_none() || b.summary != summary {
             b.summary = summary;
             if summary {
@@ -915,6 +950,7 @@ impl Client {
         let mut state = b.snapshot.clone();
         state.references = b.references.clone();
         state.folders = b.folders.clone();
+        state.archived_chats = b.archived_chats.clone();
         state.version = b.version;
         state.busy = b.busy;
         state.busy_agent = if b.busy {
@@ -953,9 +989,10 @@ impl Client {
             let generation = current.generation.connection;
             let request = {
                 let mut b = self.board.lock().unwrap();
-                let visible = b.requested.is_some_and(|t| {
-                    t.elapsed() < Duration::from_secs(if b.summary { 7 } else { 4 })
-                });
+                let visible = b.subscribed();
+                if !visible {
+                    b.clear_archived_chats();
+                }
                 let hidden = !visible && b.pending.is_none();
                 if hidden {
                     b.requested = None;
@@ -1174,7 +1211,9 @@ impl Connection {
             return Ok(id);
         }
         q["id"] = id.clone().into();
-        if matches!(
+        if q["op"] == "archivedChats" {
+            b.start_archived_chats(&q, &id)?;
+        } else if matches!(
             q["op"].as_str(),
             Some("references" | "folders" | "sessionFolder")
         ) {
@@ -1227,6 +1266,14 @@ impl Connection {
             b.busy = true;
             b.busy_agent = q["agent"].as_str().unwrap_or_default().to_owned();
             b.busy_op = input["op"].as_str().unwrap_or_default().to_owned();
+        }
+        // A foreground action or another read may replace a queued lookup.
+        if q["op"] != "archivedChats"
+            && b.pending
+                .as_ref()
+                .is_some_and(|r| r["op"] == "archivedChats")
+        {
+            b.archived_chats = None;
         }
         b.pending = Some(q);
         b.changed();

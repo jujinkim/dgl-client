@@ -43,7 +43,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     }
     val agent = overview.tasks.find { it.id == a.task }?.profile?.str("agent").orEmpty()
     val colors = MaterialTheme.colorScheme
-    val enabled = overview.connected && !overview.busy && pending == null
+    val enabled = canSubmit && !archived
     VGroup(Modifier.padding(horizontal = VibeInset, vertical = 4.dp), edge = colors.primary) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UiGlyph(if (a.kind == "question") UiIcons.question else UiIcons.approval)
@@ -81,6 +81,20 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     }
 }
 
+/** Only toggle the exact chat and state the action was shown for. */
+private fun VibeMemory.archiveAction(): () -> Unit {
+    val target = key
+    val connection = source(host)
+    val generation = connection?.generation
+    val version = overview.version
+    val wasArchived = archived
+    return {
+        if (key == target && connection === source(host) && connection?.generation == generation && archived == wasArchived)
+            submit(command("archive"), version)
+        else warning = t("vibe.stale")
+    }
+}
+
 @Composable private fun VibeMemory.ChatMenu() {
     var menu by remember(key) { mutableStateOf(false) }
     Box {
@@ -90,15 +104,29 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                 menu = false
                 confirm("vibe.rename", command("rename"), hint = t("vibe.name"))
             })
-            DropdownMenuItem(text = { Text(t(if (chat?.archived == 1) "vibe.resume" else "vibe.archive")) }, onClick = {
+            val toggle = archiveAction()
+            DropdownMenuItem(text = { Text(t(if (archived) "vibe.resume" else "vibe.archive")) }, onClick = {
                 menu = false
-                submit(command("archive"))
+                toggle()
             })
             DropdownMenuItem(text = { Text(t("vibe.delete"), color = MaterialTheme.colorScheme.error) }, onClick = {
                 menu = false
                 confirm("vibe.delete", command("delete"), chat?.name.orEmpty())
             })
         }
+    }
+}
+
+/** Resume stays away from Send, so a second tap cannot send the kept draft. */
+@Composable private fun VibeMemory.ArchivedBar() {
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(start = VibeInset),
+        verticalAlignment = Alignment.CenterVertically) {
+        VAction(t("vibe.resume"), true, enabled = canSubmit, click = archiveAction())
+        Column(Modifier.weight(1f).padding(horizontal = VibeInset)) {
+            VLabel(t("vibe.archived"))
+            if (hasDraft(key)) VLabel(drafts.getValue(key).text)
+        }
+        VAction(t("vibe.send"), enabled = false, modifier = Modifier.widthIn(max = 96.dp)) {}
     }
 }
 
@@ -192,7 +220,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     val narrow = width < 600.dp * scale
     // Reserve the second toolbar row, progress and reference suggestions before
     // deciding how many lines fit above the keyboard.
-    val available = height - (if (narrow) VibeTarget else 0.dp) - (if (progress != null) VibeTarget else 0.dp) -
+    val available = height - (if (narrow) VibeTarget else 0.dp) - (if (progress != null || archived) VibeTarget else 0.dp) -
         (if (reference?.key == key) 68.dp else 0.dp)
     val inline = available < 192.dp * scale
     val short = available < 280.dp * scale
@@ -314,6 +342,11 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
                 }
             }
             item { Spacer(Modifier.height(1.dp)) }
+        }
+        if (archived) {
+            // Remove both editors from the IME and accessibility trees, retaining the draft in memory.
+            ArchivedBar()
+            return@Column
         }
         if (progress != null) ChatProgress(progress, height)
         val focus = remember(key) { FocusRequester() }

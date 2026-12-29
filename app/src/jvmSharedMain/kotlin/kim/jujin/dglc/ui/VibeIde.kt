@@ -72,7 +72,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
         DisposableEffect(this@Ide) { onDispose { chatsOnScreen = emptySet() } }
         val s = overview
         val fileList = screen == Files || !wide && screen == Code && current == null
-        val needFiles = (left == Files || fileList && projectMode) && scope !in trees && s.connected && !s.busy && popup == null && prompt == null
+        val needFiles = (left == Files || fileList && projectMode) && scope !in trees && s.connected && !s.busy && popup == null && prompt == null && sheet == null
         var attempted by remember(scope,left,screen) { mutableStateOf(false) }
         LaunchedEffect(scope,needFiles) {
             if (needFiles && !attempted) {
@@ -88,9 +88,9 @@ import kim.jujin.dglc.ui.VibeScreen.*
                 else -> back()
             }
         }
-        VibeBack(overlay != null && !draftExpanded && popup == null && prompt == null, ::previous)
+        VibeBack(overlay != null && !draftExpanded && popup == null && prompt == null && sheet == null, ::previous)
         Column(Modifier.fillMaxSize().onPreviewKeyEvent {
-            if (it.type == KeyEventType.KeyDown && it.key == Key.Escape && popup == null && prompt == null &&
+            if (it.type == KeyEventType.KeyDown && it.key == Key.Escape && popup == null && prompt == null && sheet == null &&
                 reference == null && !terminalVisible && (!onHome || search || docks.trayMaximized || overlay != null)) {
                 previous()
                 true
@@ -195,7 +195,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
             }
             if (layout.center) Row(Modifier.weight(1f).fillMaxWidth()
                 .onFocusChanged { workingFocus = it.hasFocus }.focusGroup()) {
-                if (wide) Rail(layout,true)
+                if (wide) Rail(model, layout, left = true)
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     Row(Modifier.fillMaxSize()) {
                         if (left != null && overlay != Dock.Left) {
@@ -219,7 +219,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                         }
                     }
                 }
-                if (wide) Rail(layout,false)
+                if (wide) Rail(model, layout, left = false)
             }
             if (wide && grouped && (!keyboard || shell || !layout.center)) {
                 if (layout.bottom != null && layout.center) Boundary(Dock.Bottom,width,height)
@@ -236,6 +236,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
             }
         }
         Popups(model,settings,edit,width,height,wide)
+        sheet?.let { ProjectSheetDialog(it, height) }
     }
 }
 

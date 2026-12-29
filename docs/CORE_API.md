@@ -112,6 +112,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `register` | 직접 입력하거나 선택한 호스트 폴더 경로를 `text`로 전달. 실행기가 폴더의 실제 경로를 확인한 뒤 등록 |
 | `probe` · `hook` · `update` | `agent`로 선택한 CLI를 검사. 훅 변경에는 해당 CLI의 검사에서 받은 `token`과 설치 여부 `install`이 필요하며, 훅 변경과 CLI 업데이트에는 `confirmed=true`가 필요. 설치 시 `config.status_collection.supported=true`이면 `detailed`(불리언)로 상세 수집 여부를 지정할 수 있다. 생략하면 기존 설정을 유지한다 |
 | `references` | 추가 입력 없이 선택한 프로젝트의 일반 파일 상대 경로 목록 조회. 이름·경로 검색과 초안 편집은 클라이언트가 수행 |
+| `archivedChats` | 홈·상세 구독에서 같은 호스트의 프로젝트 ID `project`로 [보관 목록](#대화-보관)을 한 번 조회 |
+| `archive` | 상세 조회에서 선택한 대화의 보관 상태 전환. 추가 입력 없이 현재 `conversationRevision`으로 보관 또는 복구 |
+| `autoArchive` | 상세 조회에서 선택한 프로젝트의 자동 보관 기간 `days` 변경. 정수 0은 꺼짐, 1~15는 일수 |
 | `send` | 메시지 `text`와 첫 전송용 선택값 `initial`, 권한 모드 `yolo`, 계획만 쓰고 멈출지 정하는 `plan`. 실행 중이면 진행 중인 요청에 추가 |
 | `send`의 `/btw 질문` | 코어가 `aside` 요청으로 바꾸고 `yolo`와 `plan`을 뺌. 기존 대화에서만 사용하며 질문은 8,192자까지 |
 | `stop` | 중지할 실행 ID `run` |
@@ -149,12 +152,41 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 
 홈 전용 조회는 `homeLoading`과 `homeError`로 상태를 전달합니다. 선택한 대화와 `ack`, 요약 조회 주기를 유지하며 호스트에 검색어나 필터를 보내지 않습니다.
 실행기는 ID가 있는 요청의 성공·오류 응답에 `requestId`를 돌려줍니다. 코어는 같은 연결 세대에서 요청 ID와 응답 ID가 일치하는지 확인합니다. 저장은 프로젝트·파일명·본문과 새 리비전도 확인합니다.
-클라이언트는 접수한 ID가 이후 스냅샷의 `ack`와 일치할 때만 처리를 확정합니다. 연결이 끊기면 기존 `ack`를 지웁니다. 다른 탭으로 넘어가면 버전을 0부터 다시 조회하고 필요한 프로젝트·대화 선택만 복원합니다.
+클라이언트는 변경 요청의 접수 ID가 이후 스냅샷의 `ack`와 일치할 때만 처리를 확정합니다. 연결이 끊기면 기존 `ack`를 지웁니다. 다른 탭으로 넘어가면 버전을 0부터 다시 조회하고 필요한 프로젝트·대화 선택만 복원합니다.
 
 호스트는 변경 요청 ID와 본문 지문을 기록해 중복 실행을 막습니다. 저장·격리 변경 적용·서브모듈 체크아웃은 파일을 바꾸기 전에 ID를 먼저 DB에 확정하고, 쓰기 잠금을 다시 잡은 뒤 조건을 검사합니다.
 동일한 ID와 본문으로 다시 조회하면 기록된 결과를 사용합니다. 결과 기록이 없으면 `uncertain`, 같은 ID로 본문을 바꾸면 `stale`입니다.
 오류·연결 종료로 결과를 확인할 수 없으면 자동 재전송하지 않습니다. 미전송 내용과 미저장 코드는 화면의 메모리에 유지합니다.
-대화와 입력 내용은 일반 상태 JSON, 완료 큐, 설정 내보내기에 포함되지 않습니다. 프로젝트 터미널은 기존 세션 생성·선택 경로를 사용합니다.
+대화와 입력 내용은 일반 상태 JSON, 완료 큐, 설정 내보내기에 포함되지 않습니다. [새 대화 초안의 보호 저장](SECURITY.md#새-대화-초안의-보호-저장)은 기기별 선택 사항이며 호스트 조회나 전송을 발생시키지 않습니다. 프로젝트 터미널은 기존 세션 생성·선택 경로를 사용합니다.
+
+### 대화 보관
+
+상세 스냅샷의 `conversations[]`에는 보관된 대화도 포함됩니다. 일반 목록에는 `archived=0`인 행만 표시합니다. 홈 `summaries[]`와 `snapshot`의 `latest=true`도 보관된 대화를 제외합니다. 새 대화 입력창을 열 때는 `conversation=""`, `latest=false`를 지정합니다.
+
+`conversations[]`와 `archivedChats.conversations[]`의 행은 모두 `VibeConversation`입니다. `status`는 가장 최근 요청의 상태이고, `lastCompletedAt`은 **가장 최근에 성공한 요청**(`run.status='done'`)의 종료 시각(`run_timing.ended`)입니다. 이후 요청이 진행 중이거나 실패·중지돼도 이전 성공 시각을 유지합니다.
+
+`lastCompletedAt`은 소수 초를 포함할 수 있는 Unix 초입니다. Rust는 `last_completed_at: Option<f64>`, Kotlin은 `lastCompletedAt: Double?`로 읽고 표시할 때 기기의 현지 시각으로 변환합니다. 성공 기록이 없거나 마지막 성공의 종료 시각이 유효하지 않으면 호스트는 `null`을 반환합니다. 구버전에서 필드가 빠진 경우도 미상으로 처리합니다. 더 오래된 성공 시각, 최근 이벤트나 대화 수정 시각으로 대체하지 않습니다.
+
+#### 보관 목록의 독립 조회
+
+1. 홈(`summary=true`) 또는 상세(`summary=false`)에서 해당 호스트의 `overview` 구독을 유지합니다. 최신 `version`으로 `{"op":"archivedChats","project":"p"}` 두 필드만 보냅니다. `p`는 같은 호스트의 `projects[].id` 중 하나입니다. 현재 선택과 무관하게 조회할 수 있으며 먼저 `snapshot`을 보낼 필요가 없습니다.
+2. 코어는 `id`를 붙여 호스트에 보냅니다. 이 조회는 현재 프로젝트·대화, 메시지, 편집기, 작업 선택, `busy`와 전송 확인용 `ack`를 바꾸지 않습니다. 클라이언트도 조회 ID를 별도로 보관합니다. 다른 명령이 대기 중이거나 `busy=true`이면 조회를 접수하지 않습니다(`NotReady`).
+3. 같은 연결 세대의 `overview.archivedChats`(Rust `archived_chats: Option<VibeArchivedChats>`, Kotlin `archivedChats: VibeArchivedChats?`)에서 `id`와 `project`가 모두 요청과 일치할 때만 결과를 사용합니다. `loading=true`이면 대기 중입니다. 호스트 응답에 오류가 있거나 `installed=true`, 일치하는 `requestId`·`project`, 유효한 `conversations` 배열 중 하나라도 확인할 수 없으면 해당 조회만 `failed=true`가 됩니다. 각 행은 비어 있지 않은 `id`와 `archived=1`을 가져야 합니다. 두 상태가 모두 거짓이면 빈 배열도 성공입니다.
+4. 연결마다 가장 최근 조회 한 건만 유지하고 이전 요청의 늦은 응답은 버립니다. 구독 만료, 홈과 상세 구독 전환, 연결 세대 변경, 대상 프로젝트 제거 시 결과를 비웁니다. 대기 중인 조회가 다른 명령으로 교체되거나 같은 프로젝트의 `archive`·`delete`가 반영될 때도 비웁니다. 목록은 한 번 조회한 결과이므로 최신 목록이 필요하면 다시 요청합니다.
+
+목록에서 대화를 열 때는 `{"op":"snapshot","project":"p","conversation":"c","latest":false}`로 상세 조회하고 `ack`와 두 ID를 확인합니다. `archived=1`이면 일반 전송, 실행 중 추가 메시지, `/btw`, 재시작, 승인·수정·작업 재배정을 거절합니다. 복구하려면 현재 상세 조회의 `version`으로 `{"op":"archive"}`를 보내고 새 `ack`와 `archived=0`을 확인합니다. 목록의 리비전으로 직접 실행하거나 복구하지 않습니다.
+
+#### 자동 보관 기간과 기준 시각
+
+`projects[].settings.autoArchiveDays`는 프로젝트별 정수입니다. 0은 꺼짐(기본값), 1~15는 일수입니다. Rust의 `VibeProject::auto_archive_days()`와 Kotlin의 `VibeProject.autoArchiveDays`는 필드가 없으면 0을 반환합니다. 켤 때 제시하는 7일은 화면의 초기 선택값입니다. 호스트는 기간을 `project.archiveDays`에 따로 저장하며 다른 설정을 변경하거나 구성을 가져와도 유지합니다.
+
+설정창을 열거나 취소할 때는 프로젝트를 전환하지 않습니다. 변경을 저장할 때 대상 프로젝트가 열려 있지 않으면 `snapshot`으로 열고 프로젝트 ID를 확인합니다. 최신 상세 `version`으로 `{"op":"autoArchive","days":7}`처럼 두 필드만 보냅니다. 코어는 0~15 범위의 정수만 받아 선택한 프로젝트의 전체 설정에서 이 값만 바꾸고 `op=settings`, `projectRevision`과 함께 보냅니다. 응답의 `ack`가 접수 ID와 일치하고 프로젝트 ID와 반영된 일수도 맞아야 저장을 확정합니다.
+
+호스트 실행기는 시작할 때 한 번 확인합니다. 이후에는 요청에 응답한 뒤 직전 확인에서 60초 이상 지났을 때만 다시 확인합니다. 최신 요청이 `done`이고 종료 시각이 알려진 미보관 대화에 다음 기준을 적용합니다.
+
+- 자동 보관을 켤 때(0 → 1~15) `project.archiveSince`를 현재 시각으로 설정합니다. 끄면 이 값을 비우고, 다시 켜면 새 유예 기간이 시작됩니다. 보관한 대화를 수동으로 복구할 때는 `conversation.restored`를 갱신합니다.
+- 완료 시각, 활성화 시각, 수동 복구 시각(있는 경우) 중 가장 늦은 시각부터 `autoArchiveDays × 86,400`초가 지나면 보관 대상입니다. **켜진 상태에서 일수만 변경할 때는 세 시각을 유지하고 새 일수를 적용합니다.** 활성화 시각이 없으면 보관하지 않습니다.
+- 진행·대기·중지 중인 실행, 미응답 승인·질문, `clean`·`applied` 외 상태의 작업 사본 또는 대기·실행 중인 `/btw`가 있으면 제외합니다. 쓰기 잠금 안에서 조건을 다시 확인하고 보관 시 `conversation.revision`을 1 올립니다.
 
 ### 구성 가져오기
 

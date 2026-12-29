@@ -2,6 +2,9 @@
 import re
 
 EXPECTED_ANDROID = {
+    'kim.jujin.dglc.AndroidVibeTest.archivedChatsOpenFromTheirProjectAndResumeWithoutTouchingTheDraft',
+    'kim.jujin.dglc.AndroidVibeTest.projectNamesReopenFirstMessagesWithoutRedirectingExplicitChats',
+    'kim.jujin.dglc.AndroidPlatformTest.protectedDraftDeletionPreservesTheCredentialWithTheSameName',
     'kim.jujin.dglc.AndroidVibeTest.questionAndRetryRequireExplicitAnswersAfterRecovery',
     'kim.jujin.dglc.AndroidVibeTest.messageAndTaskBlocksKeepScrollAndFocusDuringApproval',
     'kim.jujin.dglc.AndroidVibeTest.taskGraphAndListUseTheSameDetailsLogsAndApproval',

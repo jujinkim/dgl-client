@@ -441,6 +441,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn vibe_project_rows_speak_their_state_time_draft_and_menu(cx: &mut TestAppContext) {
+        let (view, ui) = crate::ui_tests::setup(cx);
+        let access = LauncherAccessibility::new(None);
+        ui.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1200.)));
+        view.update(ui, |s, cx| {
+            s.launch_access = access.clone();
+            s.preview_vibe("drafts", cx);
+        });
+        crate::ui_tests::redraw(ui);
+        let spoken = |id: &str| {
+            let state = access.0.as_ref().unwrap().borrow();
+            state
+                .workspace
+                .keys()
+                .find(|(_, key, _)| key == id)
+                .map(|(_, _, spoken)| spoken.to_string())
+        };
+        let time = super::t("vibe.last_completed").split("{0}");
+        let time = time.max_by_key(|part| part.len()).unwrap().to_owned();
+        // The shape in front of the name is spoken, and so is the time in full.
+        let row = spoken("v-setup-c-1").unwrap();
+        assert!(row.contains("Improve login errors") && row.contains(super::t("vibe.done")));
+        assert!(row.contains(&time));
+        assert!(!spoken("v-setup-c-2").unwrap().contains(&time));
+        let draft = super::t("vibe.draft");
+        assert!(
+            spoken("v-setup-project-Mac Studio-0")
+                .unwrap()
+                .contains(draft)
+        );
+        assert!(
+            !spoken("v-setup-project-Mac Studio-1")
+                .unwrap()
+                .contains(draft)
+        );
+        let menu = spoken("v-setup-actions-Mac Studio-0").unwrap();
+        assert!(menu.contains("DGL") && menu.contains(super::t("vibe.project_actions")));
+        view.update(ui, |s, cx| s.preview_vibe("archived", cx));
+        crate::ui_tests::redraw(ui);
+        let row = spoken("v-archived-a1").unwrap();
+        assert!(row.contains(super::t("vibe.archived")) && row.contains(&time));
+        assert!(!spoken("v-archived-a2").unwrap().contains(&time));
+        // What lies behind the dialog is not offered.
+        assert!(spoken("v-c-1").is_none() && spoken("v-send").is_none());
+    }
+
+    #[gpui::test]
     fn vibe_confirmation_exposes_only_its_actions_and_follows_keyboard_focus(
         cx: &mut TestAppContext,
     ) {

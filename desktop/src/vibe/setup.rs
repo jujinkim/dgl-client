@@ -12,7 +12,8 @@ impl Panel {
     }
 
     pub(super) fn open_setup(&mut self, panel: Setup) {
-        let panel = if panel != Switcher && self.state().selected().is_none() {
+        let about_project = matches!(panel, ProjectMenu | ArchivedChats | AutoArchive);
+        let panel = if panel != Switcher && !about_project && self.state().selected().is_none() {
             Projects
         } else {
             panel
@@ -28,6 +29,9 @@ impl Panel {
         }
         if panel == ImportSettings {
             self.navigation.reset_scroll("v-import-list");
+        }
+        if !about_project {
+            self.menu = None;
         }
         self.import = None;
         self.restore_control = None;
@@ -47,11 +51,15 @@ impl Panel {
         self.restore_control = None;
         self.import = None;
         self.expanded_agent = None;
+        self.menu = None;
         self.project_host = None;
         self.registration = None;
     }
 
     pub(super) fn back_setup(&mut self) {
+        if self.interval_saving() {
+            return;
+        }
         if self.setup == Some(ImportSettings) {
             self.back_import();
         } else if self.setup == Some(Models)
@@ -60,6 +68,8 @@ impl Panel {
         {
             self.open_setup(Settings);
             self.restore_control = Some(format!("v-picker-{}", self.picker).into());
+        } else if let Some(menu) = self.menu.take() {
+            self.leave_project_menu(menu);
         } else {
             self.close_setup();
         }
@@ -114,10 +124,7 @@ impl Desktop {
                             "vibe.archive"
                         }),
                         cx,
-                        |s, _, cx| {
-                            s.vibe.close_setup();
-                            s.dispatch(s.vibe.state().version, json!({"op":"archive"}), cx);
-                        },
+                        self.archive_action(chat),
                     )
                     .w_full()
                     .px(px(GUTTER))
@@ -201,6 +208,7 @@ impl Desktop {
         let size = w.viewport_size();
         let (vw, vh) = (f32::from(size.width), f32::from(size.height));
         let narrow = vw < 680.;
+        let menu_button = self.vibe.menu.as_ref().map(|m| m.button.clone());
         let v = &self.vibe;
         // Keep the settings frame and category rail stationary on detail pages.
         let inside_settings = matches!(panel, Settings | ImportSettings)
@@ -210,6 +218,14 @@ impl Desktop {
             Projects => ("vibe.projects", 520., 480., None),
             Requests => ("vibe.approval", 560., 400., None),
             Switcher => ("vibe.projects", 340., 400., Some("v-switch")),
+            ProjectMenu => (
+                "vibe.project_actions",
+                238.,
+                CONTROL_HEIGHT * 2. + 10.,
+                menu_button.as_ref().map(|b| b.as_ref()),
+            ),
+            ArchivedChats => ("vibe.archived_chats", 520., 480., None),
+            AutoArchive => ("vibe.auto_archive", 420., 420., None),
             ChatMenu => (
                 "vibe.chat_actions",
                 238.,
@@ -250,6 +266,7 @@ impl Desktop {
             };
             (x, y.clamp(8., (vh - height - 8.).max(8.)))
         });
+        let anchored = anchor.is_some();
         // A confirmation or the app's host editor owns focus while on top.
         let active = self.vibe.prompt.is_none() && self.dialog.is_none();
         if active {
@@ -263,6 +280,7 @@ impl Desktop {
         }
         let state = self.vibe.target_state();
         let heading = match state.selected().filter(|_| panel != Projects) {
+            _ if self.vibe.menu.is_some() => self.project_heading(t(name)),
             Some(project) => format!(
                 "{}  ·  {} / {}",
                 t(name),
@@ -271,7 +289,7 @@ impl Desktop {
             ),
             None => t(name).to_owned(),
         };
-        let header = anchor.is_none().then(|| {
+        let header = (!anchored).then(|| {
             toolbar(p)
                 .when(
                     panel == Settings && narrow && self.vibe.category.is_some(),
@@ -286,7 +304,9 @@ impl Desktop {
                     },
                 )
                 .when(
-                    matches!(panel, Models | ImportSettings) && !self.vibe.import_saving(),
+                    matches!(panel, Models | ImportSettings) && !self.vibe.import_saving()
+                        || self.vibe.menu.as_ref().is_some_and(|m| m.from.is_some())
+                            && !self.vibe.interval_saving(),
                     |bar| {
                         bar.child(self.vicon(
                             "v-setup-back",
@@ -299,13 +319,15 @@ impl Desktop {
                 )
                 .child(title(heading))
                 .when(state.busy, |bar| bar.child("…"))
-                .child(self.vicon(
-                    "v-setup-close",
-                    UiIcon::Close,
-                    t("common.close"),
-                    cx,
-                    |s, _, _| s.vibe.close_setup(),
-                ))
+                .when(!self.vibe.interval_saving(), |bar| {
+                    bar.child(self.vicon(
+                        "v-setup-close",
+                        UiIcon::Close,
+                        t("common.close"),
+                        cx,
+                        |s, _, _| s.vibe.close_setup(),
+                    ))
+                })
         });
         let content = match panel {
             EditDraft => self.draft_editor(cx),
@@ -335,6 +357,9 @@ impl Desktop {
                     .h(px(36.)),
                 ),
             ChatMenu => self.chat_menu(cx),
+            ProjectMenu => self.project_menu(cx),
+            ArchivedChats => self.archived_chats(cx),
+            AutoArchive => self.auto_archive(cx),
             Requests => column().flex_1().child(
                 self.vibe
                     .list("v-request-list")
@@ -395,11 +420,11 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(anchor.is_none(), |d| d.bg(rgba(0x00000066)))
+                .when(!anchored, |d| d.bg(rgba(0x00000066)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, _, _, cx| {
-                        if anchor.is_some() {
+                        if anchored {
                             s.vibe.back_setup();
                             cx.notify();
                         }

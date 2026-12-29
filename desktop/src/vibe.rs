@@ -3,16 +3,18 @@
 use super::*;
 use crate::shell::{
     COMPACT_TOOLBAR_HEIGHT, CONTROL_HEIGHT, EDGE, GUTTER, INSET, RAIL, STATUS_HEIGHT,
-    TOOLBAR_HEIGHT, column, fit, mode_target, rail, row, separator, title, toolbar,
+    TOOLBAR_HEIGHT, column, fit, mode_target, row, separator, title, toolbar,
 };
 use dgl_core::vibe::{profile_label as profile, *};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod activity;
 mod agents;
+mod archive;
 mod code;
 mod docks;
 use docks::{Docks, Explorer, Inspector, Raised};
+mod drafts;
 mod folders;
 mod import;
 mod logs;
@@ -51,6 +53,9 @@ enum Setup {
     Settings,
     Projects,
     Switcher,
+    ProjectMenu,
+    ArchivedChats,
+    AutoArchive,
     ChatMenu,
     Requests,
     Models,
@@ -85,6 +90,10 @@ struct PendingDraft {
     text: Option<String>,
     initial: Option<Value>,
     plan: bool,
+    used_plan: bool,
+    options_edited: bool,
+    input: Option<(EntityId, u64)>,
+    generation: Option<u64>,
 }
 struct PageSelection {
     latest: bool,
@@ -127,6 +136,10 @@ pub(super) struct Panel {
     expanded_agent: Option<dgl_core::agent::Agent>,
     setup_modal: modal::Modal,
     project_host: Option<String>,
+    /// The project whose menu, archived chats or archive interval is open.
+    menu: Option<archive::Target>,
+    archive_changes: HashMap<String, archive::Change>,
+    keeper: drafts::Keeper,
     registration: Option<(String, String)>,
     navigation: navigation::Navigation,
     query: Option<Entity<TextInput>>,
@@ -239,6 +252,80 @@ fn status_style(p: theme::Palette, state: &str) -> (&'static str, &'static str, 
         _ => ("○", "", p.muted),
     }
 }
+const MARK: f32 = 10.;
+const MARK_SLOT: f32 = 16.;
+fn status_mark_color(p: theme::Palette, state: &str) -> u32 {
+    match state {
+        "done" => p.muted,
+        _ => status_style(p, state).2,
+    }
+}
+/// The state of a chat as a shape. Every one is centered in the same slot, and a request
+/// that runs has the outline of one that is done. The row's spoken name adds the words.
+fn status_mark(p: theme::Palette, state: &str, id: String) -> Div {
+    let color = rgb(status_mark_color(p, state));
+    let shape = div()
+        .debug_selector(move || id)
+        .flex_shrink_0()
+        .size(px(MARK))
+        .flex()
+        .items_center()
+        .justify_center();
+    const LINE: f32 = 1.5;
+    let shape = match state {
+        // GPUI paints the border inside the same 10px box as the fill.
+        "running" | "working" | "creating" => shape.rounded_full().bg(color),
+        "done" => shape.rounded_full().border_2().border_color(color),
+        "stopped" => shape.child(div().size(px(MARK - LINE)).bg(color)),
+        "stopping" => shape.border_2().border_color(color),
+        "waiting" | "queued" | "failed" => {
+            let cross = state == "failed";
+            let queued = state == "queued";
+            shape.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let at = |x, y| bounds.origin + point(px(x), px(y));
+                        let path = if cross {
+                            let mut path = PathBuilder::stroke(px(2.));
+                            for (a, b) in [(LINE, MARK - LINE), (MARK - LINE, LINE)] {
+                                path.move_to(at(LINE, a));
+                                path.line_to(at(MARK - LINE, b));
+                            }
+                            path
+                        } else {
+                            let (mut path, inset) = if queued {
+                                (PathBuilder::stroke(px(LINE)), LINE)
+                            } else {
+                                (PathBuilder::fill(), 0.)
+                            };
+                            let mid = MARK / 2.;
+                            path.move_to(at(mid, inset));
+                            path.line_to(at(MARK - inset, mid));
+                            path.line_to(at(mid, MARK - inset));
+                            path.line_to(at(inset, mid));
+                            path.close();
+                            path
+                        };
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+        }
+        // Nothing has been asked yet.
+        _ => shape.size(px(4.)).rounded_full().bg(color),
+    };
+    div()
+        .flex_shrink_0()
+        .w(px(MARK_SLOT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(shape)
+}
 fn badge(p: theme::Palette, state: &str) -> Div {
     let (icon, label, color) = status_style(p, state);
     div()
@@ -273,6 +360,99 @@ impl Panel {
             None
         }
     }
+    fn draft_revision(&self, key: &str, cx: &App) -> Option<(EntityId, u64)> {
+        self.drafts
+            .get(key)
+            .map(|input| (input.entity_id(), input.read(cx).edit_revision()))
+    }
+
+    fn generation(&self, host: &str) -> Option<u64> {
+        self.connections
+            .get(host)
+            .map(|conn| conn.state().generation.connection)
+    }
+
+    fn remember_send(&mut self, id: String, text: Option<String>, used_plan: bool, cx: &App) {
+        let key = self.key();
+        let pending = PendingDraft {
+            id,
+            text,
+            initial: self.initial.get(&key).cloned(),
+            plan: self.plans.contains(&key),
+            used_plan,
+            options_edited: false,
+            input: self.draft_revision(&key, cx),
+            generation: self.generation(&self.here.host),
+            key,
+        };
+        self.sent.insert(self.here.host.clone(), pending);
+    }
+
+    fn mark_options_edited(&mut self, key: &str) {
+        self.keeper.options_edited(key);
+        if let Some(sent) = self
+            .sent
+            .get_mut(&self.here.host)
+            .filter(|sent| sent.key == key)
+        {
+            sent.options_edited = true;
+        }
+    }
+
+    fn confirm_send(
+        &mut self,
+        host: &str,
+        state: &VibeHostOverview,
+        sent: PendingDraft,
+        cx: &mut Context<Desktop>,
+    ) {
+        let key = &sent.key;
+        // A new chat acquires its ID in the reply. An existing one must keep its ID.
+        let scope = format!("{host}:{}:", state.project);
+        if !state.connected
+            || !state.installed
+            || !state.error.is_empty()
+            || sent.id.is_empty()
+            || state.ack != sent.id
+            || sent.generation != self.generation(host)
+            || state.project.is_empty()
+            || state.conversation.is_empty()
+            || !key
+                .strip_prefix(&scope)
+                .is_some_and(|chat| chat.is_empty() || chat == state.conversation)
+        {
+            return;
+        }
+        self.tabs.sent(key, &state.conversation);
+        // Resolve the tab even when the user has started another draft. Only clear
+        // a complete, unchanged composer, including options and the identity of the edit.
+        if sent.options_edited
+            || self.initial.get(key) != sent.initial.as_ref()
+            || self.plans.contains(key) != sent.plan
+            || self.draft_revision(key, cx) != sent.input
+        {
+            return;
+        }
+        if let Some(input) = self.drafts.get(key) {
+            let field = input.read(cx);
+            if field.is_composing()
+                || field.content.as_ref() != sent.text.as_deref().unwrap_or_default()
+            {
+                return;
+            }
+            if sent.text.is_some() {
+                input.update(cx, |i, cx| i.set_content("", cx));
+            }
+        } else if sent.text.is_some() {
+            return;
+        }
+        self.initial.remove(key);
+        if sent.used_plan {
+            self.plans.remove(key);
+        }
+        self.keeper.hurry();
+    }
+
     fn composer_profile(&self) -> &Value {
         self.initial_options()
             .and_then(|v| v.get("profile"))
@@ -281,7 +461,15 @@ impl Panel {
     fn can_send(&self) -> bool {
         let state = self.state();
         // During a request the main agent gets it as soon as it can. One that is stopping takes nothing in.
-        state.connected && state.status != "stopping" && !state.busy && !self.switching_page()
+        state.connected
+            && state.status != "stopping"
+            && !state.busy
+            && !self.archived()
+            && !self.switching_page()
+    }
+    /// Whether the open chat is archived. It can be read, but nothing runs until it is resumed.
+    fn archived(&self) -> bool {
+        self.state().chat().is_some_and(|c| c.archived != 0)
     }
     pub(super) fn attached(&mut self, scope: String, id: TabId) {
         self.terminals.retain(|_, tabs| {
@@ -420,6 +608,7 @@ impl Panel {
                     ack: String::new(),
                     references: None,
                     folders: None,
+                    archived_chats: None,
                     detail: None,
                     home_loading: false,
                     error: error.into(),
@@ -430,10 +619,12 @@ impl Panel {
             cx.notify();
         }
     }
-    fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
-        if self.outdated_import_reply(host, &s) {
+    fn accept(&mut self, host: &str, mut s: VibeHostOverview, cx: &mut Context<Desktop>) {
+        if self.outdated_import_reply(host, &s) || self.outdated_archive_reply(host, &s) {
             return;
         }
+        self.check_archive_change(host, &mut s);
+        self.follow_archived_chats(host, &s);
         self.choices.retain(|(owner, id, revision), _| {
             owner != host
                 || s.connected
@@ -525,30 +716,8 @@ impl Panel {
         let key = format!("{scope}:{}", s.conversation);
         if !s.busy
             && let Some(sent) = self.sent.remove(host)
-            && s.connected
-            && s.ack == sent.id
         {
-            self.tabs.sent(&sent.key, &s.conversation);
-            if sent.plan {
-                self.plans.remove(&sent.key);
-            }
-            let unchanged = match self.drafts.get(&sent.key) {
-                Some(input) => input.update(cx, |i, cx| {
-                    if i.is_composing()
-                        || i.content.as_ref() != sent.text.as_deref().unwrap_or_default()
-                    {
-                        return false;
-                    }
-                    if sent.text.is_some() {
-                        i.set_content("", cx);
-                    }
-                    true
-                }),
-                None => sent.text.is_none(),
-            };
-            if unchanged && self.initial.get(&sent.key) == sent.initial.as_ref() {
-                self.initial.remove(&sent.key);
-            }
+            self.confirm_send(host, &s, sent, cx);
         }
         // A missing conversation may come back as an empty one even with a
         // matching receipt. Only a project shortcut can resolve to another ID.
@@ -665,6 +834,7 @@ impl Panel {
             self.tabs.remember(host, old);
         }
         self.refresh_import(host);
+        self.follow_auto_archive(host, resolved_latest, cx);
     }
 }
 impl Desktop {
@@ -890,7 +1060,7 @@ impl Desktop {
                 matches!(
                     id.as_ref(),
                     "v-switch" | "v-chat-menu" | "v-model" | "v-orch"
-                ),
+                ) || id.contains(archive::MENU_BUTTON),
                 |d| d.child(self.vibe.navigation.marker(id.clone())),
             )
             .when(reveal, |d| {
@@ -1662,6 +1832,9 @@ impl Desktop {
                 s.finish_vibe_drag(e, w, cx);
             }))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" && s.cancel_rail_drag(w, cx) {
+                    return;
+                }
                 if s.dialog.is_some() {
                     if e.keystroke.key == "escape" {
                         s.dismiss_dialog(cx);

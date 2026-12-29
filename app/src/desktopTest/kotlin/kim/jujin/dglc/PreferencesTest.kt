@@ -95,12 +95,21 @@ class PreferencesTest {
 
     @Test fun repositoryRestoresLocalChoicesAndMaximumSizeMacros() {
         assertEquals(LocalState(), repository.read())
+        // A bad entry in an optional layout must not make the whole settings file unreadable.
+        directory.resolve("settings.json").writeText("""{"preferences":{"fontSize":18,"androidSidebarOrder":{
+            "manual":["sftp",null,"hosts"],"vibeLeft":["home",42,"files"],"vibeRight":false}}}""")
+        val recovered = LocalRepository(directory).read().preferences
+        assertEquals(18, recovered.fontSize)
+        assertEquals(mapOf("manual" to listOf("sftp", "hosts"), "vibeLeft" to listOf("home", "files")),
+            recovered.androidSidebarOrder)
+        roundTrip(recovered)
         val preferences = Preferences(
             keepConnectionsInBackground = false, showAllHierarchy = true,
             terminalFontFamily = "JetBrains Mono", desktopPowerSaving = "off",
             desktopTmuxBufferClipboard = true, linuxWindowDecorations = "always", desktopSftpOpenLimitMb = 12u,
             terminalScrollAssist = "on", smoothTerminalTransitions = true,
             mobilePaneToolbarVisible = false, mobileShortcutBarTwoRows = false, volumeKeysEnabled = true,
+            androidSidebarOrder = mapOf("manual" to listOf("sftp", "hosts"), "vibeLeft" to listOf("home", "files")),
             volumeUp = VolumeBinding(VolumeAction.Macro, List(65536) { MacroStep.Key(TerminalKey.Enter) }),
             volumeDown = VolumeBinding(VolumeAction.Macro, listOf(MacroStep.Text("한".repeat(21845)), MacroStep.Key(TerminalKey.Enter))),
         )

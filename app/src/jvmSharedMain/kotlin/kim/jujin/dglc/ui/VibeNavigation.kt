@@ -85,32 +85,35 @@ internal fun VibeMemory.openSection(to: VibeScreen) {
     }
 }
 
-@Composable internal fun VibeMemory.Rail(layout: VibeLayout, left: Boolean) {
+@Composable internal fun VibeMemory.Rail(model: AppModel, layout: VibeLayout, left: Boolean) {
     val focus = LocalFocusManager.current
-    Column(Modifier.width(VibeTarget).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainer)
-        .verticalScroll(rememberScrollState())) {
-        for (page in if (left) listOf(files, projects, changesTool, home) else listOf(chatTool,tasks,usage)) {
-            val active = when (page.screen) {
-                Home -> onHome
-                else -> (if (left) layout.left else layout.right) == page.screen
-            }
-            VIcon(page.icon, t(page.label), active) {
-                focus.clearFocus()
-                when {
-                    page.screen == Home -> go(Home)
-                    page.screen == Projects -> docks.explore(Projects,layout.left)
-                    project == null || onHome -> go(Projects)
-                    left -> {
-                        docks.explore(page.screen,layout.left)
-                        if (page.screen == Changes && !docks.hideExplorer) loadChanges()
-                    }
-                    screen == page.screen -> docks.close(Dock.Right)
-                    else -> docks.inspect(page.screen, layout.right)
+    fun item(id: String, page: Destination): RailItem {
+        val active = when (page.screen) {
+            Home -> onHome
+            else -> (if (left) layout.left else layout.right) == page.screen
+        }
+        return RailItem(id, page.icon, t(page.label), active) {
+            focus.clearFocus()
+            when {
+                page.screen == Home -> go(Home)
+                page.screen == Projects -> docks.explore(Projects, layout.left)
+                project == null || onHome -> go(Projects)
+                left -> {
+                    docks.explore(page.screen, layout.left)
+                    if (page.screen == Changes && !docks.hideExplorer) loadChanges()
                 }
+                screen == page.screen -> docks.close(Dock.Right)
+                else -> docks.inspect(page.screen, layout.right)
             }
         }
-        if (!left) VIcon(settings.icon, t(settings.label)) { go(Settings) }
     }
+    val items = if (left) listOf(
+        item("files", files), item("projects", projects), item("changes", changesTool), item("home", home),
+    ) else listOf(
+        item("chat", chatTool), item("tasks", tasks), item("usage", usage),
+        RailItem("settings", settings.icon, t(settings.label)) { go(Settings) },
+    )
+    WorkspaceRail(model, if (left) "vibeLeft" else "vibeRight", items) { warning = it }
 }
 
 @Composable internal fun VibeMemory.ToolHeader(dock: Dock, tool: VibeScreen) {
@@ -189,7 +192,7 @@ internal fun VibeMemory.openSection(to: VibeScreen) {
                     local.preferences.vibeRecent[id].orEmpty().map { it.id to it.name }
                 for ((pid,name) in items.distinctBy { it.first }) {
                     DropdownMenuItem(text = { Text("$name · $alias", maxLines=1, overflow=TextOverflow.Ellipsis) },
-                        onClick = { open=false;openProject(id,pid) })
+                        onClick = { open = false; openProjectByName(id, pid) })
                 }
             }
             DropdownMenuItem(text = { Text(t("vibe.manage_projects")) }, leadingIcon = { UiGlyph(UiIcons.plus) },

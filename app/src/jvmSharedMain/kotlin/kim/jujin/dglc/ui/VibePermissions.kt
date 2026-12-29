@@ -24,7 +24,16 @@ internal fun AppModel.setVibeYolo(on: Boolean): Boolean = runCatching {
     SettingsToggleRow(t("vibe.yolo"), checked, "${t("vibe.yolo_hint")} ${t("vibe.yolo_scope")}", onChange = change)
 
 @Composable internal fun VibePermissionSettings(model: AppModel, preferences: Preferences) {
-    SettingsGroup(t("vibe.title")) { YoloToggle(preferences.vibeYolo == true) { model.setVibeYolo(it) } }
+    SettingsGroup(t("vibe.title")) {
+        YoloToggle(preferences.vibeYolo == true) { model.setVibeYolo(it) }
+        val store = model.vibeDrafts
+        if (store.available) {
+            SettingsDivider()
+            SettingsToggleRow(t("vibe.draft_restore"), store.enabled, t("vibe.draft_restore_note"), onChange = store::turn)
+            if (store.problem.isNotEmpty()) Text(store.problem, Modifier.padding(horizontal = SettingsSpacing.rowH, vertical = 6.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
 }
 
 @Composable internal fun YoloChip(checked: Boolean, change: (Boolean) -> Unit) {

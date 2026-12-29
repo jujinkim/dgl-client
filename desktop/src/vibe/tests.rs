@@ -2294,16 +2294,8 @@ fn auto_probe_yields_to_a_tab_and_does_not_replay_a_draft(cx: &mut TestAppContex
         let input = super::field("", cx);
         input.update(cx, |i, cx| i.set_content("mine", cx));
         s.vibe.drafts.insert(key.clone(), input);
-        s.vibe.sent.insert(
-            "lab".into(),
-            super::PendingDraft {
-                id: "old".into(),
-                key: key.clone(),
-                text: Some("mine".into()),
-                initial: None,
-                plan: false,
-            },
-        );
+        s.vibe
+            .remember_send("old".into(), Some("mine".into()), false, cx);
         s.vibe.hosts.get_mut("lab").unwrap().busy = true;
         let tab = s.create_tab(host, Credential::default(), None, cx);
         let replacement = s
@@ -2493,6 +2485,114 @@ fn first_message_choices_follow_the_draft_not_the_project(cx: &mut TestAppContex
     view.read_with(ui, |s, _| {
         assert_eq!(s.vibe.level(), 1);
         assert_eq!(s.vibe.composer_profile()["effort"], "high");
+    });
+}
+
+#[gpui::test]
+fn new_chat_drafts_stay_whole_until_the_unchanged_request_is_confirmed(cx: &mut TestAppContext) {
+    const TEXT: &str = "😀 @\"src/한글 日本語.rs\" 확인";
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1440.), px(900.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    let open = |ui: &mut VisualTestContext, project: &str| {
+        view.update(ui, |s, cx| {
+            s.open_vibe("Mac Studio".into(), project.into(), Some("".into()), cx)
+        });
+        redraw(ui);
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.key(), format!("Mac Studio:{project}:"));
+            s.vibe.drafts[&s.vibe.key()].clone()
+        })
+    };
+    let options = serde_json::json!({
+        "profile":{"agent":"Codex","model":"gpt-5","effort":"low"}, "orchestrate":2});
+    let selected = "😀 ".len().."😀 @\"src/한글 日本語.rs\"".len();
+    let fill = |ui: &mut VisualTestContext| {
+        view.update(ui, |s, cx| {
+            let key = "Mac Studio:0:".to_owned();
+            s.vibe.drafts[&key].update(cx, |i, cx| {
+                i.set_content(TEXT, cx);
+                i.restore_selection(selected.clone(), true, cx);
+            });
+            s.vibe.initial.insert(key.clone(), options.clone());
+            s.vibe.plans.insert(key);
+        });
+    };
+    let whole = |ui: &mut VisualTestContext, text: &str| {
+        view.read_with(ui, |s, cx| {
+            let v = &s.vibe;
+            assert_eq!(v.drafts["Mac Studio:0:"].read(cx).content.as_ref(), text);
+            assert_eq!(v.initial["Mac Studio:0:"], options);
+            assert!(v.plans.contains("Mac Studio:0:"));
+        });
+    };
+    let first = open(ui, "0");
+    fill(ui);
+    let second = open(ui, "1");
+    second.update(ui, |i, cx| i.set_content("other project", cx));
+    view.read_with(ui, |s, _| assert!(s.vibe.initial_options().is_none()));
+    assert_eq!(open(ui, "0"), first);
+    whole(ui, TEXT);
+    first.read_with(ui, |i, _| {
+        assert_eq!(i.selection_range(), selected);
+        assert_eq!(i.cursor_offset(), selected.start);
+    });
+
+    let send = |ui: &mut VisualTestContext| {
+        view.update(ui, |s, cx| {
+            s.vibe
+                .remember_send("sent".into(), Some(TEXT.into()), true, cx);
+            s.vibe.hosts.get_mut("Mac Studio").unwrap().busy = true;
+        });
+    };
+    let reply = |ui: &mut VisualTestContext, ack: &str, error: &str| {
+        view.update(ui, |s, cx| {
+            let mut state = s.vibe.state().clone();
+            state.version += 1;
+            state.busy = false;
+            state.ack = ack.into();
+            if ack == "sent" && error.is_empty() {
+                state.conversation = "created".into();
+            }
+            state.error = error.into();
+            s.vibe.accept("Mac Studio", state, cx);
+            assert!(s.vibe.sent.is_empty());
+        });
+        redraw(ui);
+    };
+    // Neither an error, another receipt nor a lost connection confirms the request.
+    for (ack, error) in [("", "stale"), ("older", "")] {
+        send(ui);
+        reply(ui, ack, error);
+        whole(ui, TEXT);
+    }
+    send(ui);
+    let connected = view.update(ui, |s, cx| {
+        let connected = s.vibe.state().clone();
+        s.vibe.disconnect_host("Mac Studio", cx);
+        assert!(s.vibe.sent.is_empty());
+        connected
+    });
+    whole(ui, TEXT);
+    view.update(ui, |s, cx| s.vibe.accept("Mac Studio", connected, cx));
+    // What was typed after sending is a new draft with all of its choices.
+    send(ui);
+    let more = format!("{TEXT} 더");
+    first.update(ui, |i, cx| i.set_content(&more, cx));
+    reply(ui, "sent", "");
+    whole(ui, &more);
+    open(ui, "0");
+    fill(ui);
+    send(ui);
+    reply(ui, "sent", "");
+    view.read_with(ui, |s, cx| {
+        let v = &s.vibe;
+        assert!(v.drafts["Mac Studio:0:"].read(cx).content.is_empty());
+        assert!(!v.initial.contains_key("Mac Studio:0:"));
+        assert!(!v.plans.contains("Mac Studio:0:"));
+        let other = v.drafts["Mac Studio:1:"].read(cx);
+        assert_eq!(other.content.as_ref(), "other project");
     });
 }
 

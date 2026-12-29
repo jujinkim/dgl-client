@@ -1,7 +1,7 @@
 //! The single Windows window can be released before GPUI delivers app quit.
 //! Signal every client from whichever callback runs first. Only main waits.
 use crate::{Connection, Desktop};
-use gpui::Context;
+use gpui::{App, Context};
 use std::{
     cell::{OnceCell, RefCell},
     fs::{self, File, OpenOptions},
@@ -46,16 +46,16 @@ impl Shutdown {
 
     pub(super) fn install(self: Rc<Self>, cx: &mut Context<Desktop>) {
         let quit = self.clone();
-        cx.on_app_quit(move |desktop, _| {
-            quit.begin(desktop, "app_quit");
+        cx.on_app_quit(move |desktop, cx| {
+            quit.begin(desktop, cx, "app_quit");
             async {}
         })
         .detach();
-        cx.on_release(move |desktop, _| self.begin(desktop, "window_closed"))
+        cx.on_release(move |desktop, cx| self.begin(desktop, cx, "window_closed"))
             .detach();
     }
 
-    fn begin(&self, desktop: &mut Desktop, stage: &'static str) {
+    fn begin(&self, desktop: &mut Desktop, cx: &App, stage: &'static str) {
         if self.started.set(Instant::now()).is_err() {
             return;
         }
@@ -77,6 +77,9 @@ impl Shutdown {
             .values()
             .filter_map(|p| p.connection.as_ref());
         self.close_connections(tabs.chain(probes).cloned());
+        // The protected store can be slow. Everything else is already on its way by now.
+        desktop.flush_drafts(cx);
+        self.log("drafts_flush_returned");
     }
 
     fn close_connections(&self, clients: impl Iterator<Item = Arc<Connection>>) {

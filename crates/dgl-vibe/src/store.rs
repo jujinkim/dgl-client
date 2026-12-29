@@ -5,6 +5,9 @@ use rusqlite::{
     OpenFlags, OptionalExtension, Params, Row, Transaction, TransactionBehavior, types::ValueRef,
 };
 
+/// How long a request waits for another writer.
+pub const PATIENCE: Duration = Duration::from_secs(8);
+
 pub fn open() -> Result<Db> {
     private_dir(&ROOT)?;
     open_path(&ROOT.join("vibe.sqlite"))
@@ -26,7 +29,7 @@ pub fn open_path(path: &Path) -> Result<Db> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    db.busy_timeout(Duration::from_secs(8))?;
+    db.busy_timeout(PATIENCE)?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
     db.set_prepared_statement_cache_capacity(64);
     write(&db, || {
@@ -48,6 +51,11 @@ pub fn open_path(path: &Path) -> Result<Db> {
             ("workspace", "head", "TEXT DEFAULT ''"),
             ("workspace", "owner", "TEXT DEFAULT ''"),
             ("workspace", "pending", "REAL DEFAULT 0"),
+            // Beside the settings, because an older runner refuses fields that it does
+            // not know and would drop them with its next save.
+            ("project", "archiveDays", "INTEGER DEFAULT 0"),
+            ("project", "archiveSince", "REAL"),
+            ("conversation", "restored", "REAL"),
         ] {
             if !db.exists(
                 "SELECT 1 FROM pragma_table_info(?) WHERE name=?",
@@ -64,7 +72,12 @@ pub fn open_path(path: &Path) -> Result<Db> {
             CREATE INDEX IF NOT EXISTS aside_conversation ON aside(conversation);
             CREATE INDEX IF NOT EXISTS note_queue ON event(conversation) WHERE kind='note' AND state='queued';
             CREATE INDEX IF NOT EXISTS spend_time ON spend(time);
-            CREATE INDEX IF NOT EXISTS spend_conversation ON spend(conversation);")?;
+            CREATE INDEX IF NOT EXISTS spend_conversation ON spend(conversation);
+            -- Also dates what an older runner on this host brings back.
+            CREATE TRIGGER IF NOT EXISTS conversation_restored AFTER UPDATE OF archived ON conversation
+            WHEN OLD.archived<>0 AND NEW.archived=0 BEGIN
+                UPDATE conversation SET restored=(julianday('now')-2440587.5)*86400.0 WHERE id=NEW.id;
+            END;")?;
         Ok(())
     })?;
     Ok(db)
@@ -410,8 +423,9 @@ mod tests {
             let db = Db::open(&path).unwrap();
             db.execute_batch(include_str!("schema.sql")).unwrap();
             db.execute_batch(
-                "INSERT INTO project(id) VALUES('p');
-                INSERT INTO conversation(id,project) VALUES('c','p');
+                "INSERT INTO project(id,settings) VALUES('p','{\"main\":null}');
+                INSERT INTO conversation(id,project,revision) VALUES('c','p',3);
+                INSERT INTO conversation(id,project,archived,revision) VALUES('d','p',1,4);
                 INSERT INTO event(conversation,kind,body) VALUES('c','user','existing');",
             )
             .unwrap();
@@ -439,6 +453,38 @@ mod tests {
             Err(Problem("stale"))
         );
         assert_eq!(event(&db, "c", "", "user", "new").unwrap(), 2);
+        // Existing chats and settings stay as they are, and nothing is turned on.
+        let project = db.one("SELECT * FROM project", []).unwrap();
+        assert_eq!(project["settings"], r#"{"main":null}"#);
+        assert_eq!(project["archiveDays"], 0);
+        assert!(project["archiveSince"].is_null());
+        let chats = || {
+            db.many(
+                "SELECT archived,revision,restored FROM conversation ORDER BY id",
+                [],
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            chats(),
+            [
+                json!({"archived":0,"revision":3,"restored":null}),
+                json!({"archived":1,"revision":4,"restored":null})
+            ]
+        );
+        // An older runner has the same statements, but does not know the column.
+        let toggle = || {
+            db.execute("UPDATE conversation SET archived=1-archived", [])
+                .unwrap()
+        };
+        let before = now() - 1.;
+        assert_eq!(toggle(), 2);
+        assert!(chats()[0]["restored"].is_null());
+        let restored = chats()[1].f("restored");
+        assert!(restored >= before && restored <= now() + 1.);
+        toggle();
+        assert_eq!(chats()[1].f("restored"), restored);
+        assert!(chats()[0].f("restored") >= before);
         db.execute("DELETE FROM conversation WHERE id='c'", [])
             .unwrap();
         assert!(!db.exists("SELECT 1 FROM event", []).unwrap());

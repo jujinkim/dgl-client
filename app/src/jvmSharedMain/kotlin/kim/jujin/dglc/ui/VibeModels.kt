@@ -8,7 +8,8 @@ import kotlinx.serialization.json.*
 internal val vibeJson = Json { ignoreUnknownKeys = true; classDiscriminator = "kind" }
 
 internal fun VibeHostOverview.restartRequest(): JsonObject? =
-    if (connected && !busy && run.isNotEmpty() && status in listOf("failed", "stopped"))
+    if (connected && !busy && run.isNotEmpty() && status in listOf("failed", "stopped") &&
+        conversations.none { it.id == conversation && it.archived != 0 })
         command("restart", "run" to run) else null
 
 @Serializable internal data class VibeHostOverview(
@@ -49,6 +50,7 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val folders: VibeFolders? = null,
     val imports: List<VibeImport> = emptyList(),
     val older: Boolean = false,
+    val archivedChats: VibeArchivedChats? = null,
 ) {
     val running: Boolean get() = status in listOf("running", "waiting", "stopping")
     val runTiming get() = timing?.takeIf { connected && run.isNotEmpty() && it.run == run }
@@ -103,13 +105,25 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val truncated: Boolean = false,
 )
 
+@Serializable internal data class VibeArchivedChats(
+    val id: String = "",
+    val project: String = "",
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val conversations: List<VibeConversation> = emptyList(),
+)
+
 @Serializable internal data class VibeProject(
     val id: String = "",
     val name: String = "",
     val path: String = "",
     val revision: Long = 0,
     val settings: JsonElement = JsonNull,
-)
+) {
+    val autoArchiveDays: Int
+        get() = ((settings as? JsonObject)?.get("autoArchiveDays") as? JsonPrimitive)
+            ?.takeUnless { it.isString }?.intOrNull?.takeIf { it in 0..15 } ?: 0
+}
 
 /** What the open project would take over from another one of this host. [token] names the compared state of both. */
 @Serializable internal data class VibeImport(
@@ -154,6 +168,8 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val orchestrate: Int = 0,
     val status: String? = null,
     val profile: JsonElement = JsonNull,
+    /** Unix seconds of the last completed response, if known to the runner. */
+    val lastCompletedAt: Double? = null,
 )
 
 @Serializable internal data class VibeAgent(

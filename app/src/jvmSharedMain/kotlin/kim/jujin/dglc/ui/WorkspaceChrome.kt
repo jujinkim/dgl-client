@@ -3,8 +3,6 @@ package kim.jujin.dglc.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -16,6 +14,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import kim.jujin.dglc.AppModel
 import kim.jujin.dglc.core.*
 
 // A short landscape phone still needs navigation between single pages.
@@ -80,15 +79,15 @@ internal fun wideWorkspace(width: Int, windowHeight: Int) = width >= 840 && wind
 }
 
 @Composable internal fun ManualRail(
-    showingHosts: Boolean, showingFiles: Boolean, hasClient: Boolean, toggleHosts: () -> Unit, toggleFiles: () -> Unit,
+    model: AppModel, showingHosts: Boolean, showingFiles: Boolean, hasClient: Boolean,
+    toggleHosts: () -> Unit, toggleFiles: () -> Unit, onError: (String) -> Unit,
 ) {
-    Column(Modifier.width(VibeTarget).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainer)
-        .verticalScroll(rememberScrollState())) {
-        VIcon(UiIcons.hosts, t(if (showingHosts) "workspace.hide_explorer" else "workspace.explorer_title"),
-            showingHosts, click = toggleHosts)
-        VIcon(UiIcons.folder, t(if (showingFiles) "files.terminal" else "workspace.open_sftp"), showingFiles,
-            enabled = hasClient, click = toggleFiles)
-    }
+    WorkspaceRail(model, "manual", listOf(
+        RailItem("hosts", UiIcons.hosts, t(if (showingHosts) "workspace.hide_explorer" else "workspace.explorer_title"),
+            showingHosts, click = toggleHosts),
+        RailItem("sftp", UiIcons.folder, t(if (showingFiles) "files.terminal" else "workspace.open_sftp"), showingFiles,
+            enabled = hasClient, click = toggleFiles),
+    ), onError)
     VerticalDivider()
 }
 

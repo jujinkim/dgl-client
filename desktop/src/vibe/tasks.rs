@@ -599,6 +599,7 @@ impl Desktop {
                     },
                 ));
                 if task.status == "proposed"
+                    && !v.archived()
                     && let Some(a) = state
                         .approvals
                         .iter()
