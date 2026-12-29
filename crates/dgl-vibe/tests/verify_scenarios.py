@@ -97,16 +97,16 @@ def reply(prompt):
     log("call", size=len(prompt.encode()), phase=phase, task_id=tid, idx=idx,
         args=sys.argv[2:], prompt_head=prompt[:120], data=json.dumps(data))
 
-    # Optional die-on-task (simulating abrupt CLI crash mid-turn).
-    if c.get("die_task") == tid and tid:
-        (Path.cwd() / "effect").open("a").write(tid)
-        os._exit(1)
-
     # Optional barrier synchronization for deterministic concurrency proof.
     barriers = c.get("barriers", {})
     if tid and tid in barriers:
         b = barriers[tid]
         wait_barrier(b["group"], tid, b["members"])
+
+    # Crash after the barrier so another worker can be known to be live.
+    if c.get("die_task") == tid and tid:
+        (Path.cwd() / "effect").open("a").write(tid)
+        os._exit(1)
 
     # Optional gate wait for mid-flight stop/kill/user-edit tests.
     gates = c.get("gates", {})
@@ -1047,7 +1047,45 @@ def s13_provider_failure(binary, home, delay):
         assert env.wait_status(cid) == "failed"
         st = env.snapshot(cid, metrics=True)
         assert st["metrics"]["calls"] == 1 and len(env.trace("call")) == 1
-        return dict(handshakeCalls=0, postSendCalls=1, roleExcluded=True)
+
+    # 13d. A crashes while B is in flight. Its slot must pass to C; only
+    # the B+C merge can proceed, and no automatic review may claim success.
+    parallel = dict(
+        plan=dict(parallel=2, tasks=[
+            task_spec("A"), task_spec("B", role="b"), task_spec("C", role="b"),
+            task_spec("dependent", deps=("A",)),
+            task_spec("merge", role="b", deps=("B", "C")),
+            task_spec("join", deps=("dependent", "merge")),
+        ]),
+        barriers={k: dict(group="peers", members=["A", "B"]) for k in ("A", "B")},
+        die_task="A",
+        gates={k: dict(name=k) for k in ("B", "C")},
+        tasks=dict(B=dict(write_files={"B.txt": "B"}), C=dict(write_files={"C.txt": "C"}),
+                   merge=dict(expect_files={"B.txt": "B", "C.txt": "C", "effect": None},
+                              write_files={"merge.txt": "BC"})),
+    )
+    with Env(binary, home / "parallel", delay=delay, scenario=parallel) as env:
+        cid = env.send("keep independent branches running")
+        try:
+            env.wait_file("ready_B")
+            env.wait_file("ready_C")
+            state = env.snapshot(cid)
+            assert state["status"] == "running"
+            work = {t["spec"]["id"]: t for t in state["tasks"] if t["kind"] == "work"}
+            assert work["A"]["status"] == "failed"
+            assert all(work[k]["status"] == "running" for k in ("B", "C"))
+            assert all(work[k]["skipped"] == "dependency_failed" for k in ("dependent", "join"))
+        finally:
+            for k in ("B", "C"):
+                (env.home / f"go_{k}").write_text("go")
+        assert env.wait_status(cid) == "failed"
+        state = env.snapshot(cid)
+        assert sorted(c["task_id"] for c in env.trace("call")) == ["", "A", "B", "C", "merge"]
+        assert sum(w["status"] == "applied" for w in state["workspaces"]) == 3
+        assert (env.repo / "merge.txt").read_text() == "BC"
+        assert not (env.repo / "effect").exists()
+        assert len([e for e in state["events"] if e["kind"] == "failed"]) == 1
+        return dict(handshakeCalls=0, postSendCalls=1, roleExcluded=True, independentApplied=3)
 
 
 def s14_quota_fallback(binary, home, delay):

@@ -121,8 +121,10 @@ def costs(host, cid, db):
     return dict(plainMs=median(latencies[False]), metricsMs=median(latencies[True]), jsonBytes=size)
 
 
-def measure(binary, home, case, baseline, cost, real, delay, goal):
+def measure(binary, home, case, baseline, cost, real, delay, goal, sync_graph=False):
     env, mux = install(home, case, real, delay)
+    if sync_graph:
+        env["SYNC_GRAPH"] = "1"
     with subprocess.Popen([binary, "serve", mux, mux], cwd=home, env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as host:
         assert json.loads(host.stdout.readline().strip())["installed"]
@@ -158,6 +160,8 @@ def measure(binary, home, case, baseline, cost, real, delay, goal):
     ends = {t["pid"]: t["time"] for t in trace if t["kind"] == "end"}
     spans = [(c["time"], ends[c["pid"]]) for c in calls]
     peak = max(sum(a <= at < b for a, b in spans) for at, _ in spans)
+    if sync_graph:
+        assert peak == 3, trace
     work = state["workspaces"]
     actual = (len(calls), len(work), sum(w["status"] == "applied" for w in work),
               kinds.count("sequential"))
@@ -232,6 +236,7 @@ if __name__ == "__main__":
     parser.add_argument("--case", choices=CASES)
     parser.add_argument("--raw", action="store_true")
     parser.add_argument("--git", action="store_true", help="a real repository instead of the mock")
+    parser.add_argument("--sync-graph", action="store_true", help="require B, C and D to overlap in the Git regression test")
     parser.add_argument("--delay", type=int, default=60, help="ms until a mock agent answers")
     parser.add_argument("--goal", type=int, default=0, help="further characters in the request")
     parser.add_argument("--jobs", type=int, default=1, help="cases at once, only to check behavior")
@@ -239,6 +244,8 @@ if __name__ == "__main__":
     mode.add_argument("--baseline", action="store_true", help="unmodified runner without metrics")
     mode.add_argument("--cost", action="store_true", help="time paired snapshots after completion")
     args = parser.parse_args()
+    if args.sync_graph and (args.case != "graph" or not args.git or args.baseline):
+        parser.error("--sync-graph requires --case graph --git with the current runner")
     if args.repeat < 1 or args.jobs < 1:
         parser.error("--repeat and --jobs must be positive")
     if args.baseline and args.case in NEW:
@@ -247,7 +254,7 @@ if __name__ == "__main__":
     def sample(name):
         with tempfile.TemporaryDirectory() as temp:
             return measure(args.binary.resolve(), Path(temp).resolve(), name, args.baseline,
-                           args.cost, args.git, args.delay, args.goal)
+                           args.cost, args.git, args.delay, args.goal, args.sync_graph)
 
     names = [args.case] if args.case else [c for c in CASES if not (args.baseline and c in NEW)]
     with ThreadPoolExecutor(args.jobs) as pool:

@@ -262,6 +262,7 @@ fn localize(state: &mut VibeHostOverview) {
         task.skipped = match (task.status.as_str(), task.skipped.as_str()) {
             ("stopped", "blocked") => format!("{} · blocked", t("vibe.parents")),
             ("stopped", "agreement") => format!("{} · agreement", t("vibe.discussion")),
+            ("stopped", "dependency_failed") => t("vibe.dependency_failed").into(),
             _ => String::new(),
         };
     }
@@ -1293,7 +1294,8 @@ mod tests {
         let reply = json!({"installed":true,"project":"p","conversation":"c","run":"r",
             "tasks":[{"id":"b","status":"stopped","skipped":"blocked"},
                 {"id":"d","status":"stopped","skipped":"agreement"},
-                {"id":"s","status":"stopped"}],
+                {"id":"s","status":"stopped"},
+                {"id":"f","status":"stopped","skipped":"dependency_failed"}],
             "events":[{"seq":1,"kind":"sequential","exchange":{"reason":"sensitive"},"body":"/repo"},
                       {"seq":2,"kind":"sequential","body":"/old"}]});
         board.accept(reply, &json!({"op":"snapshot"}), 1).unwrap();
@@ -1305,6 +1307,8 @@ mod tests {
         assert_eq!(wire["tasks"][0]["skipped"], view.tasks[0].skipped);
         assert!(view.tasks[1].skipped.ends_with("agreement"));
         assert!(view.tasks[2].skipped.is_empty());
+        assert_eq!(view.tasks[3].skipped, t("vibe.dependency_failed"));
+        assert_eq!(wire["tasks"][3]["skipped"], view.tasks[3].skipped);
         assert!(view.tasks.iter().all(|t| t.status == "stopped"));
         assert!(view.events[0].body.ends_with("sensitive\n/repo"));
         assert_eq!(wire["homeEvents"][0]["body"], view.events[0].body);

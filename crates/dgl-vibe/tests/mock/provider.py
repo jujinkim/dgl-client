@@ -47,6 +47,17 @@ def plan():
 def reply(prompt):
     data = json.loads(prompt.splitlines()[-1]) if prompt.endswith("}") else {}
     log("call", size=len(prompt.encode()), data=json.dumps(data))
+    # Only the regression test synchronizes these peers. Timing benchmarks keep
+    # their original delays, even when starting the next worktree takes longer.
+    if os.environ.get("SYNC_GRAPH"):
+        name = data.get("task", {}).get("id")
+        if name in ("B", "C", "D"):
+            (home / f"ready-{name}").touch()
+            deadline = time.monotonic() + 10
+            while not all((home / f"ready-{peer}").exists() for peer in "BCD"):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"{name} waited for parallel work on B, C and D")
+                time.sleep(0.01)
     time.sleep(int(os.environ.get("DELAY", 60)) / 1000)
     if data.get("phase") == "plan":
         result = json.dumps(plan())

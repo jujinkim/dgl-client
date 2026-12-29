@@ -52,8 +52,7 @@ pub fn at_capacity(db: &Db, project: &str, parallel: i64) -> Result<bool> {
     Ok(count >= parallel)
 }
 
-/// Spend no agent run on work that cannot build on anything, nor on replies when
-/// everybody chose the same. The lead hears of it in the review that follows.
+/// Skip work whose prerequisites cannot be met, and replies after a unanimous vote.
 fn leave_out_pointless(db: &Db, run: &str, tasks: &mut [Value]) -> Result<()> {
     if !tasks.iter().any(|t| t["status"] == "queued") {
         return Ok(());
@@ -73,6 +72,14 @@ fn leave_out_pointless(db: &Db, run: &str, tasks: &mut [Value]) -> Result<()> {
             let before: Vec<_> = (0..specs.len())
                 .filter(|n| spec["depends"].list().contains(&specs[*n]["id"]))
                 .collect();
+            // A missing vote is not agreement. Carry the cause through the
+            // whole dependency chain even if a parent was skipped on an earlier tick.
+            if before.iter().any(|&n| {
+                tasks[n]["status"] == "failed" || tasks[n]["skipped"] == "dependency_failed"
+            }) {
+                next = Some((i, "dependency_failed"));
+                break;
+            }
             let done = |n: &usize| tasks[*n]["status"] == "done";
             let result = |n: &usize| -> Result<String> {
                 let mut text: String = db.scalar(
@@ -98,23 +105,24 @@ fn leave_out_pointless(db: &Db, run: &str, tasks: &mut [Value]) -> Result<()> {
                 }
             }
             if pointless {
-                next = Some(i);
+                next = Some((
+                    i,
+                    if spec["options"].is_array() {
+                        "agreement"
+                    } else {
+                        "blocked"
+                    },
+                ));
                 break;
             }
         }
-        let Some(i) = next else { break };
+        let Some((i, reason)) = next else { break };
         db.execute(
             "UPDATE task SET status='stopped',skipped=? WHERE id=? AND status='queued'",
-            [
-                if specs[i]["options"].is_array() {
-                    "agreement"
-                } else {
-                    "blocked"
-                },
-                tasks[i].s("id"),
-            ],
+            [reason, tasks[i].s("id")],
         )?;
         tasks[i]["status"] = json!("stopped");
+        tasks[i]["skipped"] = json!(reason);
         changed = true;
     }
     if changed {
@@ -123,11 +131,19 @@ fn leave_out_pointless(db: &Db, run: &str, tasks: &mut [Value]) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn pending_apply(db: &Db, run: &str) -> Result<bool> {
+    db.exists(
+        "SELECT 1 FROM workspace w JOIN task t ON t.id=w.task
+         WHERE t.run=? AND w.status='review' AND w.pending>0",
+        [run],
+    )
+}
+
 fn admit(db: &Db, project: &Value, run: &Value, answer: &mut Option<Answer>) -> Result<Step> {
     let none = Ok(Step::Done(true, None));
     let (rid, cid) = (run.s("id"), run.s("conversation"));
     let mut tasks = db.many(
-        "SELECT t.id,t.kind,t.spec,t.profile,t.status,m.reason FROM task t
+        "SELECT t.id,t.kind,t.spec,t.profile,t.status,t.skipped,m.reason FROM task t
         LEFT JOIN task_timing m ON m.task=t.id WHERE t.run=? AND t.round=? ORDER BY t.rowid",
         params![rid, run.i("round")],
     )?;
@@ -137,14 +153,15 @@ fn admit(db: &Db, project: &Value, run: &Value, answer: &mut Option<Answer>) -> 
     if tasks.iter().any(|t| t["kind"] == "work")
         && tasks
             .iter()
-            .all(|t| matches!(t.s("status"), "done" | "stopped"))
+            .all(|t| matches!(t.s("status"), "done" | "stopped" | "failed"))
     {
-        // The lead judges the folder. Finished changes still on their way belong in it.
-        if db.exists(
-            "SELECT 1 FROM workspace w JOIN task t ON t.id=w.task
-            WHERE t.run=? AND w.status='review' AND w.pending>0",
-            [rid],
-        )? {
+        // A completed sibling may still be applying its changes.
+        if pending_apply(db, rid)? {
+            return none;
+        }
+        // Never give the lead an incomplete set of reports to approve or retry.
+        if tasks.iter().any(|t| t["status"] == "failed") {
+            stop(db, rid, true)?;
             return none;
         }
         add(

@@ -361,14 +361,12 @@ pub fn stop(db: &Db, run: &str, failed: bool) -> Result<()> {
     metrics::stopped(db, run)
 }
 fn fail(db: &Db, task: &str, code: &str) -> Result<()> {
-    let job = db.one("SELECT run,status FROM task WHERE id=?", [task])?;
+    let job = db.one("SELECT run,kind,status FROM task WHERE id=?", [task])?;
     if job["status"] != "running" {
         return Ok(());
     }
-    let run = db.one(
-        "SELECT conversation,status FROM run WHERE id=?",
-        [job.s("run")],
-    )?;
+    let rid = job.s("run");
+    let run = db.one("SELECT conversation,status FROM run WHERE id=?", [rid])?;
     let stopped = matches!(run.s("status"), "stopping" | "failed");
     db.execute(
         "UPDATE task SET status=?,error=? WHERE id=?",
@@ -381,8 +379,23 @@ fn fail(db: &Db, task: &str, code: &str) -> Result<()> {
     store::close_tools(db, run.s("conversation"), task, Some("stopped"))?;
     if !stopped {
         event(db, run.s("conversation"), task, "failed", code)?;
+        // A role owns only its own questions. Keep the lease, notes and pending
+        // applies of its siblings until the scheduler has drained this round.
+        if job["kind"] == "work"
+            && run["status"] == "running"
+            && (db.exists(
+                "SELECT 1 FROM task WHERE run=? AND status IN ('queued','running')",
+                [rid],
+            )? || scheduler::pending_apply(db, rid)?)
+        {
+            db.execute(
+                "UPDATE approval SET answer='false' WHERE task=? AND answer IS NULL",
+                [task],
+            )?;
+            return metrics::stopped(db, rid);
+        }
     }
-    stop(db, job.s("run"), !stopped)
+    stop(db, rid, !stopped)
 }
 
 #[cfg(test)]

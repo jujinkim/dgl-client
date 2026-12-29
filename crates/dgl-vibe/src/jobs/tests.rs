@@ -561,6 +561,163 @@ fn planning_can_answer_at_once_but_never_replaces_an_approved_plan() -> Result<(
 }
 
 #[test]
+fn a_failed_role_keeps_independent_work_and_approvals_alive() -> Result<()> {
+    let f = start(1, true, false)?;
+    let db = &f.db;
+    // Put a grandchild before its parent. A join needs all its inputs, not just the good one.
+    lead(
+        db,
+        &json!({"parallel":2,"tasks":[
+            task("join",&["child","b"]), task("child",&["a"]), task("a",&[]),
+            task("b",&[]), task("c",&[]), task("after",&["b","c"])
+        ]}),
+    )?;
+    let a = take(db)?;
+    let b = take(db)?;
+    let run = a.s("run");
+    let first = store::approval(db, run, a.s("id"), "permission", &json!("a"))?;
+    let second = store::approval(db, run, b.s("id"), "question", &json!("b"))?;
+    add_note(db, run, "c", &json!("keep this note"))?;
+    write(db, || fail(db, a.s("id"), "codex_session"))?;
+    assert_eq!(f.status()?, "running");
+    assert_eq!(f.pending()?["id"], second);
+    assert_eq!(
+        db.one("SELECT answer FROM approval WHERE id=?", [first])?["answer"],
+        "false"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM event WHERE state='queued' AND kind='note'")?,
+        1
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM run_timing WHERE ended IS NOT NULL")?,
+        0
+    );
+    let c = take(db)?;
+    assert_eq!(c.decode("spec")?["id"], "c");
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM task WHERE status='stopped' AND skipped='dependency_failed'"
+        )?,
+        2
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM task_timing WHERE finished IS NOT NULL")?,
+        3
+    );
+    interrupted(db, a.s("id"))?; // The manager reaps the already failed worker.
+    assert_eq!(
+        f.count("SELECT count(*) FROM event WHERE kind='failed'")?,
+        1
+    );
+    write(db, || decide(db, &decision(&f.pending()?, false)))?;
+    finish(db, &b, "completed\nb")?;
+    finish(db, &c, "completed\nc")?;
+    let after = take(db)?;
+    assert_eq!(after.decode("spec")?["id"], "after");
+    finish(db, &after, "completed\nverified")?;
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    assert_eq!(f.status()?, "failed");
+    assert_eq!(
+        f.count("SELECT count(*) FROM task WHERE kind='work' AND status='done'")?,
+        3
+    );
+    assert_eq!(f.count("SELECT count(*) FROM task WHERE kind='review'")?, 0);
+    assert_eq!(
+        f.count("SELECT count(*) FROM event WHERE state='unsent' AND kind='note'")?,
+        1
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM run_timing WHERE ended IS NOT NULL")?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn a_failed_role_cannot_cancel_an_independent_pending_apply() -> Result<()> {
+    let f = start(1, true, false)?;
+    let db = &f.db;
+    lead(db, &plan(2, 2))?;
+    let a = take(db)?;
+    let b = take(db)?;
+    finish(db, &b, "completed")?;
+    db.execute(
+        "INSERT INTO workspace(id,task,status,pending) VALUES('copy',?,'review',?)",
+        params![b.s("id"), now()],
+    )?;
+    interrupted(db, a.s("id"))?;
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    assert_eq!(f.status()?, "running");
+    assert_eq!(
+        f.count("SELECT count(*) FROM workspace WHERE pending>0")?,
+        1
+    );
+    db.execute("UPDATE workspace SET pending=0,status='applied'", [])?;
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    assert_eq!(f.status()?, "failed");
+    Ok(())
+}
+
+#[test]
+fn a_user_stop_after_role_failures_still_cancels_the_whole_request() -> Result<()> {
+    let f = start(1, true, false)?;
+    let db = &f.db;
+    lead(db, &plan(3, 4))?;
+    let a = take(db)?;
+    let b = take(db)?;
+    let c = take(db)?;
+    let run = c.s("run");
+    store::approval(db, run, c.s("id"), "permission", &json!("files"))?;
+    interrupted(db, a.s("id"))?;
+    interrupted(db, b.s("id"))?;
+    assert_eq!(f.status()?, "running");
+    assert_eq!(f.pending()?["task"], c["id"]);
+    write(db, || stop(db, run, false))?;
+    assert_eq!(f.status()?, "stopping");
+    assert_eq!(
+        f.count("SELECT count(*) FROM approval WHERE answer IS NULL")?,
+        0
+    );
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    interrupted(db, c.s("id"))?;
+    assert_eq!(f.status()?, "stopped");
+    assert_eq!(
+        f.count("SELECT count(*) FROM task WHERE status='failed'")?,
+        2
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM task WHERE status='stopped'")?,
+        2
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM event WHERE kind='failed'")?,
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn a_failed_role_in_a_vote_is_not_agreement() -> Result<()> {
+    let f = start(2, true, false)?;
+    let db = &f.db;
+    lead(
+        db,
+        &json!({"discuss":{"roles":["reader","builder"],"topic":"style","options":["A","B"]}}),
+    )?;
+    let first = take(db)?;
+    interrupted(db, first.s("id"))?;
+    finish(db, &take(db)?, "A")?;
+    assert!(schedule(db, "p", "manager")?.1.is_none());
+    assert_eq!(f.status()?, "failed");
+    assert_eq!(
+        f.count("SELECT count(*) FROM task WHERE skipped='dependency_failed'")?,
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn a_blocked_task_stops_only_what_builds_on_it_and_the_lead_is_asked_once() -> Result<()> {
     let f = start(1, true, false)?;
     let db = &f.db;

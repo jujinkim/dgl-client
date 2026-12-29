@@ -130,6 +130,14 @@ impl VibeHostOverview {
                 .filter(|task| task.status == "done")
                 .count();
             detail.push(crate::tr!("vibe.completed_tasks", done, self.tasks.len()));
+            let failed = self
+                .tasks
+                .iter()
+                .filter(|task| task.status == "failed")
+                .count();
+            if failed > 0 {
+                detail.push(crate::tr!("vibe.failed_tasks", failed));
+            }
             if !active.is_empty() && self.status == "running" {
                 let mut working = crate::tr!("vibe.active_tasks", active.len());
                 if !self.approvals.is_empty() {
@@ -374,6 +382,26 @@ mod tests {
         let prior = s.messages.clone();
         s.rebuild_messages(&prior);
         assert_eq!(s.messages[1].author(), "Claude · sonnet");
+    }
+
+    #[test]
+    fn failed_roles_are_counted_separately_from_skipped_and_running_work() {
+        let mut s = view();
+        s.tasks[0].kind = "work".into();
+        for (id, status) in [("b", "failed"), ("c", "stopped"), ("d", "failed")] {
+            s.tasks.push(VibeTask {
+                id: id.into(),
+                kind: "work".into(),
+                status: status.into(),
+                ..Default::default()
+            });
+        }
+        s.update_progress("");
+        let p = s.progress.unwrap();
+        assert!(p.animated);
+        assert_eq!(p.phase, "vibe.working");
+        assert!(p.detail.contains(&crate::tr!("vibe.failed_tasks", 2)));
+        assert!(p.detail.contains(&crate::tr!("vibe.active_tasks", 1)));
     }
 
     #[test]

@@ -19,7 +19,7 @@ fn orchestration() {
 /// Uncommitted results of earlier tasks reach isolated parallel ones in a real repository.
 #[test]
 fn a_graph_in_a_repository() {
-    benchmark(&["--case", "graph", "--git"]);
+    benchmark(&["--case", "graph", "--git", "--sync-graph"]);
 }
 
 /// Independent 20-scenario end-to-end regression suite with real Git and sync barriers.
