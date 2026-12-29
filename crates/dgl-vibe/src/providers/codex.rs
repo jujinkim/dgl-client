@@ -13,6 +13,7 @@ const REST: &str = "All agents you started have ended. Read what they report, ch
 #[derive(Default)]
 pub(super) struct State {
     turn: String,
+    resumed: bool,
     items: HashMap<(String, String), Value>,
     buckets: Value,
     effort: Option<String>,
@@ -194,6 +195,7 @@ impl Session {
                 self.codex.effort = Some("ultra".into());
             }
         }
+        self.codex.resumed = !self.opts.session.is_empty();
         let thread = self.codex_thread(options, sink)?;
         let id = identifier(&thread["thread"]["id"])?;
         require(
@@ -267,12 +269,18 @@ impl Session {
     }
 
     fn begin(&mut self, prompt: &str, sink: &mut dyn Sink) -> Result<()> {
-        let result = self.rpc(
-            "turn/start",
-            json!({"threadId":self.opts.session,
-            "input":[{"type":"text","text":prompt,"text_elements":[]}],"effort":self.codex.effort}),
-            sink,
-        )?;
+        let mut params = json!({"threadId":self.opts.session,
+            "input":[{"type":"text","text":prompt,"text_elements":[]}],"effort":self.codex.effort});
+        // A thread can resume in Plan mode. Explicitly leave it for execution,
+        // orchestration or a later ordinary request, even after a rejected plan.
+        if self.opts.proposing || self.codex.resumed {
+            params["collaborationMode"] = json!({
+                "mode": if self.opts.proposing {"plan"} else {"default"},
+                "settings":{"model": self.opts.profile["model"],
+                    "reasoning_effort": self.codex.effort, "developer_instructions":null}
+            });
+        }
+        let result = self.rpc("turn/start", params, sink)?;
         self.codex.turn = identifier(&result["turn"]["id"])?.to_owned();
         Ok(())
     }
@@ -333,19 +341,15 @@ impl Session {
         }
         let key = identifier(&p["itemId"])?;
         if method == "item/tool/requestUserInput" {
-            let items = questions(&p["questions"], "id")?;
+            let items = input::forms(p, input::Format::Codex)?;
             require(
                 self.first("question", &p["itemId"], &p["questions"])?,
                 "protocol",
             )?;
             let mut answers = json!({});
-            for q in items {
-                let value = self.ask("question", q, sink)?;
-                let values = if value.is_null() {
-                    json!([])
-                } else {
-                    json!([value])
-                };
+            for (form, q) in items.iter().zip(p["questions"].list()) {
+                let answer = self.question(form, sink)?;
+                let values = answer.as_ref().map(|a| form.labels(a)).unwrap_or_default();
                 answers[q.s("id")] = json!({"answers":values});
             }
             return Ok(json!({"answers":answers}));
@@ -354,7 +358,7 @@ impl Session {
             let permissions = &p["permissions"];
             let allow = explicit_permissions(permissions)
                 && self.first(method, &p["itemId"], p)?
-                && self.ask("permission", p, sink)? == true;
+                && self.permission(p, sink)?;
             return Ok(
                 json!({"permissions":if allow {permissions.clone()}else{json!({})},"scope":"turn"}),
             );
@@ -397,8 +401,7 @@ impl Session {
             .get("approvalId")
             .filter(|id| !id.is_null())
             .unwrap_or(&p["itemId"]);
-        let allow =
-            valid && self.first(method, id, p)? && self.ask("permission", &details, sink)? == true;
+        let allow = valid && self.first(method, id, p)? && self.permission(&details, sink)?;
         Ok(json!({"decision":if allow {"accept"}else{"decline"}}))
     }
 
@@ -432,6 +435,7 @@ impl Session {
             && matches!(
                 method,
                 "item/agentMessage/delta"
+                    | "item/plan/delta"
                     | "item/started"
                     | "item/completed"
                     | "turn/completed"
@@ -566,6 +570,7 @@ impl Session {
         let item = &p["item"];
         match method {
             "item/agentMessage/delta" => self.delta(&p["delta"], sink)?,
+            "item/plan/delta" if self.opts.proposing => self.delta(&p["delta"], sink)?,
             "item/started" => match item.s("type") {
                 "subAgentActivity" => match item.s("kind") {
                     "started" => self.recruit(
@@ -583,7 +588,7 @@ impl Session {
                     item["tool"].as_str().unwrap_or("collabAgentToolCall"),
                     sink,
                 )?,
-                "agentMessage" | "userMessage" | "reasoning" => (),
+                "agentMessage" | "userMessage" | "reasoning" | "plan" => (),
                 name => {
                     if matches!(name, "fileChange" | "commandExecution") {
                         self.remember(p)?;
@@ -591,6 +596,10 @@ impl Session {
                     self.tool(&item["id"], item["command"].as_str().unwrap_or(name), sink)?;
                 }
             },
+            "item/completed" if self.opts.proposing && item["type"] == "plan" => {
+                // A completed plan is authoritative, even if deltas or commentary differ.
+                self.submit_plan(&item["text"])?;
+            }
             "item/completed" if item["type"] == "agentMessage" => {
                 let final_answer = item["phase"] == "final_answer";
                 if final_answer || self.text.is_empty() {

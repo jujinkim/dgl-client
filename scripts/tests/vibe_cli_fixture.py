@@ -87,9 +87,11 @@ if exe == 'claude' and '--permission-mode' not in args:
     sys.exit()
 if exe == 'claude':
     requested = args[args.index('--permission-mode') + 1]
-    mode = {'manual': 'ask', 'auto': 'auto', 'bypassPermissions': 'yolo'}[requested]
+    mode = {'manual': 'ask', 'auto': 'auto', 'bypassPermissions': 'yolo', 'plan': 'plan'}[requested]
     if '--tools' in args:
-        assert mode == 'ask'
+        assert mode in ('ask', 'plan')
+        tools = set(args[args.index('--tools') + 1].split(','))
+        assert tools == {'Read', 'Grep', 'Glob'} | ({'AskUserQuestion', 'ExitPlanMode'} if mode == 'plan' else set())
         mode = 'read'
     assert args[args.index('--permission-prompts') + 1] == 'host'
     # Claude 2.1.358 denies approvals and drops AskUserQuestion unless a prompt tool is named.
@@ -213,6 +215,24 @@ def question():
                params=dict(sessionId=session, mode='form', message=q['question'], requestedSchema=schema))
 
 
+def interview():
+    q = dict(question='Which parts?', options=[dict(label='UI', description='Mobile'), dict(label='Core', description='Rust')])
+    if exe == 'claude':
+        send(type='system', session_id=session)
+        send(type='control_request', request_id='interview', request=dict(subtype='can_use_tool',
+             tool_name='AskUserQuestion', tool_use_id='ask', input=dict(questions=[dict(q, multiSelect=True)])))
+    elif exe == 'codex':
+        send(id='interview', method='item/tool/requestUserInput',
+             params=dict(scope, itemId='ask', questions=[dict(q, id='parts', isOther=True)]))
+    elif exe == 'grok':
+        send(id='interview', method='_x.ai/ask_user_question', params=dict(
+             sessionId=session, toolCallId='ask', mode='plan', questions=[dict(q, multiSelect=True)]))
+    else:
+        schema = dict(type='object', properties=dict(parts=dict(type='string', enum=['UI', 'Core'])), required=['parts'])
+        send(id='interview', method='elicitation/create',
+             params=dict(sessionId=session, mode='form', message=q['question'], requestedSchema=schema))
+
+
 def permission():
     if exe == 'claude':
         item = dict(type='tool_use', id='write', name='Write')
@@ -238,6 +258,29 @@ def permission():
 
 def answer(key, result):
     log('answers', exe + ' ' + key)
+    if key == 'interview':
+        if exe == 'claude':
+            assert result['behavior'] == 'allow' and result['updatedInput']['answers'] == {'Which parts?': 'UI, Core'}
+            return send(type='control_request', request_id='exit', request=dict(subtype='can_use_tool',
+                        tool_name='ExitPlanMode', tool_use_id='submit', input=dict(plan='final plan')))
+        if exe == 'codex':
+            assert result == dict(answers=dict(parts=dict(answers=['Core'])))
+            send(method='item/plan/delta', params=dict(scope, delta='draft'))
+            send(method='item/completed', params=dict(scope, item=dict(id='proposal', type='plan', text='final plan')))
+        elif exe == 'grok':
+            assert result == dict(outcome='accepted', answers={'Which parts?': ['UI', 'Core']})
+            return send(id='exit', method='_x.ai/exit_plan_mode',
+                        params=dict(sessionId=session, toolCallId='submit', planContent='final plan'))
+        else:
+            assert result == dict(action='accept', content=dict(parts='Core'))
+            say('final plan')
+        return finish()
+    if key == 'exit':
+        if exe == 'claude':
+            assert result['behavior'] == 'deny'
+        else:
+            assert result == dict(outcome='abandoned')
+        return finish()
     if key == 'question':
         if exe == 'claude':
             assert result['behavior'] == 'allow'
@@ -387,6 +430,9 @@ def prompt(query):
     log('modes', exe + ' ' + mode)
     (home / (exe + '-prompt')).write_text(query)
     if query.startswith('Plan first'):
+        if scenario == 'interview':
+            assert mode == ('read' if exe in ('claude', 'codex') else 'plan')
+            return interview()
         if scenario == 'permission':
             say('the plan')
             return permission()
@@ -571,6 +617,11 @@ for line in sys.stdin:
                       approvalPolicy=access[1], approvalsReviewer=access[2])
     elif method == 'turn/start':
         assert params['threadId'] == session
+        if params['input'][0]['text'].startswith('Plan first'):
+            assert params['collaborationMode'] == dict(mode='plan', settings=dict(
+                model='gpt-test', reasoning_effort='high', developer_instructions=None))
+        elif resumed:
+            assert params['collaborationMode']['mode'] == 'default'
         assert params['effort'] == ('ultra' if native and scenario == 'crew' else 'high')
         again = params['input'][0]['text'].startswith('All agents you started have ended')
         scope['turnId'] = 'again' if again else 'turn'
@@ -609,6 +660,9 @@ for line in sys.stdin:
         if method == 'session/new':
             result['sessionId'] = session
         if exe == 'grok':
+            if scenario == 'interview':
+                result['modes'] = dict(currentModeId='plan' if resumed else 'default',
+                                       availableModes=[dict(id=x) for x in ('plan', 'default')])
             meta = params.get('_meta')
             if meta:
                 # Without an explicit yoloMode, Grok follows the host's own default mode.
@@ -625,7 +679,15 @@ for line in sys.stdin:
         else:
             result['models'] = dict(availableModels=[dict(modelId='acp-test')])
     elif method == 'session/set_mode':
-        assert exe == 'agy' and '--sandbox' in args and params['sessionId'] == session
+        assert params['sessionId'] == session
+        if exe == 'grok':
+            assert scenario == 'interview'
+            assert params['modeId'] == ('default' if resumed else 'plan')
+            if not resumed:
+                mode = 'plan'
+            send(id=ident, result={})
+            continue
+        assert exe == 'agy' and '--sandbox' in args
         if scenario == 'auto-refused' and params['modeId'] == 'auto':
             send(id=ident, error=dict(code=-32602, message='redacted'))
             continue

@@ -4,12 +4,14 @@ mod acp;
 pub mod check;
 mod claude;
 mod codex;
+mod input;
 pub mod quota;
 mod rpc;
 mod wire;
 pub(crate) use wire::parse;
 
 use crate::common::*;
+use crate::question::{Choice, QuestionAnswer, QuestionForm};
 use quota::Tokens;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -57,23 +59,6 @@ pub fn identifier(value: &Value) -> Result<&str> {
     )?;
     Ok(text)
 }
-fn questions<'a>(items: &'a Value, key: &str) -> Result<&'a [Value]> {
-    let mut keys = HashSet::new();
-    require(
-        (1..=16).contains(&items.list().len())
-            && items.list().iter().all(|q| {
-                nonempty(q.s(key))
-                    && nonempty(q.s("question"))
-                    && keys.insert(q.s(key))
-                    && matches!(
-                        q.get("isSecret"),
-                        None | Some(Value::Null | Value::Bool(false))
-                    )
-            }),
-        "protocol",
-    )?;
-    Ok(items.list())
-}
 fn valid_model(s: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     s.starts_with(word)
@@ -117,6 +102,8 @@ pub struct Options {
     pub profile: Value,
     pub session: String,
     pub read_only: bool,
+    /// Only the user's plan request, never orchestration, reviews or /btw.
+    pub proposing: bool,
     pub mode: Mode,
     pub fork: bool,
     pub native: bool,
@@ -128,6 +115,8 @@ pub struct Options {
 }
 impl Options {
     fn restrict(&mut self, caps: &Capabilities) {
+        self.proposing &= !self.fork && !self.idle;
+        self.read_only |= self.proposing;
         if self.read_only || self.fork {
             self.mode = Mode::Ask;
         }
@@ -142,6 +131,10 @@ pub enum Effect<'a> {
     Crew(usize),
     Mode(Mode),
 }
+pub enum Inquiry<'a> {
+    Permission(&'a Value),
+    Question(&'a QuestionForm),
+}
 pub trait Sink {
     fn tick(&mut self, _force: bool) -> Result<()> {
         Ok(())
@@ -151,8 +144,7 @@ pub trait Sink {
     }
     fn ask(
         &mut self,
-        _kind: &str,
-        _body: &Value,
+        _request: Inquiry<'_>,
         _open: &mut dyn FnMut() -> Result<()>,
     ) -> Result<Value> {
         Ok(Value::Null)
@@ -193,6 +185,7 @@ pub struct Session {
     listening: bool,
     done: bool,
     text: String,
+    proposal: Option<String>,
     text_length: usize,
     pub answers: Vec<String>,
     pub calls: usize,
@@ -257,6 +250,7 @@ impl Session {
             listening: false,
             done: false,
             text: String::new(),
+            proposal: None,
             text_length: 0,
             answers: Vec::new(),
             calls: 0,
@@ -399,6 +393,9 @@ impl Session {
             }
             result?;
         }
+        if let Some(plan) = self.proposal.take() {
+            self.text = plan;
+        }
         require(
             nonempty(&self.text) && !self.opts.session.is_empty(),
             "provider",
@@ -464,19 +461,19 @@ impl Session {
         }
         Ok(())
     }
-    fn ask(&mut self, kind: &str, details: &Value, sink: &mut dyn Sink) -> Result<Value> {
+    fn submit_plan(&mut self, plan: &Value) -> Result<()> {
+        require(
+            self.opts.proposing && self.opts.read_only,
+            "permission_mode",
+        )?;
+        let plan = label(plan, 131072)?;
+        self.proposal = Some(plan.to_owned());
+        Ok(())
+    }
+    fn permission(&mut self, details: &Value, sink: &mut dyn Sink) -> Result<bool> {
         require(self.started && !self.opts.idle, "inactive")?;
-        if self.opts.read_only && kind == "permission" {
-            return Ok(json!(false));
-        }
-        let value = sink.ask(kind, details, &mut || self.wire.check_open())?;
-        Ok(if kind == "permission" {
-            json!(value == true)
-        } else if value.as_str().is_some_and(nonempty) {
-            value
-        } else {
-            Value::Null
-        })
+        Ok(!self.opts.read_only
+            && sink.ask(Inquiry::Permission(details), &mut || self.wire.check_open())? == true)
     }
 }
 

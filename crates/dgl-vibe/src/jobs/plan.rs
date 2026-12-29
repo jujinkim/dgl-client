@@ -325,8 +325,16 @@ pub fn decide(db: &Db, q: &Value) -> Result<()> {
             "stale",
         )?;
     }
+    let mut display = String::new();
     let answer = if kind == "question" && q["answer"] != false {
-        json!(label(&q["answer"], 8192)?)
+        if let Some(form) = crate::store::question_form(&item)? {
+            let parsed = form.answer(&q["answer"]).ok_or(Problem("invalid"))?;
+            display = form.labels(&parsed).join(", ");
+            json!(parsed)
+        } else {
+            display = label(&q["answer"], 8192)?.to_owned();
+            json!(display)
+        }
     } else {
         require(q["answer"].is_boolean(), "invalid")?;
         q["answer"].clone()
@@ -336,14 +344,14 @@ pub fn decide(db: &Db, q: &Value) -> Result<()> {
         params![answer.to_string(), item.s("id")],
     )?;
     let cid: String = db.scalar("SELECT conversation FROM run WHERE id=?", [run])?;
-    let receipt = if answer.is_string() {
+    let receipt = if !display.is_empty() {
         "answer"
     } else if answer == true {
         "approved"
     } else {
         "declined"
     };
-    event(db, &cid, task, receipt, answer.as_str().unwrap_or_default())?;
+    event(db, &cid, task, receipt, &display)?;
     if kind == "proposal" && answer == true {
         let row = db.one("SELECT * FROM run WHERE id=? AND status='waiting'", [run])?;
         let mut settings = row.decode("settings")?;

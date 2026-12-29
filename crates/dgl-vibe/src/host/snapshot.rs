@@ -379,11 +379,18 @@ pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
     let settings = run.decode("settings")?;
     let target = settings["target"].as_str().unwrap_or(".");
     state.merge(json!({"run":run["id"],"status":run["status"],"target":target}));
-    state["approvals"] = Value::Array(db.many(
+    let mut approvals = db.many(
         "SELECT id,task,kind,body,revision FROM approval
         WHERE run=? AND answer IS NULL",
         [run.s("id")],
-    )?);
+    )?;
+    for item in &mut approvals {
+        if let Some(form) = crate::store::question_form(item)? {
+            item["body"] = json!(form.display());
+            item["form"] = json!(form);
+        }
+    }
+    state["approvals"] = Value::Array(approvals);
     state["workspaces"] = Value::Array(db.many(
         "SELECT w.id,w.task,w.path,w.status,w.digest,w.source,w.base FROM workspace w
         JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run WHERE r.conversation=?

@@ -49,6 +49,10 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             UiGlyph(if (a.kind == "question") UiIcons.question else UiIcons.approval)
             Text("${t(label)}  $agent", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
         }
+        if (a.kind == "question" && a.form != null) {
+            QuestionCard(a, a.form, enabled)
+            return@VGroup
+        }
         SelectionContainer { Text(a.body, fontSize = 13.sp, lineHeight = 19.sp, fontFamily = FontFamily.Monospace) }
         fun choice(answer: Boolean) = command("decide", "approval" to a.id, "revision" to a.revision, "answer" to answer)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

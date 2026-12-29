@@ -102,7 +102,7 @@ impl Session {
             "protocol",
         )?;
         let known = if self.acp() {
-            acp::REQUESTS.contains(&method)
+            acp::accepts(self.agent, method)
         } else {
             codex::REQUESTS.contains(&method)
         };

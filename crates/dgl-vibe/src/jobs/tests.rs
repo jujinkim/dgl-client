@@ -244,6 +244,39 @@ fn a_new_message_invalidates_plans_made_before_it_arrived() -> Result<()> {
 }
 
 #[test]
+fn legacy_questions_keep_text_and_late_feedback_reopens_only_the_proposal() -> Result<()> {
+    let f = start(0, true, true)?;
+    let db = &f.db;
+    let job = take(db)?;
+    let id = store::approval(
+        db,
+        job.s("run"),
+        job.s("id"),
+        "question",
+        &json!({"question":"old"}),
+    )?;
+    let mut q = json!({"approval":id,"revision":0,"answer":{"selected":[0]}});
+    assert_eq!(decide(db, &q), Err(Problem("invalid")));
+    q["answer"] = "typed".into();
+    write(db, || decide(db, &q))?;
+    assert_eq!(
+        db.one("SELECT answer FROM approval WHERE id=?", [id])?
+            .decode("answer")?,
+        "typed"
+    );
+    add_note(db, job.s("run"), "c", &json!("adjust scope"))?;
+    finish(db, &job, "superseded")?;
+    assert_eq!(
+        f.count("SELECT count(*) FROM approval WHERE answer IS NULL")?,
+        0
+    );
+    let next = take(db)?;
+    assert_eq!(next["kind"], "propose");
+    assert!(prompt::instruction(db, &next, false, &Default::default())?.contains("adjust scope"));
+    Ok(())
+}
+
+#[test]
 fn plan_mode_always_waits_and_revision_reopens_only_the_proposal() -> Result<()> {
     for level in 0..=3 {
         let f = start(level, true, true)?;

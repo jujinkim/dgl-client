@@ -1297,6 +1297,55 @@ class VibeWorkspaceTest {
         assertEquals("why?", live[7].exchange?.question)
     }
 
+    @Test fun questionCardsSubmitOnlyTheCurrentSelectionOrCustomAnswer() {
+        for (multiple in listOf(false, true)) {
+            val client = client()
+            val view = VibeMemory()
+            view.host = client.host.id
+            view.bind(client)
+            view.go(VibeScreen.Chat)
+            val ticket = vibeJson.decodeFromString<VibeApproval>("""{"id":"qa","kind":"question","revision":7,"body":"Parts",
+                "form":{"question":"Parts","options":[{"label":"UI","recommended":true},{"label":"Core","description":"Rust"}],
+                    "multiple":$multiple,"custom":true,"index":1,"total":2}}""")
+            val state = sendable.copy(version = 1, status = "running", approvals = listOf(ticket))
+            view.accept(view.host, state)
+            view.pending = null
+            driveVibePanel(320, 640, content = { view.ApprovalRequest(ticket) }) {
+                fun press(label: String) {
+                    val node = nodes().vibeControl(label)
+                    assertTrue(node.boundsInRoot.height >= 48)
+                    assertTrue(node.config[SemanticsActions.OnClick].action!!.invoke())
+                    render()
+                }
+                assertTrue(nodes().vibeControl(t("vibe.question_next")).config.contains(SemanticsProperties.Disabled))
+                press("UI")
+                press("Core")
+                assertTrue(client.requests.isEmpty())
+                press(t("vibe.question_next"))
+            }
+            val request = vibeJson.parseToJsonElement(client.requests.single()).jsonObject
+            assertEquals("qa", request.str("approval"))
+            assertEquals("7", request.str("revision"))
+            assertEquals(if (multiple) "[0,1]" else "[1]", request["answer"].getField("selected").toString())
+            view.accept(view.host, state.copy(version = 2, approvals = emptyList()))
+            assertTrue(view.choices.isEmpty())
+            view.accept(view.host, state.copy(version = 3))
+            fun typeAnswer() {
+                inspectVibePanel(360, 640, content = { view.ApprovalRequest(ticket) }) { nodes ->
+                    assertTrue(nodes.vibeControl(t("vibe.question_custom")).config[SemanticsActions.OnClick].action!!.invoke())
+                }
+            }
+            typeAnswer()
+            view.accept(view.host, state.copy(version = 4, approvals = listOf(ticket.copy(revision = 8))))
+            assertNull(view.prompt)
+            assertEquals(1, client.requests.size)
+            view.accept(view.host, state.copy(version = 5))
+            typeAnswer()
+            assertNotNull(view.prompt).confirm("직접 입력")
+            assertEquals("직접 입력", vibeJson.parseToJsonElement(client.requests.last()).str("text"))
+        }
+    }
+
     @Test fun planCardStartsTheWorkAndSideAnswersRepeatTheirQuestion() {
         val client = client()
         val view = VibeMemory()

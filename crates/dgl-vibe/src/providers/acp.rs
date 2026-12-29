@@ -1,9 +1,14 @@
 //! Agent Client Protocol, with separate Agy and Grok session options.
 use super::*;
+mod elicitation;
+mod grok;
 use regex::Regex;
 use std::process::Command;
 use std::sync::LazyLock;
 pub(super) const REQUESTS: [&str; 2] = ["session/request_permission", "elicitation/create"];
+pub(super) fn accepts(agent: &str, method: &str) -> bool {
+    REQUESTS.contains(&method) || (agent == "Grok" && grok::accepts(method))
+}
 pub(super) const QUOTA: &str = "_x.ai/billing";
 
 pub(super) fn arguments(cmd: &mut Command, agent: &str, opts: &Options) {
@@ -71,6 +76,8 @@ impl Session {
         };
         if self.agent == "Agy" {
             self.agy_mode(&data, sink)?;
+        } else {
+            self.grok_mode(&data, sink)?;
         }
         let config = data["configOptions"]
             .list()
@@ -116,6 +123,13 @@ impl Session {
     }
     fn agy_mode(&mut self, data: &Value, sink: &mut dyn Sink) -> Result<()> {
         if self.opts.mode != Mode::Auto && !self.opts.read_only {
+            if data["modes"]["currentModeId"] == "plan" {
+                self.rpc(
+                    "session/set_mode",
+                    json!({"sessionId":self.opts.session,"modeId":"default"}),
+                    sink,
+                )?;
+            }
             return Ok(());
         }
         let modes: &[(&str, Mode)] = if self.opts.read_only {
@@ -309,46 +323,12 @@ impl Session {
         )?;
         self.check_hook(true)?;
         if method == "elicitation/create" {
-            let decline = json!({"action":"decline"});
-            let schema = &p["requestedSchema"];
-            let Some(fields) = schema["properties"].as_object() else {
-                return Ok(decline);
-            };
-            if p["mode"] != "form"
-                || !nonempty(p.s("message"))
-                || p.get("requestId").is_some()
-                || schema["type"] != "object"
-                || fields.len() != 1
-            {
-                return Ok(decline);
-            }
-            let (name, field) = fields.iter().next().unwrap();
-            let choices = &field["enum"];
-            if !nonempty(name)
-                || field["type"] != "string"
-                || !field.only(&["type", "title", "description", "enum"])
-                || schema
-                    .get("required")
-                    .is_some_and(|req| *req != json!([name]))
-                || (!choices.is_null()
-                    && (choices.list().is_empty()
-                        || !choices
-                            .list()
-                            .iter()
-                            .all(|c| c.as_str().is_some_and(nonempty))))
-            {
-                return Ok(decline);
-            }
-            let answer = self.ask(
-                "question",
-                &json!({"question":p["message"],"field":name,"schema":field}),
-                sink,
-            )?;
-            if !answer.is_null() && (choices.is_null() || choices.list().contains(&answer)) {
-                return Ok(json!({"action":"accept","content":{(name):answer}}));
-            }
-            return Ok(decline);
+            return self.elicit(p, sink);
         }
+        if self.agent == "Grok" && grok::accepts(method) {
+            return self.grok_request(method, p, sink);
+        }
+        require(method == "session/request_permission", "protocol")?;
         let call = &p["toolCall"];
         let options = p["options"].as_array().ok_or(Problem("protocol"))?;
         require(call.is_object(), "protocol")?;
@@ -367,7 +347,7 @@ impl Session {
             && nonempty(call.s("title"))
             && nonempty(call.s("toolCallId"))
             && self.first("permission", &call["toolCallId"], call)?
-            && self.ask("permission", call, sink)? == true
+            && self.permission(call, sink)?
         {
             return Ok(json!({"outcome":{"outcome":"selected","optionId":one["optionId"]}}));
         }

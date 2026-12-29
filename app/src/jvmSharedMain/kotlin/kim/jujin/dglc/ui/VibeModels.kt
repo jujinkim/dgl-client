@@ -286,12 +286,29 @@ internal fun asideQuestion(text: String): String? {
     return rest.trim().takeIf { rest.isEmpty() || rest.first().isWhitespace() }
 }
 
+@Serializable internal data class VibeChoice(
+    val label: String,
+    val description: String = "",
+    val recommended: Boolean = false,
+)
+
+@Serializable internal data class VibeQuestionForm(
+    val question: String,
+    val header: String = "",
+    val options: List<VibeChoice> = emptyList(),
+    val multiple: Boolean = false,
+    val custom: Boolean = false,
+    val index: Int = 1,
+    val total: Int = 1,
+)
+
 @Serializable internal data class VibeApproval(
     val id: String = "",
     val task: String = "",
     val kind: String = "",
     val body: String = "",
     val revision: Long = 0,
+    val form: VibeQuestionForm? = null,
 ) {
     /** Something to agree with before the work goes on. It can also be sent back with changes. */
     val isPlan: Boolean get() = kind == "plan" || kind == "limit" || kind == "proposal"

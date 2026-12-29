@@ -1451,6 +1451,60 @@ fn project_folder_picker_preserves_manual_input_until_the_folder_is_confirmed(
 }
 
 #[gpui::test]
+fn question_cards_choose_by_index_across_chat_and_details(cx: &mut TestAppContext) {
+    use serde_json::json;
+    for multiple in [false, true] {
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(1080.), px(840.)));
+        view.update(ui, |s, cx| {
+            s.preview_vibe("chat", cx);
+            let mut state = s.vibe.state().clone();
+            state.messages.clear();
+            let ticket = &mut state.approvals[0];
+            ticket.kind = "question".into();
+            ticket.body = "Pick parts".into();
+            ticket.form = Some(serde_json::from_value(json!({
+                "question":ticket.body,"index":1,"total":2,"custom":true,"multiple":multiple,
+                "options":[{"label":"UI","description":"Mobile","recommended":true},{"label":"Core"}]
+            })).unwrap());
+            s.vibe.accept("Mac Studio",state,cx);
+        });
+        redraw(ui);
+        view.read_with(ui, |s, _| assert!(s.vibe.choices.is_empty()));
+        assert!(
+            ui.debug_bounds("v-answer-qa").is_none(),
+            "multiple={multiple}"
+        );
+        click(ui, "v-choice-qa-0");
+        click(ui, "v-custom-qa");
+        view.update(ui, |s, cx| {
+            assert_eq!(s.vibe.prompt.as_ref().unwrap().context, "Pick parts");
+            let mut state = s.vibe.state().clone();
+            state.approvals[0].revision += 1;
+            state.version += 1;
+            s.vibe.accept("Mac Studio", state, cx);
+            assert!(s.vibe.prompt.is_none());
+            assert!(s.vibe.choices.is_empty());
+        });
+        redraw(ui);
+        click(ui, "v-choice-qa-0");
+        click(ui, "v-request-qa");
+        click(ui, "v-popup-choice-qa-1");
+        click(ui, "v-popup-answer-qa");
+        view.read_with(ui, |s, _| {
+            let q = &s.vibe.sample_request;
+            assert_eq!(q["op"], "decide");
+            assert_eq!(q["approval"], "qa");
+            assert_eq!(
+                q["answer"]["selected"],
+                if multiple { json!([0, 1]) } else { json!([1]) }
+            );
+            assert!(s.vibe.choices.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
 fn compact_project_registration_and_question_keep_their_input(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(400.), px(300.)));

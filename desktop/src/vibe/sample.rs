@@ -108,6 +108,7 @@ fn propose(state: &mut VibeHostOverview) {
         kind: "proposal".into(),
         body: t("vibe.proposal_ready").into(),
         revision: 0,
+        form: None,
     }];
     state.build_messages();
 }

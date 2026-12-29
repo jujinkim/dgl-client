@@ -54,18 +54,17 @@ impl Peer for Mock {
 #[derive(Default)]
 struct Cards(Vec<Value>);
 impl Sink for Cards {
-    fn ask(
-        &mut self,
-        kind: &str,
-        body: &Value,
-        open: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<Value> {
+    fn ask(&mut self, request: Inquiry<'_>, open: &mut dyn FnMut() -> Result<()>) -> Result<Value> {
         open()?;
-        self.0.push(body.clone());
-        Ok(if kind == "permission" {
-            json!(true)
-        } else {
-            json!("yes")
+        Ok(match request {
+            Inquiry::Permission(details) => {
+                self.0.push(details.clone());
+                json!(true)
+            }
+            Inquiry::Question(form) => {
+                self.0.push(json!(form));
+                json!("yes")
+            }
         })
     }
 }
@@ -218,6 +217,130 @@ fn acp_accepts_exactly_one_unambiguous_once_option_in_the_right_session() -> Res
         "cancelled"
     );
     assert_eq!(cards.0.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn codex_validates_the_whole_form_before_accepting_any_answers() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.codex()?;
+    *mock.proof.borrow_mut() = Some("Codex");
+    let mut p = scope();
+    p["questions"] = json!([{"question":"one","id":"a","options":[{"label":"yes"}]},
+        {"question":"two","id":"b","isSecret":true}]);
+    let mut cards = Cards::default();
+    let method = "item/tool/requestUserInput";
+    assert_eq!(
+        s.codex_request(method, &p, &mut cards),
+        Err(Problem("protocol"))
+    );
+    p["questions"][1]["isSecret"] = false.into();
+    p["questions"][1]["id"] = "a".into();
+    assert_eq!(
+        s.codex_request(method, &p, &mut cards),
+        Err(Problem("protocol"))
+    );
+    p["questions"][1]["id"] = "b".into();
+    p["url"] = "https://example.org".into();
+    assert_eq!(
+        s.codex_request(method, &p, &mut cards),
+        Err(Problem("protocol"))
+    );
+    assert!(cards.0.is_empty());
+    p["url"] = Value::Null;
+    assert_eq!(
+        s.codex_request(method, &p, &mut cards)?["answers"],
+        json!({"a":{"answers":["yes"]},"b":{"answers":["yes"]}})
+    );
+    assert_eq!(cards.0[0]["index"], 1);
+    assert_eq!(cards.0[0]["total"], 2);
+    assert_eq!(cards.0[0]["custom"], false);
+    assert_eq!(cards.0[1]["index"], 2);
+    assert_eq!(cards.0[1]["custom"], true);
+    Ok(())
+}
+
+#[test]
+fn grok_binds_each_extension_to_the_session_and_never_approves_a_plan() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.connect("Grok");
+    s.opts.proposing = true;
+    s.opts.restrict(&capabilities("Grok"));
+    let mut cards = Cards::default();
+    let ask = "_x.ai/ask_user_question";
+    let mut p = json!({"sessionId":"wrong","toolCallId":"question","mode":"plan",
+        "questions":[{"question":"pick","options":[{"label":"yes"}]}]});
+    assert_eq!(s.acp_request(ask, &p, &mut cards), Err(Problem("protocol")));
+    p["sessionId"] = "thread".into();
+    for key in ["url", "isSecret"] {
+        let mut unsafe_request = p.clone();
+        unsafe_request["toolCallId"] = key.into();
+        unsafe_request["questions"][0][key] = true.into();
+        assert_eq!(
+            s.acp_request(ask, &unsafe_request, &mut cards),
+            Err(Problem("protocol"))
+        );
+    }
+    assert!(!acp::accepts("Agy", ask));
+    assert!(cards.0.is_empty());
+    assert_eq!(
+        s.acp_request(ask, &p, &mut cards)?["answers"]["pick"],
+        json!(["yes"])
+    );
+    assert_eq!(s.acp_request(ask, &p, &mut cards), Err(Problem("protocol")));
+    let exit = json!({"sessionId":"thread","toolCallId":"exit","planContent":"plan"});
+    assert_eq!(
+        s.acp_request("_x.ai/exit_plan_mode", &exit, &mut cards)?["outcome"],
+        "abandoned"
+    );
+    assert_eq!(s.proposal.as_deref(), Some("plan"));
+    assert_eq!(cards.0.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn elicitation_maps_display_labels_to_original_values_for_all_required_fields() -> Result<()> {
+    let mut s = Mock::default().connect("Grok");
+    let mut cards = Cards::default();
+    let mut p = json!({"sessionId":"thread","mode":"form","message":"select",
+    "requestedSchema":{"type":"object","required":["a","b"],"properties":{
+        "a":{"type":"string","oneOf":[{"title":"yes","const":"a_id"}]},
+        "b":{"type":"array","items":{"type":"string","enum":["b_id"],"enumNames":["yes"]}}
+    }}});
+    let method = "elicitation/create";
+    p["requestedSchema"]["properties"]["b"]["minItems"] = 2.into();
+    assert_eq!(s.acp_request(method, &p, &mut cards)?["action"], "decline");
+    assert!(cards.0.is_empty());
+    p["requestedSchema"]["properties"]["b"]["minItems"] = 1.into();
+    assert_eq!(
+        s.acp_request(method, &p, &mut cards)?["content"],
+        json!({"a":"a_id","b":["b_id"]})
+    );
+    assert_eq!(cards.0.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn claude_exit_submits_the_plan_but_denies_the_mode_change() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.connect("Claude");
+    s.opts.proposing = true;
+    s.opts.mode = Mode::Yolo;
+    s.opts.native = true;
+    s.opts.restrict(&capabilities("Claude"));
+    assert!(s.opts.read_only && !s.opts.native);
+    assert_eq!(s.opts.mode, Mode::Ask);
+    let mut cards = Cards::default();
+    let request = json!({"type":"control_request","request_id":"exit",
+        "request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","tool_use_id":"submit",
+        "input":{"plan":"plan"}}});
+    s.handle(&request, &mut cards)?;
+    assert_eq!(
+        mock.output.borrow()[0]["response"]["response"]["behavior"],
+        "deny"
+    );
+    assert_eq!(s.proposal.as_deref(), Some("plan"));
+    assert!(s.done && cards.0.is_empty());
     Ok(())
 }
 

@@ -257,9 +257,19 @@ impl VibeHostOverview {
                 if op == "revise" {
                     require(a.is_plan())?;
                 } else if a.kind == "question" && input["answer"] != false {
-                    let answer = string(&input["text"])?;
-                    require(!answer.trim().is_empty() && answer.chars().count() <= 8192)?;
-                    q["answer"] = answer.into();
+                    let answer = if input["answer"].is_object() {
+                        require(a.form.is_some())?;
+                        &input["answer"]
+                    } else {
+                        &input["text"]
+                    };
+                    if let Some(form) = &a.form {
+                        require(form.answer(answer).is_some())?;
+                    } else {
+                        let text = string(answer)?;
+                        require(!text.trim().is_empty() && text.chars().count() <= 8192)?;
+                    }
+                    q["answer"] = answer.clone();
                 } else {
                     require(input["answer"].is_boolean())?;
                     q["answer"] = input["answer"].clone();

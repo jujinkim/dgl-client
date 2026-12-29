@@ -769,6 +769,22 @@ impl Desktop {
     ) -> Div {
         let prefix = if details { "v-popup" } else { "v" };
         let p = self.palette;
+        let state = self.vibe.state();
+        let expand = (!details).then(|| {
+            self.vicon(
+                format!("v-request-{}", a.id),
+                UiIcon::Expand,
+                t("vibe.approval"),
+                cx,
+                |s, _, _| s.vibe.open_setup(Requests),
+            )
+        });
+        let card = self.approval_card(a, state, expand);
+        if a.kind == "question"
+            && let Some(form) = &a.form
+        {
+            return card.child(self.question_form(a, form, prefix, cx));
+        }
         let mut q = json!({"op":"decide","approval":a.id,"revision":a.revision,"answer":false});
         let mut buttons = row().flex_wrap().gap_2().child(self.cmd(
             format!("{prefix}-deny-{}", a.id),
@@ -812,17 +828,13 @@ impl Desktop {
                 cx,
             ));
         }
-        let expand = (!details).then(|| {
-            self.vicon(
-                format!("v-request-{}", a.id),
-                UiIcon::Expand,
-                t("vibe.approval"),
-                cx,
-                |s, _, _| s.vibe.open_setup(Requests),
-            )
-        });
-        let state = self.vibe.state();
-        self.approval_card(a, state, expand, state.connected.then_some(buttons))
+        card.child(
+            div()
+                .font_family(platform::TERMINAL_FONT)
+                .text_size(px(12.))
+                .child(a.body.clone()),
+        )
+        .children(state.connected.then_some(buttons))
     }
 
     pub(super) fn approval_card(
@@ -830,7 +842,6 @@ impl Desktop {
         a: &VibeApproval,
         state: &VibeHostOverview,
         expand: Option<Stateful<Div>>,
-        buttons: Option<Div>,
     ) -> Div {
         let p = self.palette;
         let label = match a.kind.as_str() {
@@ -847,30 +858,20 @@ impl Desktop {
             .find(|task| task.id == a.task)
             .map(|task| text(&task.profile["agent"]))
             .unwrap_or_default();
-        group(p)
-            .border_l_2()
-            .border_color(rgb(p.caution))
-            .child(
-                row()
-                    .text_color(rgb(p.caution))
-                    .child(
-                        if a.kind == "question" {
-                            UiIcon::Question
-                        } else {
-                            UiIcon::Approval
-                        }
-                        .render(p.caution),
-                    )
-                    .child(title(format!("{}  {agent}", t(label))))
-                    .children(expand),
-            )
-            .child(
-                div()
-                    .font_family(platform::TERMINAL_FONT)
-                    .text_size(px(12.))
-                    .child(a.body.clone()),
-            )
-            .children(buttons)
+        group(p).border_l_2().border_color(rgb(p.caution)).child(
+            row()
+                .text_color(rgb(p.caution))
+                .child(
+                    if a.kind == "question" {
+                        UiIcon::Question
+                    } else {
+                        UiIcon::Approval
+                    }
+                    .render(p.caution),
+                )
+                .child(title(format!("{}  {agent}", t(label))))
+                .children(expand),
+        )
     }
     pub(super) fn send_vibe(&mut self, cx: &mut Context<Self>) {
         let key = self.vibe.key();

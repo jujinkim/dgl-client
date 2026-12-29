@@ -23,6 +23,7 @@ TESTS = {
                           'composerReservesTouchTargetsInNarrowSplitAndInlineLayouts',
                           'expandedDraftKeepsSelectionAndOnlySendsToItsOriginalChat',
                           'messagesDuringARequestNameTheirChatAndSideQuestionsStayApart',
+                          'questionCardsSubmitOnlyTheCurrentSelectionOrCustomAnswer',
                           'planCardStartsTheWorkAndSideAnswersRepeatTheirQuestion',
                           'inactiveChatShowsItsOwnComposerAndOnlyActivatesItsGroup',
                           'agentDiscoveryKeepsTheDraftAndUpdatesTheOpenPicker',

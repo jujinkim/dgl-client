@@ -9,6 +9,7 @@ mod metrics;
 mod observer;
 mod process;
 mod providers;
+mod question;
 mod store;
 
 use common::*;

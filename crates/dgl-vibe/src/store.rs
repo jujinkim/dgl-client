@@ -204,6 +204,20 @@ pub fn mark_notes(db: &Db, cid: &str, state: &str, before: &[&str]) -> Result<()
     }
     Ok(())
 }
+// Old workers stored raw provider questions. Only a DGL form has this envelope.
+pub fn question_form(item: &Value) -> Result<Option<crate::question::QuestionForm>> {
+    if item["kind"] != "question" {
+        return Ok(None);
+    }
+    let mut body = item.decode("body")?;
+    if !body.exact(&["form"]) {
+        return Ok(None);
+    }
+    let form: crate::question::QuestionForm = serde_json::from_value(body["form"].take())?;
+    require(form.valid(), "protocol")?;
+    Ok(Some(form))
+}
+
 pub fn approval(db: &Db, run: &str, task: &str, kind: &str, body: &Value) -> Result<String> {
     let id = uid();
     db.execute(

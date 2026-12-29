@@ -92,6 +92,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 - 실행 중에 추가한 메시지는 `messages[].role=note`이고 `state`는 `queued`, `sending`, `sent`, `unsent`(중지·실패로 전달되지 않음), `unsure`(전달 여부를 알 수 없음)입니다. `/btw` 질문은 `aside`(`queued`, `running`, `done`, `failed`), 그 답은 `reply`이며 `exchange.question`에 질문의 앞부분 240자를 담습니다. 실패한 `reply`는 `state=failed`이고 본문은 번역한 오류입니다. 연결이 끊기면 대기·실행 상태를 표시하지 않습니다.
 - 플랜 모드의 계획은 `kind=propose`인 작업이 쓰고 `assistant` 메시지로 남습니다. 승인은 `approvals[].kind=proposal`이며, 호스트가 보낸 변경 파일 목록을 코어가 조회할 때 번역한 문장으로 바꿉니다.
 - `approvals`의 종류·ID·리비전으로 질문, 계획, 한도, 작업 전 계획과 도구 요청을 구분합니다. `workspaces`는 작업별 기준 커밋과 패치 지문을 전달합니다.
+- `kind=question`은 읽을 수 있는 `body`와 선택적 `form`을 보냅니다. `form`에는 질문 `question`, 제목 `header`, 선택지 `options[]`(`label`, `description`, `recommended`), 복수 선택 `multiple`, 직접 입력 `custom`, 1부터 세는 순서 `index`와 전체 항목 수 `total`이 있습니다. 묶음 질문도 항목마다 별도 승인 ID를 발급합니다.
 - `messages[].role`이 `user`, `note`, `aside`, `answer`, `approved`, `declined`이면 사용자 입력 또는 결정입니다. `agent`는 작업을 담당한 CLI로 유지합니다. 코어는 대화와 로그를 조회할 때만 빈 `approved`·`declined` 본문을 번역합니다. 사용자가 입력한 답변과 호스트에 저장한 이벤트는 그대로 둡니다.
 - 실행 실패는 `messages[].role=failed`로 표시합니다. 코어는 조회할 때만 실행기의 오류 코드를 번역해 `body`에 담습니다. Markdown과 파일 링크는 만들지 않습니다. `events`·`homeEvents`의 `kind=failed`, `tasks[].error`, `agents[].error`도 같은 번역을 사용합니다.
 - `detail`은 요청에 따라 폴더 목록, `document`, Git 변경량·하위 모듈 또는 diff 행을 담습니다. 파일 리비전과 패치 지문은 별개입니다. 줄 번호가 없는 diff 행은 해당 쪽의 번호가 null입니다.
@@ -128,6 +129,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 
 대화 ID가 비어 있는 `send`에만 `initial`을 보낼 수 있습니다. 사용자가 직접 선택한 `profile`(문자열 `agent`, `model`, `effort`)과 협업 단계 `orchestrate`(0~3) 중 하나 이상을 담습니다. 두 항목 모두 기본값을 따르면 `initial`을 생략합니다.
 코어가 활성 모델과 추론 수준을 확인합니다. 호스트는 프로젝트 리비전을 검사하고 대화 생성·설정·첫 실행 등록을 한 트랜잭션으로 처리합니다. 검사에 실패하면 빈 대화가 남지 않습니다.
+
+`decide`로 질문에 답할 때는 표시한 `approval`과 `revision`을 함께 보냅니다. `form`이 있으면 `answer: {"selected":[0,2]}`처럼 0부터 세는 선택지 번호를 보냅니다. 직접 입력이 허용되면 `answer: {"text":"…"}`도 가능합니다. 코어와 호스트에서 선택 범위·중복·개수·직접 입력 허용 여부를 확인합니다. 기존 클라이언트의 `answer: true`와 `text` 조합은 코어가 문자열로 전달합니다. `form`이 없으면 이 방식을 사용하세요. 거절은 `answer: false`입니다. 답변 기록에는 사용자가 선택한 문구가 남습니다. 계획 제출이나 질문 답변은 `proposal`의 실행 승인을 대신할 수 없습니다.
 
 `yolo`(불리언)는 `send`와 `restart`에만 보낼 수 있습니다. `true`는 CLI의 승인 우회 모드, `false`나 생략은 자동 허용 모드입니다. 호스트는 값을 실행별로 저장하며 `revise`로 만든 실행도 이어받습니다. 클라이언트는 기기 설정 `vibeYolo`를 전송 직전에 붙입니다. 이 설정이 없으면 첫 설정을 마치지 않은 상태입니다. 선택한 모드로 실행하지 못하면 종류가 `mode`인 이벤트에 실제 모드를 기록합니다.
 

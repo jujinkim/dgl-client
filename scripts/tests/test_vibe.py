@@ -514,6 +514,44 @@ class LiveRunner(unittest.TestCase):
                 self.assertEqual([r for r in self.records('modes') if r.startswith(exe)], [exe + ' ' + planned, exe + ' yolo'])
                 self.assertIn('the plan', (self.home / (exe + '-prompt')).read_text())
 
+    def test_structured_plan_question_survives_reconnect_and_exit_never_executes(self):
+        initialize(self.path)
+        self.call('register', text=str(self.path))
+        self.scenario('interview')
+        for profile in PROFILES:
+            agent = profile['agent']
+            exe = agent.lower()
+            with self.subTest(agent=agent):
+                self.install(agent)
+                self.begin(profile, plan=True, yolo=True)
+                ticket, = self.wait(lambda s: s['approvals'])['approvals']
+                self.assertEqual(ticket['kind'], 'question')
+                form = ticket['form']
+                self.assertEqual([o['label'] for o in form['options']], ['UI', 'Core'])
+                self.assertEqual(form['multiple'], agent in ('Claude', 'Grok'))
+                self.assertEqual(form['custom'], agent != 'Agy')
+                self.close(self.proc)
+                self.connect()
+                self.assertEqual(self.call()['approvals'], [ticket])
+                q = dict(approval=ticket['id'], revision=ticket['revision'])
+                for bad in ([1, 1], [2], []):
+                    self.assertEqual(self.call('decide', **q, answer=dict(selected=bad))['error'], 'invalid')
+                answer = dict(selected=[0, 1] if form['multiple'] else [1])
+                self.assertNotIn('error', self.call('decide', **q, answer=answer))
+                self.assertEqual(self.call('decide', **q, answer=answer)['error'], 'stale')
+                state = self.wait(lambda s: s['status'] == 'waiting')
+                proposal, = state['approvals']
+                self.assertEqual(proposal['kind'], 'proposal')
+                self.assertIn('final plan', [e['body'] for e in state['events'] if e['kind'] == 'assistant'])
+                self.assertIn('UI, Core' if form['multiple'] else 'Core',
+                              [e['body'] for e in state['events'] if e['kind'] == 'answer'])
+                self.assertNotIn(exe, self.records('writes'))
+                q = dict(approval=proposal['id'], revision=proposal['revision'], answer=True)
+                self.assertNotIn('error', self.call('decide', **q))
+                self.assertEqual(self.call('decide', **q)['error'], 'stale')
+                self.wait(lambda s: s['status'] == 'done')
+                self.assertEqual(self.records('writes').count(exe), 1)
+
     def test_expired_login_and_inactive_hook_prevent_prompts_for_every_provider(self):
         self.call('register', text=str(self.path))
         for index, profile in enumerate(PROFILES):

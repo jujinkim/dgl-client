@@ -195,7 +195,9 @@ record!(VibeApproval {
     task: String,
     kind: String,
     body: String,
-    revision: u64
+    revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    form: Option<super::QuestionForm>
 });
 impl VibeApproval {
     /// Something to agree with before the work goes on. It can also be sent back with changes.

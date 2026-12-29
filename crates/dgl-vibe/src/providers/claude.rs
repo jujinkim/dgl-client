@@ -67,7 +67,11 @@ pub(super) fn arguments(cmd: &mut Command, opts: &Options) {
     cmd.args([
         "--include-partial-messages",
         "--permission-mode",
-        permission_mode(opts.mode, root),
+        if opts.proposing {
+            "plan"
+        } else {
+            permission_mode(opts.mode, root)
+        },
         "--permission-prompts",
         "host",
         "--permission-prompt-tool",
@@ -80,7 +84,12 @@ pub(super) fn arguments(cmd: &mut Command, opts: &Options) {
         cmd.args(["--settings", r#"{"ultracode":true}"#]);
     }
     if opts.read_only {
-        cmd.args(["--strict-mcp-config", "--tools", "Read,Grep,Glob"]);
+        let tools = if opts.proposing {
+            "Read,Grep,Glob,AskUserQuestion,ExitPlanMode"
+        } else {
+            "Read,Grep,Glob"
+        };
+        cmd.args(["--strict-mcp-config", "--tools", tools]);
     }
     if !opts.session.is_empty() {
         cmd.args(["--resume", &opts.session]);
@@ -175,7 +184,12 @@ impl Session {
         }
         let data = &reply["response"];
         let current = data["current_permission_mode"].as_str().unwrap_or("manual");
-        if self.opts.mode == Mode::Ask {
+        if self.opts.proposing {
+            require(
+                matches!(current, "plan" | "manual" | "default"),
+                "permission_mode",
+            )?;
+        } else if self.opts.mode == Mode::Ask {
             require(matches!(current, "manual" | "default"), "permission_mode")?;
         } else if self.opts.mode == Mode::Auto || current != "bypassPermissions" {
             // Only a successful explicit reply is evidence for auto mode.
@@ -490,15 +504,23 @@ impl Session {
                 require(self.first("control", key, req)?, "protocol")?;
             }
             if tool == "AskUserQuestion" {
-                let items = questions(&values["questions"], "question")?;
+                let items = input::forms(&values, input::Format::Claude)?;
                 let mut replies = json!({});
                 allow = true;
-                for q in items {
-                    let answer = self.ask("question", q, sink)?;
-                    allow &= !answer.is_null();
-                    replies[q.s("question")] = answer;
+                for form in &items {
+                    let Some(answer) = self.question(form, sink)? else {
+                        allow = false;
+                        break;
+                    };
+                    replies[&form.question] = json!(form.labels(&answer).join(", "));
                 }
                 values["answers"] = replies;
+            } else if tool == "ExitPlanMode" && self.opts.proposing {
+                // The CLI cannot grant itself write access. Only a new job
+                // started by the user's DGL proposal decision can execute.
+                if nonempty(values.s("plan")) {
+                    self.submit_plan(&values["plan"])?;
+                }
             } else if nonempty(tool)
                 && values.as_object().is_some_and(|m| !m.is_empty())
                 && !DENIED.contains(&tool)
@@ -506,7 +528,7 @@ impl Session {
                 allow = if AGENT_TOOLS.contains(&tool) {
                     self.opts.native
                 } else {
-                    self.ask("permission", &json!({"tool":tool,"input":values}), sink)? == true
+                    self.permission(&json!({"tool":tool,"input":values}), sink)?
                 };
             }
         }
@@ -518,7 +540,13 @@ impl Session {
         } else {
             json!({"behavior":"deny","message":"Declined"})
         };
-        self.send(json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":result}}))
+        self.send(json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":result}}))?;
+        if self.proposal.is_some() {
+            self.done = true;
+            self.listening = false;
+            self.deadline = Some(Instant::now() + Duration::from_secs(10));
+        }
+        Ok(())
     }
     fn finish(&mut self, m: &Value, sink: &mut dyn Sink) -> Result<()> {
         if self.opts.native {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::metrics::Trace;
 use crate::providers::{
-    Effect, Mode, Options, Session, Sink, check,
+    Effect, Inquiry, Mode, Options, Session, Sink, check,
     quota::{self, Tokens},
 };
 use lineage::Kept;
@@ -232,20 +232,21 @@ impl Sink for Worker<'_> {
             Ok(())
         })
     }
-    fn ask(
-        &mut self,
-        kind: &str,
-        body: &Value,
-        open: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<Value> {
+    fn ask(&mut self, request: Inquiry<'_>, open: &mut dyn FnMut() -> Result<()>) -> Result<Value> {
         open()?;
-        let encoded = body.to_string();
-        require(encoded.len() < 65536, "large")?;
+        let (kind, body, display) = match request {
+            Inquiry::Permission(details) => {
+                let encoded = details.to_string();
+                require(encoded.len() < 65536, "large")?;
+                ("permission", details, encoded)
+            }
+            Inquiry::Question(form) => ("question", &json!({"form":form}), form.display()),
+        };
         let db = self.db;
         let key = write(db, || {
             self.checkpoint()?;
             let key = store::approval(db, self.job.s("run"), self.id(), kind, body)?;
-            event(db, self.cid(), self.id(), kind, &encoded)?;
+            event(db, self.cid(), self.id(), kind, &display)?;
             Ok(key)
         })?;
         let since = Instant::now();
@@ -563,6 +564,7 @@ impl Worker<'_> {
                     profile: self.profile.clone(),
                     session,
                     read_only,
+                    proposing: self.job["kind"] == "propose",
                     native,
                     mode,
                     metered: true,

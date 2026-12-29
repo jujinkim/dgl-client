@@ -37,7 +37,7 @@ internal fun JsonElement?.str(key: String) = (getField(key) as? JsonPrimitive)?.
 internal fun JsonElement?.profile() = listOf("agent","model","effort").map(::str).filter(String::isNotEmpty).joinToString(" · ")
 internal data class VibePrompt(val label: String, val hint: String, val context: String, val confirm: (String) -> Unit,
                               val folders: ProjectFolders? = null, val sessions: SessionImport? = null,
-                              val hooks: HookReview? = null)
+                              val hooks: HookReview? = null, val question: QuestionKey? = null)
 internal data class VibePlace(
     val screen: VibeScreen,
     val host: String,
@@ -257,6 +257,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
     val initialOptions get() = if (overview.conversation.isEmpty()) overrides[key] else null
     /** Chats whose next request stops after its plan. */
     private val plans = mutableStateMapOf<String, Unit>()
+    val choices = mutableStateMapOf<QuestionKey, Set<Int>>()
     var planning: Boolean
         get() = key in plans
         set(on) { if (on) plans[key] = Unit else plans.remove(key) }
@@ -608,6 +609,11 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             }, version)
         }
         if (hooks != null) prompt = prompt?.copy(hooks = hooks)
+        if (q.str("op") == "decide") {
+            original.approvals.firstOrNull {
+                it.kind == "question" && it.id == q.str("approval") && it.revision.toString() == q.str("revision")
+            }?.let { prompt = prompt?.copy(question = QuestionKey(host, it.id, it.revision)) }
+        }
     }
     fun send() {
         if (!canSend) return
@@ -701,6 +707,13 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (state.connected && setupImport?.review?.target?.host == id) {
             val version = hosts[id]?.version ?: 0L
             if (state.version < version || state.version == version && importRecheck(id) == null) return
+        }
+        fun expired(key: QuestionKey) = key.host == id && (!state.connected ||
+            state.approvals.none { it.kind == "question" && it.id == key.id && it.revision == key.revision })
+        choices.keys.filter(::expired).forEach { choices.remove(it) }
+        if (prompt?.question?.let(::expired) == true) {
+            prompt = null
+            response = TextFieldValue()
         }
         val previous = hosts.put(id, state)
         if (id == host && expandedDraft != key) collapseDraft()

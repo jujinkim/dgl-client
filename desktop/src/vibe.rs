@@ -22,6 +22,7 @@ mod navigation;
 mod permissions;
 mod progress;
 mod provider;
+mod questions;
 mod references;
 #[cfg(debug_assertions)]
 mod sample;
@@ -111,6 +112,8 @@ pub(super) struct Panel {
     initial: HashMap<String, Value>,
     /// Chats whose next request stops after its plan.
     plans: HashSet<String>,
+    /// Unsent selections are scoped to a single live question, across chat and details.
+    choices: HashMap<(String, String, u64), Vec<usize>>,
     sent: HashMap<String, PendingDraft>,
     prompt: Option<Prompt>,
     confirmation: modal::Modal,
@@ -430,6 +433,24 @@ impl Panel {
     fn accept(&mut self, host: &str, s: VibeHostOverview, cx: &mut Context<Desktop>) {
         if self.outdated_import_reply(host, &s) {
             return;
+        }
+        self.choices.retain(|(owner, id, revision), _| {
+            owner != host
+                || s.connected
+                    && s.approvals
+                        .iter()
+                        .any(|a| a.kind == "question" && &a.id == id && a.revision == *revision)
+        });
+        if let Some(f) = &self.prompt
+            && f.host == host
+            && f.command["op"] == "decide"
+            && (!s.connected
+                || !s
+                    .approvals
+                    .iter()
+                    .any(|a| a.id == f.command["approval"] && a.revision == f.command["revision"]))
+        {
+            self.prompt = None;
         }
         // Debug fixtures bypass Client::overview and supply raw task state.
         #[cfg(debug_assertions)]

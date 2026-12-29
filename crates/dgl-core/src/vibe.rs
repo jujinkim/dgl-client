@@ -8,6 +8,10 @@ mod notice;
 pub use notice::{VibeChat, VibeQuestions, chat_key};
 mod preview;
 mod progress;
+// Both ends validate the same wire format, without linking the host's SQLite runtime.
+#[path = "../../dgl-vibe/src/question.rs"]
+mod question;
+pub use question::{Choice, QuestionAnswer, QuestionForm};
 mod request;
 pub use request::{MAX_FALLBACKS, aside};
 mod timing;
@@ -1578,6 +1582,40 @@ mod tests {
         b.accept(a, &json!({"op":"snapshot","task":"","id":"clear"}), 1)
             .unwrap();
         assert_eq!(b.scope()["task"], "");
+    }
+
+    #[test]
+    fn questions_use_only_the_current_forms_choices_and_keep_legacy_text_compatible() {
+        let state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true,"project":"p","conversation":"c",
+            "projects":[{"id":"p","settings":{}}],"run":"r","status":"running",
+            "approvals":[{"id":"pick","kind":"question","revision":7,
+                "form":{"question":"pick","options":[{"label":"A"},{"label":"B"}],"index":1,"total":1}},
+                {"id":"legacy","kind":"question","revision":7}]
+        })).unwrap();
+        let mut cmd =
+            json!({"op":"decide","approval":"pick","revision":7,"answer":{"selected":[1]}});
+        assert_eq!(state.prepare(&cmd).unwrap()["answer"], cmd["answer"]);
+        cmd["revision"] = 6.into();
+        assert_eq!(state.prepare(&cmd), Err(Error::StaleGeneration));
+        cmd["revision"] = 7.into();
+        for answer in [
+            json!({"selected":[0,1]}),
+            json!({"selected":[2]}),
+            json!({"text":"other"}),
+        ] {
+            cmd["answer"] = answer;
+            assert_eq!(state.prepare(&cmd), Err(Error::InvalidArgument));
+        }
+        cmd["answer"] = true.into();
+        cmd["text"] = "B".into();
+        assert_eq!(state.prepare(&cmd).unwrap()["answer"], "B");
+        cmd["approval"] = "legacy".into();
+        assert_eq!(state.prepare(&cmd).unwrap()["answer"], "B");
+        cmd["answer"] = json!({"selected":[1]});
+        assert_eq!(state.prepare(&cmd), Err(Error::InvalidArgument));
+        cmd["answer"] = false.into();
+        assert_eq!(state.prepare(&cmd).unwrap()["answer"], false);
     }
 
     #[test]
