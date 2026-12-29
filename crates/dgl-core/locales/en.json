@@ -1,0 +1,9 @@
+{
+  "vibe.runner_auto": "Automatically update the runner on selected hosts",
+  "vibe.runner_different": "Runner {0} differs from this app’s build. Reinstall to add this app’s copy.",
+  "vibe.runner_failed": "Couldn’t verify the runner installation. Check the connection and available disk space, then retry.",
+  "vibe.runner_newer": "The host runner {0} is newer than the bundled version {1}. Update the app.",
+  "vibe.runner_reinstall": "Reinstall runner",
+  "vibe.runner_unknown": "The installed runner version is unknown. Reinstall manually to use the bundled version {0}.",
+  "vibe.runner_update": "A new runner version is available. {0} → {1}"
+}

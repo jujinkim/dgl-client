@@ -166,6 +166,7 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
                         }
                     }
                 }
+                if (!onHome && id == target) autoUpdateRunner(client, model.local.value.preferences.vibeRunnerAutoUpdate)
                 if (selected && source(id) === client && overview.connected && !overview.busy) submitSelection()
                 if (id == projectHost) advanceSessionImport(model)
                 if (id == sheet?.host) advanceProjectSheet()
@@ -371,6 +372,13 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
             return@LazyColumn
         }
         item { VHeading(t("common.hosts")) }
+        item {
+            SettingsToggleRow(t("vibe.runner_auto"), local.preferences.vibeRunnerAutoUpdate) { enabled ->
+                runCatching {
+                    model.modify { it.copy(preferences = it.preferences.copy(vibeRunnerAutoUpdate = enabled)) }
+                }.onFailure { warning = tr("app.settings_save_failed", it.message.orEmpty()) }
+            }
+        }
         items(local.hosts) { h ->
             Row(Modifier.fillMaxWidth().padding(end = VibeInset), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
@@ -397,13 +405,18 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
                     }
                     target.isEmpty() -> Text(t("vibe.connect"), fontSize = 14.sp)
                     !setup.connected -> {
-                        Text(status?.message?.ifBlank { null } ?: t("vibe.offline"))
+                        Text(setup.error.ifEmpty { status?.message?.ifBlank { null } ?: t("vibe.offline") })
                         VAction(t("workspace.retry_refresh")) {
                             if (client != null) client.retryNow() else refresh++
                         }
                     }
-                    !setup.installed -> VAction(t("vibe.install"), true, Modifier.fillMaxWidth()) {
-                        confirmInstall()
+                    !setup.installed -> {
+                        Text(setup.runnerNotice)
+                        if (setup.error.isNotEmpty() && setup.error != setup.runnerNotice)
+                            Text(setup.error, color = colors.error)
+                        setup.runnerAction?.let { label ->
+                            VAction(label, true, Modifier.fillMaxWidth()) { confirmInstall(target, setup) }
+                        }
                     }
                     else -> VAction(t("vibe.register"), modifier = Modifier.fillMaxWidth(), style = VActionStyle.Primary) {
                         registerProject()

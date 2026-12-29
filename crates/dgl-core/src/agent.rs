@@ -1023,9 +1023,12 @@ impl Observer {
         let request = serde_json::json!({"session": "", "after": after, "epoch": epoch});
         self.exchange(&request).await
     }
-    pub(crate) async fn upload(&self, bytes: &[u8]) -> Result<()> {
-        // Bound the payload of a single SSH write on high latency connections.
+    pub(crate) async fn upload(&self, bytes: &[u8], current: impl Fn() -> bool) -> Result<()> {
+        // A partial upload is discarded by the bootstrap. Never resume it on another generation.
         for chunk in bytes.chunks(64 * 1024) {
+            if !current() {
+                return Err(Error::StaleGeneration);
+            }
             self.stream.write(chunk).await?;
         }
         Ok(())

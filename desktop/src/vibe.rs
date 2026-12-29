@@ -1149,7 +1149,17 @@ impl Desktop {
         // Pin the visible question to the approval that opened the dialog.
         // The display text isn't part of the reply sent to the host.
         let context = match text(&command["op"]) {
-            "install" => t("vibe.consent").to_owned(),
+            "install" => {
+                let state = self.vibe.target_state();
+                let notice = state.runner_notice();
+                let consent = t("vibe.consent");
+                let host = self.host_label(self.vibe.target_host());
+                if notice == consent {
+                    format!("{host}\n{consent}")
+                } else {
+                    format!("{host}\n{notice}\n{consent}")
+                }
+            }
             "decide" => self
                 .vibe
                 .state()
@@ -1192,6 +1202,11 @@ impl Desktop {
             return;
         }
         let mut q = f.command;
+        if q["op"] == "install" && f.generation != self.vibe.generation(&f.host) {
+            self.vibe.prompt = None;
+            self.snackbar.show_snackbar(t("vibe.stale"));
+            return;
+        }
         if let Some(review) = f.hooks {
             if f.generation
                 != self

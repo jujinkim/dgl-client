@@ -123,6 +123,11 @@ fn embed(out: &Path, table: &mut String, name: &str, path: &Path) {
         bytes.len() <= 64 * 1024 * 1024 && matches_target(name, &bytes),
         "invalid Vibe runner for {name}"
     );
+    let marker = concat!("DGL-VIBE-RUNNER:", env!("CARGO_PKG_VERSION"), "!").as_bytes();
+    assert!(
+        bytes.windows(marker.len()).any(|window| window == marker),
+        "Vibe runner for {name} does not match the workspace version"
+    );
     let hash = Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))

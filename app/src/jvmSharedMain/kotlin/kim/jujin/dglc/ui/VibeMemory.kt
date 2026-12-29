@@ -66,6 +66,7 @@ internal data class HomeLogRow(val host: String, val source: String, val event: 
 // One owner per AppModel. Neither the Android saved-state registry nor LocalState owns these buffers.
 internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? = null,
                           private val yolo: () -> Boolean = { false },
+                          private val runnerTarget: (HostProfile) -> Boolean = { true },
                           private val live: (ClientConnection) -> Boolean = { true }) {
     val tabs = VibeTabs(geometry)
     // A null receipt keeps a rejected target covered until the user retries or navigates away.
@@ -160,13 +161,21 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
 
     // Project setup is addressed independently of the editor and terminal.
     // Only these commands are allowed to use a browsed host.
+    private fun runnerReady(client: ClientConnection): Boolean {
+        val status = client.status.value
+        return runnerTarget(client.host) && !status.checking && !status.recovering &&
+            status.phase in setOf(Phase.Ready, Phase.Selecting, Phase.MissingSession)
+    }
+
     fun projectRequest(q: JsonObject, expected: Long = projectState.version): String? {
         val id = projectHost
         val state = projectState
         val op = q.str("op")
         val client = source(id)
         if (op !in listOf("install","register","importSession") || state.busy || !state.connected ||
-            state.version != expected || client == null || (id == host && pending != null)) {
+            state.version != expected || client == null ||
+            (id == host && pending != null && !(op == "install" && q["automatic"] == JsonPrimitive(true))) ||
+            (op == "install" && (state.runnerAction == null || !runnerReady(client)))) {
             warning = t("vibe.stale")
             return null
         }
@@ -179,12 +188,22 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         return receipt
     }
 
-    fun confirmInstall() {
-        val id = projectHost
+    fun autoUpdateRunner(client: ClientConnection, enabled: Boolean) {
+        val state = projectState
+        if (!enabled || onHome && popup != VibeScreen.Projects || sheet != null ||
+            prompt?.let { it.sessions?.current(this) != true } == true || source(projectHost) !== client ||
+            !runnerReady(client) || state.error.isNotEmpty() ||
+            state.runner?.canAutoUpdate != true || state.runnerAction == null) return
+        projectRequest(command("install", "confirmed" to true, "automatic" to true), state.version)
+    }
+
+    fun confirmInstall(id: String = projectHost, state: VibeHostOverview = projectState) {
+        if (id != projectHost || state !== projectState) return
+        val label = state.runnerAction ?: return
         val source = source(id) ?: return
         val generation = source.generation
-        val version = projectState.version
-        ask(t("vibe.install"), context = t("vibe.consent")) {
+        val version = state.version
+        ask(label, context = source.host.alias + "\n" + state.runnerConsent) {
             if (id == projectHost && source(id) === source && source.generation == generation)
                 projectRequest(command("install","confirmed" to true),version)
             else warning = t("vibe.stale")

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import sys
@@ -49,6 +50,89 @@ def matches(exe, size, sha):
         return hashlib.sha256(f.read(size + 1)).hexdigest() == sha
 
 
+def version(value):
+    if not isinstance(value, str) or not re.fullmatch(r'(?:[0-9]{1,2}\.){3}[0-9]{1,5}', value):
+        raise ValueError()
+    return tuple(map(int, value.split('.')))
+
+
+def read_version(path):
+    with path.open('rb') as f:
+        info = os.fstat(f.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                not 0 < info.st_size <= 64 * 1024 * 1024):
+            raise ValueError()
+        data = f.read(info.st_size + 1)
+    if hashlib.sha256(data).hexdigest() != path.parent.name:
+        raise ValueError()
+    if b'DGL-VIBE-RUNNER:' not in data:
+        return None  # Verified legacy build with no version record.
+    match = re.search(rb'DGL-VIBE-RUNNER:([0-9.]+)\+([0-9]+)!', data)
+    if not match:
+        raise ValueError()
+    return version(b'.'.join(match.groups()).decode('ascii'))
+
+
+def installed_version(exe, offered):
+    """Read data only. An old executable is never trusted to report its own version."""
+    root = exe.parent.parent
+    if not check(root, True):
+        return ''
+    latest = None
+    legacy = uncertain = False
+    try:
+        folders = list(root.iterdir())
+    except OSError:
+        return '?'
+    for folder in folders:
+        if not re.fullmatch('[0-9a-f]{64}', folder.name):
+            continue
+        try:
+            if not check(folder, True):
+                continue
+            path = folder / exe.name
+            if not check(path, False):
+                legacy |= check(folder / 'runner.py', False)
+                continue
+            found = read_version(path)
+            if found is None:
+                legacy = True
+            else:
+                latest = max(latest or found, found)
+        except (OSError, ValueError):
+            # A broken build must neither authorize an automatic upload nor
+            # hide another verified build newer than the one offered.
+            uncertain = True
+    if latest is None:
+        return '?' if legacy or uncertain else ''
+    if uncertain and latest < offered:
+        return '?'
+    return '.'.join(map(str, latest))
+
+
+def install_lock(root):
+    # The OS releases the lock on disconnect/crash, including on Windows.
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check(root.parent, True)
+    check(root, True)
+    path = root / 'install.lock'
+    check(path, False)
+    lock = path.open('a+b')
+    try:
+        check(path, False)
+        if os.name == 'nt':
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except Exception:
+        lock.close()
+        raise
+
+
 def install(exe, sha, size, compressed):
     import tempfile
     import zlib
@@ -94,17 +178,30 @@ def launch():
     exe = root / sha / ('dgl-vibe.exe' if os.name == 'nt' else 'dgl-vibe')
     for directory in (root.parent, root, exe.parent):
         check(directory, True)
-    verified = matches(exe, size, sha)
-    if sys.argv[1] == 'vibe-install':
-        if not verified:
-            install(exe, sha, size, compressed)
-            verified = matches(exe, size, sha)
-        if not verified:
-            raise ValueError()
-        os.chmod(exe, 0o700)
-    elif not verified or not os.access(exe, os.X_OK):
-        reply(installed=False)
-        return
+    installing = sys.argv[1] == 'vibe-install'
+    # Old test/benchmark clients don't request inventory or pass a prior observation.
+    offered = version(header['version']) if 'version' in header else None
+    if not installing:
+        if not matches(exe, size, sha) or not os.access(exe, os.X_OK):
+            if offered:
+                reply(installed=False, installedVersion=installed_version(exe, offered))
+            else:
+                reply(installed=False)
+            return
+    else:
+        from contextlib import nullcontext
+        with install_lock(root) if offered else nullcontext():
+            if not matches(exe, size, sha):
+                if offered:
+                    found = installed_version(exe, offered)
+                    if (found != header.get('expected') or
+                            (found not in ('', '?') and version(found) > offered)):
+                        reply(installed=False, installedVersion=found)
+                        return
+                install(exe, sha, size, compressed)
+                if not matches(exe, size, sha):
+                    raise ValueError()
+            os.chmod(exe, 0o700)
     tmux = sys.argv[sys.argv.index('--tmux') + 1]
     extra = json.loads(sys.argv[sys.argv.index('--tmux-args') + 1]) if '--tmux-args' in sys.argv else []
     mux = [tmux, *extra]

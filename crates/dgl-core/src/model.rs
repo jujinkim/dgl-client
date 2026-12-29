@@ -119,6 +119,9 @@ pub struct Preferences {
     pub vibe_recent: BTreeMap<String, Vec<RecentProject>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub vibe_auto: Vec<String>,
+    /// Only for an explicitly selected Vibe host on this device. Never synced.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vibe_runner_auto_update: bool,
     pub language: String,
     pub theme: String,
     pub accent: crate::accent::AccentSettings,
@@ -171,6 +174,7 @@ impl Default for Preferences {
             vibe_yolo: None,
             vibe_recent: Default::default(),
             vibe_auto: vec![],
+            vibe_runner_auto_update: false,
             language: "system".into(),
             theme: "system".into(),
             accent: Default::default(),

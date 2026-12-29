@@ -481,16 +481,17 @@ impl Desktop {
         }
         if !state.installed {
             return column().flex_1().child(
-                list.child(line(t("vibe.consent"))).child(
-                    fit(
-                        self.vbtn("v-archived-setup", t("vibe.projects"), cx, |s, _, _| {
-                            let host = s.vibe.project_host.take();
-                            s.vibe.open_setup(Projects);
-                            s.vibe.project_host = host;
-                        }),
-                    )
-                    .px(px(GUTTER)),
-                ),
+                list.child(div().px(px(GUTTER)).py_2().child(state.runner_notice()))
+                    .child(
+                        fit(
+                            self.vbtn("v-archived-setup", t("vibe.projects"), cx, |s, _, _| {
+                                let host = s.vibe.project_host.take();
+                                s.vibe.open_setup(Projects);
+                                s.vibe.project_host = host;
+                            }),
+                        )
+                        .px(px(GUTTER)),
+                    ),
             );
         }
         let page = state

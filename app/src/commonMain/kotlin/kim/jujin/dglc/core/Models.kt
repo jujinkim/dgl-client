@@ -107,6 +107,10 @@ private object SidebarOrderSerializer : JsonTransformingSerializer<Map<String, L
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val vibeAuto: List<String> = emptyList(),
+    /** Selected hosts only. Independent of Home polling and never synchronized. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val vibeRunnerAutoUpdate: Boolean = false,
     val accent: AccentSettings = AccentSettings(),
     /** Device-local icon IDs per wide Android sidebar. Missing rails use their built-in order. */
     @Serializable(with = SidebarOrderSerializer::class)

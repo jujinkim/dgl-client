@@ -93,10 +93,12 @@ GPUI 검사는 실제 OS 표시와 Windows MSVC 빌드를 대신하지 않습니
 
 [Rust 호스트 실행기](../crates/dgl-vibe/src/main.rs)의 `serve`는 기존 SSH·Local 표준 입출력으로 요청을 받고, `manage`는 프로젝트별 tmux·psmux 세션에서 대기합니다. `worker`는 일회용 토큰으로 작업 하나를 맡습니다. `store.rs`와 `schema.sql`은 기존 v1 SQLite DB와 요청 처리 결과를 유지합니다. `host/`는 조회·변경·자동 검사, `jobs/`는 계획·승인·스케줄링, `editor.rs`와 `git.rs`는 파일과 변경 검토를 담당합니다.
 `providers/`의 `Session`은 프로세스·훅 확인·중복 제거·제한 시간을 관리합니다. CLI별 형식은 `codex.rs`, `claude.rs`, `acp.rs`에 있습니다. 작업 중 메시지 전달, 세션 복제, 읽기 전용과 모델별 한도는 `providers::capabilities`에서 확인합니다.
-[설치·시작 코드](../crates/dgl-core/agent/vibe.py)와 [공통 CLI 관측·훅 설정](../crates/dgl-core/agent/observer.py)은 호스트의 Python 3.9 이상을 사용합니다. Rust 실행기에 포함한 관측 코드를 격리 모드에서 호출합니다. 실행기 설치와 CLI 설정 변경에는 각각 동의가 필요합니다.
+[설치·시작 코드](../crates/dgl-core/agent/vibe.py)와 [공통 CLI 관측·훅 설정](../crates/dgl-core/agent/observer.py)은 호스트의 Python 3.9 이상을 사용합니다. Rust 실행기에 포함한 관측 코드를 격리 모드에서 호출합니다. 최초 설치와 CLI 설정 변경에는 각각 동의가 필요합니다. 이후 [실행기 업데이트](VIBE.md#실행기-업데이트)는 기기 설정을 따릅니다.
 
 일반 Cargo 빌드는 빌드 머신용 실행기 한 개만 `target/vibe-host/`에 만들어 코어에 넣습니다. Android와 데스크톱 패키저는 [실행기 빌드 스크립트](../scripts/build_vibe_runners.py)로 macOS·Linux의 ARM64와 x86_64, Windows x64용 파일을 모두 준비합니다. Linux용은 musl 정적 링크를 사용합니다. 첫 빌드에서 Rustup으로 누락된 타깃을 추가하고, pip로 [버전과 해시가 고정된 도구](../scripts/vibe-build-tools.txt)를 `.tools/`에 설치합니다. Windows의 cargo-zigbuild는 `cargo install --locked`를 사용합니다. 빌드 캐시는 `target/vibe-cross/`, 내장할 파일은 `target/vibe-runners/`에 둡니다.
-같은 실행기를 여러 기기용 앱에 넣으려면 신뢰할 수 있는 빌드에서 생성한 다섯 파일을 함께 사용하세요. `DGL_VIBE_RUNNERS_DIR`가 있으면 패키저가 도구 설치와 실행기 빌드를 건너뜁니다. 코어는 형식과 CPU를 검사하고 원본 SHA-256과 압축 파일을 내장합니다. 내용이 다르면 각 버전의 최초 연결에서 별도 설치 동의를 받습니다.
+같은 실행기를 여러 기기용 앱에 넣으려면 신뢰할 수 있는 빌드에서 생성한 다섯 파일을 함께 사용하세요. `DGL_VIBE_RUNNERS_DIR`가 있으면 패키저가 도구 설치와 실행기 빌드를 건너뜁니다. 코어는 형식, CPU와 workspace 버전 표식을 검사하고 원본 SHA-256과 압축 파일을 내장합니다. 이전 빌드의 실행기 묶음은 새 버전에 사용할 수 없습니다.
+
+실행기의 `--version`은 `DGL-VIBE-RUNNER:<Cargo 버전>!`을 출력합니다. 호스트에 앱과 일치하는 실행기가 없을 때만 시작 코드가 기존 파일의 해시를 디렉터리 이름과 대조하고 파일 안의 표식을 읽습니다. 다른 실행기를 실행해 버전을 조회하지 않습니다. [공통 코어](../crates/dgl-core/src/vibe/runner.rs)는 네 자리를 숫자로 비교합니다. 설치할 때는 계정별 `v1/install.lock`을 잡고 기존 버전을 다시 확인합니다. `python3 -m unittest scripts.tests.test_vibe.BootstrapTest scripts.tests.test_vibe_build`로 설치, 동시 실행, 전송 실패와 플랫폼별 묶음 준비를 검사합니다.
 
 ```sh
 python3 scripts/build_vibe_runners.py
@@ -234,7 +236,7 @@ Android 일반 오류의 `notice` 대화상자는 별도 경로입니다.
 
 ### UI 번역
 
-UI 문구는 `locales/<언어>.json`의 `{"영역.의미": "문구"}` 목록이며 Rust·Kotlin이 함께 씁니다.
+UI 문구는 `locales/<언어>.json`과 실행기용 `crates/dgl-core/locales/<언어>.json`의 `{"영역.의미": "문구"}` 목록이며 Rust·Kotlin이 함께 씁니다.
 `en.json`이 전체 키의 기준이고, 나머지 언어도 같은 키를 모두 가져야 합니다.
 키는 `host.invalid_port`처럼 소문자·숫자·`_`를 점으로 구분하고, 첫 부분은 화면 영역(`host`, `sync`, `workspace`,
 여러 화면이 함께 쓰면 `common`)입니다. 각 파일의 `language.name`은 언어 선택 화면에 쓰는 자기 언어 이름입니다.
@@ -246,7 +248,7 @@ UI 문구는 `locales/<언어>.json`의 `{"영역.의미": "문구"}` 목록이�
 문구를 추가·수정한 뒤 `python3 scripts/generate_locales.py`로 `crates/dgl-core/src/i18n_catalog.rs`와
 `app/src/commonMain/kotlin/kim/jujin/dglc/core/UiCatalog.kt`를 다시 생성합니다. `--check`는 키 형식·정렬,
 언어별 키 누락·추가·빈 문구·자리표시자, 소스의 없는 키와 쓰지 않는 키, 생성 파일 일치를 검사합니다.
-언어를 추가할 때는 `locales/<코드>.json`을 만들고 생성기의 `LANGUAGES`에 코드를 넣은 뒤 생성기를 실행합니다.
+언어를 추가할 때는 두 폴더에 `<코드>.json`을 만들고 생성기의 `LANGUAGES`에 코드를 넣은 뒤 생성기를 실행합니다.
 
 언어 선택은 `preferences.language`의 `system` 또는 지원 언어 코드입니다. 예전 설정과 알 수 없는 값은 `system`으로 해석하고,
 시스템 언어가 지원 목록에 없으면 영어를 씁니다. tmux 명령·에러 코드·원격 터미널 바이트는 언어와 무관하게 유지합니다.

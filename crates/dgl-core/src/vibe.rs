@@ -32,51 +32,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
-struct Runner {
-    target: &'static str,
-    sha256: &'static str,
-    size: usize,
-    data: &'static [u8],
-}
-
-const RUNNERS: &[Runner] = include!(concat!(env!("OUT_DIR"), "/vibe_runners.rs"));
-
-async fn open(transport: &Transport, install: bool) -> Result<Option<Observer>> {
-    let action = if install { "vibe-install" } else { "vibe" };
-    let mut pipe = Observer::for_action(transport, action).await?;
-    let hello = pipe.reply().await?;
-    let target = hello["target"].as_str().ok_or(Error::Protocol)?;
-    let Some(runner) = RUNNERS.iter().find(|r| r.target == target) else {
-        pipe.close().await;
-        return Err(Error::LocalToolUnsupported);
-    };
-    let mut reply = pipe
-        .exchange(&json!({
-            "sha256":runner.sha256, "size":runner.size, "compressed":runner.data.len()
-        }))
-        .await?;
-    if reply["upload"] == true {
-        if !install {
-            return Err(Error::Protocol);
-        }
-        pipe.upload(runner.data).await?;
-        reply = pipe.reply().await?;
-    }
-    match reply["installed"].as_bool() {
-        Some(true) => Ok(Some(pipe)),
-        Some(false) if !install => {
-            pipe.close().await;
-            Ok(None)
-        }
-        _ => Err(Error::Protocol),
-    }
-}
+mod runner;
+pub use runner::VibeRunner;
 
 fn error(value: &str) -> &str {
     match value {
         "" => "",
         "missing" => t("vibe.missing"),
         "old" => t("vibe.old"),
+        "runner_failed" => t("vibe.runner_failed"),
         "runner_missing" => t("vibe.runner_missing"),
         "runner_unsupported" => t("vibe.runner_unsupported"),
         "version_failed" => t("agent.version_failed"),
@@ -366,6 +330,9 @@ struct Board {
     snapshot: VibeHostOverview,
     version: u64,
     generation: Option<u64>,
+    runner: Option<VibeRunner>,
+    // Keep failures across reconnects. Only a verified start resets automatic eligibility.
+    install_attempted: bool,
     requested: Option<Instant>,
     /// A lease of its own: notices need the next question while no workspace is open.
     followed: Option<Instant>,
@@ -427,6 +394,9 @@ impl Board {
         q
     }
     fn prepare(&self, input: &Value) -> Result<Value> {
+        if input["op"] == "install" {
+            return self.prepare_install(input);
+        }
         if input["op"] == "archivedChats" {
             // Home and detail both know the projects of this host. Neither
             // needs to select the target or request a chat snapshot.
@@ -500,6 +470,7 @@ impl Board {
     fn invalidate(&mut self) {
         self.previews.clear();
         self.generation = None;
+        self.runner = None;
         self.detail_ready = false;
         self.snapshot.timing = None;
         self.snapshot.ack.clear();
@@ -897,14 +868,23 @@ pub struct TestRunner(pub(crate) Arc<Connection>);
 
 #[cfg(feature = "vibe-test-support")]
 impl TestRunner {
-    pub fn reply(&self, mut reply: Value) -> Value {
+    pub fn reply(&self, reply: Value) -> Value {
+        self.respond(reply, None)
+    }
+    pub fn runner_offer(&self, installed: &str) -> Value {
+        self.respond(
+            json!({"installed":false}),
+            Some(VibeRunner::offer("fixture", &json!(installed))),
+        )
+    }
+    fn respond(&self, mut reply: Value, offer: Option<VibeRunner>) -> Value {
         let mut board = self.0.vibe().board.lock().unwrap();
         let request = board.pending.take().unwrap_or_else(|| board.scope());
         if let Some(id) = request.get("id") {
             reply["requestId"] = id.clone();
         }
         board
-            .receive(reply, &request, self.0.state().generation.connection)
+            .receive_with_runner(reply, &request, self.0.state().generation.connection, offer)
             .unwrap();
         request
     }
@@ -953,6 +933,10 @@ impl Client {
         state.folders = b.folders.clone();
         state.archived_chats = b.archived_chats.clone();
         state.version = b.version;
+        state.runner = b.runner.clone();
+        if let Some(offer) = &mut state.runner {
+            offer.can_auto_update &= !b.install_attempted;
+        }
         state.busy = b.busy;
         state.busy_agent = if b.busy {
             b.busy_agent.clone()
@@ -1027,31 +1011,40 @@ impl Client {
                     last_summary = Instant::now();
                 }
                 let install = request["op"] == "install";
+                let current = || {
+                    let latest = state();
+                    latest.generation.connection == generation
+                        && latest.browses_sessions()
+                        && !latest.checking
+                };
+                let mut offer = None;
                 let reply = tokio::time::timeout(Duration::from_secs(145), async {
                     if pipe.is_none() || install {
                         plain_snapshots = false;
-                        pipe = match open(transport, install).await {
-                            Err(Error::LocalToolUnsupported) => {
-                                absent = true;
-                                let mut result = json!({"installed":false, "projects":[], "error":"runner_unsupported"});
-                                if let Some(id) = request.get("id") {
-                                    result["requestId"] = id.clone();
-                                }
-                                return Ok(result);
+                        pipe = match runner::open(transport, &request, current).await {
+                            Ok(runner::Startup::Ready(client)) => Some(client),
+                            Ok(runner::Startup::Missing(found)) => {
+                                offer = Some(found);
+                                None
                             }
-                            other => other?,
+                            Err(Error::LocalToolUnsupported) => None,
+                            Err(e) => return Err(e),
                         };
                     }
                     let Some(client) = &mut pipe else {
                         absent = true;
-                        return Ok(json!({"installed":false}));
+                        let mut result = json!({"installed":false, "projects":[]});
+                        if offer.is_none() {
+                            result["error"] = "runner_unsupported".into();
+                        } else if install {
+                            result["error"] = "stale".into();
+                        }
+                        if let Some(id) = request.get("id") {
+                            result["requestId"] = id.clone();
+                        }
+                        return Ok(result);
                     };
                     absent = false;
-                    let current = || {
-                        let latest = state();
-                        latest.generation.connection == generation && latest.browses_sessions()
-                            && !latest.checking
-                    };
                     if !current() {
                         return Err(Error::StaleGeneration);
                     }
@@ -1090,7 +1083,7 @@ impl Client {
                         self.board
                             .lock()
                             .unwrap()
-                            .receive(value, &request, generation)
+                            .receive_with_runner(value, &request, generation, offer)
                             .is_ok()
                     }
                     _ => false,
@@ -1127,7 +1120,9 @@ impl Client {
                     absent = false;
                     let mut b = self.board.lock().unwrap();
                     b.invalidate();
-                    if b.error.is_empty() {
+                    if install {
+                        b.error = "runner_failed".into();
+                    } else if b.error.is_empty() {
                         b.error = "transport".into();
                     }
                 }
@@ -1275,6 +1270,9 @@ impl Connection {
                 .is_some_and(|r| r["op"] == "archivedChats")
         {
             b.archived_chats = None;
+        }
+        if q["op"] == "install" {
+            b.install_attempted = true;
         }
         b.pending = Some(q);
         b.changed();

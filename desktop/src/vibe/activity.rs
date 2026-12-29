@@ -451,6 +451,25 @@ impl Desktop {
             .vibe
             .list("v-hosts")
             .child(section(p, t("common.hosts")));
+        let enabled = self.local.preferences.vibe_runner_auto_update;
+        panel = panel.child(
+            fit(self.vcheckbox(
+                "v-runner-auto",
+                t("vibe.runner_auto"),
+                enabled,
+                cx,
+                move |s, _, cx| {
+                    s.local.preferences.vibe_runner_auto_update = !enabled;
+                    if !s.save() {
+                        s.local.preferences.vibe_runner_auto_update = enabled;
+                    }
+                    s.vibe.tick = 0;
+                    cx.notify();
+                },
+            ))
+            .px(px(INSET))
+            .py_1(),
+        );
         for h in std::iter::once(self.local_host()).chain(self.local.hosts.iter().cloned()) {
             let id = h.id.clone();
             let active = id == v.target_host();
@@ -507,21 +526,24 @@ impl Desktop {
             if !state.connected {
                 panel = panel.child(self.connection_controls(cx));
             } else if !state.installed {
-                panel = panel
-                    .child(div().px(px(GUTTER)).pt_3().child(t("vibe.consent")))
-                    .child(
+                panel = panel.child(div().px(px(GUTTER)).pt_3().child(state.runner_notice()));
+                if let Some(label) = state.runner_action() {
+                    let host = v.target_host().to_owned();
+                    let version = state.version;
+                    panel = panel.child(
                         fit(self
-                            .ask(
-                                "v-install",
-                                t("vibe.install"),
-                                "",
-                                json!({"op":"install"}),
-                                cx,
-                            )
+                            .vbtn("v-install", label, cx, move |s, _, cx| {
+                                if s.vibe.target_host() == host
+                                    && s.vibe.target_state().version == version
+                                {
+                                    s.form(label, "", json!({"op":"install"}), cx);
+                                }
+                            })
                             .bg(rgb(p.selection)))
                         .px(px(GUTTER))
                         .py_3(),
                     );
+                }
             } else {
                 panel = panel.child(
                     fit(self

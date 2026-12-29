@@ -5091,3 +5091,87 @@ fn focus_keeps_the_chosen_terminal_and_the_size_of_the_groups(cx: &mut TestAppCo
         }
     });
 }
+
+#[gpui::test]
+fn runner_updates_need_a_selected_host_and_manual_retry_after_a_failed_attempt(
+    cx: &mut TestAppContext,
+) {
+    use serde_json::json;
+    let runtime = std::sync::Arc::new(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let (view, ui) = crate::ui_tests::setup_with_runtime(cx, runtime.clone());
+    ui.simulate_resize(size(px(1280.), px(900.)));
+    let host = crate::ui_tests::ordered_host("lab", None);
+    let (conn, runner) = super::Connection::vibe_fixture(host.clone(), &runtime);
+    runner.runner_offer("0.0.0.1");
+    view.update(ui, |s, cx| {
+        s.local.hosts.push(host.clone());
+        s.install_tab(host, conn.clone(), Default::default(), cx);
+        s.local.preferences.vibe_mode = true;
+        s.local.preferences.vibe_yolo = Some(false);
+        s.local.preferences.vibe_runner_auto_update = true;
+        s.vibe.here.host = "lab".into();
+        s.poll_vibe(cx);
+        assert!(!s.vibe.state().busy);
+        s.local.preferences.vibe_runner_auto_update = false;
+        s.vibe.open_setup(Projects);
+        s.poll_vibe(cx);
+        assert!(!s.vibe.state().busy);
+        assert!(s.vibe.state().runner_notice().contains("0.0.0.1"));
+    });
+    redraw(ui);
+    click(ui, "v-install");
+    view.update(ui, |s, cx| {
+        let f = s.vibe.prompt.take().unwrap();
+        assert_eq!(f.label, super::t("vibe.runner_reinstall"));
+        assert!(f.context.contains("0.0.0.1") && f.context.contains(super::t("vibe.consent")));
+        assert!(!s.vibe.state().busy);
+        cx.notify();
+    });
+    redraw(ui);
+    click(ui, "v-runner-auto");
+    let poll = |ui: &mut VisualTestContext| {
+        view.update(ui, |s, cx| {
+            s.vibe.tick = 0;
+            s.poll_vibe(cx);
+        });
+        redraw(ui);
+    };
+    poll(ui);
+    poll(ui);
+    assert!(view.read_with(ui, |s, _| s.vibe.state().busy));
+    assert!(view.read_with(ui, |s, _| {
+        s.vibe
+            .navigation
+            .rendered_button(&"v-install".into())
+            .is_none()
+    }));
+    let busy = conn.vibe().overview(0, false).unwrap();
+    assert!(
+        conn.vibe_request(busy.version, json!({"op":"install","confirmed":true}))
+            .is_err()
+    );
+    let first = runner.runner_offer("0.0.0.1");
+    assert_eq!(first["op"], "install");
+    poll(ui);
+    poll(ui);
+    assert!(!view.read_with(ui, |s, _| s.vibe.state().busy));
+    click(ui, "v-install");
+    click(ui, "v-yes");
+    let retry = runner.reply(json!({"installed":true}));
+    assert_eq!(retry["op"], "install");
+    assert_ne!(first["id"], retry["id"]);
+    poll(ui);
+    assert!(view.read_with(ui, |s, _| s.vibe.state().installed));
+    assert!(view.read_with(ui, |s, _| {
+        s.vibe
+            .navigation
+            .rendered_button(&"v-install".into())
+            .is_none()
+    }));
+    assert!(ui.debug_bounds("v-register").is_some());
+}

@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCALES = ROOT / "locales"
+CORE_LOCALES = ROOT / "crates/dgl-core/locales"
 # Order shown in language pickers. Every language has the same keys as BASE.
 LANGUAGES = ["ko", "en", "ja"]
 BASE = "en"
@@ -27,14 +28,17 @@ def placeholders(value):
 def load():
     catalogs = {}
     for code in LANGUAGES:
-        pairs = json.loads((LOCALES / f"{code}.json").read_text(encoding="utf-8"), object_pairs_hook=list)
-        keys = [key for key, _ in pairs]
-        if len(set(keys)) != len(keys):
-            raise ValueError(f"Duplicate key in locales/{code}.json")
-        if keys != sorted(keys):
-            raise ValueError(f"Keys in locales/{code}.json must be sorted")
-        catalogs[code] = dict(pairs)
-    stray = sorted(p.stem for p in LOCALES.glob("*.json") if p.stem not in LANGUAGES)
+        catalogs[code] = {}
+        for folder in (LOCALES, CORE_LOCALES):
+            path = folder / f"{code}.json"
+            pairs = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=list)
+            keys = [key for key, _ in pairs]
+            if len(set(keys)) != len(keys) or set(keys).intersection(catalogs[code]):
+                raise ValueError(f"Duplicate key in {path}")
+            if keys != sorted(keys):
+                raise ValueError(f"Keys in {path} must be sorted")
+            catalogs[code].update(pairs)
+    stray = sorted(p.stem for folder in (LOCALES, CORE_LOCALES) for p in folder.glob("*.json") if p.stem not in LANGUAGES)
     if stray:
         raise ValueError(f"Register locales in LANGUAGES or remove them: {', '.join(stray)}")
     base = catalogs[BASE]
@@ -75,6 +79,9 @@ def rust():
     rows = [f'    ("{code}", include_str!("../../../locales/{code}.json")),' for code in LANGUAGES]
     return "\n".join([
         f"// {HEADER}", "", f'pub(crate) const BASE: &str = "{BASE}";',
+        "pub(crate) const CORE: &[&str] = &[",
+        *[f'    include_str!("../locales/{code}.json"),' for code in LANGUAGES],
+        "];",
         "pub(crate) const LOCALES: &[(&str, &str)] = &[", *rows, "];", "",
     ])
 

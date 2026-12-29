@@ -953,6 +953,93 @@ class WorkspaceTest {
         }
     }
 
+    @Test fun vibeRunnerOnlyUpdatesTheSelectedCurrentHostAndOffersManualRetry() = runBlocking {
+        val prefs = vibeJson.decodeFromString<Preferences>("""{"vibeAuto":["lab"]}""")
+        assertFalse(prefs.vibeRunnerAutoUpdate)
+        assertTrue(vibeJson.decodeFromString<Preferences>(vibeJson.encodeToString(
+            Preferences.serializer(), prefs.copy(vibeRunnerAutoUpdate = true))).vibeRunnerAutoUpdate)
+        val host = HostProfile("lab", "Lab", "example.test", username = "test")
+        val client = Connection(host)
+        client.status.value = ConnectionStatus(Phase.Ready)
+        val view = VibeMemory()
+        view.bind(client)
+        view.host = host.id
+        val offered = vibeJson.decodeFromString<VibeHostOverview>("""{"version":1,"connected":true,
+            "runner":{"installedVersion":"1.2.3.9","bundledVersion":"1.2.3.10","canInstall":true,
+            "updateAvailable":true,"canAutoUpdate":true}}""")
+        val info = assertNotNull(offered.runner)
+        withModel { model, created ->
+            model.modify { it.copy(hosts = listOf(host), preferences = prefs.copy(vibeMode = true)) }
+            model.appVisible.value = true
+            model.open(host)
+            val tab = created.single()
+            tab.status.value = ConnectionStatus(Phase.Ready)
+            val picker = model.vibe
+            picker.bind(tab)
+            picker.host = host.id
+            picker.go(VibeScreen.Projects)
+            picker.accept(host.id, offered)
+            inspectVibePanel(360, 760, content = { picker.ProjectList(model) {} }) { nodes ->
+                val toggle = nodes.vibeControl(t("vibe.runner_auto"))
+                assertEquals(Role.Switch, toggle.config[SemanticsProperties.Role])
+                assertTrue(nodes.vibeControl(t("vibe.runner_reinstall")).config[SemanticsActions.OnClick].action!!.invoke())
+                assertNotNull(picker.prompt)
+                picker.prompt = null
+                assertTrue(toggle.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            assertTrue(model.local.value.preferences.vibeRunnerAutoUpdate)
+            model.modify { it.copy(hosts = listOf(host.copy(username = "changed"))) }
+            picker.autoUpdateRunner(tab, true)
+            assertTrue(tab.requests.isEmpty())
+        }
+        view.accept(host.id, offered)
+        view.autoUpdateRunner(client, true) // Home is read-only.
+        view.go(VibeScreen.Projects)
+        view.autoUpdateRunner(client, false)
+        assertTrue(client.requests.isEmpty())
+        assertTrue(offered.runnerNotice.contains("1.2.3.9") && offered.runnerNotice.contains("1.2.3.10"))
+        assertEquals(t("vibe.runner_reinstall"), offered.runnerAction)
+        view.confirmInstall()
+        val prompt = assertNotNull(view.prompt)
+        assertTrue(prompt.context.contains(host.alias) && prompt.context.contains(t("vibe.consent")))
+        view.browseHost = "other"
+        prompt.confirm("")
+        view.autoUpdateRunner(client, true)
+        view.browseHost = null
+        view.prompt = null
+        client.status.value = ConnectionStatus(Phase.Reconnecting)
+        view.autoUpdateRunner(client, true)
+        client.status.value = ConnectionStatus(Phase.Ready)
+        assertTrue(client.requests.isEmpty())
+        repeat(3) { view.autoUpdateRunner(client, true) }
+        assertEquals(command("install", "confirmed" to true, "automatic" to true).toString(), client.requests.single())
+        assertNull(view.overview.runnerAction)
+        val failed = offered.copy(version = 3, error = "failed", runner = info.copy(canAutoUpdate = false))
+        view.accept(host.id, failed)
+        view.autoUpdateRunner(client, true)
+        assertEquals(1, client.requests.size)
+        view.confirmInstall()
+        val retry = assertNotNull(view.prompt)
+        retry.confirm("")
+        retry.confirm("")
+        assertEquals(2, client.requests.size)
+        assertEquals(command("install", "confirmed" to true).toString(), client.requests.last())
+        view.accept(host.id, offered.copy(version = 5))
+        view.confirmInstall()
+        val stale = assertNotNull(view.prompt)
+        client.connect()
+        view.bind(client)
+        client.status.value = ConnectionStatus(Phase.Ready)
+        view.accept(host.id, offered.copy(version = 5))
+        stale.confirm("")
+        assertEquals(2, client.requests.size)
+        assertNull(offered.copy(installed = true).runnerAction)
+        assertNull(offered.copy(runner = info.copy(canInstall = false)).runnerAction)
+        assertEquals(t("vibe.install"), offered.copy(runner = info.copy(installedVersion = "")).runnerAction)
+        assertEquals(tr("vibe.runner_unknown", info.bundledVersion),
+            offered.copy(runner = info.copy(installedVersion = "?")).runnerNotice)
+    }
+
     @Test fun vibeNewRunsCarryTheDevicePermissionAndOtherRequestsDoNot() {
         val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
         var yolo = true

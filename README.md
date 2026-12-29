@@ -11,7 +11,7 @@ Start a remote build from your laptop, then open the same tmux session on your p
 
 **Vibe** brings SSH projects and desktop Local folders into one dashboard. Open a project to chat with agents, approve tools, edit code or start a project terminal. On large screens, drag tabs to view two chats or compare code and task progress side by side. Review Git diffs line by line and apply a whole isolated task. See the remaining limits and token use of every agent in one place, and choose which agent takes over when one reaches its limit. Reopen the same host account on another device to continue. [Setup and safeguards (Korean)](docs/VIBE.md)
 
-Vibe installs a bundled Rust runner on request. Supported hosts are macOS and Linux on ARM64 or x86_64, and Windows x64. Python 3.9+ handles installation, startup checks and shared CLI hooks. Hosts do not need Rust or a compiler.
+Vibe asks before installing its bundled Rust runner for the first time. Open **Projects** to reinstall a newer version or enable automatic updates for selected hosts on this device. Automatic updates are off by default. Supported hosts are macOS and Linux on ARM64 or x86_64, and Windows x64. Python 3.9+ handles installation, startup checks and shared CLI hooks. Hosts do not need Rust or a compiler.
 
 Use the project menu to switch projects or manage hosts. On wide screens, chat fills the workspace until you open a file. It moves beside the editor and expands again when you close the last file. Use the left toolbar for files, projects and Git changes, and the right toolbar for chat and tasks. Select a tool again to hide it. Drag a divider to resize a panel. In **Agents & settings**, expand an agent to manage hooks or choose **Models and roles** to edit defaults.
 

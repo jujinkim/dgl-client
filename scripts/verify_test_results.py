@@ -152,6 +152,7 @@ TESTS = {
                       'vibeProjectSwitchesSubmitDirectlyOnlyWhenReadyAndRoleRemovalStillAsks',
                       'vibeHostRemovalForgetsPreviewsEvenAfterDisconnect',
                       'vibeSetupSavesOnlyAConfirmedChoiceBeforeConnecting',
+                      'vibeRunnerOnlyUpdatesTheSelectedCurrentHostAndOffersManualRetry',
                       'vibeNewRunsCarryTheDevicePermissionAndOtherRequestsDoNot',
                       'vibeEnterSendsTheCommittedDraftOnceAndWaitsForItsReceipt',
                       'vibePrefersTabsAndRejectsLateRequestsAcrossConnectionChanges',

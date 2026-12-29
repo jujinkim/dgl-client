@@ -118,7 +118,11 @@ internal fun VibeMemory.importSession(dialog: SessionImport, page: VibeFolders, 
                 if (target != null) item { Text("${target.name} · ${target.id}", style = MaterialTheme.typography.titleMedium) }
                 when {
                     !state.connected || state.busy -> item { Text(state.error.ifEmpty { t("files.loading") }) }
-                    !state.installed -> item { Text(t("vibe.consent")) }
+                    !state.installed -> item {
+                        Text(if (state.runnerAction == null) state.runnerNotice else state.runnerConsent)
+                        if (state.error.isNotEmpty() && state.error != state.runnerNotice)
+                            Text(state.error, color = MaterialTheme.colorScheme.error)
+                    }
                     target == null -> {
                         val sessions = remote.sessions.filterNot { isVibeManager(it.name) }
                         if (sessions.isEmpty()) item { Text(t("vibe.session_empty")) }
@@ -150,9 +154,10 @@ internal fun VibeMemory.importSession(dialog: SessionImport, page: VibeFolders, 
             }
         },
         confirmButton = {
-            if (state.connected && !state.busy && !state.installed) {
+            val action = state.runnerAction
+            if (action != null) {
                 BorderedButton({ if (dialog.current(this)) projectRequest(command("install", "confirmed" to true), state.version) }) {
-                    Text(t("vibe.install"))
+                    Text(action)
                 }
             } else if (target != null && dialog.submitted == null) {
                 BorderedButton({ dialog.choose(null) }) { Text(t("vibe.back")) }

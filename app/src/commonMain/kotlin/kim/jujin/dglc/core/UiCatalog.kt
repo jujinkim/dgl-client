@@ -1288,6 +1288,13 @@ private object UiCatalogKo {
         "workspace.trust_after_verify" to "지문 확인 후 신뢰",
         "workspace.try_reconnecting_again" to "재접속 다시 시도",
         "workspace.waiting_list" to "목록 대기 중",
+        "vibe.runner_auto" to "선택한 호스트의 실행기 자동 업데이트",
+        "vibe.runner_different" to "실행기 {0}의 파일이 이 앱에 포함된 파일과 다릅니다. 재설치하면 이 앱용 파일이 추가됩니다.",
+        "vibe.runner_failed" to "실행기 설치를 확인하지 못했습니다. 호스트 연결과 저장 공간을 확인한 뒤 다시 시도하세요.",
+        "vibe.runner_newer" to "호스트 실행기 {0}이 이 앱의 {1}보다 최신입니다. 앱을 업데이트하세요.",
+        "vibe.runner_reinstall" to "실행기 재설치",
+        "vibe.runner_unknown" to "설치된 실행기 버전을 확인할 수 없습니다. 직접 재설치하면 이 앱의 실행기 {0}을 사용합니다.",
+        "vibe.runner_update" to "새 실행기 버전이 있습니다. {0} → {1}",
     )
 }
 
@@ -2567,6 +2574,13 @@ private object UiCatalogEn {
         "workspace.trust_after_verify" to "Trust after verifying fingerprint",
         "workspace.try_reconnecting_again" to "Try reconnecting again",
         "workspace.waiting_list" to "Waiting for list",
+        "vibe.runner_auto" to "Automatically update the runner on selected hosts",
+        "vibe.runner_different" to "Runner {0} differs from this app’s build. Reinstall to add this app’s copy.",
+        "vibe.runner_failed" to "Couldn’t verify the runner installation. Check the connection and available disk space, then retry.",
+        "vibe.runner_newer" to "The host runner {0} is newer than the bundled version {1}. Update the app.",
+        "vibe.runner_reinstall" to "Reinstall runner",
+        "vibe.runner_unknown" to "The installed runner version is unknown. Reinstall manually to use the bundled version {0}.",
+        "vibe.runner_update" to "A new runner version is available. {0} → {1}",
     )
 }
 
@@ -3846,5 +3860,12 @@ private object UiCatalogJa {
         "workspace.trust_after_verify" to "フィンガープリントを確認して信頼",
         "workspace.try_reconnecting_again" to "もう一度再接続",
         "workspace.waiting_list" to "一覧を待機中",
+        "vibe.runner_auto" to "選択したホストのランナーを自動更新",
+        "vibe.runner_different" to "ランナー {0} はこのアプリのファイルと異なります。再インストールするとアプリ付属のファイルを追加します。",
+        "vibe.runner_failed" to "ランナーのインストールを確認できません。ホストの接続と空き容量を確認し、もう一度お試しください。",
+        "vibe.runner_newer" to "ホストのランナー {0} はアプリ付属の {1} より新しいため、アプリを更新してください。",
+        "vibe.runner_reinstall" to "ランナーを再インストール",
+        "vibe.runner_unknown" to "インストール済みのランナーのバージョンを確認できません。手動で再インストールすると、アプリ付属の {0} を使用します。",
+        "vibe.runner_update" to "新しいランナーがあります。{0} → {1}",
     )
 }

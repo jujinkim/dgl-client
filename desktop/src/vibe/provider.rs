@@ -198,6 +198,33 @@ impl Desktop {
                 self.vibe.accept(id, s, cx);
                 cx.notify();
             }
+            // Home, notification leases and background tabs only inspect. An explicit
+            // selection can update before its queued project selection is restored.
+            if selected
+                && self.local.preferences.vibe_runner_auto_update
+                && self.vibe.target_host() == id
+                && (self.vibe.setup == Some(Projects) || active)
+                && self.vibe.prompt.as_ref().is_none_or(|f| {
+                    f.sessions.is_some()
+                        && f.host == *id
+                        && f.generation == Some(conn.state().generation.connection)
+                })
+                && self.runner_target_matches(id, &conn)
+                && conn.state().browses_sessions()
+                && !conn.state().checking
+                && let Some(s) = self.vibe.hosts.get(id)
+                && s.connected
+                && !s.installed
+                && !s.busy
+                && s.error.is_empty()
+                && s.runner.as_ref().is_some_and(|r| r.can_auto_update)
+            {
+                self.dispatch(
+                    s.version,
+                    json!({"op":"install","automatic":true,"confirmed":true}),
+                    cx,
+                );
+            }
             let waiting = self.vibe.switching_page().then_some(&self.vibe.here);
             if watching
                 && let Some(state) = self.vibe.hosts.get(id)
@@ -296,6 +323,28 @@ impl Desktop {
         self.vibe.remember_send(id.clone(), text, plan, cx);
         Some(id)
     }
+    fn runner_target_matches(&self, id: &str, conn: &Arc<Connection>) -> bool {
+        let active = self
+            .tabs
+            .iter()
+            .find(|t| Arc::ptr_eq(&t.connection, conn))
+            .map(|t| &t.host)
+            .or_else(|| {
+                self.probes
+                    .get(id)
+                    .filter(|p| p.connection.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)))
+                    .map(|p| &p.host)
+            });
+        active.is_some_and(|host| {
+            host.id == id
+                && (id == local_host::ID
+                    || self.local.hosts.iter().any(|saved| {
+                        saved.id == id
+                            && saved.endpoint() == host.endpoint()
+                            && saved.username == host.username
+                    }))
+        })
+    }
     fn dispatch_host(&mut self, version: u64, q: Value, cx: &mut Context<Self>) -> Option<String> {
         let state = self.vibe.target_state();
         if state.version != version || !state.connected || state.busy {
@@ -313,11 +362,13 @@ impl Desktop {
             || self
                 .source_vibe(&host)
                 .is_none_or(|source| !Arc::ptr_eq(&source, &conn))
-            || self
-                .vibe
-                .requested
-                .as_ref()
-                .is_some_and(|(id, _)| id == &host)
+            || (q["op"] == "install" && !self.runner_target_matches(&host, &conn))
+            || (!(q["op"] == "install" && q["automatic"] == true)
+                && self
+                    .vibe
+                    .requested
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &host))
             || (q["op"] != "snapshot"
                 && q["op"] != "install"
                 && q["op"] != "register"

@@ -218,16 +218,33 @@ impl Desktop {
                 state.error.clone()
             });
         } else if !state.installed {
-            items = items.child(div().flex_shrink_0().child(t("vibe.consent")));
-            buttons = buttons.child(
-                self.cmd(
-                    "v-session-install",
-                    t("vibe.install"),
-                    json!({"op":"install","confirmed":true}),
-                    cx,
-                )
-                .bg(rgb(self.palette.selection)),
-            );
+            if state.runner.is_some() && !state.error.is_empty() {
+                items = items.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(rgb(self.palette.danger))
+                        .child(state.error.clone()),
+                );
+            }
+            items = items.child(div().flex_shrink_0().child(state.runner_notice()));
+            if let Some(label) = state.runner_action() {
+                if state
+                    .runner
+                    .as_ref()
+                    .is_some_and(|r| !r.installed_version.is_empty())
+                {
+                    items = items.child(div().flex_shrink_0().child(t("vibe.consent")));
+                }
+                buttons = buttons.child(
+                    self.cmd(
+                        "v-session-install",
+                        label,
+                        json!({"op":"install","confirmed":true}),
+                        cx,
+                    )
+                    .bg(rgb(self.palette.selection)),
+                );
+            }
         } else if import.target.is_none() {
             let live = v.connections.get(v.target_host()).map(|c| c.state());
             let mut empty = true;

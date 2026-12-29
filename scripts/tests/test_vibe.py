@@ -3,6 +3,7 @@ import hashlib
 from contextlib import closing
 import json
 import os
+import runpy
 from pathlib import Path
 import secrets
 import shutil
@@ -1284,6 +1285,7 @@ class BootstrapTest(unittest.TestCase):
             reply = json.loads(proc.stdout.readline()[1:])
             if reply.get('upload'):
                 self.assertTrue(install)
+                self.assertNotEqual(payload, b'', 'unexpected upload')
                 data = self.payload if payload is None else payload
                 proc.stdin.write(data)
                 proc.stdin.flush()
@@ -1312,6 +1314,88 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.exe.read_bytes(), b'changed')
         self.assertTrue(self.exchange(True)[0]['installed'])
         self.assertTrue(self.exchange()[0]['installed'])
+
+    def previous(self, marker):
+        raw = b'not executable\0' + marker
+        path = self.root / hashlib.sha256(raw).hexdigest() / self.exe.name
+        path.parent.mkdir(mode=0o700, parents=True)
+        path.write_bytes(raw)
+        return path
+
+    def test_supported_platforms_choose_the_expected_runner_names(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        target = runpy.run_path(str(SOURCE / 'vibe.py'))['platform_target']
+        for system, cpu, expected in [
+            ('darwin', 'arm64', 'darwin-aarch64'), ('darwin', 'x86_64', 'darwin-x86_64'),
+            ('linux', 'aarch64', 'linux-aarch64'), ('linux', 'x86_64', 'linux-x86_64'),
+            ('win32', 'AMD64', 'windows-x86_64'),
+        ]:
+            host = SimpleNamespace(name='nt' if system == 'win32' else 'posix',
+                                   uname=lambda: SimpleNamespace(machine=cpu))
+            with patch.dict(target.__globals__, os=host, sys=SimpleNamespace(platform=system)), \
+                    patch('platform.machine', return_value=cpu):
+                self.assertEqual(target(), expected)
+
+    def test_versioned_probe_install_and_matching_build_do_not_reupload(self):
+        header = dict(self.header, version='1.2.3.10', expected='')
+        self.assertEqual(self.exchange(header=header)[0], dict(installed=False, installedVersion=''))
+        self.assertFalse(self.root.parent.exists())
+        self.assertTrue(self.exchange(True, header)[0]['installed'])
+        before = self.exe.stat().st_mtime_ns
+        self.assertTrue(self.exchange(header=header)[0]['installed'])
+        self.assertTrue(self.exchange(True, header, payload=b'', commands=b'')[0]['installed'])
+        self.assertEqual(self.exe.stat().st_mtime_ns, before)
+        # Reading the actual runner as an older installation never executes it.
+        other = dict(header, sha256='b' * 64)
+        marker = subprocess.check_output([str(self.exe), '--version'], env=self.env).decode().strip()
+        self.assertTrue(marker.startswith('DGL-VIBE-RUNNER:') and marker.endswith('!'))
+        self.assertEqual(self.exchange(header=other)[0]['installedVersion'],
+                         marker.split(':')[1][:-1].replace('+', '.'))
+
+    def test_highest_verified_version_wins_and_the_install_rechecks_it(self):
+        header = dict(self.header, version='1.2.3.11', expected='1.2.3.10')
+        self.previous(b'DGL-VIBE-RUNNER:1.2.3+9!')
+        prior = self.previous(b'DGL-VIBE-RUNNER:1.2.3+10!')
+        self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '1.2.3.10')
+        newer = self.previous(b'DGL-VIBE-RUNNER:1.2.3+12!')
+        broken = self.previous(b'DGL-VIBE-RUNNER:bad!')
+        for expected in ('1.2.3.10', '1.2.3.12', ''):
+            reply, _ = self.exchange(True, dict(header, expected=expected))
+            self.assertEqual(reply, dict(installed=False, installedVersion='1.2.3.12'))
+        self.assertFalse(self.exe.exists())
+        newer.unlink()
+        self.assertEqual(self.exchange(True, header)[0]['installedVersion'], '?')
+        broken.unlink()
+        self.assertTrue(self.exchange(True, header)[0]['installed'])
+        self.assertTrue(prior.is_file())
+
+    def test_unknown_version_and_broken_install_require_explicit_repair(self):
+        header = dict(self.header, version='1.2.3.4', expected='1.2.3.3')
+        old = self.previous(b'legacy without a marker')
+        for marker in [b'DGL-VIBE-RUNNER:1.2.3+100000!', b'DGL-VIBE-RUNNER:broken!']:
+            bad = self.previous(marker)
+            self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '?')
+            bad.unlink()
+        self.assertEqual(self.exchange(True, header)[0]['installedVersion'], '?')
+        self.assertFalse(self.exe.exists())
+        header['expected'] = '?'
+        self.assertEqual(self.exchange(True, header, self.payload[:-1], fails=True)[0], dict(error='storage'))
+        self.assertTrue(old.exists())
+        self.assertFalse(self.exe.exists())
+        self.assertTrue(self.exchange(True, header)[0]['installed'])
+        self.exe.write_bytes(b'changed')
+        self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '?')
+        self.assertTrue(self.exchange(True, header)[0]['installed'])
+
+    def test_concurrent_installer_cannot_request_a_second_upload_and_lock_is_released(self):
+        header = dict(self.header, version='1.2.3.4', expected='')
+        bootstrap = runpy.run_path(str(SOURCE / 'vibe.py'))
+        with bootstrap['install_lock'](self.root):
+            self.assertEqual(self.exchange(True, header, fails=True)[0], dict(error='storage'))
+            self.assertFalse(self.exe.exists())
+        self.assertTrue(self.exchange(True, header)[0]['installed'])
 
     def test_truncated_or_wrong_payload_never_creates_an_install(self):
         for header, payload in [

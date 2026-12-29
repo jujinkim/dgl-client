@@ -15,6 +15,8 @@ macro_rules! record {
 }
 record!(VibeHostOverview {
     version:u64, connected:bool, installed:bool, busy:bool, busy_agent:String, error:String, ack:String,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    runner:Option<super::VibeRunner>,
     projects:Vec<VibeProject>, project:String, summaries:Vec<VibeSummary>,
     conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>, checking_agents:Vec<String>,
     usage:Vec<VibeUsage>, checking_usage:Vec<String>,

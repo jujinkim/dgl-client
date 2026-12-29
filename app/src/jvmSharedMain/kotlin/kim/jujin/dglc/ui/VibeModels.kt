@@ -1,6 +1,8 @@
 package kim.jujin.dglc.ui
 
 import kim.jujin.dglc.core.agentName
+import kim.jujin.dglc.core.t
+import kim.jujin.dglc.core.tr
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -51,10 +53,38 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val imports: List<VibeImport> = emptyList(),
     val older: Boolean = false,
     val archivedChats: VibeArchivedChats? = null,
+    val runner: VibeRunner? = null,
 ) {
     val running: Boolean get() = status in listOf("running", "waiting", "stopping")
     val runTiming get() = timing?.takeIf { connected && run.isNotEmpty() && it.run == run }
 }
+
+@Serializable internal data class VibeRunner(
+    val installedVersion: String,
+    val bundledVersion: String,
+    val updateAvailable: Boolean,
+    val canInstall: Boolean,
+    val canAutoUpdate: Boolean,
+)
+
+internal val VibeHostOverview.runnerAction: String? get() = when {
+    installed || busy || !connected || runner?.canInstall == false || runner == null && error.isNotEmpty() -> null
+    runner?.installedVersion.isNullOrEmpty() -> t("vibe.install")
+    else -> t("vibe.runner_reinstall")
+}
+
+internal val VibeHostOverview.runnerNotice: String get() = when {
+    busy -> t("files.loading")
+    runner == null -> error.ifEmpty { t("vibe.consent") }
+    runner.installedVersion.isEmpty() -> t("vibe.consent")
+    runner.installedVersion == "?" -> tr("vibe.runner_unknown", runner.bundledVersion)
+    runner.updateAvailable -> tr("vibe.runner_update", runner.installedVersion, runner.bundledVersion)
+    runner.canInstall -> tr("vibe.runner_different", runner.bundledVersion)
+    else -> tr("vibe.runner_newer", runner.installedVersion, runner.bundledVersion)
+}
+
+internal val VibeHostOverview.runnerConsent: String get() =
+    listOf(runnerNotice, t("vibe.consent")).distinct().joinToString("\n")
 
 // The core validates the metrics version and converts only live clocks to device time.
 @Serializable internal data class VibeTiming(

@@ -80,7 +80,16 @@ fn catalogs() -> &'static [HashMap<String, String>] {
     CATALOGS.get_or_init(|| {
         catalog::LOCALES
             .iter()
-            .map(|(_, json)| serde_json::from_str(json).expect("validated UI catalog"))
+            .zip(catalog::CORE)
+            .map(|((_, json), extra)| {
+                let mut messages: HashMap<String, String> =
+                    serde_json::from_str(json).expect("validated UI catalog");
+                messages.extend(
+                    serde_json::from_str::<HashMap<String, String>>(extra)
+                        .expect("validated core UI catalog"),
+                );
+                messages
+            })
             .collect()
     })
 }

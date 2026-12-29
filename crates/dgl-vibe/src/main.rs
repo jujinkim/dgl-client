@@ -19,6 +19,14 @@ fn run() -> Result<()> {
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
+        // Also read as data by the bootstrap. Never run an unfamiliar binary to query its version.
+        [cmd] if cmd == "--version" => {
+            println!(
+                "{}",
+                concat!("DGL-VIBE-RUNNER:", env!("CARGO_PKG_VERSION"), "!")
+            );
+            Ok(())
+        }
         [cmd, mux, session_mux] if cmd == "serve" => host::serve(
             serde_json::from_str(mux)?,
             serde_json::from_str(session_mux)?,
