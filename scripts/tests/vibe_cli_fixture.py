@@ -626,9 +626,12 @@ for line in sys.stdin:
         again = params['input'][0]['text'].startswith('All agents you started have ended')
         scope['turnId'] = 'again' if again else 'turn'
         send(id=ident, result=dict(turn=dict(id=scope['turnId'])))
-        # Codex 0.180 queues SessionStart on thread/start and thread/resume.
-        # It runs on the first turn, before the first model request.
+        # Codex 0.180 can compact a long thread before the queued SessionStart.
         send(method='turn/started', params=dict(threadId=session, turn=dict(id=scope['turnId'])))
+        if resumed and scenario == 'contract' and not again:
+            compact = dict(scope, item=dict(type='contextCompaction', id='compact'))
+            send(method='item/started', params=compact)
+            send(method='item/completed', params=compact)
         if scenario != 'silent-start' and not again:
             session_start()
         prompt(params['input'][0]['text'])

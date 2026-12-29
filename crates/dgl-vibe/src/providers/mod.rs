@@ -237,7 +237,7 @@ impl Session {
         Ok(Self::connected(agent, path, opts, Box::new(wire)))
     }
     fn connected(agent: &'static str, path: &Path, opts: Options, wire: Box<dyn Peer>) -> Self {
-        let codex = codex::State::new(opts.profile.s("effort"));
+        let codex = codex::State::new(&opts);
         Self {
             agent,
             cwd: path.to_owned(),
@@ -333,6 +333,8 @@ impl Session {
         if let Some(end) = self.hook_deadline {
             if self.wire.consume(self.agent)? {
                 self.hook_deadline = None;
+            } else if !required && self.codex.compacting() {
+                require(Instant::now() < end, "timeout")?;
             } else {
                 require(
                     !required && Instant::now() < end,

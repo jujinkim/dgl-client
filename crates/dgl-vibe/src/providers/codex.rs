@@ -9,11 +9,19 @@ pub(super) const REQUESTS: [&str; 4] = [
     "item/tool/requestUserInput",
 ];
 const REST: &str = "All agents you started have ended. Read what they report, check what changed and give the final answer. Do not start new agents for it.";
+const HOOK_WAIT: Duration = Duration::from_secs(25);
+const COMPACTION_WAIT: Duration = Duration::from_secs(300);
+
+struct InitialCompaction {
+    id: String,
+    finished: bool,
+}
 
 #[derive(Default)]
 pub(super) struct State {
     turn: String,
     resumed: bool,
+    initial_compaction: Option<InitialCompaction>,
     items: HashMap<(String, String), Value>,
     buckets: Value,
     effort: Option<String>,
@@ -26,12 +34,20 @@ pub(super) struct State {
     past: HashSet<String>,
 }
 impl State {
-    pub(super) fn new(effort: &str) -> Self {
+    pub(super) fn new(opts: &Options) -> Self {
+        let effort = opts.profile.s("effort");
         Self {
+            resumed: !opts.session.is_empty(),
             effort: (!effort.is_empty()).then(|| effort.to_owned()),
             buckets: json!({}),
             ..Default::default()
         }
+    }
+
+    pub(super) fn compacting(&self) -> bool {
+        self.initial_compaction
+            .as_ref()
+            .is_some_and(|c| !c.finished)
     }
 }
 
@@ -195,7 +211,6 @@ impl Session {
                 self.codex.effort = Some("ultra".into());
             }
         }
-        self.codex.resumed = !self.opts.session.is_empty();
         let thread = self.codex_thread(options, sink)?;
         let id = identifier(&thread["thread"]["id"])?;
         require(
@@ -286,7 +301,7 @@ impl Session {
     }
     pub(super) fn codex_submit(&mut self, prompt: &str, sink: &mut dyn Sink) -> Result<()> {
         self.begin(prompt, sink)?;
-        self.hook_deadline = Some(Instant::now() + Duration::from_secs(25));
+        self.hook_deadline = Some(Instant::now() + HOOK_WAIT);
         Ok(())
     }
     pub(super) fn codex_steer(&mut self, seq: i64, text: &str) -> Result<()> {
@@ -306,7 +321,7 @@ impl Session {
         };
         quota::codex(&self.codex.buckets)
     }
-    fn scope(&mut self, p: &Value, completed: bool) -> Result<()> {
+    fn scope(&self, p: &Value, completed: bool) -> Result<()> {
         let turn = if completed {
             p["turn"].s("id")
         } else {
@@ -317,8 +332,51 @@ impl Session {
                 && p["threadId"] == self.opts.session
                 && turn == self.codex.turn,
             "protocol",
-        )?;
-        self.check_hook(true)
+        )
+    }
+    // On resume Codex may need a model call to compact history before it runs
+    // SessionStart. Keep waiting for proof without publishing any of these events.
+    fn initial_compaction(&mut self, method: &str, p: &Value) -> Result<bool> {
+        if self.hook_deadline.is_none() || !self.codex.resumed {
+            return Ok(false);
+        }
+        if self.codex.compacting() {
+            match method {
+                // On a failed compact Codex may echo the input before reporting
+                // the failure. Never treat this as a refusal permitting replay.
+                "item/started" | "item/completed" if p["item"]["type"] == "userMessage" => {
+                    return Ok(true);
+                }
+                "error" if p.flag("willRetry") => return Ok(true),
+                "error" => return Err(Problem("provider")),
+                "turn/completed" if p["turn"]["status"] == "failed" => {
+                    return Err(Problem("provider"));
+                }
+                _ => (),
+            }
+        }
+        if !matches!(method, "item/started" | "item/completed")
+            || p["item"]["type"] != "contextCompaction"
+        {
+            return Ok(false);
+        }
+        let id = identifier(&p["item"]["id"])?;
+        if let Some(first) = &mut self.codex.initial_compaction {
+            require(first.id == id, "protocol")?;
+            // Duplicates must never extend either deadline.
+            if method == "item/completed" && !first.finished {
+                first.finished = true;
+                self.hook_deadline = Some(Instant::now() + HOOK_WAIT);
+            }
+        } else {
+            require(method == "item/started", "protocol")?;
+            self.codex.initial_compaction = Some(InitialCompaction {
+                id: id.to_owned(),
+                finished: false,
+            });
+            self.hook_deadline = Some(Instant::now() + COMPACTION_WAIT);
+        }
+        Ok(true)
     }
     fn foreign(&self, p: &Value) -> bool {
         nonempty(p.s("threadId")) && p["threadId"] != self.opts.session
@@ -335,10 +393,10 @@ impl Session {
                 self.opts.native && self.crew.contains(p.s("threadId")),
                 "protocol",
             )?;
-            self.check_hook(true)?;
         } else {
             self.scope(p, false)?;
         }
+        self.check_hook(true)?;
         let key = identifier(&p["itemId"])?;
         if method == "item/tool/requestUserInput" {
             let items = input::forms(p, input::Format::Codex)?;
@@ -443,6 +501,10 @@ impl Session {
             )
         {
             self.scope(p, method == "turn/completed")?;
+            if self.initial_compaction(method, p)? {
+                return Ok(());
+            }
+            self.check_hook(true)?;
             self.codex_event(method, p, sink)?;
         }
         Ok(())

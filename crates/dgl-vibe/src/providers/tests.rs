@@ -74,6 +74,99 @@ fn scope() -> Value {
 }
 
 #[test]
+fn codex_can_compact_on_resume_before_session_start() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.codex()?;
+    let mut p = scope();
+    p["item"] = json!({"type":"contextCompaction","id":"compact"});
+    let original = s.hook_deadline.unwrap();
+    s.codex_notice("item/started", &p, &mut ())?;
+    let compact = s.hook_deadline.unwrap();
+    assert!(compact > original);
+    s.codex_notice("item/started", &p, &mut ())?;
+    let mut retry = scope();
+    retry["willRetry"] = json!(true);
+    s.codex_notice("error", &retry, &mut ())?;
+    assert_eq!(s.hook_deadline, Some(compact));
+    s.codex_notice("item/completed", &p, &mut ())?;
+    assert!(s.hook_deadline.unwrap() < compact);
+    let after = s.hook_deadline;
+    s.codex_notice("item/completed", &p, &mut ())?;
+    assert_eq!(s.hook_deadline, after);
+    assert!(!s.seen("tool", "compact"));
+    *mock.proof.borrow_mut() = Some("Codex");
+    let mut answer = scope();
+    answer["delta"] = json!("continued");
+    s.codex_notice("item/agentMessage/delta", &answer, &mut ())?;
+    assert_eq!(s.text, "continued");
+    assert!(s.hook_deadline.is_none() && mock.proof.borrow().is_none());
+    assert_eq!(s.calls, 1);
+    Ok(())
+}
+
+#[test]
+fn codex_compaction_failure_does_not_imply_a_broken_hook_or_allow_replay() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.codex()?;
+    let mut p = scope();
+    p["item"] = json!({"type":"contextCompaction","id":"compact"});
+    s.codex_notice("item/started", &p, &mut ())?;
+    p["item"] = json!({"type":"userMessage","id":"echo"});
+    for method in ["item/started", "item/completed"] {
+        s.codex_notice(method, &p, &mut ())?;
+    }
+    let mut err = scope();
+    err.merge(json!({"willRetry":false,"error":{"codexErrorInfo":"usageLimitExceeded"}}));
+    assert_eq!(
+        s.codex_notice("error", &err, &mut ()),
+        Err(Problem("provider"))
+    );
+    assert_eq!(s.calls, 1);
+    assert!(s.text.is_empty() && mock.output.borrow().is_empty());
+    s.hook_deadline = Some(Instant::now());
+    assert_eq!(s.check_hook(false), Err(Problem("timeout")));
+    Ok(())
+}
+
+#[test]
+fn codex_compaction_is_scoped_and_never_proves_the_hook() -> Result<()> {
+    let mock = Mock::default();
+    let mut s = mock.codex()?;
+    let mut cards = Cards::default();
+    let mut p = scope();
+    p["item"] = json!({"type":"contextCompaction","id":"compact"});
+    let mut wrong = p.clone();
+    wrong["turnId"] = json!("other");
+    assert_eq!(
+        s.codex_notice("item/started", &wrong, &mut cards),
+        Err(Problem("protocol"))
+    );
+    s.codex_notice("item/started", &p, &mut cards)?;
+    wrong = p.clone();
+    wrong["item"]["id"] = json!("other");
+    assert_eq!(
+        s.codex_notice("item/completed", &wrong, &mut cards),
+        Err(Problem("protocol"))
+    );
+    let mut request = scope();
+    request["command"] = json!("example");
+    assert_eq!(
+        s.codex_request(codex::REQUESTS[0], &request, &mut cards),
+        Err(Problem("codex_session"))
+    );
+    s.codex_notice("item/completed", &p, &mut cards)?;
+    p["item"] = json!({"type":"agentMessage","text":"unverified"});
+    assert_eq!(
+        s.codex_notice("item/completed", &p, &mut cards),
+        Err(Problem("codex_session"))
+    );
+    assert!(s.text.is_empty() && cards.0.is_empty());
+    s.hook_deadline = Some(Instant::now());
+    assert_eq!(s.check_hook(false), Err(Problem("codex_session")));
+    Ok(())
+}
+
+#[test]
 fn codex_requires_its_own_proof_before_any_answer_or_permission() -> Result<()> {
     let mock = Mock::default();
     let mut s = mock.codex()?;
