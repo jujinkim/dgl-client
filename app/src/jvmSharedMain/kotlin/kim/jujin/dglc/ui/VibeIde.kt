@@ -120,10 +120,11 @@ import kim.jujin.dglc.ui.VibeScreen.*
                             Logs -> t("vibe.logs")
                             else -> chat?.name.orEmpty().ifEmpty { t("vibe.new") }
                         }
-                        Box(Modifier.weight(1f)) {
-                            ProjectPicker(model, openingLog?.source ?: title.takeUnless { switching })
-                        }
                         if (screen != Home || search) VIcon(UiIcons.arrowLeft, t("vibe.previous"), click = ::previous)
+                        ProjectTitle(openingLog?.source ?: title.takeUnless { switching }, Modifier.weight(1f)) {
+                            focus.clearFocus()
+                            openSection(Projects)
+                        }
                     }
                     VIcon(UiIcons.search, t("vibe.search"), search) { search = !search; query = "" }
                 }
@@ -254,7 +255,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
     }
     if (panel == Approval || !wide && (panel == Models || panel == Projects || panel == Usage || panel == Team)) {
         ModalBottomSheet(onDismissRequest = ::dismissPopup,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = panel == Models || panel == Team)) {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = panel == Models || panel == Team || panel == Projects)) {
             Column(if (panel == Models) Modifier.fillMaxWidth().height(height * 0.8f) else size) {
                 when (panel) {
                     Models -> ModelPicker()

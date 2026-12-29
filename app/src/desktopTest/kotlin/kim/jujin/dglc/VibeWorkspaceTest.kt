@@ -142,9 +142,10 @@ class VibeWorkspaceTest {
         val profile = buildJsonObject { put("model", "long-model".repeat(30)) }
         val ready = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
             conversations = listOf(VibeConversation("c", profile = profile)),
+            usage = vibeJson.decodeFromString<VibeHostOverview>(usageState).usage,
             references = VibeReferences(id = "files", paths = listOf("src/".repeat(60))))
         for (running in listOf(false, true)) {
-            for ((width, height, scale) in listOf(Triple(280, 132, 1f), Triple(320, 240, 2f), Triple(360, 460, 1.5f),
+            for ((width, height, scale) in listOf(Triple(280, 132, 1f), Triple(320, 240, 2f), Triple(320, 320, 1f), Triple(360, 460, 1.5f),
                 Triple(448, 192, 1f), Triple(640, 88, 1f), Triple(840, 480, 1f))) {
                 val view = VibeMemory()
                 view.host = "lab"
@@ -161,6 +162,7 @@ class VibeWorkspaceTest {
                     }
                     val size = "$width x $height ($scale)"
                     val rows = has("@")
+                    if (height == 320) assertFalse(has(t("vibe.usage_remaining")), size)
                     val field = nodes.single { it.config.contains(SemanticsActions.SetText) }.boundsInRoot
                     // Heights that leave one row keep only the draft and its essential controls.
                     val labels = buildList {
@@ -400,8 +402,12 @@ class VibeWorkspaceTest {
             inspectVibePanel(width, height, scale, content) { nodes ->
                 val mode = nodes.described(t("vibe.switch_manual")).single()
                 val gear = nodes.described(t("common.settings")).single()
+                val back = nodes.described(t("vibe.previous")).single().boundsInRoot
+                val title = nodes.described("Workspace · lab").single().boundsInRoot
                 assertEquals(0f, mode.boundsInRoot.left)
                 assertEquals(width.toFloat(), gear.boundsInRoot.right)
+                assertTrue(mode.boundsInRoot.right <= back.left && back.right <= title.left)
+                assertTrue(listOf(back, title).all { it.width >= 48 && it.height >= 48 })
                 assertTrue(nodes.withText(chat.name).any { it.boundsInRoot.top <= 32 })
                 val buttons = nodes.filter { it.boundsInRoot.bottom == height.toFloat() &&
                     it.config.contains(SemanticsActions.OnClick) }.sortedBy { it.boundsInRoot.left }
@@ -431,6 +437,78 @@ class VibeWorkspaceTest {
             nodes.described(t("vibe.home_logs")).single().press()
         }
         assertEquals(VibeScreen.HomeLogs, view.screen)
+    }
+
+    @Test fun phoneTitleOpensProjectsAndStartsADraftOnTheChosenHost() = withIdeModel { model ->
+        val view = VibeMemory()
+        val lab = client()
+        val build = client("build")
+        view.bind(lab)
+        view.bind(build)
+        val longName = "Dashboard".repeat(10)
+        val state = VibeHostOverview(connected = true, installed = true, project = "p", conversation = "c",
+            projects = listOf(VibeProject("p", "Workspace")), conversations = listOf(VibeConversation("c", "Existing")))
+        // Same project ID on another host, saved before the active project with an old name.
+        model.local.value = LocalState(preferences = Preferences(vibeRecent = mapOf(
+            "build" to listOf(RecentProject("p", "Old name")), "lab" to listOf(RecentProject("p", "Workspace")))))
+        view.host = "lab"
+        view.accept("lab", state)
+        val other = state.copy(projects = listOf(VibeProject("p", longName)))
+        view.accept("build", other)
+        val ide: @Composable () -> Unit = { view.Ide(model, {}, {}, {}) }
+        fun SemanticsNode.press() = assertTrue(config[SemanticsActions.OnClick].action!!.invoke())
+        inspectVibePanel(390, 800, content = ide) { nodes ->
+            nodes.filter { it.boundsInRoot.top < 48 }.vibeControl(t("vibe.home")).press()
+        }
+        assertEquals(VibeScreen.Projects, view.popup)
+        view.back()
+        assertEquals(VibeScreen.Home, view.screen)
+        view.go(VibeScreen.Chat)
+        val draft = TextFieldValue("unsent", TextRange(1, 4))
+        view.editDraft(view.key, draft)
+        view.search = true
+        view.query = "unrelated message"
+        fun openPanel() {
+            inspectVibePanel(390, 800, content = ide) { it.vibeControl("Existing").press() }
+            assertEquals(VibeScreen.Projects, view.popup)
+        }
+        openPanel()
+        val list: @Composable () -> Unit = { view.ProjectList(model, {}) }
+        for ((width, scale) in listOf(320 to 2f, 720 to 1f)) {
+            inspectVibePanel(width, 700, scale, list) { nodes ->
+                val active = nodes.vibeControl("Workspace").boundsInRoot
+                val existing = nodes.vibeControl("Existing").boundsInRoot
+                val target = nodes.vibeControl(longName).boundsInRoot
+                assertTrue(active.bottom <= existing.top && existing.bottom <= target.top)
+                assertTrue(nodes.withText("Old name").isEmpty())
+                val actions = nodes.withText("＋ ${t("vibe.new")}").sortedBy { it.boundsInRoot.top }
+                assertEquals(2, actions.size)
+                for ((row, action) in listOf(active, target).zip(actions)) {
+                    val button = action.boundsInRoot
+                    assertTrue(button.left >= row.right && button.center.y in row.top..row.bottom)
+                    assertTrue(listOf(row, button).all { it.width >= 48 && it.height >= 48 && it.right <= width })
+                }
+            }
+        }
+        view.back()
+        assertEquals("unrelated message", view.query)
+        assertEquals(draft, view.drafts[view.key])
+        openPanel()
+        inspectVibePanel(320, 640, content = list) {
+            it.described("${t("vibe.new")} · $longName · build").single().press()
+        }
+        assertNull(view.popup)
+        assertFalse(view.search)
+        assertEquals("", view.query)
+        assertEquals(VibeTab(VibeScreen.Chat, "build", "p", ""), view.requestedPage)
+        view.submitSelection()
+        view.accept("build", other.copy(ack = "request-1", conversation = ""))
+        assertTrue(view.canSubmit)
+        assertEquals("build:p:", view.key)
+        assertEquals(draft, view.drafts["lab:p:c"])
+        assertNull(view.drafts[view.key])
+        assertTrue(lab.requests.isEmpty())
+        assertEquals(1, build.requests.size)
     }
 
     @Test fun tabletSideToolsKeepTheEmptyEditorAndSplitGroupsOnScreen() = withIdeModel { model ->

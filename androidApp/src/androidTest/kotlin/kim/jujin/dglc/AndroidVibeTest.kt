@@ -252,18 +252,20 @@ class AndroidVibeTest {
 
     private fun checkIdeTools(scenario: ActivityScenario<MainActivity>, sample: Sample) {
         val wide = wideWorkspace
+        // Settings already show both columns at 680dp, before the workspace switches to tabs.
+        val narrowSettings = instrumentation.targetContext.resources.configuration.screenWidthDp < 680
         val back = { instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) }
         if (!wide) awaitNode(t("common.more"),true)
         awaitNode(t("vibe.setup"),true)
         awaitNode(t("vibe.agent_connections"))
-        if (!wide) awaitNode(t("vibe.agent_connections"),true)
+        if (narrowSettings) awaitNode(t("vibe.agent_connections"),true)
         awaitNode("Codex")
         capture("settings")
-        if (!wide) back()
+        if (narrowSettings) back()
         awaitNode(t("vibe.models_roles"), true)
         checkSetupImport(scenario, sample, back)
         back()
-        if (!wide) {
+        if (narrowSettings) {
             awaitNode(t("vibe.models_roles"))
             back()
         }
@@ -287,6 +289,31 @@ class AndroidVibeTest {
         }
         if (InstrumentationRegistry.getArguments().getString("dgl.vibe.ime")=="true")
             awaitNode("연결 복구 · セッション")
+    }
+
+    private fun checkProjectSheet() {
+        val automation = instrumentation.uiAutomation
+        awaitNode("DGL · Mac Studio", true)
+        val newChat = t("vibe.new")
+        awaitNode("$newChat · Dashboard · Mac Studio")
+        capture("projects")
+        automation.clearCache()
+        val root = automation.rootInActiveWindow
+        val minTouch = (48 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
+        fun bounds(label: String): android.graphics.Rect {
+            val node = checkNotNull(find(root, label, true)) { label }
+            val rect = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+            assertTrue("$label $rect", node.isVisibleToUser && rect.width() >= minTouch && rect.height() >= minTouch)
+            return rect
+        }
+        for (label in listOf("DGL · Mac Studio", "Dashboard · Mac Studio")) {
+            val project = bounds(label)
+            val start = bounds("$newChat · $label")
+            assertTrue(project.right <= start.left && start.centerY() in project.top..project.bottom)
+        }
+        assertTrue(bounds("DGL · Mac Studio").bottom <= bounds("Reconnect after sleep").top)
+        automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        awaitNode(t("vibe.approval") + " 1")
     }
 
     private fun checkPhoneNavigation() {
@@ -326,6 +353,7 @@ class AndroidVibeTest {
         val minTouch = (48 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
         scenario.onActivity { it.window.insetsController?.show(ime) }
         Thread.sleep(450)
+        var last = "IME not visible"
         repeat(70) {
             var top = 0
             scenario.onActivity {
@@ -341,10 +369,10 @@ class AndroidVibeTest {
                 val root = automation.rootInActiveWindow
                 val field = editable(root)
                 val controls = listOf(field, find(root, t("vibe.stop"), clickable = true))
-                if (field?.isFocused == true && controls.all { node ->
-                    val rect = android.graphics.Rect()
-                    node?.getBoundsInScreen(rect)
-                    node?.isVisibleToUser == true && rect.width() >= minTouch && rect.height() >= minTouch && rect.bottom <= top
+                val bounds = controls.map { node -> android.graphics.Rect().also { node?.getBoundsInScreen(it) } }
+                last = "IME top=$top minTouch=$minTouch focus=${field?.isFocused} visible=${controls.map { it?.isVisibleToUser }} bounds=$bounds"
+                if (field?.isFocused == true && controls.all { it?.isVisibleToUser == true } && bounds.all { rect ->
+                    rect.width() >= minTouch && rect.height() >= minTouch && rect.bottom <= top
                 }) {
                     capture(name)
                     return
@@ -352,7 +380,7 @@ class AndroidVibeTest {
             }
             Thread.sleep(80)
         }
-        error("The composer and stop action must both remain above the keyboard")
+        error("The composer and stop action must both remain above the keyboard ($last)")
     }
     private fun awaitOrientation(orientation: Int) {
         runBlocking {
@@ -502,7 +530,7 @@ class AndroidVibeTest {
     }
 
     private fun firstMessage(sample: Sample) {
-        val newChat = "＋ ${t("vibe.new")}"
+        val newChat = if (wideWorkspace) "＋ ${t("vibe.new")}" else "${t("vibe.new")} · DGL · Mac Studio"
         fun start() {
             val automation = instrumentation.uiAutomation
             automation.clearCache()
@@ -658,6 +686,8 @@ class AndroidVibeTest {
         // Deliver the old file list with an acknowledged project selection, also on split screens.
         scenario.onActivity { it.window.insetsController?.hide(android.view.WindowInsets.Type.ime()) }
         awaitNode("DGL · Mac Studio", true)
+        if (wideWorkspace) awaitNode(t("vibe.manage_projects"))
+        else awaitNode("${t("vibe.new")} · Dashboard · Mac Studio")
         awaitNode("Dashboard · Mac Studio", true)
         awaitNode("Dashboard · Mac Studio")
         assertEquals("1", sample.selection?.getString("project"))
@@ -666,6 +696,22 @@ class AndroidVibeTest {
         val root = automation.rootInActiveWindow
         assertNull(find(root, "docs/start.md"))
         assertNull(find(root, "private @start"))
+        if (!wideWorkspace) {
+            // Open a new DGL draft directly from Dashboard, then return to the original conversation.
+            awaitNode("Dashboard · Mac Studio", true)
+            awaitNode("${t("vibe.new")} · DGL · Mac Studio", true)
+            awaitNode("DGL · Mac Studio")
+            awaitNode(t("vibe.new"))
+            val request = checkNotNull(sample.selection)
+            assertEquals("0", request.getString("project"))
+            assertFalse(request.getBoolean("latest"))
+            assertEquals("", request.getString("conversation"))
+            automation.clearCache()
+            assertNull(find(automation.rootInActiveWindow, "private @start"))
+            awaitNode("DGL · Mac Studio", true)
+            awaitNode("Reconnect after sleep", true)
+            awaitNode("private @start")
+        }
         assertNull(sample.lastSend)
         assertTrue(sample.writes.isEmpty())
     }
@@ -1037,6 +1083,12 @@ class AndroidVibeTest {
                     return@use
                 }
                 capture("home")
+                if (ide && !wideWorkspace) {
+                    awaitNode(t("vibe.home"), true)
+                    awaitNode("${t("vibe.new")} · DGL · Mac Studio")
+                    instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                    awaitNode(t("vibe.home_logs"))
+                }
                 awaitNode("Reconnect after sleep",true)
                 if (messages) {
                     awaitNode(t("vibe.approval")+" 0")
@@ -1061,6 +1113,7 @@ class AndroidVibeTest {
                     return@use
                 }
                 capture("chat")
+                if (ide && !wideWorkspace) checkProjectSheet()
                 checkPhoneNavigation()
                 if (InstrumentationRegistry.getArguments().getString("dgl.vibe.first")=="true") {
                     firstMessage(sample)

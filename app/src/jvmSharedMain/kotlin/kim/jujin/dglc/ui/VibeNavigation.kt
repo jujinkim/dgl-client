@@ -158,25 +158,30 @@ internal fun VibeMemory.openSection(to: VibeScreen) {
     }
 }
 
-@Composable internal fun VibeMemory.ProjectPicker(model: AppModel, title: String? = null) {
+@Composable internal fun VibeMemory.ProjectTitle(title: String?, modifier: Modifier = Modifier, click: () -> Unit) {
+    val projectsLabel = t("vibe.projects")
+    Row(modifier.height(VibeTarget).semantics {
+        if (!onHome && !loadingPage && project != null)
+            contentDescription = "${project?.name} · ${clients[host]?.host?.alias ?: host}"
+    }.clickable(role = Role.Button, onClickLabel = projectsLabel, onClick = click)
+        .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val name = if (onHome || loadingPage) projectsLabel else project?.name ?: projectsLabel
+        val twoLines = title != null && !onHome && LocalDensity.current.fontScale <= 1.3f
+        Column(Modifier.weight(1f, fill = title != null)) {
+            if (twoLines) Text(name, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
+            Text(title ?: name, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 18.sp,
+                fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Icon(UiIcons.chevronDown, null, Modifier.size(20.dp))
+    }
+}
+
+@Composable internal fun VibeMemory.ProjectPicker(model: AppModel) {
     val local by model.local.collectAsState()
     var open by remember { mutableStateOf(false) }
     Box {
-        Row(Modifier.height(VibeTarget).semantics {
-            if (!onHome && !loadingPage && project != null)
-                contentDescription = "${project?.name} · ${clients[host]?.host?.alias ?: host}"
-        }.clickable(role = Role.Button) { open = true }
-            .padding(horizontal = 8.dp),verticalAlignment = Alignment.CenterVertically) {
-            val name = if (onHome || loadingPage) t("vibe.projects") else project?.name ?: t("vibe.projects")
-            val twoLines = title != null && !onHome && LocalDensity.current.fontScale <= 1.3f
-            Column(Modifier.weight(1f, fill = title != null)) {
-                if (twoLines) Text(name, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
-                Text(title ?: name, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 18.sp,
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Icon(UiIcons.chevronDown,null,Modifier.size(20.dp))
-        }
+        ProjectTitle(null) { open = true }
         DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.widthIn(max = 360.dp).heightIn(max = 384.dp)) {
             for (id in (local.preferences.vibeRecent.keys + hosts.keys).distinct()) {
                 val alias = local.hosts.find { it.id == id }?.alias ?: clients[id]?.host?.alias ?: continue

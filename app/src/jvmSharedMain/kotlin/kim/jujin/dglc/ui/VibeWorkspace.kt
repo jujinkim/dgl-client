@@ -33,6 +33,10 @@ internal fun VibeSummary.priority() = when {
     else -> 4
 }
 internal fun VibeMemory.openProject(id: String, project: String, conversation: String? = null) {
+    if (!tabs.wide && popup == Projects) {
+        search = false
+        query = ""
+    }
     go(Chat, switching = true)
     host = id
     warning = ""
@@ -235,6 +239,55 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
     }
 }
 
+private data class ListedProject(val hostId: String, val alias: String, val id: String, val name: String, val active: Boolean)
+
+private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<ListedProject> = buildList {
+    // A search belongs to the page behind the sheet. Dismissing the sheet keeps it intact.
+    val filter = if (mobile && popup == Projects) "" else query
+    for (hostId in local.preferences.vibeRecent.keys + hosts.keys) {
+        val alias = local.hosts.find { it.id == hostId }?.alias ?: clients[hostId]?.host?.alias ?: continue
+        // Keep recent order, but use live names when available.
+        val names = linkedMapOf<String, String>()
+        for (p in local.preferences.vibeRecent[hostId].orEmpty()) names[p.id] = p.name
+        for (p in hosts[hostId]?.projects.orEmpty()) names[p.id] = p.name
+        for ((id, name) in names) {
+            if (!name.contains(filter, true)) continue
+            val entry = ListedProject(hostId, alias, id, name, hostId == host && id == overview.project)
+            if (mobile && entry.active) add(0, entry) else add(entry)
+        }
+    }
+}
+
+@Composable private fun VibeMemory.ProjectHeader(p: ListedProject, mobile: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val label = "${p.name} · ${p.alias}"
+    Row(Modifier.fillMaxWidth().background(if (p.active) colors.surfaceContainer else colors.surface),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).heightIn(min = VibeTarget)
+            .semantics {
+                selected = p.active
+                if (mobile) contentDescription = label
+            }
+            .clickable(role = Role.Button) { openProject(p.hostId, p.id) }
+            .padding(horizontal = VibeInset, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                UiGlyph(if (p.active) UiIcons.chevronDown else UiIcons.chevronRight)
+                Text(p.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            VLabel(p.alias, Modifier.padding(start = 16.dp))
+        }
+        if (mobile) {
+            val newChat = t("vibe.new")
+            VerticalDivider(Modifier.height(22.dp))
+            VAction("＋ $newChat", maxLines = 2, modifier = Modifier.widthIn(max = 144.dp)
+                .semantics { contentDescription = "$newChat · $label" }) {
+                openProject(p.hostId, p.id, "")
+            }
+        }
+    }
+}
+
 @Composable internal fun VibeMemory.ProjectList(model: AppModel, edit: (HostProfile?) -> Unit) {
     val local by model.local.collectAsState()
     val state = overview
@@ -244,43 +297,22 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
     val trust = client?.trustRequest?.collectAsState()?.value
     val status = client?.status?.collectAsState()?.value
     val colors = MaterialTheme.colorScheme
+    val mobile = !tabs.wide
     LazyColumn(Modifier.fillMaxSize().background(colors.surface)) {
-        if (popup != Projects && !tabs.wide) item { VHeading(t("vibe.projects")) }
-        for (id in (local.preferences.vibeRecent.keys + hosts.keys).distinct()
-            .filter { id -> id in clients || local.hosts.any { it.id == id } }) {
-            val alias = local.hosts.find { it.id == id }?.alias ?: clients[id]?.host?.alias ?: id
-            val live = hosts[id]?.projects.orEmpty().associateBy { it.id }
-            val projects = local.preferences.vibeRecent[id].orEmpty().map {
-                live[it.id]?.let { current -> RecentProject(current.id, current.name) } ?: it
-            } + live.values.map { RecentProject(it.id,it.name) }
-            for (p in projects.distinctBy { it.id }.filter { it.name.contains(query,true) }) {
-                val active = id == host && p.id == state.project
-                item {
-                    Column(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
-                        .background(if (active) colors.surfaceContainer else colors.surface)
-                        .semantics { selected = active }.clickable(role = Role.Button) { openProject(id, p.id) }
-                        .padding(horizontal = VibeInset, vertical = 6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            UiGlyph(if (active) UiIcons.chevronDown else UiIcons.chevronRight)
-                            Text(p.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        VLabel(alias, Modifier.padding(start = 16.dp))
-                    }
-                }
-                if (active) {
-                    items(state.conversations) { c ->
-                        ProjectRow((if (c.archived > 0) "◌  " else "") + c.name, c.id == state.conversation,
-                            Modifier.fillMaxWidth(), indent = VibeInset + 16.dp) { openProject(id, p.id, c.id) }
-                    }
-                    item {
-                        VAction("＋ ${t("vibe.new")}", modifier = Modifier.fillMaxWidth()
-                            .padding(start = VibeInset + 16.dp, end = VibeInset)) { openProject(id, p.id, "") }
-                    }
-                }
+        if (mobile) item { VHeading(t("vibe.projects")) }
+        for (p in listedProjects(local, mobile)) {
+            item { ProjectHeader(p, mobile) }
+            if (!p.active) continue
+            items(state.conversations) { c ->
+                ProjectRow((if (c.archived > 0) "◌  " else "") + c.name, c.id == state.conversation,
+                    Modifier.fillMaxWidth(), indent = VibeInset + 16.dp) { openProject(p.hostId, p.id, c.id) }
+            }
+            if (!mobile) item {
+                VAction("＋ ${t("vibe.new")}", modifier = Modifier.fillMaxWidth()
+                    .padding(start = VibeInset + 16.dp, end = VibeInset)) { openProject(p.hostId, p.id, "") }
             }
         }
-        if (popup != Projects && tabs.wide) {
+        if (popup != Projects && !mobile) {
             item { VAction(t("vibe.manage_projects"),modifier=Modifier.fillMaxWidth()) { go(Projects) } }
             return@LazyColumn
         }

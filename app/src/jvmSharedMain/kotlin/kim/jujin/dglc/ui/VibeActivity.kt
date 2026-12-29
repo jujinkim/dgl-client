@@ -191,6 +191,7 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
     val available = height - (if (narrow) VibeTarget else 0.dp) - (if (progress != null) VibeTarget else 0.dp) -
         (if (reference?.key == key) 68.dp else 0.dp)
     val inline = available < 192.dp * scale
+    val short = available < 280.dp * scale
     if (!inline) {
         Row(Modifier.fillMaxWidth().background(colors.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
             ChatShortcut("${t("vibe.tasks")} ${s.tasks.count { it.status=="done" }}/${s.tasks.size}") { showScreen(Tasks) }
@@ -202,8 +203,8 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             if (!running && chat != null) ChatMenu()
         }
         HorizontalDivider()
-        // Wide screens keep it in the bar below the work, whatever page is open.
-        if (!tabs.wide && overview.usage.isNotEmpty()) {
+        // On short phones the three usage lines can squeeze Stop and Send below 48dp.
+        if (!tabs.wide && !short && s.usage.isNotEmpty()) {
             UsageStrip(host)
             HorizontalDivider()
         }
@@ -328,8 +329,8 @@ internal fun startHint(profile: String, state: VibeHostOverview?) = t(when {
             .border(1.dp,colors.outlineVariant).padding(horizontal = VibeGap)) {
             // Keep the field in the same composition slot across rotations and inset animations.
             key(key) {
-                if (!inline && available >= 280.dp * scale) AsideHint()
-                DraftField(focus, inline, available < 280.dp * scale, narrow, enterSends, onEnterSendsChange,
+                if (!short) AsideHint()
+                DraftField(focus, inline, short, narrow, enterSends, onEnterSendsChange,
                     primary, permission, inlinePaths = width >= 320.dp) {
                     VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                         if (startReference()) focus.requestFocus()

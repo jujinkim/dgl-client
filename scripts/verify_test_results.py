@@ -17,6 +17,7 @@ TESTS = {
                        'backLeavesOneLevelAtATimeInsideTheSettingsDialog'],
     'VibeWorkspaceTest': ['ideDocksAdaptWithoutReplacingSavedToolsOrSplitGroups',
                           'phoneSectionsUseTheActiveTitleAndReturnToTheOpenFileAndDraft',
+                          'phoneTitleOpensProjectsAndStartsADraftOnTheChosenHost',
                           'tabletSideToolsKeepTheEmptyEditorAndSplitGroupsOnScreen',
                           'onlyChatsWhoseQuestionsAreDrawnCountAsSeen',
                           'composerReservesTouchTargetsInNarrowSplitAndInlineLayouts',
