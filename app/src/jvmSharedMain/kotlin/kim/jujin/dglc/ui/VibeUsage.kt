@@ -15,16 +15,23 @@ import kim.jujin.dglc.core.*
 import kim.jujin.dglc.ui.VibeScreen.*
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 // Tokens and remaining quota of every agent on a host, always side by side.
 
-private fun withClock(label: String, seconds: Double): String {
+private val resetTime = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+private val resetDateTime = DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.ROOT)
+
+private fun withClock(label: String, seconds: Double, nowMs: Long): String {
     if (!seconds.isFinite() || seconds <= 0 || seconds >= Long.MAX_VALUE / 1000.0) return label
-    val time = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date((seconds * 1000).toLong()))
-    return "$label · $time"
+    val zone = ZoneId.systemDefault()
+    val time = Instant.ofEpochMilli((seconds * 1000).toLong()).atZone(zone)
+    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    val format = if (time.toLocalDate() == today) resetTime else resetDateTime
+    return "$label · ${time.format(format)}"
 }
 
 /** Input includes the cached part. */
@@ -50,7 +57,7 @@ private fun withClock(label: String, seconds: Double): String {
         else -> 2
     }
     fun resetLabel(nowMs: Long): String? = limit.resetsInS(nowMs)?.let {
-        withClock(tr("agent_status.limit.resets_in", formatDurationS(it)), resetsAt ?: return null)
+        withClock(tr("agent_status.limit.resets_in", formatDurationS(it)), resetsAt ?: return null, nowMs)
     }
 }
 
@@ -75,7 +82,7 @@ private fun withClock(label: String, seconds: Double): String {
 
     fun retry(nowMs: Long): String? = blockedFor(nowMs)?.let { wait ->
         (blockedModels.joinToString().takeIf(String::isNotEmpty)?.plus("  ").orEmpty()) +
-            withClock(tr("vibe.usage_blocked", formatDurationS(wait)), blocked)
+            withClock(tr("vibe.usage_blocked", formatDurationS(wait)), blocked, nowMs)
     }
 }
 

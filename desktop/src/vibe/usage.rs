@@ -37,14 +37,21 @@ fn strip_limits(usage: &VibeUsage) -> Vec<&VibeLimit> {
     limits
 }
 
-fn with_clock(text: String, seconds: u64) -> String {
-    let Some(time) = i64::try_from(seconds)
-        .ok()
-        .and_then(|s| jiff::Timestamp::from_second(s).ok())
-    else {
+fn with_clock(text: String, seconds: u64, now_ms: u64) -> String {
+    let zone = jiff::tz::TimeZone::system();
+    let local = |s: u64| {
+        let instant = jiff::Timestamp::from_second(i64::try_from(s).ok()?).ok()?;
+        Some(zone.to_datetime(instant))
+    };
+    let Some(time) = local(seconds) else {
         return text;
     };
-    format!("{text} · {}", crate::i18n::local_time(time, "%H:%M"))
+    let format = if local(now_ms / 1000).is_some_and(|now| now.date() == time.date()) {
+        "%H:%M"
+    } else {
+        "%m/%d %H:%M"
+    };
+    format!("{text} · {}", time.strftime(format))
 }
 
 fn reset(limit: &VibeLimit, now: u64) -> Option<String> {
@@ -53,6 +60,7 @@ fn reset(limit: &VibeLimit, now: u64) -> Option<String> {
     Some(with_clock(
         tr!("agent_status.limit.resets_in", format_duration_s(left)),
         limit.resets_at?,
+        now,
     ))
 }
 
@@ -72,6 +80,7 @@ pub(super) fn retry(usage: &VibeUsage, now: u64) -> Option<String> {
             format_duration_s(usage.blocked_for(now)?)
         ),
         usage.blocked as u64,
+        now,
     );
     Some(if usage.blocked_models.is_empty() {
         text
@@ -117,6 +126,7 @@ impl Desktop {
                 let wait = with_clock(
                     format!("× {}", format_duration_s(wait)),
                     usage.blocked as u64,
+                    now,
                 );
                 words.extend(retry(usage, now));
                 item = item.child(div().text_color(rgb(p.danger)).child(wait));
@@ -237,7 +247,8 @@ impl Desktop {
                         .child(tr!("vibe.usage_left", percent(left))),
                 );
             let mut reset = reset(limit, now).map(muted);
-            if width >= 320. {
+            // Leave room for the month and day on resets outside today.
+            if width >= 360. {
                 label = label.children(reset.take());
             }
             card = card
@@ -382,7 +393,27 @@ mod tests {
         limit.resets_at = Some(time.as_second() as f64);
         let label = reset(&limit, now).unwrap();
         assert!(label.contains("3d"), "{label}");
-        assert!(label.ends_with(&crate::i18n::local_time(time, "%H:%M")));
-        assert_eq!(with_clock("wait".into(), u64::MAX), "wait");
+        assert!(label.ends_with(&crate::i18n::local_time(time, "%m/%d %H:%M")));
+        assert_eq!(with_clock("wait".into(), u64::MAX, now), "wait");
+    }
+
+    #[test]
+    fn reset_drops_the_date_at_local_midnight() {
+        let time = jiff::civil::date(2027, 1, 1)
+            .at(0, 5, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap()
+            .timestamp();
+        let limit = VibeLimit {
+            resets_at: Some(time.as_second() as f64),
+            ..Default::default()
+        };
+        let midnight = time.as_millisecond() as u64 - 5 * 60_000;
+        assert!(
+            reset(&limit, midnight - 1)
+                .unwrap()
+                .ends_with(" · 01/01 00:05")
+        );
+        assert!(reset(&limit, midnight).unwrap().ends_with(" · 00:05"));
     }
 }

@@ -739,6 +739,14 @@ class VibeWorkspaceTest {
         "checkingUsage":["Claude"]
     }"""
 
+    @Test fun usageDropsTheResetDateAtLocalMidnight() {
+        val time = java.time.LocalDateTime.of(2027, 1, 1, 0, 5).atZone(java.time.ZoneId.systemDefault())
+        val limit = VibeLimit(resetsAt = time.toEpochSecond().toDouble())
+        val midnight = time.toInstant().toEpochMilli() - 5 * 60_000
+        assertTrue(limit.resetLabel(midnight - 1)!!.endsWith(" · 01/01 00:05"))
+        assertTrue(limit.resetLabel(midnight)!!.endsWith(" · 00:05"))
+    }
+
     @Test fun usageNamesEveryAgentAtOnceAndNeverRoundsARemainderAway() {
         val state = vibeJson.decodeFromString<VibeHostOverview>(usageState)
         val (codex, claude, agy) = state.usage
@@ -751,7 +759,7 @@ class VibeWorkspaceTest {
         assertEquals(listOf("five_hour", "seven_day", "credits"), limits.tightest.map { it.window })
         assertEquals(listOf("five_hour", "seven_day", "afive_hour", "aseven_day", "bcredits"),
             limits.cardLimits.map { it.scope + it.window })
-        val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT).format(java.util.Date(4_102_444_800_000L))
+        val clock = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.ROOT).format(java.util.Date(4_102_444_800_000L))
         assertTrue(codex.limits.first().resetLabel(0)!!.endsWith(" · $clock"))
         assertTrue(claude.retry(0)!!.endsWith(" · $clock"))
         assertNull(codex.limits.last().resetLabel(0))
@@ -776,6 +784,7 @@ class VibeWorkspaceTest {
             val spoken = strip.config[SemanticsProperties.ContentDescription].single()
             for (name in listOf("Codex", "Claude", "AGY")) assertContains(spoken, name)
             assertContains(spoken, tr("vibe.usage_left", "1"))
+            assertContains(spoken, " · $clock")
             view.closePopup()
             assertTrue(strip.config[SemanticsActions.OnClick].action!!.invoke())
             assertEquals(VibeScreen.Usage, view.popup)

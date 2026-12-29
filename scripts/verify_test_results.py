@@ -44,6 +44,7 @@ TESTS = {
                           'chatAndTaskResultsDecodeTheSameNativeBlocks',
                           'chatProgressFollowsReceiptsAndStopsOnDisconnect',
                           'failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun',
+                          'usageDropsTheResetDateAtLocalMidnight',
                           'usageNamesEveryAgentAtOnceAndNeverRoundsARemainderAway',
                           'usageOpensBesideTheWorkOnWideScreensAndKeepsThePage',
                           'fallbackOrderIsEditedWithoutPromptsAndAChangeOfAgentShowsInChat',
