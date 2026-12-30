@@ -97,8 +97,24 @@ struct Check {
     cwd: PathBuf,
     mux: String,
     before: Option<String>,
+    refreshing: bool,
     pending: Option<JoinHandle<Value>>,
     canceled: bool,
+}
+
+fn needs_check(profile: &Value, first: bool, after_install: bool) -> bool {
+    if profile.flag("active") {
+        // Refresh a pre-Fast profile once on foreground entry, never on a poll.
+        return first && !after_install && !profile["fastModels"].is_array();
+    }
+    if after_install {
+        matches!(
+            profile.s("error"),
+            "hook" | "helper" | "repair" | "unchecked"
+        )
+    } else {
+        first
+    }
 }
 
 #[derive(Default)]
@@ -155,7 +171,8 @@ impl Monitor {
             let Some(details) = item
                 .pending
                 .and_then(|t| t.join().ok())
-                .filter(|_| !item.canceled)
+                // A failed background upgrade cannot disable an existing connection.
+                .filter(|details| !item.canceled && (!item.refreshing || details.flag("active")))
             else {
                 continue;
             };
@@ -218,13 +235,7 @@ impl Monitor {
                 continue;
             }
             if let Some(profile) = profile
-                && (profile.flag("active")
-                    || (installed.is_none() && !first)
-                    || (installed.is_some()
-                        && !matches!(
-                            profile.s("error"),
-                            "hook" | "helper" | "repair" | "unchecked"
-                        )))
+                && !needs_check(profile, first, installed.is_some())
             {
                 continue;
             }
@@ -243,6 +254,7 @@ impl Monitor {
                 cwd: path.into(),
                 mux: mux.to_owned(),
                 before,
+                refreshing: profile.is_some_and(|p| p.flag("active")),
                 pending: None,
                 canceled: false,
             });
@@ -349,6 +361,43 @@ mod tests {
     use crate::test_support::*;
 
     #[test]
+    fn fast_discovery_upgrades_legacy_profiles_without_repeating_empty_results() -> Result<()> {
+        let f = Fixture::new()?;
+        let old = jobs::checks(&f.db, "p")?["Codex"].clone();
+        assert!(needs_check(&old, true, false));
+        assert!(!needs_check(&old, false, false));
+        assert!(!needs_check(&old, true, true));
+        for result in [
+            json!({"error":"timeout"}),
+            json!({"active":true,"login":true,"models":{"fixture":[]},"fastModels":[]}),
+        ] {
+            let success = result.flag("active");
+            let mut monitor = Monitor::default();
+            let done = thread::spawn(move || result);
+            while !done.is_finished() {
+                thread::yield_now();
+            }
+            monitor.checks.push(Check {
+                key: "p".into(),
+                agent: "Codex",
+                cwd: f.path.clone(),
+                mux: "fixture".into(),
+                before: Some(
+                    f.db.scalar("SELECT details FROM agent_profile WHERE agent='Codex'", [])?,
+                ),
+                refreshing: true,
+                pending: Some(done),
+                canceled: false,
+            });
+            monitor.collect(&f.db, &json!({"op":"snapshot"}))?;
+            let current = jobs::checks(&f.db, "p")?["Codex"].clone();
+            assert!(current.flag("active"));
+            assert_eq!(needs_check(&current, true, false), !success);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn changing_an_installation_requires_consent_and_idle_profiles() -> Result<()> {
         let f = Fixture::new()?;
         let cmd = json!({"id":uid(),"op":"update","agent":"Claude","project":"p"});
@@ -413,6 +462,7 @@ mod tests {
                 cwd: f.path.clone(),
                 mux: "fixture".into(),
                 before: Some(previous),
+                refreshing: false,
                 pending: Some(done),
                 canceled: false,
             });

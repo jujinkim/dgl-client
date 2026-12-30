@@ -58,7 +58,7 @@ impl Place {
 }
 
 /// Exchanges what a page shows of its chat. Everything else belongs to the host.
-fn swap_chat(a: &mut VibeHostOverview, b: &mut VibeHostOverview) {
+pub(super) fn swap_chat(a: &mut VibeHostOverview, b: &mut VibeHostOverview) {
     use std::mem::swap;
     swap(&mut a.project, &mut b.project);
     swap(&mut a.conversation, &mut b.conversation);
@@ -72,6 +72,7 @@ fn swap_chat(a: &mut VibeHostOverview, b: &mut VibeHostOverview) {
     swap(&mut a.status, &mut b.status);
     swap(&mut a.progress, &mut b.progress);
     swap(&mut a.target, &mut b.target);
+    swap(&mut a.fast, &mut b.fast);
     swap(&mut a.seq, &mut b.seq);
     swap(&mut a.cached_detail_seq, &mut b.cached_detail_seq);
 }

@@ -1,6 +1,8 @@
 //! Codex app-server. Scope approvals to the thread, turn and item that produced them.
 use super::*;
 use std::process::Command;
+mod fast;
+
 pub(super) const QUOTA: &str = "account/rateLimits/read";
 pub(super) const REQUESTS: [&str; 4] = [
     "item/commandExecution/requestApproval",
@@ -20,6 +22,7 @@ struct InitialCompaction {
 #[derive(Default)]
 pub(super) struct State {
     turn: String,
+    fast: fast::Settings,
     resumed: bool,
     initial_compaction: Option<InitialCompaction>,
     items: HashMap<(String, String), Value>,
@@ -191,6 +194,11 @@ impl Session {
                     .filter_map(|e| e["reasoningEffort"].as_str())
                     .collect();
                 models[model] = json!(levels);
+                if fast::supported(item) {
+                    self.fast_models.insert(model.to_owned());
+                } else {
+                    self.fast_models.remove(model);
+                }
                 if self.opts.profile["model"] == model {
                     selected = item.clone();
                 }
@@ -204,6 +212,12 @@ impl Session {
         if !self.opts.profile.is_null() {
             matching(&self.opts.profile, &models)?;
             options["model"] = selected["model"].clone();
+            if let Some(enabled) = self.opts.execution_fast()
+                && let Some(tier) = fast::protocol(&selected)
+            {
+                self.codex.fast.tier = Some(tier);
+                options["serviceTier"] = tier.value(enabled && fast::supported(&selected));
+            }
             if self.opts.native && matches!(selected.s("multiAgentVersion"), "v2" | "v3") {
                 options["config"] = json!({"features.multi_agent_v2":true});
             }
@@ -226,6 +240,7 @@ impl Session {
                 .map(str::to_owned);
         }
         self.opts.session = id.to_owned();
+        self.codex_fast_open(&thread, sink)?;
         Ok(models)
     }
 
@@ -286,6 +301,7 @@ impl Session {
     fn begin(&mut self, prompt: &str, sink: &mut dyn Sink) -> Result<()> {
         let mut params = json!({"threadId":self.opts.session,
             "input":[{"type":"text","text":prompt,"text_elements":[]}],"effort":self.codex.effort});
+        self.codex_fast_begin(&mut params, sink)?;
         // A thread can resume in Plan mode. Explicitly leave it for execution,
         // orchestration or a later ordinary request, even after a rejected plan.
         if self.opts.proposing || self.codex.resumed {
@@ -296,7 +312,17 @@ impl Session {
             });
         }
         let result = self.rpc("turn/start", params, sink)?;
-        self.codex.turn = identifier(&result["turn"]["id"])?.to_owned();
+        let turn = identifier(&result["turn"]["id"])?;
+        require(
+            !self.codex.past.contains(turn)
+                && result
+                    .get("threadId")
+                    .is_none_or(|id| id == &self.opts.session),
+            "protocol",
+        )?;
+        self.codex.turn = turn.to_owned();
+        self.codex_fast_ready();
+        self.publish_fast(sink)?;
         Ok(())
     }
     pub(super) fn codex_submit(&mut self, prompt: &str, sink: &mut dyn Sink) -> Result<()> {
@@ -483,11 +509,22 @@ impl Session {
             if self.opts.native {
                 self.follow(method, p, sink)?;
             }
+        } else if method == "thread/settings/updated" && p["threadId"] == self.opts.session {
+            if p.get("turnId").is_none_or(|id| {
+                id == &self.codex.turn && !self.codex.past.contains(self.codex.turn.as_str())
+            }) {
+                self.codex_fast_settings(&p["threadSettings"]);
+            }
         } else if method == "turn/started" && self.codex.resting {
             require(p["threadId"] == self.opts.session, "protocol")?;
+            let next = identifier(&p["turn"]["id"])?;
+            if next == self.codex.turn || self.codex.past.contains(next) {
+                return Ok(());
+            }
             self.codex.past.insert(self.codex.turn.clone());
-            self.codex.turn = identifier(&p["turn"]["id"])?.to_owned();
+            self.codex.turn = next.to_owned();
             self.codex.resting = false;
+            self.codex_fast_follow(sink)?;
             self.listening = self.opts.inbox;
         } else if !self.codex.past.contains(p.s("turnId"))
             && matches!(
@@ -693,6 +730,7 @@ impl Session {
                 require(p["willRetry"] != false || !limited(info), "usage_limit")?;
             }
             "turn/completed" => {
+                self.codex_fast_end();
                 let turn = &p["turn"];
                 let info = &turn["error"]["codexErrorInfo"];
                 require(info != "unauthorized", "login")?;

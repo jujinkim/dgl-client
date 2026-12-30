@@ -405,7 +405,12 @@ impl Board {
             }
             return self.snapshot.prepare(input);
         }
-        if self.summary && matches!(input["op"].as_str(), Some("autoArchive" | "archive")) {
+        if self.summary
+            && matches!(
+                input["op"].as_str(),
+                Some("autoArchive" | "archive" | "fast")
+            )
+        {
             return Err(Error::NotReady);
         }
         if input["op"] == "importSession" {
@@ -473,6 +478,7 @@ impl Board {
         self.runner = None;
         self.detail_ready = false;
         self.snapshot.timing = None;
+        self.snapshot.fast.clear();
         self.snapshot.ack.clear();
         self.snapshot.checking_agents.clear();
         self.snapshot.checking_usage.clear();
@@ -632,6 +638,15 @@ impl Board {
             return Ok(());
         }
         if reply.get("requestId") != request.get("id") {
+            return Err(Error::Protocol);
+        }
+        if request["op"] == "fast"
+            && reply["error"].as_str().unwrap_or_default().is_empty()
+            && (reply["project"] != request["project"]
+                || reply["conversation"] != request["conversation"]
+                || reply["fast"][request["agent"].as_str().ok_or(Error::Protocol)?]["enabled"]
+                    != request["enabled"])
+        {
             return Err(Error::Protocol);
         }
         if request["op"] == "save" && reply["error"].as_str().unwrap_or_default().is_empty() {
@@ -1284,6 +1299,106 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_choices_are_checked_at_the_first_send_and_never_attached_to_notes() {
+        let mut state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true,"project":"p","projects":[{"id":"p","revision":1}]
+        }))
+        .unwrap();
+        let mut send =
+            json!({"op":"send","text":"/fast on","initial":{"fast":{"Claude":false,"Codex":true}}});
+        assert!(state.fast.is_empty() && state.prepare(&send).is_err());
+        state.fast = serde_json::from_value(json!({
+            "Codex":{"models":["a"]},"Claude":{"models":["b"]},"Grok":{}
+        }))
+        .unwrap();
+        assert!(state.fast["Codex"].supports("a"));
+        assert!(!state.fast["Codex"].supports("b"));
+        assert!(!state.fast["Codex"].enabled);
+        assert_eq!(state.fast["Codex"].applied, None);
+        // Runners before the field never report a cooldown.
+        assert!(!state.fast["Codex"].cooldown);
+        assert!(state.fast_request("Codex", true).is_none());
+        let first = state.prepare(&send).unwrap();
+        assert_eq!(first["initial"], send["initial"]);
+        assert_eq!(first["text"], "/fast on");
+        for invalid in [
+            json!(null),
+            json!({}),
+            json!({"Claude":"yes"}),
+            json!({"Grok":true}),
+            json!({"codex":true}),
+        ] {
+            send["initial"]["fast"] = invalid;
+            assert_eq!(state.prepare(&send), Err(Error::InvalidArgument));
+        }
+        state.conversation = "c".into();
+        state.conversations.push(VibeConversation {
+            id: "c".into(),
+            ..Default::default()
+        });
+        state.run = "run".into();
+        state.status = "running".into();
+        assert!(state.prepare(&first).is_err());
+        for fields in ["fast", "enabled"] {
+            let mut note = json!({"op":"send","text":"keep going"});
+            assert_eq!(state.prepare(&note).unwrap()["op"], "send");
+            note[fields] = true.into();
+            assert!(state.prepare(&note).is_err());
+        }
+        assert!(state.fast_request("Grok", true).is_none());
+        state.conversations[0].archived = 1;
+        assert!(state.fast_request("Codex", false).is_none());
+    }
+
+    #[test]
+    fn fast_targets_and_receipts_cannot_cross_sessions_or_reconnects() {
+        let mut b = Board::default();
+        let page = json!({"installed":true,"project":"p","projects":[{"id":"p","revision":3}],
+            "conversation":"c","conversations":[{"id":"c","revision":4}],"run":"r","status":"running",
+            "fast":{"Codex":{"models":["m"],"session":"current","model":"m","enabled":true,"applied":true}}});
+        b.receive(page.clone(), &b.scope(), 1).unwrap();
+        let cmd = b.snapshot.fast_request("Codex", false).unwrap();
+        for (field, value) in [
+            ("project", json!("other")),
+            ("conversation", json!("other")),
+            ("run", json!("old")),
+            ("agent", json!("Claude")),
+            ("session", json!("old")),
+            ("enabled", json!(0)),
+            ("text", json!("note")),
+            ("initial", json!({"fast":{"Codex":false}})),
+        ] {
+            let mut invalid = cmd.clone();
+            invalid[field] = value;
+            assert!(b.prepare(&invalid).is_err(), "{field}");
+        }
+        let mut request = b.prepare(&cmd).unwrap();
+        assert_eq!(request["conversationRevision"], 4);
+        assert!(!b.current(b.version - 1, &cmd));
+        request["id"] = json!("receipt");
+        let mut reply = page.clone();
+        reply["requestId"] = json!("receipt");
+        reply["fast"]["Codex"]["enabled"] = json!(false);
+        reply["fast"]["Codex"]["pending"] = json!(true);
+        reply["conversation"] = json!("other");
+        assert_eq!(b.receive(reply.clone(), &request, 1), Err(Error::Protocol));
+        b.pending = Some(request.clone());
+        b.busy = true;
+        b.invalidate();
+        assert!(b.pending.is_none() && b.snapshot.fast.is_empty());
+        assert_eq!(b.error, "uncertain");
+        reply["conversation"] = json!("c");
+        assert_eq!(b.receive(reply, &request, 1), Err(Error::StaleGeneration));
+        b.receive(page.clone(), &json!({"op":"snapshot","summary":true}), 2)
+            .unwrap();
+        assert_eq!(b.prepare(&cmd), Err(Error::NotReady));
+        b.receive(page, &b.scope(), 2).unwrap();
+        assert!(b.snapshot.ack.is_empty());
+        assert_eq!(b.scope()["op"], "snapshot");
+        assert_eq!(b.prepare(&cmd).unwrap()["op"], "fast");
+    }
 
     #[test]
     fn scheduler_reasons_survive_the_desktop_and_mobile_view_conversion() {

@@ -1280,6 +1280,83 @@ class LiveRunner(unittest.TestCase):
         self.assertEqual(len(self.records('readings')), count + 4)
         self.assertEqual(self.call()['usage'][-1]['limits'][0]['used'], 80)
 
+    def test_fast_mode_discovery_live_toggle_next_turn_and_reconnect(self):
+        self.call('register', text=str(self.path))
+        self.scenario('fast')
+        for agent in AGENTS:
+            self.install(agent)
+        snap = self.call()
+        # Only Codex and Claude report verified Fast-capable models; AGY and Grok stay excluded.
+        self.assertEqual(set(snap['fast'].keys()), {'Codex', 'Claude'})
+        self.assertEqual(snap['fast']['Codex']['models'], ['gpt-test'])
+        self.assertEqual(snap['fast']['Claude']['models'], ['sonnet'])
+        self.assertFalse(snap['fast']['Codex']['enabled'])
+        self.assertFalse(snap['fast']['Claude']['enabled'])
+
+        # 1. Codex: start with Fast ON, reconnect mid-turn, toggle OFF live with duplicate/stale checks, then next turn.
+        rev = snap['projects'][0]['revision']
+        sent = self.call('send', conversation='', projectRevision=rev, text='/fast keep literal',
+                         yolo=True, initial=dict(profile=CODEX, fast=dict(Codex=True)))
+        self.assertNotIn('error', sent)
+        live = self.wait(lambda s: s['fast'].get('Codex', {}).get('applied') is True)
+        self.assertTrue(live['fast']['Codex']['enabled'])
+        self.assertFalse(live['fast']['Codex']['pending'])
+        self.assertFalse(live['fast']['Claude']['enabled'])
+        self.assertTrue(live['fast']['Codex']['session'])
+
+        # Reconnect while Codex turn is active: state and target session remain intact.
+        self.close(self.proc)
+        self.connect()
+        reconnected = self.call()
+        self.assertEqual(reconnected['fast']['Codex'], live['fast']['Codex'])
+
+        chat = next(c for c in reconnected['conversations'] if c['id'] == self.cid)
+        toggle_id = secrets.token_hex(16)
+        toggle = dict(id=toggle_id, projectRevision=reconnected['projects'][0]['revision'],
+                      conversationRevision=chat['revision'], agent='Codex', enabled=False,
+                      run=reconnected['run'], session=reconnected['fast']['Codex']['session'])
+        first = self.call('fast', **toggle)
+        self.assertNotIn('error', first)
+        # Replaying the exact request ID is idempotent; stale revision with new ID is rejected.
+        self.assertNotIn('error', self.call('fast', **toggle))
+        self.assertEqual(self.call('fast', **dict(toggle, id=secrets.token_hex(16), enabled=True))['error'], 'stale')
+        off_mid = self.wait(lambda s: s['fast'].get('Codex', {}).get('applied') is False)
+        self.assertFalse(off_mid['fast']['Codex']['enabled'])
+        self.assertFalse(off_mid['fast']['Codex']['pending'])
+        (self.home / 'go').touch()
+        done = self.wait(lambda s: s['status'] == 'done')
+        self.assertEqual(done['events'][0]['body'], '/fast keep literal')
+        self.assertIn('codex default', self.records('fast_live'))
+
+        # Next Codex turn uses the persisted OFF choice ('default') without altering the prompt.
+        (self.home / 'go').unlink()
+        chat = next(c for c in done['conversations'] if c['id'] == self.cid)
+        self.assertNotIn('error', self.call('send', conversationRevision=chat['revision'], text='turn two', yolo=True))
+        self.wait(lambda s: s['status'] == 'done' and len(self.records('prompts')) >= 2)
+        self.assertEqual(self.records('fast_tiers'),
+                         ['codex thread priority', 'codex turn priority', 'codex thread default', 'codex turn default'])
+
+        # 2. Claude: start with Fast ON, toggle OFF live mid-turn, verify applied transitions to False on next model call.
+        self.cid = ''
+        proj_rev = self.call()['projects'][0]['revision']
+        sent = self.call('send', conversation='', projectRevision=proj_rev, text='claude fast',
+                         yolo=True, initial=dict(profile=dict(CLAUDE, effort='high'), fast=dict(Claude=True)))
+        self.assertNotIn('error', sent)
+        clive = self.wait(lambda s: s['fast'].get('Claude', {}).get('applied') is True)
+        self.assertTrue(clive['fast']['Claude']['enabled'])
+        self.assertFalse(clive['fast']['Codex']['enabled'])
+        chat = next(c for c in clive['conversations'] if c['id'] == self.cid)
+        self.assertNotIn('error', self.call('fast', projectRevision=clive['projects'][0]['revision'],
+                                            conversationRevision=chat['revision'], agent='Claude', enabled=False,
+                                            run=clive['run'], session=clive['fast']['Claude']['session']))
+        coff = self.wait(lambda s: s['fast'].get('Claude', {}).get('applied') is False)
+        self.assertFalse(coff['fast']['Claude']['enabled'])
+        self.assertFalse(coff['fast']['Claude']['pending'])
+        (self.home / 'go').touch()
+        self.wait(lambda s: s['status'] == 'done')
+        self.assertIn('claude True', self.records('fast_settings'))
+        self.assertIn('claude False', self.records('fast_live'))
+
 
 class BootstrapTest(unittest.TestCase):
     """Run the same isolated stdin loader as the SSH/local client, without a tmux server."""

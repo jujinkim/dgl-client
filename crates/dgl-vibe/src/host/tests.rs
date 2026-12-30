@@ -12,6 +12,227 @@ fn snapshot(db: &Db, cid: &str) -> Result<Value> {
 }
 
 #[test]
+fn fast_is_opt_in_per_chat_and_provider_and_never_changes_the_prompt() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    assert_eq!(snapshot(db, "")?["fast"], json!({}));
+    let mut first = json!({"op":"send","projectRevision":0,"text":"/fast",
+        "initial":{"orchestrate":0,"fast":{"Codex":true,"Claude":false}}});
+    assert_eq!(change(db, first.clone()), Err(Problem("invalid")));
+    f.fast_models()?;
+    let draft = snapshot(db, "")?;
+    assert_eq!(draft["fast"]["Codex"]["models"], json!(["fixture"]));
+    assert_eq!(draft["fast"]["Codex"]["enabled"], false);
+    assert_eq!(draft["fast"]["Claude"]["cooldown"], false);
+    for bad in [
+        json!({}),
+        json!(true),
+        json!({"Codex":1}),
+        json!({"Grok":true}),
+        json!({"unknown":false}),
+    ] {
+        first["initial"]["fast"] = bad;
+        assert!(change(db, first.clone()).is_err());
+    }
+    assert_eq!(f.count("SELECT count(*) FROM conversation")?, 0);
+    first["initial"]["fast"] = json!({"Codex":true,"Claude":false});
+    let result = change(db, first)?;
+    let cid = result.s("conversation");
+    let state = snapshot(db, cid)?;
+    assert!(state["fast"]["Codex"].flag("enabled"));
+    assert!(!state["fast"]["Claude"].flag("enabled"));
+    assert!(state["fast"]["Codex"]["applied"].is_null());
+    assert_eq!(state["events"][0]["body"], "/fast");
+    assert_eq!(f.run()?["goal"], "/fast");
+    assert_eq!(f.project()?.decode("settings")?, settings());
+    assert_eq!(snapshot(db, "")?["fast"], draft["fast"]);
+    let select = |agent, rev| {
+        change(
+            db,
+            json!({"op":"profile","conversation":cid,
+        "conversationRevision":rev,"profile":profile(agent)}),
+        )
+    };
+    select("Claude", 1)?;
+    assert_eq!(snapshot(db, cid)?["fast"], state["fast"]);
+    let toggle = json!({"id":uid(),"op":"fast","conversation":cid,"agent":"Claude","enabled":true,
+        "projectRevision":1,"conversationRevision":2,"run":state["run"],"session":""});
+    let receipt = change(db, toggle.clone())?;
+    assert_eq!(change(db, toggle)?, receipt);
+    select("Codex", 3)?;
+    let again = snapshot(&store::open_path(&f.db_path)?, cid)?;
+    assert!(again["fast"]["Codex"].flag("enabled"));
+    assert!(again["fast"]["Claude"].flag("enabled"));
+    assert!(again["fast"]["Claude"].flag("pending"));
+    assert_eq!(again["events"], state["events"]);
+    assert_eq!(again["tasks"], state["tasks"]);
+    assert_eq!(again["seq"], state["seq"]);
+    Ok(())
+}
+
+#[test]
+fn fast_binds_the_running_worker_and_session_and_waits_for_the_next_turn() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    f.fast_models()?;
+    f.chat("c", 0)?;
+    change(
+        db,
+        json!({"op":"send","conversation":"c","conversationRevision":0,"text":"go"}),
+    )?;
+    db.execute("UPDATE task SET status='running',token='secret-token',provider='secret-id',fastRequested=0,fastApplied=0", [])?;
+    let state = snapshot(db, "c")?;
+    let fast = &state["fast"]["Codex"];
+    assert!(!fast.s("session").is_empty());
+    assert!(!state.to_string().contains("secret-"));
+    let mut q = json!({"op":"fast","agent":"Codex","enabled":true,"projectRevision":0,
+        "conversation":"c","conversationRevision":1,"run":state["run"],"session":fast["session"]});
+    for bad in [
+        json!({"run":""}),
+        json!({"session":"secret-id"}),
+        json!({"agent":"Claude"}),
+        json!({"enabled":1}),
+        json!({"text":"not a note"}),
+        json!({"conversationRevision":0}),
+        json!({"projectRevision":1}),
+        json!({"initial":{"fast":{"Codex":true}}}),
+    ] {
+        let mut request = q.clone();
+        request.merge(bad);
+        assert!(change(db, request).is_err());
+    }
+    db.execute("UPDATE task SET provider='other'", [])?;
+    assert_eq!(change(db, q.clone()), Err(Problem("stale")));
+    q["session"] = snapshot(db, "c")?["fast"]["Codex"]["session"].clone();
+    change(db, q.clone())?;
+    let during = snapshot(db, "c")?;
+    assert_eq!(during["fast"]["Codex"]["applied"], false);
+    assert!(during["fast"]["Codex"].flag("pending"));
+    assert_eq!(during["events"], state["events"]);
+    assert!(store::notes(db, "c")?.is_empty());
+    db.execute("UPDATE task SET status='done'", [])?;
+    db.execute("UPDATE run SET status='done'", [])?;
+    q["conversationRevision"] = json!(2);
+    assert_eq!(change(db, q.clone()), Err(Problem("stale")));
+    change(
+        db,
+        json!({"op":"send","conversation":"c","conversationRevision":2,"text":"next"}),
+    )?;
+    assert!(f.run()?.decode("settings")?["fast"].flag("Codex"));
+    let next = snapshot(db, "c")?;
+    assert!(!next["fast"]["Codex"].flag("pending"));
+    assert!(next["fast"]["Codex"]["applied"].is_null());
+    assert_eq!(next["events"].list().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn fast_cannot_be_injected_into_a_message_or_enabled_on_an_unavailable_agent() -> Result<()> {
+    let f = Fixture::new()?;
+    f.chat("c", 0)?;
+    let mut q = json!({"op":"fast","conversation":"c","conversationRevision":0,"projectRevision":0,
+        "agent":"Codex","enabled":true,"run":"","session":""});
+    assert_eq!(change(&f.db, q.clone()), Err(Problem("model")));
+    f.fast_models()?;
+    for bad in [
+        json!({"fast":true}),
+        json!({"enabled":true}),
+        json!({"initial":{"fast":{"Codex":true}}}),
+    ] {
+        let mut send = json!({"op":"send","conversation":"c","conversationRevision":0,"text":"no"});
+        send.merge(bad);
+        assert!(change(&f.db, send).is_err());
+    }
+    f.db.execute("UPDATE conversation SET archived=1", [])?;
+    assert_eq!(change(&f.db, q.clone()), Err(Problem("stale")));
+    f.db.execute("UPDATE conversation SET archived=0", [])?;
+    change(&f.db, q.clone())?;
+    f.db.execute("DELETE FROM agent_profile", [])?;
+    assert_eq!(snapshot(&f.db, "c")?["fast"]["Codex"]["models"], json!([]));
+    q["conversationRevision"] = json!(1);
+    q["enabled"] = json!(false);
+    change(&f.db, q)?;
+    assert_eq!(snapshot(&f.db, "c")?["fast"]["Codex"]["enabled"], false);
+    assert_eq!(f.count("SELECT count(*) FROM event")?, 0);
+    Ok(())
+}
+
+#[test]
+fn fast_duplicate_id_conflict_stale_revision_and_cooldown_view() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    f.fast_models()?;
+    f.chat("c", 0)?;
+    let id = uid();
+    let toggle = json!({"id":id,"op":"fast","conversation":"c","agent":"Codex","enabled":true,
+        "projectRevision":0,"conversationRevision":0,"run":"","session":""});
+    let receipt = change(db, toggle.clone())?;
+    // Exact duplicate request ID returns the cached receipt once.
+    assert_eq!(change(db, toggle.clone())?, receipt);
+    // Reusing the same request ID with a different choice is rejected.
+    let mut conflict = toggle.clone();
+    conflict["enabled"] = json!(false);
+    assert_eq!(change(db, conflict), Err(Problem("stale")));
+    // A new request ID carrying the old revision cannot double-toggle.
+    let mut stale = toggle;
+    stale["id"] = json!(uid());
+    stale["enabled"] = json!(false);
+    assert_eq!(change(db, stale), Err(Problem("stale")));
+    assert_eq!(snapshot(db, "c")?["fast"]["Codex"]["enabled"], true);
+    // A deferred choice alone is not evidence of cooldown.
+    change(
+        db,
+        json!({"op":"send","conversation":"c","conversationRevision":1,"text":"go"}),
+    )?;
+    db.execute(
+        "UPDATE task SET status='running',token='tok',provider='sess',fastRequested=1,fastApplied=0",
+        [],
+    )?;
+    let cool = snapshot(db, "c")?;
+    assert_eq!(cool["fast"]["Codex"]["enabled"], true);
+    assert_eq!(cool["fast"]["Codex"]["applied"], false);
+    assert_eq!(cool["fast"]["Codex"]["pending"], true);
+    assert_eq!(cool["fast"]["Codex"]["cooldown"], false);
+    Ok(())
+}
+
+#[test]
+fn fast_claude_cooldown_is_distinct_from_off_and_a_queued_change() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    f.fast_models()?;
+    let first = change(
+        db,
+        json!({"op":"send","projectRevision":0,"text":"go",
+        "initial":{"orchestrate":0,"profile":profile("Claude"),"fast":{"Claude":true}}}),
+    )?;
+    let view = || -> Result<Value> { Ok(snapshot(db, first.s("conversation"))?["fast"].take()) };
+    db.execute(
+        "UPDATE task SET status='running',token='token',provider='session',
+        fastRequested=1,fastApplied=0,fastCooldown=1",
+        [],
+    )?;
+    let cool = view()?;
+    assert_eq!(cool["Claude"]["enabled"], true);
+    assert_eq!(cool["Claude"]["applied"], false);
+    assert_eq!(cool["Claude"]["cooldown"], true);
+    assert_eq!(cool["Claude"]["pending"], false);
+    assert_eq!(cool["Codex"]["cooldown"], false);
+    db.execute("UPDATE task SET fastCooldown=0", [])?;
+    let off = view()?;
+    assert_eq!(off["Claude"]["applied"], false);
+    assert_eq!(off["Claude"]["cooldown"], false);
+    assert_eq!(off["Claude"]["pending"], true);
+    db.execute("UPDATE task SET fastCooldown=1,status='done'", [])?;
+    db.execute("UPDATE run SET status='done'", [])?;
+    let done = view()?;
+    assert!(done["Claude"]["applied"].is_null());
+    assert_eq!(done["Claude"]["cooldown"], false);
+    assert_eq!(done["Claude"]["pending"], false);
+    Ok(())
+}
+
+#[test]
 fn first_send_is_atomic_including_selected_profile_and_revision() -> Result<()> {
     let f = Fixture::new()?;
     let id = uid();

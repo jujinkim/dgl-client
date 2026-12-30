@@ -234,6 +234,13 @@ impl Desktop {
                 Some("v-chat-menu"),
             ),
             Team => ("vibe.orchestrate", 460., 520., Some("v-orch")),
+            Fast => (
+                "vibe.fast_mode",
+                380.,
+                // The notes, the title and one row for each provider. The rest scrolls.
+                190. + 66. * v.fast_agents().len() as f32,
+                Some("v-fast"),
+            ),
             Models if !inside_settings => (
                 "vibe.choose",
                 600.,
@@ -259,7 +266,7 @@ impl Desktop {
         });
         let pos = anchor.and_then(|id| v.navigation.anchor(id)).map(|b| {
             let x = f32::from(b.left()).clamp(8., (vw - width - 8.).max(8.));
-            let y = if matches!(panel, Models | Team) {
+            let y = if matches!(panel, Models | Team | Fast) {
                 f32::from(b.top()) - height - 4.
             } else {
                 f32::from(b.bottom()) + 4.
@@ -341,6 +348,7 @@ impl Desktop {
                     .child(row().child(title(t("vibe.orchestrate"))))
                     .child(self.team_choices(false, cx)),
             ),
+            Fast => column().flex_1().child(self.fast_choices(cx)),
             Settings | Models | ImportSettings => self.settings_categories(narrow, cx),
             Switcher => column()
                 .flex_1()

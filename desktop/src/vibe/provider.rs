@@ -277,7 +277,9 @@ impl Desktop {
         }
         let v = &mut self.vibe;
         let choosing = q["op"] == "model" && q["picker"] == "chat";
-        if v.here.conversation.is_empty() && (choosing || q["op"] == "orchestrate") {
+        if v.here.conversation.is_empty()
+            && (choosing || matches!(text(&q["op"]), "orchestrate" | "fast"))
+        {
             let state = v.state();
             if state.version != version
                 || v.requested.is_some()
@@ -287,6 +289,11 @@ impl Desktop {
                 || !state.conversation.is_empty()
             {
                 self.snackbar.show_snackbar(t("vibe.stale"));
+                return None;
+            }
+            if q["op"] == "fast" {
+                v.choose_draft_fast(text(&q["agent"]), q["enabled"] == true);
+                cx.notify();
                 return None;
             }
             // Keep only explicit draft choices. Other fields follow the project defaults.
@@ -310,8 +317,8 @@ impl Desktop {
             }
             return Some(id);
         }
-        if let Some(options) = v.initial_options() {
-            q["initial"] = options.clone();
+        if let Some(options) = v.initial_request() {
+            q["initial"] = options;
         }
         // A submodule request uses a separate prompt, never the composer's text.
         let text = q

@@ -15,6 +15,7 @@ mod code;
 mod docks;
 use docks::{Docks, Explorer, Inspector, Raised};
 mod drafts;
+pub(crate) mod fast;
 mod folders;
 mod import;
 mod logs;
@@ -61,6 +62,7 @@ enum Setup {
     Models,
     ImportSettings,
     Team,
+    Fast,
 }
 use Setup::*;
 #[derive(Clone, Default)]
@@ -78,6 +80,8 @@ struct Prompt {
     generation: Option<u64>,
     folder_request: Option<String>,
     sessions: Option<sessions::Import>,
+    /// What the cost notice of Fast mode was opened for.
+    fast: Option<fast::Target>,
     label: String,
     hint: String,
     context: String,
@@ -1059,7 +1063,7 @@ impl Desktop {
             .when(
                 matches!(
                     id.as_ref(),
-                    "v-switch" | "v-chat-menu" | "v-model" | "v-orch"
+                    "v-switch" | "v-chat-menu" | "v-model" | "v-orch" | "v-fast"
                 ) || id.contains(archive::MENU_BUTTON),
                 |d| d.child(self.vibe.navigation.marker(id.clone())),
             )
@@ -1168,6 +1172,7 @@ impl Desktop {
                 .find(|a| a.id == command["approval"] && a.revision == command["revision"])
                 .map(|a| a.body.clone())
                 .unwrap_or_default(),
+            "fast" => t("vibe.fast_claude").to_owned(),
             _ => text(&command["context"]).to_owned(),
         };
         self.vibe.prompt = Some(Prompt {
@@ -1181,6 +1186,7 @@ impl Desktop {
                 .map(|c| c.state().generation.connection),
             folder_request: None,
             sessions: None,
+            fast: None,
             label: label.into(),
             hint: hint.into(),
             context,
@@ -1192,6 +1198,12 @@ impl Desktop {
         let Some(f) = self.vibe.prompt.clone() else {
             return;
         };
+        // Before the host check, so that a notice for another host closes with an explanation.
+        if let Some(target) = f.fast {
+            self.vibe.prompt = None;
+            self.confirm_fast(target, cx);
+            return;
+        }
         let input = f.input.read(cx);
         if f.host != self.vibe.target_host()
             || f.folder_request.is_some()

@@ -355,8 +355,12 @@ pub fn discover(
             result["token"] = token.clone();
         }
         let routes = routes_from(agent, &data)?;
-        let models = Session::new(agent, path, Options::default())?.start(&routes, &mut ())?;
-        result.merge(json!({"models":models,"active":true,"login":true}));
+        let mut session = Session::new(agent, path, Options::default())?;
+        let models = session.start(&routes, &mut ())?;
+        // An empty list is a completed check. Older profiles lack the key.
+        result.merge(
+            json!({"models":models,"fastModels":session.fast_models,"active":true,"login":true}),
+        );
         Ok(())
     })();
     if let Err(e) = action {

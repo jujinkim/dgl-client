@@ -147,7 +147,7 @@ struct Draft {
     start: usize,
     end: usize,
     reversed: bool,
-    /// The model, effort and collaboration level chosen for the first message.
+    /// The model, effort, collaboration level and Fast providers chosen for the first message.
     options: Value,
     plan: bool,
 }
@@ -158,6 +158,9 @@ impl Draft {
             || self.options["profile"]["model"].is_string()
             || self.options["profile"]["effort"].is_string()
             || self.options["orchestrate"].is_u64()
+            || self.options["fast"]
+                .as_object()
+                .is_some_and(|agents| agents.values().any(|on| on == true))
     }
 }
 #[derive(Default, Serialize, Deserialize)]

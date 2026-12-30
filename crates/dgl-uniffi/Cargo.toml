@@ -14,6 +14,9 @@ serde_json.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+dgl-core = { path = "../dgl-core", features = ["vibe-test-support"] }
+
 [features]
 cli = ["uniffi/cli"]
 

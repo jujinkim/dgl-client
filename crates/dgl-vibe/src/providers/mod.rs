@@ -14,7 +14,7 @@ use crate::common::*;
 use crate::question::{Choice, QuestionAnswer, QuestionForm};
 use quota::Tokens;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const AGENTS: [&str; 4] = ["Codex", "Claude", "Agy", "Grok"];
 #[derive(Default)]
@@ -100,6 +100,9 @@ impl Mode {
 #[derive(Default)]
 pub struct Options {
     pub profile: Value,
+    /// Only supported main turns can read choices and report Fast state.
+    /// None still requests normal speed on model calls, including forks.
+    pub fast: Option<bool>,
     pub session: String,
     pub read_only: bool,
     /// Only the user's plan request, never orchestration, reviews or /btw.
@@ -114,7 +117,15 @@ pub struct Options {
     pub account: String,
 }
 impl Options {
+    /// Discovery and quota probes do not run a model or override CLI settings.
+    fn execution_fast(&self) -> Option<bool> {
+        (!self.idle && !self.profile.is_null()).then_some(!self.fork && self.fast == Some(true))
+    }
+
     fn restrict(&mut self, caps: &Capabilities) {
+        if self.fork || self.idle || self.profile.is_null() {
+            self.fast = None;
+        }
         self.proposing &= !self.fork && !self.idle;
         self.read_only |= self.proposing;
         if self.read_only || self.fork {
@@ -135,6 +146,22 @@ pub enum Inquiry<'a> {
     Permission(&'a Value),
     Question(&'a QuestionForm),
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FastState {
+    #[default]
+    Unknown,
+    Applied(bool),
+    Cooldown,
+}
+impl FastState {
+    pub fn applied(self) -> Option<bool> {
+        match self {
+            Self::Unknown => None,
+            Self::Applied(enabled) => Some(enabled),
+            Self::Cooldown => Some(false),
+        }
+    }
+}
 pub trait Sink {
     fn tick(&mut self, _force: bool) -> Result<()> {
         Ok(())
@@ -150,6 +177,22 @@ pub trait Sink {
         Ok(Value::Null)
     }
     fn save_session(&mut self, _session: &str) -> Result<()> {
+        Ok(())
+    }
+    /// A setting is never a user message. Take a change once, immediately before
+    /// a supported live control or the next turn in the same provider session.
+    fn take_fast(&mut self, _session: &str) -> Result<Option<bool>> {
+        Ok(None)
+    }
+    /// Only after a scoped provider acknowledgement, including an explicit OFF.
+    fn fast_applied(&mut self, _session: &str, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+    /// Replace applied and cooldown together, including invalidation on a new turn.
+    fn fast_state(&mut self, session: &str, state: FastState) -> Result<()> {
+        if let Some(enabled) = state.applied() {
+            self.fast_applied(session, enabled)?;
+        }
         Ok(())
     }
     fn take(&mut self) -> Result<Option<(i64, String)>> {
@@ -179,6 +222,13 @@ pub struct Session {
     opts: Options,
     wire: Box<dyn Peer>,
     pub effective: Mode,
+    /// Adapters populate these from verified model and startup replies.
+    pub fast_models: BTreeSet<String>,
+    fast_applied: Option<FastState>,
+    /// Opt in only for a nonblocking, session-scoped live control. Its reply
+    /// goes to Sink::fast_applied. Other providers wait for their next turn.
+    fast_control: Option<fn(&mut Self, bool) -> Result<()>>,
+    next_fast: Option<Instant>,
     deadline: Option<Instant>,
     hook_deadline: Option<Instant>,
     started: bool,
@@ -242,6 +292,10 @@ impl Session {
             agent,
             cwd: path.to_owned(),
             effective: opts.mode,
+            fast_models: BTreeSet::new(),
+            fast_applied: None,
+            fast_control: None,
+            next_fast: None,
             opts,
             wire,
             deadline: Some(Instant::now() + Duration::from_secs(25)),
@@ -367,10 +421,24 @@ impl Session {
             valid_model(k) && v.is_array()
         });
         require(!map.is_empty(), "no_models")?;
+        self.fast_models.retain(|name| map.contains_key(name));
         if !self.opts.profile.is_null() {
             matching(&self.opts.profile, &models)?;
+            if !self.fast_models.contains(self.opts.profile.s("model")) {
+                self.opts.fast = None;
+            }
         }
         Ok(models)
+    }
+    // A new provider session may not identify itself until after submission.
+    fn publish_fast(&mut self, sink: &mut dyn Sink) -> Result<()> {
+        if self.opts.fast.is_some()
+            && !self.opts.session.is_empty()
+            && let Some(applied) = self.fast_applied.take()
+        {
+            sink.fast_state(&self.opts.session, applied)?;
+        }
+        Ok(())
     }
     pub fn prompt(&mut self, prompt: &str, sink: &mut dyn Sink) -> Result<String> {
         require(!self.started, "stale")?;
@@ -378,6 +446,7 @@ impl Session {
         self.deadline = None;
         if !self.opts.session.is_empty() {
             sink.save_session(&self.opts.session)?;
+            self.publish_fast(sink)?;
         }
         match self.agent {
             "Codex" => self.codex_submit(prompt, sink)?,
@@ -385,6 +454,7 @@ impl Session {
             _ => self.acp_submit(prompt, sink)?,
         }
         self.listening = self.opts.inbox;
+        self.next_fast = Some(Instant::now());
         while !self.done || !self.outbox.is_empty() {
             let result = self.receive(sink).and_then(|m| match m {
                 Some(m) => self.handle(&m, sink),
@@ -394,6 +464,7 @@ impl Session {
                 break;
             }
             result?;
+            self.publish_fast(sink)?;
         }
         if let Some(plan) = self.proposal.take() {
             self.text = plan;

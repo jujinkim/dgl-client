@@ -2,6 +2,7 @@
 use super::*;
 use crate::process;
 use std::process::Command;
+mod fast;
 
 const AGENT_TOOLS: [&str; 3] = ["Agent", "Task", "Workflow"];
 const DENIED: [&str; 2] = ["TeamCreate", "EnterWorktree"];
@@ -9,6 +10,7 @@ const CREW: [&str; 3] = ["local_agent", "local_workflow", "remote_agent"];
 
 #[derive(Default)]
 pub(super) struct State {
+    fast: fast::Settings,
     usage: HashMap<String, Tokens>,
     current: String,
     refused: bool,
@@ -80,8 +82,15 @@ pub(super) fn arguments(cmd: &mut Command, opts: &Options) {
         "--disallowedTools",
         &denied,
     ]);
+    let mut settings = json!({});
     if opts.native {
-        cmd.args(["--settings", r#"{"ultracode":true}"#]);
+        settings["ultracode"] = json!(true);
+    }
+    if let Some(enabled) = opts.execution_fast() {
+        settings["fastMode"] = json!(enabled);
+    }
+    if settings != json!({}) {
+        cmd.arg("--settings").arg(settings.to_string());
     }
     if opts.read_only {
         let tools = if opts.proposing {
@@ -207,12 +216,8 @@ impl Session {
             }
             self.effective = accepted.ok_or(Problem("permission_mode"))?;
         }
-        let mut models = json!({});
-        for item in data["models"].as_array().ok_or(Problem("protocol"))? {
-            if let Some(name) = item["value"].as_str() {
-                models[name] = json!(item["supportedEffortLevels"].list());
-            }
-        }
+        let models = self.claude_models(data)?;
+        self.claude_check_fast(data, sink)?;
         Ok(models)
     }
     pub(super) fn claude_submit(&mut self, prompt: &str) -> Result<()> {
@@ -297,6 +302,9 @@ impl Session {
             }
             return Ok(());
         }
+        if kind == "control_response" && self.claude_fast_reply(m) {
+            return Ok(());
+        }
         self.check_limit(m)?;
         if let Some(value) = m.get("session_id") {
             let id = identifier(value)?;
@@ -315,6 +323,7 @@ impl Session {
         if !self.started {
             return Ok(());
         }
+        self.claude_fast_event(m);
         if self.opts.native && matches!(kind, "stream_event" | "assistant") {
             self.claude.speaking = true;
             self.done = false;

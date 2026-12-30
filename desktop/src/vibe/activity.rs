@@ -1346,6 +1346,7 @@ impl Desktop {
                         .native_tooltip(model)
                         .max_w(relative(0.48)),
                     )
+                    .children(self.fast_chip(cx))
                     .child(self.team_chip(width >= 560., cx))
                     .child(self.yolo_chip(cx))
                     // It decides how the next request starts, so it has no meaning during one.

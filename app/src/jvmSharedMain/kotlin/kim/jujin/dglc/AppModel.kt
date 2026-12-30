@@ -2,6 +2,7 @@ package kim.jujin.dglc
 
 import kim.jujin.dglc.core.*
 import kim.jujin.dglc.storage.LocalRepository
+import kim.jujin.dglc.ui.agreeVibeFast
 import kim.jujin.dglc.ui.openVibeChat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -16,6 +17,8 @@ class AppModel(val repository: LocalRepository, val credentials: CredentialStore
     val appVisible = MutableStateFlow(false)
     internal val vibe = kim.jujin.dglc.ui.VibeMemory(repository.vibeWorkspace,
         yolo = { local.value.preferences.vibeYolo == true },
+        fastAgreed = { host, agent -> agent in local.value.preferences.vibeFastConsent[host].orEmpty() },
+        agreeFast = { host, agent -> agreeVibeFast(host, agent) },
         runnerTarget = { host -> local.value.hosts.any {
             it.id == host.id && it.endpoint == host.endpoint && it.username == host.username
         } }) { client ->

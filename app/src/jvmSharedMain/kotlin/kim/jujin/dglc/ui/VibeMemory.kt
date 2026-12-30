@@ -66,6 +66,8 @@ internal data class HomeLogRow(val host: String, val source: String, val event: 
 // One owner per AppModel. Neither the Android saved-state registry nor LocalState owns these buffers.
 internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? = null,
                           private val yolo: () -> Boolean = { false },
+                          internal val fastAgreed: (String, String) -> Boolean = { _, _ -> false },
+                          internal val agreeFast: (String, String) -> Boolean = { _, _ -> true },
                           private val runnerTarget: (HostProfile) -> Boolean = { true },
                           private val live: (ClientConnection) -> Boolean = { true }) {
     val tabs = VibeTabs(geometry)
@@ -374,6 +376,14 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         markDraftEdited()
         overrides[key] = JsonObject(initialOptions.orEmpty() + (name to value))
     }
+    fun chooseDraftFast(agent: String, on: Boolean) {
+        if (project == null || loadingPage || overview.conversation.isNotEmpty() || initialOptions.fastOn(agent) == on) return
+        markDraftEdited()
+        val options = initialOptions ?: JsonObject(emptyMap())
+        val agents = (options["fast"] as? JsonObject).orEmpty()
+        val next = options.withFast(if (on) agents + (agent to JsonPrimitive(true)) else agents - agent)
+        if (next == null) overrides.remove(key) else overrides[key] = next
+    }
     fun chooseLevel(level: Int, version: Long = overview.version) {
         if (overview.conversation.isEmpty()) setInitialOption("orchestrate", JsonPrimitive(level))
         else submit(command("orchestrate", "level" to level), version)
@@ -647,7 +657,7 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val initial = if (sending) initialOptions else null
         val request = JsonObject(buildMap {
             putAll(q)
-            if (initial != null) put("initial", initial)
+            initial?.let(overview::supportedOptions)?.let { put("initial", it) }
             // Only a new run takes the device's choice. The host keeps it for the whole run.
             if (sending || q.str("op") == "restart") put("yolo", JsonPrimitive(yolo()))
         })

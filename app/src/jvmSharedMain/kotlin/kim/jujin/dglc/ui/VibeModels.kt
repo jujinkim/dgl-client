@@ -29,6 +29,8 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val conversation: String = "",
     val agents: List<VibeAgent> = emptyList(),
     val checkingAgents: List<String> = emptyList(),
+    /** By provider, only for the open chat or for the models of a new one. */
+    val fast: Map<String, VibeFast> = emptyMap(),
     val usage: List<VibeUsage> = emptyList(),
     val checkingUsage: List<String> = emptyList(),
     val homeEvents: List<VibeEvent> = emptyList(),

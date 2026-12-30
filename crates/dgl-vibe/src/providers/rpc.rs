@@ -18,6 +18,9 @@ impl Session {
             if self.reading.is_some() && self.receive_quota(&m, sink)? {
                 continue;
             }
+            if self.agent == "Codex" && self.codex_fast_reply(&m, sink)? {
+                continue;
+            }
             if !self.outbox.is_empty() && self.receive_note(&m, sink)? {
                 if self.done && self.outbox.is_empty() {
                     return Ok(None);
@@ -128,6 +131,20 @@ impl Session {
     }
 
     fn forward(&mut self, sink: &mut dyn Sink) -> Result<()> {
+        if let Some(control) = self.fast_control
+            && self.opts.fast.is_some()
+            && self.started
+            && !self.done
+            && !self.opts.session.is_empty()
+            && self.hook_deadline.is_none()
+            && self.next_fast.is_some_and(|t| Instant::now() >= t)
+        {
+            self.next_fast = Some(Instant::now() + Duration::from_millis(500));
+            if let Some(enabled) = sink.take_fast(&self.opts.session)? {
+                // A failed control write must never trigger a prompt fallback.
+                control(self, enabled).map_err(|_| Problem("protocol"))?;
+            }
+        }
         if self.agent == "Codex" {
             self.codex_forward(sink)?;
         }

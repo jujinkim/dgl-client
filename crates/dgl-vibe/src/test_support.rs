@@ -47,6 +47,13 @@ impl Fixture {
         )?;
         self.db.one("SELECT * FROM conversation WHERE id=?", [id])
     }
+    pub fn fast_models(&self) -> Result<()> {
+        self.db.execute(
+            "UPDATE agent_profile SET details=json_set(details,'$.fastModels',json_array('fixture','missing'))",
+            [],
+        )?;
+        Ok(())
+    }
     /// The newest run of a chat. Without a time it is one of an older runner.
     pub fn finished(&self, chat: &str, id: &str, status: &str, ended: Option<f64>) -> Result<()> {
         self.db.execute(

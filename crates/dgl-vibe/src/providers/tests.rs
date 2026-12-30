@@ -1,6 +1,7 @@
 //! Exercise protocol boundaries with in-memory peers. No CLI, credentials or network.
 use super::*;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+mod fast;
 
 #[derive(Default, Clone)]
 struct Mock {
@@ -75,6 +76,86 @@ impl Sink for Cards {
 
 fn scope() -> Value {
     json!({"threadId":"thread","turnId":"turn","itemId":"item"})
+}
+
+#[test]
+fn fast_control_is_opt_in_and_never_uses_the_message_inbox_or_replays_input() -> Result<()> {
+    #[derive(Default)]
+    struct Settings {
+        change: Option<bool>,
+        applied: Option<bool>,
+    }
+    impl Sink for Settings {
+        fn take_fast(&mut self, session: &str) -> Result<Option<bool>> {
+            assert_eq!(session, "thread");
+            Ok(self.change.take())
+        }
+        fn fast_applied(&mut self, session: &str, enabled: bool) -> Result<()> {
+            assert_eq!(session, "thread");
+            self.applied = Some(enabled);
+            Ok(())
+        }
+        fn take(&mut self) -> Result<Option<(i64, String)>> {
+            panic!("no message expected")
+        }
+    }
+    let mock = Mock::default();
+    let mut client = mock.connect("Claude");
+    client.opts.fast = Some(false);
+    let mut settings = Settings {
+        change: Some(true),
+        ..Default::default()
+    };
+    let receive = |s: &mut Session, sink: &mut Settings| -> Result<()> {
+        mock.input.borrow_mut().push_back(json!({"type":"fixture"}));
+        s.next_fast = Some(Instant::now());
+        s.receive(sink).map(|_| ())
+    };
+    receive(&mut client, &mut settings)?;
+    assert_eq!(settings.change, Some(true)); // A turn-only adapter never consumes it.
+    client.fast_control = Some(|s, enabled| s.send(json!({"type":"control","enabled":enabled})));
+    receive(&mut client, &mut settings)?;
+    receive(&mut client, &mut settings)?;
+    assert_eq!(
+        mock.output.borrow().as_slice(),
+        &[json!({"type":"control","enabled":true})]
+    );
+    assert_eq!(settings.applied, None);
+    assert_eq!((client.calls, client.steers), (0, 0));
+    settings.change = Some(false);
+    client.fast_control = Some(|_, _| Err(Problem("login")));
+    assert_eq!(
+        receive(&mut client, &mut settings),
+        Err(Problem("protocol"))
+    );
+    assert!(settings.change.is_none());
+    assert_eq!(mock.output.borrow().len(), 1);
+    let mock = Mock::default();
+    let mut resumed = mock.connect("Claude");
+    resumed.started = false;
+    resumed.opts.fast = Some(true);
+    resumed.fast_applied = Some(FastState::Applied(false));
+    mock.input
+        .borrow_mut()
+        .push_back(json!({"type":"result","subtype":"success","result":"done"}));
+    assert_eq!(resumed.prompt("ordinary", &mut settings)?, "done");
+    assert_eq!(settings.applied, Some(false));
+    assert_eq!(
+        mock.output.borrow().as_slice(),
+        &[json!({"type":"user","message":{"role":"user","content":"ordinary"}})]
+    );
+    let mut fresh = mock.connect("Claude");
+    fresh.started = false;
+    fresh.opts.session.clear();
+    fresh.opts.fast = Some(true);
+    fresh.fast_applied = Some(FastState::Applied(true));
+    mock.input.borrow_mut().push_back(
+        json!({"session_id":"thread","type":"result","subtype":"success","result":"ok"}),
+    );
+    assert_eq!(fresh.prompt("new", &mut settings)?, "ok");
+    assert_eq!(settings.applied, Some(true));
+    assert!(fresh.fast_applied.is_none());
+    Ok(())
 }
 
 #[test]

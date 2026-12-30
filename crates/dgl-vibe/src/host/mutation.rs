@@ -112,10 +112,14 @@ fn collaboration(level: &Value) -> Result<i64> {
 }
 
 fn validate_flags(q: &Value, first: bool) -> Result<()> {
+    require(
+        q.get("fast").is_none() && (q["op"] == "fast" || q.get("enabled").is_none()),
+        "invalid",
+    )?;
     if let Some(initial) = q.get("initial") {
         require(
             first
-                && initial.only(&["profile", "orchestrate"])
+                && initial.only(&["profile", "orchestrate", "fast"])
                 && initial.as_object().is_some_and(|obj| !obj.is_empty()),
             "invalid",
         )?;
@@ -216,9 +220,13 @@ fn start(db: &Db, q: &Value, project: &Value, first: bool) -> Result<String> {
         None => jobs::level(&project.decode("settings")?),
     };
     let profile = initial.get("profile").map(Value::to_string);
+    let fast = match initial.get("fast") {
+        Some(choices) => crate::fast::initial(db, project.s("id"), choices)?,
+        None => json!({}),
+    };
     let cid = uid();
-    db.execute("INSERT INTO conversation(id,project,name,orchestrate,profile,revision) VALUES(?,?,?,?,?,?)",
-        params![cid,project.s("id"),title,level,profile,first])?;
+    db.execute("INSERT INTO conversation(id,project,name,orchestrate,profile,revision,fast) VALUES(?,?,?,?,?,?,?)",
+        params![cid,project.s("id"),title,level,profile,first,fast.to_string()])?;
     if first {
         let chat = db.one("SELECT * FROM conversation WHERE id=?", [&cid])?;
         send(db, q, project, &chat)?;
@@ -363,6 +371,7 @@ fn change(db: &Db, q: &Value, mux: &[String]) -> Result<Value> {
             [&cid],
         )?;
         match op {
+            "fast" => crate::fast::change(db, q, &project, &chat)?,
             "rename" => {
                 db.execute(
                     "UPDATE conversation SET name=? WHERE id=?",

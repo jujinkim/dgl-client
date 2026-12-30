@@ -51,6 +51,8 @@ impl VibeHostOverview {
 
     pub(super) fn prepare(&self, input: &Value) -> Result<Value> {
         let op = string(&input["op"])?;
+        // Fast is a setting, never an annotation on a message or an approval.
+        require(input.get("fast").is_none() && (op == "fast" || input.get("enabled").is_none()))?;
         let confirmed = input["confirmed"] == true;
         require(self.installed || op == "install")?;
         if op == "sessionFolder" {
@@ -133,6 +135,20 @@ impl VibeHostOverview {
                 match key.as_str() {
                     "profile" => self.validate_profile(value)?,
                     "orchestrate" => _ = level(value)?,
+                    "fast" => {
+                        let choices = value.as_object().ok_or(Error::InvalidArgument)?;
+                        require(
+                            !choices.is_empty()
+                                && choices.iter().all(|(agent, value)| {
+                                    value.is_boolean()
+                                        && agent::Agent::ALL.iter().any(|a| a.key() == agent)
+                                        && self
+                                            .fast
+                                            .get(agent)
+                                            .is_some_and(|s| !s.models.is_empty())
+                                }),
+                        )?;
+                    }
                     _ => return Err(Error::InvalidArgument),
                 }
             }
@@ -192,6 +208,17 @@ impl VibeHostOverview {
             }
             "register" | "new" | "renameProject" | "terminal" | "usage" => (),
             "rename" | "delete" => require(chat.is_some())?,
+            "fast" => {
+                let agent = string(&input["agent"])?;
+                let enabled = input["enabled"].as_bool().ok_or(Error::InvalidArgument)?;
+                let expected = self
+                    .fast_request(agent, enabled)
+                    .ok_or(Error::InvalidArgument)?;
+                require(*input == expected)?;
+                for field in ["agent", "enabled", "run", "session"] {
+                    q[field] = expected[field].clone();
+                }
+            }
             // An archive list row never authorizes toggling the open conversation.
             "archive" => {
                 require(chat.is_some() && input.as_object().is_some_and(|q| q.len() == 1))?

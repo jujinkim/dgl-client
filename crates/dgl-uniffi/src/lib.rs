@@ -314,6 +314,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vibe_fast_changes_round_trip_through_the_kotlin_json_api() {
+        use serde_json::{Value, json};
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let host = serde_json::from_value(
+            json!({"id":"vibe-fast","alias":"test","hostname":"127.0.0.1",
+            "port":1,"username":"test","credentialRef":"test"}),
+        )
+        .unwrap();
+        let (inner, runner) = Connection::vibe_fixture(host, &rt);
+        let c = NativeConnection { inner };
+        let mut reply = json!({"installed":true,"project":"p","conversation":"c","projects":[{"id":"p","revision":5}],
+            "conversations":[{"id":"c","revision":2}],"run":"r","status":"running",
+            "fast":{"Codex":{"models":["fixture"],"model":"fixture","session":"scope","applied":false}}});
+        runner.reply(reply.clone());
+        let read = || serde_json::from_str::<Value>(&c.vibe_overview(0, false).unwrap()).unwrap();
+        let page = read();
+        assert_eq!(page["fast"]["Codex"]["cooldown"], false);
+        let version = page["version"].as_u64().unwrap();
+        let cmd = json!({"op":"fast","agent":"Codex","project":"p","conversation":"c","enabled":true,
+            "run":page["run"],"session":page["fast"]["Codex"]["session"]});
+        let id = c.vibe_request(version, cmd.to_string()).unwrap();
+        assert!(c.vibe_request(version, cmd.to_string()).is_err());
+        reply["fast"]["Codex"]["enabled"] = json!(true);
+        reply["fast"]["Codex"]["pending"] = json!(true);
+        reply["fast"]["Codex"]["cooldown"] = json!(true);
+        reply["conversations"][0]["revision"] = json!(3);
+        let request = runner.reply(reply);
+        assert_eq!(request["op"], "fast");
+        assert_eq!(request["conversationRevision"], 2);
+        assert_eq!(request["projectRevision"], 5);
+        assert!(request.get("text").is_none());
+        let state = read();
+        assert_eq!(state["ack"], id);
+        let fast = &state["fast"]["Codex"];
+        assert_eq!(fast["enabled"], true);
+        assert_eq!(fast["pending"], true);
+        assert_eq!(fast["cooldown"], true);
+        assert_eq!(fast["applied"], false);
+        assert!(!c.state_json().contains("fixture"));
+        c.stop();
+        rt.block_on(c.shutdown());
+    }
+
+    #[test]
     fn portable_settings_bindings_roundtrip_and_reject_invalid_files() {
         let local = serde_json::to_string(&dgl_core::model::LocalState::default()).unwrap();
         let file = export_settings(local.clone()).unwrap();
@@ -331,6 +378,10 @@ mod tests {
         local.preferences.vibe_mode = true;
         local.preferences.vibe_enter_sends = true;
         local.preferences.vibe_yolo = Some(true);
+        local
+            .preferences
+            .vibe_fast_consent
+            .insert("demo".into(), vec!["Claude".into()]);
         local.preferences.vibe_recent.insert(
             "demo".into(),
             vec![dgl_core::model::RecentProject {
@@ -346,11 +397,16 @@ mod tests {
         let sync: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(sync["local"]["preferences"]["vibeEnterSends"], true);
         assert_eq!(sync["local"]["preferences"]["vibeYolo"], true);
+        assert_eq!(
+            sync["local"]["preferences"]["vibeFastConsent"]["demo"][0],
+            "Claude"
+        );
         let document = sync["document"].as_str().unwrap();
         for token in [
             "vibeMode",
             "vibeEnterSends",
             "vibeYolo",
+            "vibeFastConsent",
             "Private project",
             "vibeAuto",
             "vibeRecent",

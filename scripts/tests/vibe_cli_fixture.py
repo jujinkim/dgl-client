@@ -60,7 +60,7 @@ def log(name, value):
 
 
 if '--version' in args:
-    print('dgl-fixture', '2.1.350' if exe == 'claude' else '0.180.0')
+    print('dgl-fixture', '2.1.354' if exe == 'claude' and scenario == 'fast' else '2.1.350' if exe == 'claude' else '0.180.0')
     sys.exit()
 if 'auth' in args:
     assert exe == 'claude' and args == ['auth', 'status', '--json']
@@ -98,9 +98,19 @@ if exe == 'claude':
     assert args[args.index('--permission-prompt-tool') + 1] == 'stdio'
     assert '--replay-user-messages' in args
     denied = set(args[args.index('--disallowedTools') + 1].split(','))
-    native = '--settings' in args
+    overlay = json.loads(args[args.index('--settings') + 1]) if '--settings' in args else {}
+    fast_flag = overlay.pop('fastMode', None)
+    if '--model' in args:
+        if scenario == 'fast':
+            assert isinstance(fast_flag, bool)
+            log('fast_settings', f'{exe} {fast_flag}')
+        else:
+            assert fast_flag is False
+    else:
+        assert fast_flag is None
+    native = bool(overlay)
     if native:
-        assert json.loads(args[args.index('--settings') + 1]) == dict(ultracode=True) and mode != 'read'
+        assert overlay == dict(ultracode=True) and mode != 'read'
         assert denied == {'TeamCreate', 'EnterWorktree'}
         assert os.environ['CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS'] == os.environ['CLAUDE_CODE_BG_TASKS_REPORT_RUNNING'] == '1'
     else:
@@ -446,6 +456,19 @@ def prompt(query):
             hold()
             return finish()
         return say('working')
+    if scenario == 'fast':
+        if exe == 'claude':
+            send(type='system', subtype='init', session_id=session, model='sonnet',
+                 claude_code_version='2.1.354', fast_mode_state='on' if fast_flag else 'off')
+            repeat(type='stream_event', uuid='first', event=dict(delta=dict(text='working')))
+            if fast_flag:
+                return
+            return finish()
+        if exe == 'codex':
+            say('working')
+            if codex_tier == 'priority':
+                return
+            return finish()
     if scenario == 'damaged':
         print('{"id":"once","id":"twice"}', flush=True)
         return
@@ -503,6 +526,7 @@ def chunk(text):
 
 
 model_set = False
+codex_tier = None
 for line in sys.stdin:
     m = json.loads(line)
     method = m.get('method')
@@ -522,14 +546,27 @@ for line in sys.stdin:
             if m['request']['subtype'] == 'get_usage':
                 claude_quota(m['request_id'])
                 continue
+            if m['request']['subtype'] == 'apply_flag_settings' and scenario == 'fast':
+                val = m['request']['settings']['fastMode']
+                log('fast_live', f'{exe} {val}')
+                send(type='control_response', response=dict(subtype='success', request_id=m['request_id'], response={}))
+                send(type='stream_event', session_id=session, event=dict(type='message_start',
+                     message=dict(usage=dict(speed='fast' if val else 'standard'))))
+                hold()
+                finish()
+                continue
             assert m['request'] == dict(subtype='initialize', hooks={})
             resumed = '--resume' in args
             start(resumed)
             if mode == 'yolo' and no_bypass:
                 requested = mode = 'plan'
             # A disabled auto mode is still reported here, as Claude 2.1.358 does.
-            send(type='control_response', response=dict(subtype='success', request_id='init',
-                 response=dict(current_permission_mode=requested, models=[dict(value='sonnet', supportedEffortLevels=['high'])])))
+            model_row = dict(value='sonnet', supportedEffortLevels=['high'])
+            init_resp = dict(current_permission_mode=requested, models=[model_row])
+            if scenario == 'fast':
+                model_row.update(resolvedModel='sonnet', supportsFastMode=True)
+                init_resp['claude_code_version'] = '2.1.354'
+            send(type='control_response', response=dict(subtype='success', request_id='init', response=init_resp))
         elif m['type'] == 'user':
             assert '--model' in args
             if 'uuid' in m:
@@ -586,8 +623,13 @@ for line in sys.stdin:
         else:
             assert params['cursor'] == 'next'
             efforts = ['high', 'ultra'] if scenario == 'crew' else ['high']
-            result = dict(data=[dict(model='gpt-test', multiAgentVersion='v2',
-                                     supportedReasoningEfforts=[dict(reasoningEffort=e) for e in efforts])])
+            row = dict(model='gpt-test', multiAgentVersion='v2',
+                       supportedReasoningEfforts=[dict(reasoningEffort=e) for e in efforts])
+            if scenario == 'fast':
+                row.update(serviceTiers=[dict(id='priority', name='Fast')], defaultServiceTier='priority')
+            result = dict(data=[row])
+    elif method == 'experimentalFeature/list' and scenario == 'fast':
+        result = dict(data=[dict(name='step_model_switching', enabled=True)])
     elif method in ('thread/start', 'thread/resume', 'thread/fork'):
         access = params['sandbox'], params['approvalPolicy'], params['approvalsReviewer']
         mode = {('read-only', 'on-request', 'user'): 'read', ('workspace-write', 'on-request', 'user'): 'ask',
@@ -615,8 +657,15 @@ for line in sys.stdin:
         kinds = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess'}
         result = dict(thread=dict(id=session), sandbox=dict(type=kinds[access[0]]),
                       approvalPolicy=access[1], approvalsReviewer=access[2])
+        if scenario == 'fast' and not ephemeral:
+            codex_tier = params.get('serviceTier')
+            log('fast_tiers', f'codex thread {codex_tier}')
+            result.update(model=params['model'], serviceTier=codex_tier)
     elif method == 'turn/start':
         assert params['threadId'] == session
+        if scenario == 'fast':
+            codex_tier = params.get('serviceTier')
+            log('fast_tiers', f'codex turn {codex_tier}')
         if params['input'][0]['text'].startswith('Plan first'):
             assert params['collaborationMode'] == dict(mode='plan', settings=dict(
                 model='gpt-test', reasoning_effort='high', developer_instructions=None))
@@ -635,6 +684,14 @@ for line in sys.stdin:
         if scenario != 'silent-start' and not again:
             session_start()
         prompt(params['input'][0]['text'])
+        continue
+    elif method == 'turn/settings/update' and scenario == 'fast':
+        assert params['threadId'] == session and params['turnId'] == scope['turnId']
+        codex_tier = params['serviceTier']
+        log('fast_live', f'codex {codex_tier}')
+        send(id=ident, result=dict(status='applied'))
+        hold()
+        finish()
         continue
     elif method == 'turn/steer':
         assert params['threadId'] == session and params['expectedTurnId'] == 'turn'

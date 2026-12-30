@@ -19,6 +19,8 @@ record!(VibeHostOverview {
     runner:Option<super::VibeRunner>,
     projects:Vec<VibeProject>, project:String, summaries:Vec<VibeSummary>,
     conversations:Vec<VibeConversation>, conversation:String, agents:Vec<VibeAgent>, checking_agents:Vec<String>,
+    /// Per provider, only for the selected chat (or the new chat's available models).
+    fast:BTreeMap<String,VibeFast>,
     usage:Vec<VibeUsage>, checking_usage:Vec<String>,
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
@@ -32,6 +34,25 @@ record!(VibeHostOverview {
     folders:Option<VibeFolders>, imports:Vec<VibeImport>,
     archived_chats:Option<VibeArchivedChats>
 });
+record!(VibeFast {
+    /// Checked models. An empty list means the provider is currently unavailable.
+    models: Vec<String>,
+    /// The saved choice. Missing preferences are off.
+    enabled: bool,
+    /// Only a provider confirmation for this turn can supply a value.
+    applied: Option<bool>,
+    pending: bool,
+    /// The provider paused it for now. Older runners never say so.
+    cooldown: bool,
+    /// Actual main worker's model and opaque target, never a provider session ID.
+    model: String,
+    session: String
+});
+impl VibeFast {
+    pub fn supports(&self, model: &str) -> bool {
+        self.models.iter().any(|m| m == model)
+    }
+}
 record!(VibeTiming {
     #[serde(skip)] complete:bool,
     run:String, user_seq:Option<u64>, summary:VibeTimeLine,
@@ -292,6 +313,25 @@ pub fn collaboration_level(settings: &Value) -> u8 {
 }
 
 impl VibeHostOverview {
+    /// Use the snapshot which opened the control, including its version when submitting.
+    pub fn fast_request(&self, agent: &str, enabled: bool) -> Option<Value> {
+        let state = self.fast.get(agent)?;
+        let chat = self.chat()?;
+        if chat.archived != 0
+            || self.status == "stopping"
+            || !Agent::ALL.iter().any(|a| a.key() == agent)
+            || (state.models.is_empty() && (enabled || !state.enabled))
+            || (self.running() && self.run.is_empty())
+        {
+            return None;
+        }
+        Some(serde_json::json!({
+            "op":"fast","project":self.project,"conversation":self.conversation,
+            "agent":agent,"enabled":enabled,"run":if self.running() { &self.run } else { "" },
+            "session":state.session
+        }))
+    }
+
     /// Sequence of the chat data even when a more recent host summary has arrived.
     pub fn detail_seq(&self) -> u64 {
         self.cached_detail_seq.unwrap_or(self.seq)

@@ -23,6 +23,7 @@ fn page(state: VibeHostOverview) -> VibeHostOverview {
         conversations: state.chat().cloned().into_iter().collect(),
         project: state.project,
         conversation: state.conversation,
+        fast: state.fast,
         messages: state.messages,
         events: state.events,
         older: state.older,
@@ -244,6 +245,7 @@ mod tests {
             json!({"op":"snapshot","project":"p","conversation":"b"})
         );
         let reply = json!({"installed":true,"project":"p","conversation":"b","conversations":[{"id":"b"}],
+            "fast":{"Codex":{"enabled":true,"models":["m"]}},
             "events":[{"seq":1,"kind":"assistant","body":"second"}],"ack":"other","connected":true});
         board.accept_preview(6, &request, reply.clone());
         board.accept_preview(5, &json!({"project":"p","conversation":"c"}), reply.clone());
@@ -252,9 +254,11 @@ mod tests {
         assert_eq!(board.version, version);
         assert_eq!(board.snapshot.ack, "primary");
         assert_eq!(board.snapshot.conversation, "a");
+        assert!(board.snapshot.fast.is_empty());
         drop(board);
         let view = client.preview("p", "b", 0).unwrap();
         assert_eq!(view.messages[0].body, "second");
+        assert!(view.fast["Codex"].enabled);
         assert!(!view.connected && view.ack.is_empty() && view.version != version);
         assert!(client.preview("p", "b", view.version).is_none());
         client.disconnect();

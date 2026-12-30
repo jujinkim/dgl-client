@@ -247,6 +247,14 @@ pub fn submit(
     if settings.get("target").is_none() {
         settings["target"] = json!(".");
     }
+    // Baseline for changes while waiting. A new main turn reads the latest choice,
+    // including after a plan revision or a switch to a fallback provider.
+    let fast = chat.decode("fast")?;
+    if fast.as_object().is_some_and(|choices| !choices.is_empty()) {
+        settings["fast"] = fast;
+    } else if let Some(fields) = settings.as_object_mut() {
+        fields.remove("fast");
+    }
     git::target(Path::new(project.s("path")), settings.required("target")?)?;
     if propose {
         settings["proposal"] = json!("open");
@@ -369,7 +377,7 @@ fn fail(db: &Db, task: &str, code: &str) -> Result<()> {
     let run = db.one("SELECT conversation,status FROM run WHERE id=?", [rid])?;
     let stopped = matches!(run.s("status"), "stopping" | "failed");
     db.execute(
-        "UPDATE task SET status=?,error=? WHERE id=?",
+        "UPDATE task SET status=?,error=?,fastCooldown=0 WHERE id=?",
         [
             if stopped { "stopped" } else { "failed" },
             if stopped { "" } else { code },

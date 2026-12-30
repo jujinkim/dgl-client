@@ -2334,6 +2334,10 @@ class VibeWorkspaceTest {
         assertFalse(json.encodeToString(old).contains("vibeEnterSends"))
         assertTrue(json.decodeFromString<Preferences>(json.encodeToString(old.copy(vibeMode = true))).vibeMode)
         assertTrue(json.decodeFromString<Preferences>(json.encodeToString(old.copy(vibeEnterSends = true))).vibeEnterSends)
+        assertTrue(old.vibeFastConsent.isEmpty())
+        assertFalse(json.encodeToString(old).contains("vibeFastConsent"))
+        val agreed = mapOf("lab" to listOf("Claude"))
+        assertEquals(agreed, json.decodeFromString<Preferences>(json.encodeToString(old.copy(vibeFastConsent = agreed))).vibeFastConsent)
         // An unanswered first setup is not the same as a declined one.
         assertNull(old.vibeYolo)
         assertFalse(json.encodeToString(old).contains("vibeYolo"))
@@ -2548,6 +2552,279 @@ class VibeWorkspaceTest {
         assertNull(view.initialOptions)
         assertEquals(1,view.level)
         assertEquals("Codex · a · high",view.composerProfile)
+    }
+    private fun fastState(conversation: String = "c") = vibeJson.decodeFromString<VibeHostOverview>(
+        """{"version":1,"connected":true,"installed":true,"project":"p","conversation":"$conversation",
+        "projects":[{"id":"p","settings":{"main":{"agent":"Codex","model":"a"}}},{"id":"q"}],
+        "conversations":[{"id":"c"}],
+        "fast":{"Claude":{"models":["b"]},"Codex":{"models":["a"],"session":"s"},"Grok":{}}}""")
+
+    @Test fun fastNotesTellASavedChoiceFromWhatTheProviderConfirmed() {
+        fun note(on: Boolean, applied: Boolean?, pending: Boolean, model: String = "", main: String = "a", running: Boolean = true,
+                 cooldown: Boolean = false) =
+            FastAgent("Codex", VibeFast(listOf("a"), on, applied, pending, cooldown, model), on).note(main, running)
+        // Runners before the field never report a cooldown.
+        val old = vibeJson.decodeFromString<VibeFast>("""{"models":["a"],"enabled":true,"applied":false,"pending":true,"model":"a"}""")
+        assertFalse(old.cooldown)
+        assertEquals(t("vibe.fast_waiting"), FastAgent("Codex", old, true).note("a", true))
+        val paused = vibeJson.decodeFromString<VibeFast>("""{"models":["a"],"enabled":true,"applied":false,"cooldown":true,"model":"a"}""")
+        assertEquals(t("vibe.fast_cooldown"), FastAgent("Codex", paused, true).note("a", true))
+        // Display priority only: a reported cooldown wins without an applied value, but not over a confirmed Fast.
+        // The runner clears it when the task ends, though the provider's limit may go on.
+        assertEquals(t("vibe.fast_cooldown"), note(true, null, false, running = false, cooldown = true))
+        assertEquals(t("vibe.fast_applied"), note(true, true, false, "a", cooldown = true))
+        assertEquals("", note(false, false, false, "a", cooldown = true))
+        assertEquals("", note(false, null, false))
+        assertEquals(t("vibe.fast_ready"), note(true, null, false, running = false))
+        assertEquals(t("vibe.fast_next"), note(true, null, true, "a"))
+        assertEquals(t("vibe.fast_checking"), note(true, null, false, "a"))
+        assertEquals(t("vibe.fast_applied"), note(true, true, false, "a"))
+        assertEquals(t("vibe.fast_waiting"), note(true, false, true, "a"))
+        assertEquals(t("vibe.fast_ending"), note(false, true, true, "a"))
+        assertEquals(t("vibe.fast_ending"), note(false, null, true, "a"))
+        assertEquals(t("vibe.fast_ready"), note(true, null, false, main = ""))
+        assertEquals(tr("vibe.fast_model", "b"), note(true, null, false, main = "b"))
+        assertEquals(t("vibe.fast_unavailable"), FastAgent("Codex", VibeFast(enabled = true), true).note("a", false))
+    }
+    @Test fun fastProvidersAreChosenAloneAndClaudeAsksBeforeItsFirstUse() {
+        val client = client()
+        val agreed = mutableSetOf<Pair<String, String>>()
+        val view = VibeMemory(fastAgreed = { host, agent -> host to agent in agreed },
+            agreeFast = { host, agent -> agreed += host to agent; true })
+        view.host = client.host.id
+        view.bind(client)
+        val idle = fastState()
+        val running = idle.copy(status = "running", run = "r")
+        fun menu(check: (List<SemanticsNode>) -> Unit) = inspectVibePanel(336, 700, content = { view.FastMenu {} }, check = check)
+        fun press(agent: String) = menu { nodes ->
+            val row = nodes.vibeControl(agent)
+            assertEquals(Role.Switch, row.config[SemanticsProperties.Role])
+            assertTrue(row.config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        view.accept(view.host, running)
+        menu { nodes ->
+            val texts = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
+            assertTrue(texts.containsAll(listOf(t("vibe.fast_hint"), t("vibe.fast_cost"), "Codex", "Claude")))
+            // Without a supported model there is nothing to choose.
+            assertTrue("Grok Build" !in texts && "AGY" !in texts)
+            assertTrue(nodes.mapNotNull { it.config.getOrNull(SemanticsProperties.ToggleableState) }.all { it == ToggleableState.Off })
+        }
+        press("Codex")
+        assertEquals(command("fast", "project" to "p", "conversation" to "c", "agent" to "Codex", "enabled" to true,
+            "run" to "r", "session" to "s").toString(), client.requests.single())
+        assertNull(view.prompt)
+
+        view.accept(view.host, running)
+        press("Claude")
+        assertEquals(t("vibe.fast_claude"), assertNotNull(view.prompt).context)
+        view.prompt = null
+        assertEquals(1, client.requests.size)
+        assertTrue(agreed.isEmpty())
+        // An answer streams on while the notice is being read.
+        press("Claude")
+        view.accept(view.host, running.copy(version = 9))
+        assertNotNull(view.prompt).confirm("")
+        assertEquals("Claude", vibeJson.parseToJsonElement(client.requests.last()).str("agent"))
+        assertEquals(setOf(view.host to "Claude"), agreed)
+        view.prompt = null
+        view.accept(view.host, running)
+        press("Claude")
+        assertNull(view.prompt)
+        assertEquals(3, client.requests.size)
+
+        // Neither another run nor another connection inherits an open notice.
+        for (change in listOf({ view.accept(view.host, idle) }, { client.generation++; view.bind(client); view.accept(view.host, running) })) {
+            agreed.clear()
+            view.accept(view.host, running)
+            view.chooseFast("Claude", true)
+            val notice = assertNotNull(view.prompt)
+            change()
+            notice.confirm("")
+            assertEquals(t("vibe.stale"), view.warning)
+            assertEquals(3, client.requests.size)
+            assertTrue(agreed.isEmpty())
+            view.prompt = null
+            view.warning = ""
+        }
+
+        // Support can end while the choice is on. It can only be taken back then.
+        view.pending = null
+        view.accept(view.host, idle.copy(fast = mapOf("Codex" to VibeFast(enabled = true))))
+        menu { nodes ->
+            assertTrue(nodes.none { it.config.contains(SemanticsProperties.ToggleableState) })
+            assertTrue(nodes.vibeControl(t("vibe.fast_off")).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertEquals("false", vibeJson.parseToJsonElement(client.requests.last()).str("enabled"))
+        assertNull(idle.copy(status = "stopping", run = "r").fastRequest("Codex", true))
+        assertNull(idle.copy(conversations = listOf(VibeConversation("c", archived = 1))).fastRequest("Codex", true))
+    }
+    @Test fun fastConsentOnlyCountsWhenSavedAndForTheTargetItWasOpenedFor() {
+        val client = client()
+        val agreed = mutableSetOf<Pair<String, String>>()
+        var saves = true
+        val view = VibeMemory(fastAgreed = { host, agent -> host to agent in agreed },
+            agreeFast = { host, agent -> saves && agreed.add(host to agent) })
+        view.host = client.host.id
+        view.bind(client)
+        val running = fastState().copy(status = "running", run = "r")
+        val draft = fastState("")
+        fun refused(case: String, start: VibeHostOverview, reason: String = t("vibe.stale"), change: () -> Unit) {
+            view.pending = null
+            view.accept(view.host, start)
+            view.chooseFast("Claude", true)
+            val notice = assertNotNull(view.prompt, case)
+            view.prompt = null
+            view.warning = ""
+            change()
+            notice.confirm("")
+            assertEquals(reason, view.warning, case)
+            assertTrue(agreed.isEmpty(), case)
+            view.pending = null
+            view.accept(view.host, start)
+            assertTrue(client.requests.isEmpty(), case)
+            assertTrue(view.fastChoices.none { it.on }, case)
+        }
+        fun change(state: VibeHostOverview) = { view.accept(view.host, state) }
+        fun VibeHostOverview.claude(state: VibeFast) = copy(fast = fast + ("Claude" to state))
+        refused("other project", running, change = change(running.copy(project = "q")))
+        refused("other chat", running, change = change(running.copy(conversation = "d", conversations = listOf(VibeConversation("d")))))
+        refused("archived", running, change = change(running.copy(conversations = listOf(VibeConversation("c", archived = 1)))))
+        refused("run ended", running, change = change(running.copy(status = "", run = "")))
+        refused("other run", running, change = change(running.copy(run = "s")))
+        refused("stopping", running, change = change(running.copy(status = "stopping")))
+        refused("session", running, change = change(running.claude(VibeFast(listOf("b"), session = "t"))))
+        refused("turn model", running, change = change(running.claude(VibeFast(listOf("b"), model = "b"))))
+        refused("busy", running, change = change(running.copy(busy = true)))
+        refused("offline", running, change = change(running.copy(connected = false)))
+        refused("loading", running) { view.pending = command("snapshot", "project" to "q") }
+        refused("support", running, t("vibe.fast_unavailable"), change(running.claude(VibeFast())))
+        refused("unsupported", running, tr("vibe.fast_model", "x"), change(running.claude(VibeFast(listOf("b"), model = "x"))))
+        refused("draft project", draft, change = change(draft.copy(project = "q")))
+        refused("draft busy", draft, change = change(draft.copy(busy = true)))
+        refused("draft sent", draft, change = change(fastState()))
+        refused("draft support", draft, t("vibe.fast_unavailable"), change(draft.claude(VibeFast())))
+        // The same page can hold another draft, such as a restored one.
+        refused("draft text", draft) { view.updateDraft(TextFieldValue("restored")) }
+        refused("draft options", draft) { view.chooseLevel(2) }
+
+        // A failed save leaves nothing behind, and nothing is sent later on its own.
+        saves = false
+        refused("save", running, "") {}
+        refused("draft save", draft, "") {}
+        saves = true
+        // It does not even ask for a model without Fast mode.
+        view.accept(view.host, running.claude(VibeFast(listOf("b"), model = "x")))
+        view.chooseFast("Claude", true)
+        assertNull(view.prompt)
+        assertEquals(tr("vibe.fast_model", "x"), view.warning)
+        assertTrue(client.requests.isEmpty())
+
+        // The version of a streaming answer is not a change of the target.
+        view.accept(view.host, draft)
+        view.chooseFast("Claude", true)
+        view.accept(view.host, draft.copy(version = 9))
+        assertNotNull(view.prompt).confirm("")
+        assertEquals(setOf(view.host to "Claude"), agreed)
+        assertEquals(listOf("Claude"), view.fastChoices.filter { it.on }.map { it.agent })
+    }
+    @Test fun fastConsentThatCannotBeSavedIsTakenBackAndExplained() {
+        val directory = java.nio.file.Files.createTempDirectory("dgl-vibe-fast").toFile()
+        val keys = object : KeyTools {
+            override fun ed25519(): GeneratedKey = error("unused")
+            override fun publicKey(credential: Credential): String = error("unused")
+        }
+        val model = AppModel(LocalRepository(directory), MemoryCredentialStore(), "test", keys) { _, _, _, _ ->
+            error("unexpected connection")
+        }
+        try {
+            val agreed = mapOf("lab" to listOf("Claude"))
+            assertTrue(model.vibe.agreeFast("lab", "Claude"))
+            assertEquals(agreed, LocalRepository(directory).read().preferences.vibeFastConsent)
+            // A directory in place of the settings file makes every write fail.
+            val file = java.io.File(directory, "settings.json")
+            assertTrue(file.delete() && java.io.File(file, "blocked").mkdirs())
+            assertFalse(model.vibe.agreeFast("other", "Claude"))
+            assertTrue(model.vibe.warning.isNotEmpty())
+            assertFalse(model.vibe.fastAgreed("other", "Claude"))
+            assertEquals(agreed, model.local.value.preferences.vibeFastConsent)
+        } finally {
+            model.close()
+            directory.deleteRecursively()
+        }
+    }
+    @Test fun fastChoicesOfANewChatStayWithItAndOnlySendSupportedProviders() {
+        val client = client()
+        val view = VibeMemory(fastAgreed = { _, _ -> true })
+        view.host = client.host.id
+        view.bind(client)
+        val draft = fastState("")
+        view.accept(view.host, draft)
+        assertNull(view.initialOptions)
+        view.chooseFast("Codex", true)
+        view.chooseFast("Claude", true)
+        assertEquals<JsonElement?>(vibeJson.parseToJsonElement("""{"fast":{"Codex":true,"Claude":true}}"""), view.initialOptions)
+        view.chooseFast("Claude", false)
+        view.chooseFast("Codex", false)
+        assertNull(view.initialOptions)
+        view.chooseFast("Codex", true)
+        view.chooseFast("Claude", true)
+        assertTrue(client.requests.isEmpty())
+        view.accept(view.host, draft.copy(project = "q"))
+        assertTrue(view.fastChoices.none { it.on })
+        view.accept(view.host, draft.copy(fast = draft.fast + ("Codex" to VibeFast())))
+        assertEquals(listOf("Codex", "Claude"), view.fastChoices.filter { it.on }.map { it.agent })
+        view.updateDraft(TextFieldValue("first"))
+        view.send()
+        val sent = vibeJson.parseToJsonElement(client.requests.single())
+        assertEquals<JsonElement?>(vibeJson.parseToJsonElement("""{"fast":{"Claude":true}}"""), sent.getField("initial"))
+        val key = "${view.host}:p:"
+        view.accept(view.host, fastState().copy(ack = "request-1"))
+        assertNull(view.drafts[key])
+        view.accept(view.host, draft)
+        assertNull(view.initialOptions)
+    }
+    @Test fun fastButtonStaysReachableAndLeavesTheOtherControlsAlone() {
+        for (running in listOf(false, true)) for ((width, height, scale) in listOf(Triple(280, 460, 1f), Triple(320, 520, 2f),
+            Triple(360, 460, 1.5f), Triple(411, 640, 1f), Triple(640, 480, 1f), Triple(840, 480, 1f))) {
+            fun show(fast: Map<String, VibeFast>, check: VibePanel.() -> Unit) {
+                val view = VibeMemory()
+                view.host = "lab"
+                view.go(VibeScreen.Chat)
+                view.accept(view.host, fastState().copy(fast = fast, status = if (running) "running" else "", run = "r"))
+                driveVibePanel(width, height, scale, { view.Conversation(false, true, {}) {} }, check)
+            }
+            val size = "$width x $height ($scale) $running"
+            fun VibePanel.controls() = buildList {
+                add(nodes().vibeControl(t("vibe.send")).boundsInRoot)
+                if (running) add(nodes().vibeControl(t("vibe.stop")).boundsInRoot)
+                add(nodes().single { it.config.contains(SemanticsActions.SetText) }.boundsInRoot)
+                add(nodes().vibeControl("${t("vibe.yolo_short")} ${t("vibe.on")}").boundsInRoot)
+            }
+            var fixed = emptyList<androidx.compose.ui.geometry.Rect>()
+            show(emptyMap()) {
+                fixed = controls()
+                assertTrue(nodes().none { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t("vibe.fast_mode")) == true })
+            }
+            show(fastState().fast) {
+                // Large text can wrap the row above differently, which moves Stop and the field as a whole.
+                val now = controls()
+                assertEquals(listOf(fixed.first(), fixed.last()), listOf(now.first(), now.last()), size)
+                assertEquals(fixed.map { listOf(it.left, it.width, it.height) }, now.map { listOf(it.left, it.width, it.height) }, size)
+                now.forEachIndexed { i, bounds ->
+                    assertTrue(bounds.top >= 0 && bounds.right <= width && bounds.bottom <= height, "$size $bounds")
+                    assertTrue(now.drop(i + 1).none(bounds::overlaps), "$size $bounds")
+                }
+                val chip = nodes().single { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(t("vibe.fast_mode")) == true }
+                assertTrue(chip.boundsInRoot.width >= 47.5f && chip.boundsInRoot.height >= 48, "$size ${chip.boundsInRoot}")
+                assertTrue(now.none(chip.boundsInRoot::overlaps), "$size ${chip.boundsInRoot}")
+                assertEquals("Codex ${t("vibe.off")} · Claude ${t("vibe.off")}", chip.config[SemanticsProperties.StateDescription])
+                assertTrue(chip.config[SemanticsActions.OnClick].action!!.invoke())
+                // The menu grows while it opens.
+                repeat(20) { render() }
+                val row = nodes().vibeControl("Claude").boundsInRoot
+                assertTrue(row.left >= 0 && row.right <= width && row.height >= 48, "$size $row")
+            }
+        }
     }
     @Test fun collaborationLevelsExplainTheirCostAndNeedRoles() {
         val client = client()

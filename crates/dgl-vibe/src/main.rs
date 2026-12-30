@@ -2,6 +2,7 @@
 //! Managers and one-use workers are separate processes that survive a disconnect.
 mod common;
 mod editor;
+mod fast;
 mod git;
 mod host;
 mod jobs;

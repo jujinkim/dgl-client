@@ -210,7 +210,7 @@ impl Desktop {
         self.vibe.close_setup();
         self.vibe.here.screen = match screen {
             "chat" | "settings" | "roles" | "collaboration" | "models" | "usage" | "team"
-            | "levels" | "plan" => Chat,
+            | "levels" | "plan" | "fast" => Chat,
             "files" | "edit" | "conflict" => Files,
             "tasks" => Tasks,
             "changes" => Changes,
@@ -222,9 +222,17 @@ impl Desktop {
         if screen == "plan" {
             propose(&mut state);
         }
+        if screen == "fast" {
+            state.fast = serde_json::from_value(json!({
+                "Codex":{"models":["gpt-5"],"model":"gpt-5","enabled":true,"applied":true,"session":"s"},
+                "Claude":{"models":["Sonnet"]}
+            }))
+            .unwrap_or_default();
+        }
         self.vibe.accept("Mac Studio", state, cx);
         match screen {
             "levels" => self.vibe.open_setup(Team),
+            "fast" => self.vibe.open_setup(Fast),
             "usage" if self.vibe.inspector() != Some(Inspector::Usage) => {
                 self.vibe.inspect(Inspector::Usage, 1240.)
             }
@@ -359,6 +367,12 @@ impl Desktop {
                     || state.conversation != previous_chat
                     || state.project != previous_project
                 {
+                    for fast in state.fast.values_mut() {
+                        *fast = VibeFast {
+                            models: std::mem::take(&mut fast.models),
+                            ..Default::default()
+                        };
+                    }
                     state.status.clear();
                     state.run.clear();
                     state.events.clear();
@@ -418,6 +432,9 @@ impl Desktop {
                     let level = q["initial"]["orchestrate"]
                         .as_u64()
                         .map_or_else(|| state.level(), |n| n as u8);
+                    for (agent, fast) in &mut state.fast {
+                        fast.enabled = q["initial"]["fast"][agent] == true;
+                    }
                     state.conversation = id.clone();
                     state.conversations.push(VibeConversation {
                         id: id.clone(),
@@ -493,6 +510,12 @@ impl Desktop {
                 project.revision += 1;
                 state.error.clear();
                 self.vibe.hosts.get_mut(&host)?.busy = true;
+            }
+            "fast" => {
+                let fast = state.fast.get_mut(text(&q["agent"]))?;
+                fast.enabled = q["enabled"] == true;
+                fast.pending =
+                    !text(&q["run"]).is_empty() && fast.applied.unwrap_or_default() != fast.enabled;
             }
             "orchestrate" => {
                 if let Some(c) = state

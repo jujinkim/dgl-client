@@ -372,16 +372,33 @@ private fun VibeMemory.archiveAction(): () -> Unit {
                     VAction("@", modifier = Modifier.semantics { contentDescription = t("vibe.reference") }) {
                         if (startReference()) focus.requestFocus()
                     }
-                    Box(Modifier.weight(1f)) {
-                        VAction(composerProfile.ifEmpty { t("vibe.choose") }, maxLines = 2) { pick("chat") }
+                    // Stop is measured first and keeps its size. What does not fit beside it scrolls.
+                    ComposerChips(Modifier.weight(1f), scroll = narrow && fastChoices.isNotEmpty()) { model ->
+                        Box(model) {
+                            VAction(composerProfile.ifEmpty { t("vibe.choose") }, maxLines = 2) { pick("chat") }
+                        }
+                        FastChip()
+                        // It decides how the next request starts, so it has no meaning during one.
+                        if (!running) PlanChip()
+                        TeamChip(narrow)
                     }
-                    // It decides how the next request starts, so it has no meaning during one.
-                    if (!running) PlanChip()
-                    TeamChip(narrow)
                     if (narrow) stop()
                 }
             }
         }
+    }
+}
+
+@Composable private fun ComposerChips(modifier: Modifier, scroll: Boolean, content: @Composable RowScope.(Modifier) -> Unit) {
+    if (!scroll) Row(modifier, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(VibeGap)) { content(Modifier.weight(1f)) }
+    else BoxWithConstraints(modifier) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        // The Fast button behind it stays in view without scrolling.
+        val room = maxOf(maxWidth - VibeGap - VibeTarget - 8.dp * scale, VibeTarget)
+        val model = Modifier.widthIn(max = maxOf(maxWidth * 0.45f, VibeTarget * 2 * scale).coerceAtMost(room))
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(VibeGap)) { content(model) }
     }
 }
 

@@ -101,6 +101,10 @@ private object SidebarOrderSerializer : JsonTransformingSerializer<Map<String, L
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val vibeYolo: Boolean? = null,
+    /** Providers whose Fast mode costs were accepted, by host. Not synced. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val vibeFastConsent: Map<String, List<String>> = emptyMap(),
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val vibeRecent: Map<String, List<RecentProject>> = emptyMap(),

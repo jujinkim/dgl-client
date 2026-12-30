@@ -36,6 +36,12 @@ pub fn open_path(path: &Path) -> Result<Db> {
         db.execute_batch(include_str!("schema.sql"))?;
         for (table, name, definition) in [
             ("conversation", "profile", "TEXT"),
+            // Per-chat choices outlive provider sessions. Old workers know neither
+            // the requested value nor the value confirmed for their turn.
+            ("conversation", "fast", "TEXT DEFAULT '{}'"),
+            ("task", "fastRequested", "INTEGER"),
+            ("task", "fastApplied", "INTEGER"),
+            ("task", "fastCooldown", "INTEGER NOT NULL DEFAULT 0"),
             ("event", "time", "REAL"),
             ("event", "agent", "TEXT"),
             ("task", "origin", "TEXT"),
@@ -416,6 +422,29 @@ mod tests {
     }
 
     #[test]
+    fn fast_cooldown_defaults_to_false_for_existing_tasks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("vibe.sqlite");
+        let db = Db::open(&path)?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(
+            "ALTER TABLE task ADD COLUMN fastRequested INTEGER;
+             ALTER TABLE task ADD COLUMN fastApplied INTEGER;
+             INSERT INTO task(id,fastRequested,fastApplied) VALUES('old',1,0);",
+        )?;
+        drop(db);
+        let migrated = open_path(&path)?;
+        assert_eq!(
+            migrated.one(
+                "SELECT fastRequested,fastApplied,fastCooldown FROM task",
+                []
+            )?,
+            json!({"fastRequested":1,"fastApplied":0,"fastCooldown":0})
+        );
+        Ok(())
+    }
+
+    #[test]
     fn migrate_v1_in_place_under_concurrent_opens() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("vibe.sqlite");
@@ -431,6 +460,15 @@ mod tests {
             .unwrap();
         }
         let db = open_path(&path).unwrap();
+        assert_eq!(
+            db.scalar::<String>("SELECT fast FROM conversation WHERE id='c'", [])
+                .unwrap(),
+            "{}"
+        );
+        assert!(
+            !db.exists("SELECT fastRequested,fastApplied FROM task", [])
+                .unwrap()
+        );
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {

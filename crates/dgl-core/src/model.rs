@@ -115,6 +115,10 @@ pub struct Preferences {
     /// None until the first Vibe setup is answered. Not synced.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vibe_yolo: Option<bool>,
+    /// Providers whose Fast mode costs were accepted, by host, as each host can use
+    /// another account. Stays on this device.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub vibe_fast_consent: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub vibe_recent: BTreeMap<String, Vec<RecentProject>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -172,6 +176,7 @@ impl Default for Preferences {
             vibe_mode: false,
             vibe_enter_sends: false,
             vibe_yolo: None,
+            vibe_fast_consent: Default::default(),
             vibe_recent: Default::default(),
             vibe_auto: vec![],
             vibe_runner_auto_update: false,

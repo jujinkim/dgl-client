@@ -1,7 +1,7 @@
 use super::*;
 use crate::metrics::Trace;
 use crate::providers::{
-    Effect, Inquiry, Mode, Options, Session, Sink, check,
+    Effect, FastState, Inquiry, Mode, Options, Session, Sink, check,
     quota::{self, Tokens},
 };
 use lineage::Kept;
@@ -91,6 +91,8 @@ struct Worker<'a> {
     chosen: Value,
     profile: Value,
     sessions: Value,
+    /// Last value handed to this attempt, distinct from provider confirmation.
+    fast_offered: Option<bool>,
     meter: Meter,
     buffer: String,
     tools: BTreeMap<String, i64>,
@@ -120,6 +122,7 @@ impl<'a> Worker<'a> {
         Ok(Self {
             db,
             sessions: job.decode("sessions")?,
+            fast_offered: None,
             job,
             profile: chosen.clone(),
             chosen,
@@ -158,6 +161,57 @@ impl<'a> Worker<'a> {
     }
     fn main(&self) -> bool {
         self.job["kind"] != "work"
+    }
+
+    fn begin_fast(&mut self) -> Result<Option<bool>> {
+        self.fast_offered = None;
+        if !self.main() {
+            return Ok(None);
+        }
+        let checked = checks(self.db, self.job.s("project"))?;
+        if !crate::fast::models(&checked[self.agent()]).contains(&self.profile.s("model")) {
+            return Ok(None);
+        }
+        let db = self.db;
+        let enabled = write(db, || {
+            self.checkpoint()?;
+            let choice = db
+                .one("SELECT fast FROM conversation WHERE id=?", [self.cid()])?
+                .decode("fast")?
+                .flag(self.agent());
+            db.execute(
+                "UPDATE task SET fastRequested=?,fastApplied=NULL,fastCooldown=0 WHERE id=?",
+                params![choice, self.id()],
+            )?;
+            Ok(choice)
+        })?;
+        self.fast_offered = Some(enabled);
+        Ok(self.fast_offered)
+    }
+
+    fn fast_session(&self, session: &str) -> Result<Value> {
+        require(
+            self.main() && self.fast_offered.is_some() && !session.is_empty(),
+            "stale",
+        )?;
+        let row = self.db.one(
+            "SELECT c.sessions,c.fast,t.profile FROM task t JOIN run r ON r.id=t.run
+             JOIN conversation c ON c.id=r.conversation WHERE t.id=? AND t.token=?
+             AND t.run=? AND c.id=? AND t.provider=? AND t.status='running' AND r.status='running'",
+            [
+                self.id(),
+                self.job.s("token"),
+                self.job.s("run"),
+                self.cid(),
+                session,
+            ],
+        )?;
+        require(
+            row.decode("profile")? == self.profile
+                && row.decode("sessions")?[self.session_key()] == session,
+            "stale",
+        )?;
+        row.decode("fast")
     }
 
     // Every visible effect rechecks ownership inside the same writer lock.
@@ -311,7 +365,8 @@ impl Sink for Worker<'_> {
         write(db, || {
             self.checkpoint()?;
             db.execute(
-                "UPDATE task SET provider=? WHERE id=?",
+                "UPDATE task SET provider=?1,fastApplied=CASE WHEN provider=?1 THEN fastApplied END,
+                 fastCooldown=CASE WHEN provider=?1 THEN fastCooldown ELSE 0 END WHERE id=?2",
                 [session, self.id()],
             )?;
             if self.main() {
@@ -322,6 +377,29 @@ impl Sink for Worker<'_> {
                     params![self.sessions.to_string(), self.cid()],
                 )?;
             }
+            Ok(())
+        })
+    }
+    fn take_fast(&mut self, session: &str) -> Result<Option<bool>> {
+        let enabled = self.fast_session(session)?.flag(self.agent());
+        if self.fast_offered == Some(enabled) {
+            return Ok(None);
+        }
+        self.fast_offered = Some(enabled);
+        Ok(Some(enabled))
+    }
+    fn fast_applied(&mut self, session: &str, enabled: bool) -> Result<()> {
+        self.fast_state(session, FastState::Applied(enabled))
+    }
+    fn fast_state(&mut self, session: &str, state: FastState) -> Result<()> {
+        let db = self.db;
+        write(db, || {
+            self.checkpoint()?;
+            self.fast_session(session)?;
+            db.execute(
+                "UPDATE task SET fastApplied=?,fastCooldown=? WHERE id=?",
+                params![state.applied(), state == FastState::Cooldown, self.id()],
+            )?;
             Ok(())
         })
     }
@@ -444,7 +522,8 @@ impl Worker<'_> {
                 db.execute("UPDATE event SET agent=?,model=? WHERE conversation=? AND task=? AND agent IS NULL",
                     [self.agent(),model,self.cid(),self.id()])?;
                 store::close_tools(db, self.cid(), self.id(), Some("stopped"))?;
-                db.execute("UPDATE task SET profile=?,origin=coalesce(origin,?),writer=?,result='',provider='',crew=0 WHERE id=?",
+                db.execute("UPDATE task SET profile=?,origin=coalesce(origin,?),writer=?,result='',provider='',crew=0,
+                    fastRequested=NULL,fastApplied=NULL,fastCooldown=0 WHERE id=?",
                     params![target.to_string(),self.profile.to_string(),writer,self.id()])?;
                 let until = store::blocked(db, self.agent(), model)?;
                 event(
@@ -463,6 +542,7 @@ impl Worker<'_> {
             thread::sleep(Duration::from_millis(500));
         };
         self.profile = target;
+        self.fast_offered = None;
         self.tools.clear();
         if self.sent {
             self.unfinished = Some(suffix(&partial, 8192).to_owned());
@@ -555,6 +635,7 @@ impl Worker<'_> {
         let resume = !session.is_empty();
         self.continuing = resume && !main;
         let kept = lineage::keep(self.db, &self.job, self.agent(), mode.name())?;
+        let fast = self.begin_fast()?;
         self.connecting = true;
         let mut client = trace.measure("spawn", json!({"agent":self.agent()}), || {
             Session::new(
@@ -562,6 +643,7 @@ impl Worker<'_> {
                 Path::new(self.job.s("cwd")),
                 Options {
                     profile: self.profile.clone(),
+                    fast,
                     session,
                     read_only,
                     proposing: self.job["kind"] == "propose",
@@ -743,7 +825,7 @@ impl Worker<'_> {
             }
             let answer = prefix(&answer, 131072);
             db.execute(
-                "UPDATE task SET status='done',result=?,files=?,basis=? WHERE id=? AND token=?",
+                "UPDATE task SET status='done',fastCooldown=0,result=?,files=?,basis=? WHERE id=? AND token=?",
                 params![
                     answer,
                     json!(&files[..files.len().min(500)]).to_string(),
@@ -870,6 +952,112 @@ mod tests {
         let job = claim(&f.db, &ticket.task, &ticket.token)?.unwrap();
         assert!(claim(&f.db, &ticket.task, &ticket.token)?.is_none());
         Worker::new(&f.db, job)
+    }
+
+    #[test]
+    fn fast_follows_the_actual_main_provider_and_only_its_live_session() -> Result<()> {
+        let f = Fixture::new()?;
+        let db = &f.db;
+        let mut w = owner(&f)?;
+        assert_eq!(w.begin_fast()?, None);
+        f.fast_models()?;
+        assert_eq!(w.begin_fast()?, Some(false));
+        assert_eq!(w.fast_applied("thread", true), Err(Problem("stale")));
+        w.save_session("thread")?;
+        w.fast_applied("thread", false)?;
+        db.execute(
+            "UPDATE conversation SET fast=json_object('Codex',json('true'))",
+            [],
+        )?;
+        assert_eq!(w.take_fast("foreign"), Err(Problem("stale")));
+        assert_eq!(w.take_fast("thread")?, Some(true));
+        assert_eq!(w.take_fast("thread")?, None);
+        assert!(w.take()?.is_none());
+        let fast = || db.one("SELECT fastRequested,fastApplied FROM task", []);
+        assert_eq!(fast()?["fastApplied"], 0);
+        w.fast_applied("thread", true)?;
+        assert_eq!(fast()?["fastApplied"], 1);
+        w.move_to(profile("Claude"), Problem("usage_limit"))?;
+        assert!(fast()?["fastApplied"].is_null());
+        assert_eq!(w.begin_fast()?, Some(false));
+        w.save_session("second")?;
+        assert_eq!(w.fast_applied("thread", true), Err(Problem("stale")));
+        assert_eq!(w.take_fast("second")?, None);
+        w.move_to(profile("Codex"), Problem("usage_limit"))?;
+        assert_eq!(w.begin_fast()?, Some(true));
+        w.save_session("thread")?;
+        assert_eq!(fast()?["fastRequested"], 1);
+        assert!(fast()?["fastApplied"].is_null());
+        db.execute("UPDATE conversation SET sessions='{}'", [])?;
+        assert_eq!(w.fast_applied("thread", false), Err(Problem("stale")));
+        w.save_session("thread")?;
+        db.execute("UPDATE task SET token='new-owner'", [])?;
+        assert_eq!(w.take_fast("thread"), Err(Problem("stale")));
+        assert_eq!(w.fast_applied("thread", true), Err(Problem("stale")));
+        assert!(fast()?["fastApplied"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn fast_observations_are_atomic_and_expire_with_the_session_and_task() -> Result<()> {
+        let f = Fixture::new()?;
+        let db = &f.db;
+        let mut w = owner(&f)?;
+        f.fast_models()?;
+        w.move_to(profile("Claude"), Problem("usage_limit"))?;
+        w.begin_fast()?;
+        w.save_session("one")?;
+        let status = || db.one("SELECT fastApplied,fastCooldown FROM task", []);
+        let unknown = json!({"fastApplied":null,"fastCooldown":0});
+        let cooldown = json!({"fastApplied":0,"fastCooldown":1});
+        w.fast_state("one", FastState::Cooldown)?;
+        assert_eq!(status()?, cooldown);
+        w.fast_applied("one", false)?;
+        assert_eq!(status()?, json!({"fastApplied":0,"fastCooldown":0}));
+        w.fast_state("one", FastState::Cooldown)?;
+        w.fast_state("one", FastState::Unknown)?;
+        assert_eq!(status()?, unknown);
+        w.fast_applied("one", true)?;
+        w.fast_state("one", FastState::Unknown)?;
+        assert_eq!(status()?, unknown);
+        w.fast_state("one", FastState::Cooldown)?;
+        w.save_session("two")?;
+        assert_eq!(
+            w.fast_state("one", FastState::Cooldown),
+            Err(Problem("stale"))
+        );
+        assert_eq!(status()?, unknown);
+        w.fast_state("two", FastState::Cooldown)?;
+        w.begin_fast()?;
+        assert_eq!(status()?, unknown);
+        w.fast_state("two", FastState::Cooldown)?;
+        w.move_to(profile("Codex"), Problem("usage_limit"))?;
+        assert_eq!(status()?, unknown);
+        w.move_to(profile("Claude"), Problem("usage_limit"))?;
+        w.begin_fast()?;
+        w.save_session("three")?;
+        w.fast_state("three", FastState::Cooldown)?;
+        write(db, || fail(db, w.id(), "provider"))?;
+        assert_eq!(status()?["fastCooldown"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn fast_never_spills_into_unsupported_models_or_role_tasks() -> Result<()> {
+        let f = Fixture::new()?;
+        let mut w = owner(&f)?;
+        f.db.execute(
+            "UPDATE conversation SET fast=json_object('Codex',json('true'))",
+            [],
+        )?;
+        assert_eq!(w.begin_fast()?, None); // pre-Fast profile
+        f.fast_models()?;
+        w.profile["model"] = json!("other");
+        assert_eq!(w.begin_fast()?, None);
+        w.profile = profile("Codex");
+        w.job["kind"] = json!("work");
+        assert_eq!(w.begin_fast()?, None);
+        Ok(())
     }
 
     #[test]

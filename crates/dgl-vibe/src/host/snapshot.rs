@@ -379,6 +379,7 @@ pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
     };
     state["conversation"] = json!(cid);
     state["conversations"] = Value::Array(chats);
+    state["fast"] = crate::fast::view(db, &cid, &state["agents"])?;
     if cid.is_empty() {
         return Ok(state);
     }

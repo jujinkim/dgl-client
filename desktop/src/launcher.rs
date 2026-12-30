@@ -1,5 +1,6 @@
 use super::*;
 use crate::launcher_accessibility::Control;
+use crate::vibe::fast::icon as fast_icon;
 use dgl_core::agent::Agent;
 use dgl_core::connection::State;
 use dgl_core::launcher::{AgentLaunch, LAUNCH_AGENTS};
@@ -89,6 +90,7 @@ impl AssetSource for Assets {
             "launcher/grok.svg" => Some(Cow::Borrowed(include_bytes!(
                 "../../assets/launcher/grok.svg"
             ))),
+            fast_icon::PATH => Some(Cow::Borrowed(fast_icon::SVG)),
             _ => UiIcon::ALL
                 .iter()
                 .find(|icon| icon.path() == path)
@@ -102,6 +104,7 @@ impl AssetSource for Assets {
             "launcher/openai.svg".into(),
             "launcher/agy.svg".into(),
             "launcher/grok.svg".into(),
+            fast_icon::PATH.into(),
         ];
         paths.extend(UiIcon::ALL.iter().map(|icon| icon.path().into()));
         Ok(paths)
