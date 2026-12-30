@@ -24,6 +24,7 @@ mod models;
 mod navigation;
 mod permissions;
 mod progress;
+mod prompt;
 mod provider;
 mod questions;
 mod references;
@@ -77,7 +78,10 @@ struct Prompt {
     hooks: Option<crate::agent_status_ui::HookChoices>,
     host: String,
     version: u64,
-    generation: Option<u64>,
+    connection: Option<(u64, u64)>,
+    target: Option<prompt::Target>,
+    status: prompt::Status,
+    auto_restore: bool,
     folder_request: Option<String>,
     sessions: Option<sessions::Import>,
     /// What the cost notice of Fast mode was opened for.
@@ -129,6 +133,8 @@ pub(super) struct Panel {
     choices: HashMap<(String, String, u64), Vec<usize>>,
     sent: HashMap<String, PendingDraft>,
     prompt: Option<Prompt>,
+    hidden_prompts: Vec<Prompt>,
+    prompt_activation: Option<gpui::Subscription>,
     confirmation: modal::Modal,
     setup: Option<Setup>,
     /// The unsaved choice of the first setup, where YOLO starts on.
@@ -144,7 +150,6 @@ pub(super) struct Panel {
     menu: Option<archive::Target>,
     archive_changes: HashMap<String, archive::Change>,
     keeper: drafts::Keeper,
-    registration: Option<(String, String)>,
     navigation: navigation::Navigation,
     query: Option<Entity<TextInput>>,
     search: bool,
@@ -567,7 +572,7 @@ impl Panel {
         self.tabs.open(&self.here, false);
         self.reference = None;
         self.raised = None;
-        self.prompt = None;
+        self.suspend_prompt();
         if screen == Home {
             self.home_tick = 0;
             self.requested = None;
@@ -586,9 +591,15 @@ impl Panel {
     }
     fn disconnect_host(&mut self, host: &str, cx: &mut Context<Desktop>) {
         self.connections.remove(host);
-        if self.target_host() == host {
-            self.prompt = None;
-            self.registration = None;
+        if let Some(f) = &mut self.prompt
+            && f.host == host
+        {
+            if f.target.is_some() {
+                f.folder_request = None;
+                f.sessions = None;
+            } else {
+                self.prompt = None;
+            }
         }
         if self.here.host == host {
             self.reference = None;
@@ -627,6 +638,12 @@ impl Panel {
         if self.outdated_import_reply(host, &s) || self.outdated_archive_reply(host, &s) {
             return;
         }
+        if s.connected
+            && s.version <= self.host_state(host).version
+            && self.pending_prompt(Some(host))
+        {
+            return;
+        }
         self.check_archive_change(host, &mut s);
         self.follow_archived_chats(host, &s);
         self.choices.retain(|(owner, id, revision), _| {
@@ -636,14 +653,17 @@ impl Panel {
                         .iter()
                         .any(|a| a.kind == "question" && &a.id == id && a.revision == *revision)
         });
+        let follow_selection = self.finish_prompts(host, &mut s, cx);
         if let Some(f) = &self.prompt
             && f.host == host
             && f.command["op"] == "decide"
-            && (!s.connected
-                || !s
-                    .approvals
-                    .iter()
-                    .any(|a| a.id == f.command["approval"] && a.revision == f.command["revision"]))
+            && f.input.read(cx).edit_revision() == 0
+            && s.connected
+            && !s.busy
+            && !s
+                .approvals
+                .iter()
+                .any(|a| a.id == f.command["approval"] && a.revision == f.command["revision"])
         {
             self.prompt = None;
         }
@@ -661,36 +681,20 @@ impl Panel {
         } else {
             s
         };
-        if !s.busy
-            && let Some((_, id)) = self.registration.take_if(|(target, _)| target == host)
-            && self.target_host() == host
-            && s.connected
-            && s.ack == id
-            && s.selected().is_some()
-        {
-            self.enter_project(host, s.project.clone(), s.conversation.clone());
-        }
+        let connection = self.prompt_connection(host);
         if let Some(f) = &mut self.prompt
             && f.host == host
             && let Some(old) = self.hosts.get(host)
             && old.version == f.version
-            && match text(&f.command["op"]) {
-                "addRole" | "renameRole" | "rolePrompt" => s.installed && s.selected().is_some(),
-                "hook" | "removeRole" => old.checking_agents != s.checking_agents,
-                _ => false,
-            }
+            && matches!(text(&f.command["op"]), "hook" | "removeRole")
+            && old.checking_agents != s.checking_agents
             && s.connected
             && !s.busy
             && old.selected() == s.selected()
             && old.conversation == s.conversation
-            && f.generation
-                == self
-                    .connections
-                    .get(host)
-                    .map(|c| c.state().generation.connection)
+            && f.connection == connection
         {
-            // A chat may advance while a role is being edited. Pin the reviewed
-            // project and, for hooks, the specific agent under inspection.
+            // Keep the reviewed project and the specific agent under inspection.
             let agent = f.command["agent"].as_str();
             if agent.is_none_or(|name| {
                 old.agents.iter().find(|a| a.agent == name)
@@ -703,18 +707,12 @@ impl Panel {
             && f.host == host
             && f.command["op"] == "register"
         {
-            // Reads advance the version. Only follow them on the original host connection.
-            if s.connected
-                && s.installed
-                && f.generation
-                    == self
-                        .connections
-                        .get(host)
-                        .map(|c| c.state().generation.connection)
-            {
+            // Only the original connection may browse for this form.
+            if s.connected && s.installed && f.connection == connection {
                 f.version = s.version;
             } else {
-                self.prompt = None;
+                f.folder_request = None;
+                f.sessions = None;
             }
         }
         let scope = format!("{}:{}", host, s.project);
@@ -743,9 +741,10 @@ impl Panel {
                 }
             }
         }
-        // An import must verify the session and the registration receipt
-        // before switching the workspace to the returned project.
+        // A registration or session import verifies its own receipt before
+        // switching the workspace to the returned project.
         if host == self.here.host
+            && follow_selection
             && s.connected
             && !s.busy
             && self.requested.is_none()
@@ -873,7 +872,7 @@ impl Desktop {
             && v.state().conversation == chat.conversation
             && !v.switching_page();
         if here {
-            self.vibe.prompt = None;
+            self.vibe.suspend_prompt();
             self.vibe.go(Chat);
             self.vibe.reveal_chat();
         } else {
@@ -899,11 +898,11 @@ impl Desktop {
         self.launcher.opened = None;
         self.chrome.stale = true;
         self.vibe.close_setup();
-        self.vibe.prompt = None;
+        self.vibe.suspend_prompt();
         self.vibe.reference = None;
         if on {
             self.vibe.auto.clear();
-            if !self.vibe.tabs.wide() {
+            if !self.vibe.tabs.wide() && self.vibe.hidden_approval().is_none() {
                 self.vibe.requested = None;
                 self.vibe.selecting = None;
                 self.vibe.here.screen = Home;
@@ -1145,12 +1144,40 @@ impl Desktop {
         q: Value,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let host = self.vibe.target_host().to_owned();
+        let connection = self.vibe.prompt_connection(&host);
+        let target = (!hint.is_empty())
+            .then(|| self.vibe.prompt_target(&q))
+            .flatten();
         self.vbtn(id, label, cx, move |s, _, cx| {
-            s.form(label, hint, q.clone(), cx)
+            if s.vibe.prompt.is_none()
+                && host == s.vibe.target_host()
+                && connection == s.vibe.prompt_connection(&host)
+                && (hint.is_empty() || target == s.vibe.prompt_target(&q))
+            {
+                s.form(label, hint, q.clone(), cx)
+            }
         })
     }
     fn form(&mut self, label: &str, hint: &str, command: Value, cx: &mut Context<Self>) {
-        let input = field(hint, cx);
+        let host = self.vibe.target_host().to_owned();
+        let connection = self.vibe.prompt_connection(&host);
+        let target = if hint.is_empty() {
+            None
+        } else {
+            if self.vibe.reopen_form(&command, cx) {
+                return;
+            }
+            let Some(target) = self.vibe.prompt_target(&command) else {
+                return;
+            };
+            Some(target)
+        };
+        let input = if command["op"] == "revise" {
+            cx.new(TextInput::vibe)
+        } else {
+            field(hint, cx)
+        };
         // Pin the visible question to the approval that opened the dialog.
         // The display text isn't part of the reply sent to the host.
         let context = match text(&command["op"]) {
@@ -1191,13 +1218,12 @@ impl Desktop {
         };
         self.vibe.prompt = Some(Prompt {
             hooks: None,
-            host: self.vibe.target_host().to_owned(),
+            host,
             version: self.vibe.target_state().version,
-            generation: self
-                .vibe
-                .connections
-                .get(self.vibe.target_host())
-                .map(|c| c.state().generation.connection),
+            connection,
+            target,
+            status: prompt::Status::Editing,
+            auto_restore: false,
             folder_request: None,
             sessions: None,
             fast: None,
@@ -1230,53 +1256,39 @@ impl Desktop {
         {
             return;
         }
+        if f.target.is_some() {
+            if !matches!(text(&f.command["op"]), "addRole" | "comment") {
+                self.submit_prompt(&f, cx);
+                return;
+            }
+            if !f.current(&self.vibe) {
+                self.snackbar.show_snackbar(t("vibe.stale"));
+                return;
+            }
+        }
         let mut q = f.command;
-        if matches!(
-            text(&q["op"]),
-            "install" | "addRole" | "renameRole" | "rolePrompt"
-        ) && f.generation != self.vibe.generation(&f.host)
+        if (q["op"] == "install" || f.hooks.is_some())
+            && f.connection != self.vibe.prompt_connection(&f.host)
         {
             self.vibe.prompt = None;
             self.snackbar.show_snackbar(t("vibe.stale"));
             return;
         }
-        if let Some(review) = f.hooks {
-            if f.generation
-                != self
-                    .vibe
-                    .connections
-                    .get(&f.host)
-                    .map(|c| c.state().generation.connection)
-            {
-                self.vibe.prompt = None;
-                self.snackbar.show_snackbar(t("vibe.stale"));
-                return;
-            }
-            if let Some(detailed) = review.detail_choice() {
-                q["detailed"] = detailed.into();
-            }
+        if let Some(review) = f.hooks
+            && let Some(detailed) = review.detail_choice()
+        {
+            q["detailed"] = detailed.into();
         }
         if !f.hint.is_empty() {
             q["text"] = input.content.to_string().into();
         }
         q["confirmed"] = true.into();
-        if q["op"] == "register" {
-            if let Some(id) = self.dispatch(f.version, q, cx) {
-                self.vibe.registration = Some((f.host, id));
-                self.vibe.prompt = None;
-            }
-            return;
-        }
         self.vibe.prompt = None;
         if self.vibe.setup == Some(ChatMenu) {
             self.vibe.close_setup();
         }
         match text(&q["op"]) {
             "addRole" => {
-                if self.vibe.state().version != f.version {
-                    self.snackbar.show_snackbar(t("vibe.stale"));
-                    return;
-                }
                 self.vibe.picker = format!("add:{}", text(&q["text"]).trim());
                 self.vibe.open_setup(Models);
             }
@@ -1324,7 +1336,7 @@ impl Desktop {
             v.requested = None;
             v.selecting = None;
             v.reference = None;
-            v.prompt = None;
+            v.suspend_prompt();
             v.raised = None;
             if !place.project.is_empty() && place.screen != Home {
                 self.select_vibe(place.host, place.project, Some(place.conversation), cx);
@@ -1386,6 +1398,7 @@ impl Desktop {
         {
             self.vibe.tool = tool;
         }
+        self.vibe.restore_prompt(cx);
         if self.vibe.prompt.is_none() {
             self.vibe.confirmation.restore(w);
         }
@@ -1671,6 +1684,9 @@ impl Desktop {
                 .child(area)
                 .child(right_rail),
         );
+        if let Some(drafts) = self.prompt_drafts(cx) {
+            content = content.child(drafts);
+        }
         let setup = self.setup_panel(w, cx);
         let overlay = self.vibe.prompt.clone().map(|f| {
             let picking = f.folder_request.is_some();
@@ -1691,16 +1707,27 @@ impl Desktop {
                 w,
                 cx,
             );
-            f.input.update(cx, |i, _| i.palette = p);
+            self.prepare_prompt_input(&f, w, cx);
             let register = f.command["op"] == "register";
+            let revise = f.command["op"] == "revise";
+            let editing = f.target.is_some() && !picking && !sessions;
             let mut prompt = column()
-                .w(px(if f.hooks.is_some() { 680. } else { 480. }))
+                .debug_selector(|| "v-prompt".into())
+                .w(px(if revise {
+                    900.
+                } else if f.hooks.is_some() {
+                    680.
+                } else {
+                    480.
+                }))
                 .max_w_full()
-                .when(f.hooks.is_some(), |d| {
+                .when(revise || f.hooks.is_some(), |d| {
                     d.h(px((height - 24.).clamp(0., 600.))).max_h_full()
                 })
                 .p(px(if f.hooks.is_some() { 12. } else { GUTTER }))
                 .gap_2()
+                .when(editing, |d| d.max_h_full())
+                .when(editing && height < 250., |d| d.p_2().gap_1())
                 .rounded_md()
                 .bg(rgb(p.panel))
                 .border_1()
@@ -1731,6 +1758,7 @@ impl Desktop {
                 prompt = prompt.child(
                     div()
                         .id("v-prompt-context")
+                        .min_h_0()
                         .max_h(px((height - 165.).clamp(60., 320.)))
                         .overflow_y_scroll()
                         .child(f.context.clone()),
@@ -1759,34 +1787,38 @@ impl Desktop {
                             cx,
                             |s, _, cx| s.pick_session(cx),
                         )));
+                } else if revise {
+                    prompt = prompt.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .key_context("VibeComposer")
+                            .child(f.input.clone()),
+                    );
                 } else if !f.hint.is_empty() {
-                    prompt = prompt.child(f.input.clone());
+                    prompt = prompt.child(div().flex_shrink_0().child(f.input.clone()));
                 }
-                if let Some(error) = f.role_error(self.vibe.state(), cx) {
-                    prompt = prompt.child(div().text_color(rgb(p.danger)).child(error));
+                if let Some(error) = f
+                    .role_error(self.vibe.state(), cx)
+                    .or_else(|| f.notice(&self.vibe))
+                {
+                    prompt = prompt.child(
+                        div()
+                            .id("v-prompt-error")
+                            .debug_selector(|| "v-prompt-error".into())
+                            .flex_shrink_0()
+                            .max_h(px(if revise {
+                                (height - 150.).clamp(20., 54.)
+                            } else {
+                                (height - 180.).clamp(20., 54.)
+                            }))
+                            .overflow_y_scroll()
+                            .text_color(rgb(p.danger))
+                            .child(error.to_owned()),
+                    );
                 }
-                let confirm = match text(&f.command["op"]) {
-                    "addRole" => t("vibe.choose"),
-                    "rolePrompt" => t("common.save"),
-                    _ => &f.label,
-                };
-                prompt = prompt.child(
-                    row()
-                        .flex_wrap()
-                        .justify_end()
-                        .child(
-                            self.vbtn("v-no", t("vibe.cancel"), cx, |s, _, _| s.vibe.prompt = None),
-                        )
-                        .child(
-                            self.vbtn("v-yes", confirm.to_owned(), cx, |s, _, cx| {
-                                s.confirm_vibe(cx)
-                            })
-                            .bg(rgb(p.selection))
-                            .when(f.hooks.as_ref().is_some_and(|h| !h.install), |button| {
-                                button.text_color(rgb(p.danger))
-                            }),
-                        ),
-                );
+                prompt = prompt.child(self.prompt_actions(&f, width, cx));
             }
             self.vibe.confirmation.finish(w);
             div()
@@ -1858,7 +1890,10 @@ impl Desktop {
             .text_size(px(13.))
             .bg(rgb(p.bg))
             .text_color(rgb(p.fg))
-            .capture_any_mouse_down(|_, _, _| crate::cadence::wake())
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| {
+                crate::cadence::wake();
+                s.pointer.middle_press = None;
+            }))
             .on_drag_move::<tabs::DragPage>(cx.listener(|_, _, _, cx| {
                 cx.notify();
                 cx.stop_propagation();
@@ -1915,27 +1950,28 @@ impl Desktop {
                     cx.notify();
                     return;
                 }
-                if key.key == "escape"
-                    && s.vibe.prompt.is_none()
-                    && s.vibe.setup.is_none()
-                    && s.vibe.tabs.menu.take().is_some()
-                {
-                    w.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
                 if let Some(prompt) = &s.vibe.prompt {
                     match key.key.as_str() {
                         "tab" => {
+                            prompt.input.update(cx, TextInput::commit_composition);
                             s.vibe.confirmation.cycle(key.modifiers.shift, w);
                             s.vibe.navigation.reveal(w.focused(cx));
                         }
                         "escape" if prompt.sessions.is_some() => s.cancel_session_import(w, cx),
                         "escape" if prompt.folder_request.is_some() => s.close_folder_dialog(),
-                        "escape" => s.vibe.prompt = None,
-                        "enter" if prompt.input.focus_handle(cx).is_focused(w) && !e.is_held => {
-                            s.confirm_vibe(cx)
+                        "escape" if !e.is_held && !prompt.input.read(cx).is_composing() => {
+                            let discard = prompt.target.is_none() || prompt.current(&s.vibe);
+                            s.vibe.close_prompt(discard)
+                        }
+                        "enter"
+                            if prompt.input.focus_handle(cx).is_focused(w)
+                                && (prompt.command["op"] != "revise"
+                                    || key.modifiers.control
+                                    || key.modifiers.platform) =>
+                        {
+                            if !e.is_held {
+                                s.confirm_vibe(cx)
+                            }
                         }
                         _ => return,
                     }

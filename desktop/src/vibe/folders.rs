@@ -4,7 +4,11 @@ use super::*;
 impl Desktop {
     pub(super) fn pick_project_folder(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &self.vibe.prompt else { return };
-        if f.command["op"] != "register" || f.input.read(cx).is_composing() {
+        if f.command["op"] != "register"
+            || f.sending()
+            || !f.current(&self.vibe)
+            || f.input.read(cx).is_composing()
+        {
             return;
         }
         if f.host != local_host::ID {

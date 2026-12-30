@@ -270,6 +270,7 @@ impl Desktop {
                 cx.notify();
                 return;
             }
+            Some(Dialog::TabMenu(menu)) => self.tab_menu_closed(menu, cx),
             Some(Dialog::Settings) => {
                 self.cancel_import_preview();
                 self.clear_shortcut_drag();

@@ -53,7 +53,6 @@ impl Panel {
         self.expanded_agent = None;
         self.menu = None;
         self.project_host = None;
-        self.registration = None;
     }
 
     pub(super) fn back_setup(&mut self) {

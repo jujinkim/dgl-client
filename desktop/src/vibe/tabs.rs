@@ -1,6 +1,7 @@
 //! Only geometry is persisted. Every group draws its page with the same views, so focus
 //! never changes what one shows. Only the focused page owns interactive controls.
 use super::*;
+use crate::tab_menu::TabMove;
 use crate::text_input::StillInput;
 use crate::workspace_ui::{DragPreview, PointerState, TabDropTarget};
 
@@ -91,7 +92,6 @@ pub(crate) struct Tabs {
     pub(super) tiled: bool,
     pub(super) preview: Option<TabDropTarget>,
     pub(super) snapshots: HashMap<String, VibeHostOverview>,
-    pub(super) menu: Option<TabId>,
     // Space recovered from the automatic task/chat sidebar on the first split.
     pub(super) extra_width: f32,
 }
@@ -112,7 +112,6 @@ impl Tabs {
             tiled: false,
             preview: None,
             snapshots: Default::default(),
-            menu: None,
             extra_width: 0.,
         }
     }
@@ -123,7 +122,6 @@ impl Tabs {
         self.wide && self.workspace.groups.len() > 1
     }
     fn reveal(&mut self) {
-        self.menu = None;
         let w = &self.workspace;
         if let Some(id) = w.selected()
             && let Some(index) = w.groups[&w.active].tabs.iter().position(|t| *t == id)
@@ -200,7 +198,6 @@ impl Tabs {
         self.workspace.close(tab);
         self.pages.remove(&tab);
         self.prune_snapshots();
-        self.menu = None;
     }
     pub(super) fn background(&self) -> impl Iterator<Item = &Place> {
         self.workspace.groups.iter().filter_map(|(g, group)| {
@@ -456,7 +453,6 @@ impl Panel {
         }
         if !wide || self.raised == Some(Raised::Tray) {
             tabs.tiled = false;
-            tabs.menu = None;
         }
         tabs.pointer
             .group_bounds
@@ -538,7 +534,65 @@ impl Desktop {
         }
         cx.notify();
     }
-    fn move_vibe_page(
+    pub(crate) fn close_vibe_tab(&mut self, tab: TabId, w: &mut Window, cx: &mut Context<Self>) {
+        let current = self.vibe.tabs.workspace.selected() == Some(tab);
+        self.vibe.tabs.remove(tab);
+        if current {
+            self.focus_vibe_group(w, cx);
+        }
+    }
+    pub(crate) fn vibe_tab_label(&self, tab: TabId) -> Option<String> {
+        let page = self.vibe.tabs.pages.get(&tab)?;
+        Some(self.vibe_page_label(&page.place, page.latest))
+    }
+    /// The tab whose button or close button has the keyboard focus.
+    pub(crate) fn vibe_focused_tab(&self, w: &Window) -> Option<TabId> {
+        let focused = |id: String| {
+            let button = self.vibe.navigation.rendered_button(&id.into());
+            button.is_some_and(|focus| focus.is_focused(w))
+        };
+        let mut tabs = self.vibe.tabs.pages.keys().copied();
+        tabs.find(|tab| {
+            ["v-tab", "v-close-tab"]
+                .iter()
+                .any(|id| focused(format!("{id}-{tab}")))
+        })
+    }
+    /// Where the tab menu can move `tab`; empty for a tab without a strip or alone in one.
+    pub(crate) fn vibe_tab_moves(&self, tab: TabId) -> Vec<TabMove> {
+        let tabs = &self.vibe.tabs;
+        let Some(group) = tabs.workspace.group_for(tab).filter(|_| tabs.wide()) else {
+            return vec![];
+        };
+        let ids = &tabs.workspace.groups[&group].tabs;
+        let i = ids.iter().position(|t| *t == tab).unwrap();
+        let mut moves = vec![];
+        for (available, label, before) in [
+            (i > 0, "workspace.move_tab_earlier", i.saturating_sub(1)),
+            (i + 1 < ids.len(), "workspace.move_tab_later", i + 2),
+        ] {
+            if available {
+                moves.push(TabMove {
+                    id: format!("v-{label}"),
+                    label: t(label).into(),
+                    group,
+                    before: ids.get(before).copied(),
+                });
+            }
+        }
+        for (i, dest) in tabs.workspace.layout.groups().into_iter().enumerate() {
+            if dest != group {
+                moves.push(TabMove {
+                    id: format!("v-move-{dest}"),
+                    label: tr!("workspace.move_to_group", i + 1),
+                    group: dest,
+                    before: None,
+                });
+            }
+        }
+        moves
+    }
+    pub(crate) fn move_vibe_page(
         &mut self,
         tab: TabId,
         group: GroupId,
@@ -672,7 +726,6 @@ impl Desktop {
                 .on_drag(DragPage(tab, label.clone()), move |page, _, _, cx| {
                     entity.update(cx, |s, cx| {
                         s.vibe.tabs.pointer.dragging_tab = Some(page.0);
-                        s.vibe.tabs.menu = None;
                         cx.notify();
                     });
                     cx.new(|_| DragPreview(page.1.clone()))
@@ -681,38 +734,25 @@ impl Desktop {
                     s.move_vibe_page(page.0, group, Some(tab), w, cx);
                     cx.stop_propagation();
                 }));
-            strip = strip.child(
-                row()
-                    .gap_0()
-                    .border_b_2()
-                    .border_color(rgb(if selected { p.accent } else { p.line }))
-                    .child(button)
-                    .when(g.tabs.len() > 1 || tabs.multiple(), |d| {
-                        d.child(self.vicon(
-                            format!("v-tab-menu-{tab}"),
-                            UiIcon::More,
-                            dgl_core::i18n::interpolate(t("workspace.tab_menu"), &[label]),
-                            cx,
-                            move |s, _, _| {
-                                let menu = &mut s.vibe.tabs.menu;
-                                *menu = (*menu != Some(tab)).then_some(tab);
-                            },
-                        ))
-                    })
-                    .child(self.vicon(
-                        format!("v-close-tab-{tab}"),
-                        UiIcon::Close,
-                        t("workspace.close_tab"),
-                        cx,
-                        move |s, w, cx| {
-                            let current = s.vibe.tabs.workspace.selected() == Some(tab);
-                            s.vibe.tabs.remove(tab);
-                            if current {
-                                s.focus_vibe_group(w, cx);
-                            }
-                        },
-                    )),
-            );
+            let item = crate::tab_menu::tab_clicks(row(), true, tab, cx)
+                .gap_0()
+                .border_b_2()
+                .border_color(rgb(if selected { p.accent } else { p.line }))
+                .child(button)
+                .child(self.vicon(
+                    format!("v-close-tab-{tab}"),
+                    UiIcon::Close,
+                    t("workspace.close_tab"),
+                    cx,
+                    move |s, w, cx| s.close_vibe_tab(tab, w, cx),
+                ));
+            // Like the tab's own buttons, the menu is not offered behind a dialog.
+            let offered = self.vibe.prompt.is_none()
+                && self.vibe.setup.is_none()
+                && !self.vibe_tab_moves(tab).is_empty();
+            let spoken = offered.then(|| (self.vibe.key(), tr!("workspace.tab_menu", label)));
+            let access = &self.launch_access;
+            strip = strip.child(crate::tab_menu::tab_keys(item, tab, access, spoken, cx));
         }
         let mut bar = row()
             .h(px(TOOLBAR_HEIGHT))
@@ -807,45 +847,6 @@ impl Desktop {
             );
         if self.vibe.tabs.multiple() {
             body = body.child(self.vibe_strip(id, cx).flex_none().w_full());
-        }
-        let tabs = &self.vibe.tabs;
-        let ids = &tabs.workspace.groups[&id].tabs;
-        if let Some(tab) = tabs.menu
-            && let Some(i) = ids.iter().position(|&t| t == tab)
-        {
-            let mut menu = self.vstrip("v-move-menu");
-            for (available, label, before) in [
-                (
-                    i > 0,
-                    "workspace.move_tab_earlier",
-                    ids.get(i.saturating_sub(1)).copied(),
-                ),
-                (
-                    i + 1 < ids.len(),
-                    "workspace.move_tab_later",
-                    ids.get(i + 2).copied(),
-                ),
-            ] {
-                if available {
-                    menu = menu.child(self.vbtn(
-                        format!("v-{label}"),
-                        t(label),
-                        cx,
-                        move |s, w, cx| s.move_vibe_page(tab, id, before, w, cx),
-                    ));
-                }
-            }
-            for (i, dest) in tabs.workspace.layout.groups().into_iter().enumerate() {
-                if dest != id {
-                    menu = menu.child(self.vbtn(
-                        format!("v-move-{dest}"),
-                        tr!("workspace.move_to_group", i + 1),
-                        cx,
-                        move |s, w, cx| s.move_vibe_page(tab, dest, None, w, cx),
-                    ));
-                }
-            }
-            body = body.child(menu);
         }
         let tabs = &self.vibe.tabs;
         if tabs.multiple()

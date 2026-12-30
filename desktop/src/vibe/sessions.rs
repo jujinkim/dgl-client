@@ -65,12 +65,12 @@ impl Desktop {
     }
 
     pub(super) fn pick_session(&mut self, cx: &App) {
-        if self
-            .vibe
-            .prompt
-            .as_ref()
-            .is_some_and(|f| f.command["op"] == "register" && !f.input.read(cx).is_composing())
-        {
+        if self.vibe.prompt.as_ref().is_some_and(|f| {
+            f.command["op"] == "register"
+                && !f.sending()
+                && f.current(&self.vibe)
+                && !f.input.read(cx).is_composing()
+        }) {
             self.choose_session(None);
         }
     }
@@ -100,6 +100,17 @@ impl Desktop {
         }
     }
 
+    fn session_import_failed(&mut self) {
+        if let Some(f) = &mut self.vibe.prompt
+            && f.command["op"] == "register"
+        {
+            f.sessions = None;
+        } else {
+            self.vibe.prompt = None;
+        }
+        self.snackbar.show_snackbar(t("vibe.session_error"));
+    }
+
     // Wait for the host subscription (and explicit installation, if needed).
     // A reconnect never resumes an earlier lookup or registration.
     pub(super) fn advance_session_import(
@@ -113,13 +124,12 @@ impl Desktop {
         let generation = live.generation.connection;
         let state = self.vibe.target_state();
         if self.vibe.target_host() != f.host
-            || Some(generation) != f.generation
+            || Some((live.handle, generation)) != f.connection
             || !live.browses_sessions()
             || live.checking
             || (import.preview.is_some() && !state.connected)
         {
-            self.vibe.prompt = None;
-            self.snackbar.show_snackbar(t("vibe.session_error"));
+            self.session_import_failed();
             return;
         }
         let Some(target) = &import.target else { return };
@@ -139,14 +149,14 @@ impl Desktop {
             let host = f.host.clone();
             let project = state.project.clone();
             let conversation = state.conversation.clone();
-            self.vibe.prompt = None;
             if ok && let Some(id) = self.select_session_tab(conn, generation, &sid, None, None, cx)
             {
+                self.vibe.prompt = None;
                 self.vibe.enter_project(&host, project, conversation);
                 self.vibe.attached(self.vibe.scope(), id);
                 self.vibe.reveal_terminal = true;
             } else {
-                self.snackbar.show_snackbar(t("vibe.session_error"));
+                self.session_import_failed();
             }
             cx.notify();
         } else if import.preview.is_none() && state.connected && state.installed {
@@ -164,12 +174,7 @@ impl Desktop {
         let Some(import) = &f.sessions else { return };
         if import.preview.as_deref() != Some(preview)
             || import.submitted.is_some()
-            || f.generation
-                != self
-                    .vibe
-                    .connections
-                    .get(&f.host)
-                    .map(|c| c.state().generation.connection)
+            || f.connection != self.vibe.prompt_connection(&f.host)
         {
             return;
         }

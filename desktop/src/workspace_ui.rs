@@ -6,6 +6,8 @@ use workspace::{DIVIDER, DockEdge, FileId};
 #[derive(Default)]
 pub(crate) struct PointerState {
     pub dragging_tab: Option<TabId>,
+    /// The Vibe or manual tab a middle click started on; the next press clears it.
+    pub middle_press: Option<(bool, TabId)>,
     pub dragging_host: Option<String>,
     pub host_drop: Option<Option<String>>,
     pub rail_drag: Option<crate::rail_order::RailDrag>,
@@ -43,14 +45,14 @@ pub(super) struct TabDropTarget {
     pub edge: Option<DockEdge>,
 }
 
-struct TabLabel {
+pub(super) struct TabLabel {
     icon: UiIcon,
     name: String,
     host: String,
     detail: Option<String>,
     badge: Option<String>,
     /// The whole label, for the tooltip and the drag preview.
-    full: String,
+    pub(super) full: String,
 }
 
 #[derive(Clone)]
@@ -389,7 +391,10 @@ impl Desktop {
             .text_color(rgb(p.fg))
             .track_focus(&self.focus)
             // Any keyboard or pointer press resumes the frame rate before its effects arrive.
-            .capture_any_mouse_down(|_, _, _| crate::cadence::wake())
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| {
+                crate::cadence::wake();
+                s.pointer.middle_press = None;
+            }))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 crate::cadence::wake();
                 if e.keystroke.key == "escape" && s.cancel_rail_drag(w, cx) {
@@ -1286,7 +1291,7 @@ impl Desktop {
         }
     }
     /// What a tab shows of its terminal or SFTP browser, `None` for a tab that is gone.
-    fn tab_label(&self, id: TabId) -> Option<TabLabel> {
+    pub(super) fn tab_label(&self, id: TabId) -> Option<TabLabel> {
         if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
             return Some(TabLabel {
                 icon: UiIcon::Terminal,
@@ -1341,14 +1346,10 @@ impl Desktop {
                 s.workspace.move_tab(tab.id, id, None);
                 s.group_focus(id, w, cx);
             }));
-        // Alone in the only group, a tab has nowhere to move.
-        let movable = ids.len() > 1 || self.workspace.groups.len() > 1;
-        for tab_id in ids.clone() {
+        for tab_id in ids {
             let Some(label) = self.tab_label(tab_id) else {
                 continue;
             };
-            let menu = format!("tab-menu-{tab_id}");
-            let toggle = menu.clone();
             let drag_view = cx.entity();
             let is_selected = selected == Some(tab_id);
             // Only the active group's selected tab is the current one and gets the accent bar.
@@ -1362,9 +1363,9 @@ impl Desktop {
                     .text_size(px(11.))
                     .child(text)
             };
+            let item = crate::tab_menu::tab_clicks(div(), false, tab_id, cx);
             header = header.child(
-                div()
-                    .id(SharedString::from(format!("tab-item-{tab_id}")))
+                item.id(SharedString::from(format!("tab-item-{tab_id}")))
                     .debug_selector(move || format!("tab-item-{tab_id}"))
                     .relative()
                     .flex()
@@ -1449,16 +1450,6 @@ impl Desktop {
                             },
                         )),
                     )
-                    .when(movable, |d| {
-                        d.child(
-                            self.button(menu.clone(), UiIcon::More, cx, move |s, _, _| {
-                                s.toggle_menu(toggle.clone())
-                            })
-                            .size(px(24.))
-                            .p_0()
-                            .rounded_sm(),
-                        )
-                    })
                     .child(
                         self.button(
                             format!("close-{tab_id}"),
@@ -1603,7 +1594,6 @@ impl Desktop {
         let p = self.palette;
         let group = &self.workspace.groups[&id];
         let selected = group.selected;
-        let ids = group.tabs.clone();
         let entity = cx.entity();
         let split = self.toolbar_group().is_none();
         let header = split.then(|| {
@@ -1636,8 +1626,15 @@ impl Desktop {
                         p.line
                     }))
             })
-            .capture_any_mouse_down(cx.listener(move |s, _, _, cx| {
-                if s.dialog.is_none() {
+            .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                // On the tabs these buttons act on one tab, whichever group is active.
+                let on_tabs = split
+                    && crate::tab_menu::acts_on_tab(e.button)
+                    && s.pointer
+                        .group_bounds
+                        .get(&id)
+                        .is_some_and(|b| e.position.y < b.top() + px(TOOLBAR_HEIGHT));
+                if s.dialog.is_none() && !on_tabs {
                     s.workspace.active = id;
                     cx.notify();
                 }
@@ -1657,61 +1654,6 @@ impl Desktop {
                 .size_full(),
             )
             .children(header);
-        for tab_id in ids {
-            if self.menu.as_deref() == Some(&format!("tab-menu-{tab_id}")) {
-                let mut menu = div()
-                    .flex()
-                    .flex_wrap()
-                    .flex_shrink_0()
-                    .gap(px(6.))
-                    .px(px(GUTTER))
-                    .py(px(6.))
-                    .bg(rgb(p.panel))
-                    .border_b_1()
-                    .border_color(rgb(p.line))
-                    .text_xs();
-                for (delta, label) in [
-                    (-1i32, t("workspace.move_left")),
-                    (1, t("workspace.move_right")),
-                ] {
-                    menu = menu.child(self.button(
-                        format!("reorder-{tab_id}-{delta}"),
-                        label,
-                        cx,
-                        move |s, _, _| {
-                            let tabs = &s.workspace.groups[&id].tabs;
-                            let at = tabs.iter().position(|t| *t == tab_id).unwrap();
-                            let before = if delta < 0 {
-                                tabs.get(at.saturating_sub(1)).copied()
-                            } else {
-                                tabs.get(at + 2).copied()
-                            };
-                            s.workspace.move_tab(tab_id, id, before);
-                            s.menu = None;
-                        },
-                    ));
-                }
-                for dest in self
-                    .workspace
-                    .layout
-                    .groups()
-                    .into_iter()
-                    .filter(|g| *g != id)
-                {
-                    menu = menu.child(self.button(
-                        format!("move-{tab_id}-{dest}"),
-                        tr!("workspace.move_to_group", dest),
-                        cx,
-                        move |s, w, cx| {
-                            s.workspace.move_tab(tab_id, dest, None);
-                            s.menu = None;
-                            s.group_focus(dest, w, cx);
-                        },
-                    ));
-                }
-                body = body.child(menu);
-            }
-        }
         let pane_toolbar = self.chrome.toolbar_heights.get(&id).copied().map(|height| {
             self.chrome(
                 crate::chrome::Part::PaneToolbar(id),

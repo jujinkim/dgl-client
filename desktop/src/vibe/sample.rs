@@ -423,7 +423,7 @@ impl Desktop {
                 project.revision += 1;
                 self.vibe.hosts.get_mut(&host)?.busy = true;
             }
-            "decide" => state
+            "decide" | "revise" => state
                 .approvals
                 .retain(|a| a.id != q["approval"] || a.revision != q["revision"]),
             "stop" => state.status = "stopped".into(),

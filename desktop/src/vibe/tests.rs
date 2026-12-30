@@ -3607,6 +3607,190 @@ fn split_chat(cx: &mut TestAppContext) -> (gpui::Entity<Desktop>, &mut VisualTes
 }
 
 #[gpui::test]
+fn vibe_tabs_open_their_menu_on_right_click_and_close_on_middle_click(cx: &mut TestAppContext) {
+    use crate::tab_menu::tests::{enter, press};
+    use gpui::MouseButton::{Middle, Right};
+    let mut closed = vec![];
+    for middle in [false, true] {
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(1440.), px(900.)));
+        ui.update(|w, _| w.activate_window());
+        view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+        redraw(ui);
+        let menu_open = |ui: &mut VisualTestContext| {
+            view.read_with(ui, |s, _| {
+                matches!(s.dialog, Some(crate::Dialog::TabMenu(_)))
+            })
+        };
+        let groups = |ui: &mut VisualTestContext| {
+            view.read_with(ui, |s, _| {
+                let w = &s.vibe.tabs.workspace;
+                [1, 2].map(|g| (w.groups[&g].tabs.clone(), w.groups[&g].selected))
+            })
+        };
+        // The only tab of the only group has nowhere to move.
+        press(ui, "v-tab-1", Right);
+        assert!(!menu_open(ui));
+        click(ui, "v-split-1-Horizontal");
+        click(ui, "v-new");
+        assert!(ui.debug_bounds("v-tab-menu-1").is_none());
+
+        // The first group is in the background; its menu offers only the other group.
+        press(ui, "v-tab-1", Right);
+        assert!(menu_open(ui));
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.tabs.workspace.active, 2);
+            assert!(s.modal.built("v-move-2") && !s.modal.built("v-move-1"));
+            for id in ["earlier", "later"] {
+                assert!(!s.modal.built(&format!("v-workspace.move_tab_{id}")));
+            }
+        });
+        ui.simulate_keystrokes("escape");
+        redraw(ui);
+        assert!(!menu_open(ui));
+        assert_eq!(groups(ui), [(vec![1], Some(1)), (vec![2], Some(2))]);
+        press(ui, "v-tab-1", Right);
+        click(ui, "v-move-2");
+        assert!(!menu_open(ui));
+        assert_eq!(groups(ui), [(vec![], None), (vec![2, 1], Some(1))]);
+
+        press(ui, "v-tab-2", Right);
+        view.read_with(ui, |s, _| {
+            assert!(s.modal.built("v-workspace.move_tab_later") && s.modal.built("v-move-1"));
+            assert!(!s.modal.built("v-workspace.move_tab_earlier"));
+        });
+        // Two items, so the second Tab returns to the first one.
+        ui.simulate_keystrokes("tab tab");
+        enter(ui);
+        assert_eq!(groups(ui)[1], (vec![1, 2], Some(2)));
+        assert!(ui.update(|w, cx| view.read(cx).focus.is_focused(w)));
+
+        if middle {
+            press(ui, "v-tab-1", Middle);
+        } else {
+            click(ui, "v-close-tab-1");
+        }
+        let background = groups(ui);
+        if middle {
+            press(ui, "v-tab-2", Middle);
+        } else {
+            click(ui, "v-close-tab-2");
+        }
+        closed.push((
+            background,
+            groups(ui),
+            view.read_with(ui, |s, _| s.vibe.here.screen),
+        ));
+    }
+    assert_eq!(closed[0].0[1], (vec![2], Some(2)));
+    assert!(closed[0] == closed[1]);
+}
+
+#[gpui::test]
+fn focused_vibe_tabs_open_their_menu_from_the_keyboard(cx: &mut TestAppContext) {
+    use crate::tab_menu::tests::enter;
+    let (view, ui) = split_chat(cx);
+    ui.update(|w, _| w.activate_window());
+    click(ui, "v-new");
+    let target = |ui: &mut VisualTestContext| {
+        view.read_with(ui, |s, _| match &s.dialog {
+            Some(crate::Dialog::TabMenu(menu)) => Some(menu.tab()),
+            Some(_) => panic!("another dialog is open"),
+            None => None,
+        })
+    };
+    let focused = |ui: &mut VisualTestContext| {
+        ui.update(|w, cx| {
+            let s = view.read(cx);
+            ["v-tab-1", "v-close-tab-1", "v-tab-2"]
+                .into_iter()
+                .find(|id| {
+                    let button = s.vibe.navigation.rendered_button(&(*id).into());
+                    button.is_some_and(|focus| focus.is_focused(w))
+                })
+        })
+    };
+    let tab_to = |ui: &mut VisualTestContext, id: &str| {
+        for _ in 0..200 {
+            if focused(ui) == Some(id) {
+                return;
+            }
+            ui.simulate_keystrokes("tab");
+            redraw(ui);
+        }
+        panic!("Tab does not reach {id}");
+    };
+    // The page of tab 2 is active, and tab 1 is reached without going to its page.
+    for (id, key) in [
+        ("v-tab-1", "shift-f10"),
+        ("v-tab-1", "menu"),
+        ("v-close-tab-1", "shift-f10"),
+    ] {
+        tab_to(ui, id);
+        for other in ["f10", "ctrl-shift-f10", "shift-menu"] {
+            ui.simulate_keystrokes(other);
+            redraw(ui);
+            assert_eq!(target(ui), None, "{other}");
+        }
+        ui.simulate_keystrokes(key);
+        redraw(ui);
+        assert_eq!(target(ui), Some(1), "{key} on {id}");
+        let tab = ui.debug_bounds("v-tab-1").unwrap();
+        let menu = ui.debug_bounds("tab-context-menu").unwrap();
+        assert!(menu.top() >= tab.bottom() && menu.left() <= tab.left() + px(1.));
+        ui.simulate_keystrokes("escape");
+        redraw(ui);
+        assert_eq!(target(ui), None);
+        assert_eq!(focused(ui), Some(id), "the focus returns to the tab");
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.tabs.workspace.active, 2));
+    }
+    // A tab that goes away behind its own menu does not keep the focus.
+    ui.simulate_keystrokes("shift-f10");
+    redraw(ui);
+    assert_eq!(target(ui), Some(1));
+    enter(ui);
+    view.read_with(ui, |s, _| {
+        assert!(s.dialog.is_none());
+        assert_eq!(s.vibe.tabs.workspace.groups[&2].tabs, vec![2, 1]);
+    });
+    tab_to(ui, "v-tab-1");
+    ui.simulate_keystrokes("shift-f10");
+    redraw(ui);
+    ui.update(|w, cx| view.update(cx, |s, cx| s.close_vibe_tab(1, w, cx)));
+    redraw(ui);
+    assert_eq!(target(ui), None);
+    assert!(ui.update(|w, cx| view.read(cx).focus.is_focused(w)));
+}
+
+#[gpui::test]
+fn vibe_tab_clicks_leave_the_draft_focused(cx: &mut TestAppContext) {
+    use crate::tab_menu::tests::press;
+    use gpui::MouseButton::{Middle, Right};
+    let (view, ui) = split_chat(cx);
+    ui.update(|w, _| w.activate_window());
+    click(ui, "v-new");
+    let draft = view.read_with(ui, |s, cx| s.vibe.drafts[&s.vibe.key()].focus_handle(cx));
+    ui.update(|w, _| w.focus(&draft));
+    redraw(ui);
+    press(ui, "v-tab-1", Right);
+    assert!(view.read_with(ui, |s, _| matches!(
+        s.dialog,
+        Some(crate::Dialog::TabMenu(_))
+    )));
+    ui.simulate_input("x");
+    ui.simulate_keystrokes("escape");
+    redraw(ui);
+    assert!(ui.update(|w, _| draft.is_focused(w)));
+    press(ui, "v-tab-1", Middle);
+    assert!(ui.update(|w, _| draft.is_focused(w)));
+    ui.simulate_input("k");
+    view.read_with(ui, |s, cx| {
+        assert_eq!(s.vibe.tabs.workspace.visible_tabs(), [2]);
+        assert_eq!(s.vibe.drafts[&s.vibe.key()].read(cx).content.as_ref(), "k");
+    });
+}
+
+#[gpui::test]
 fn window_title_follows_the_focused_vibe_page_even_without_a_tab_strip(cx: &mut TestAppContext) {
     let (view, ui) = split_chat(cx);
     let check = |ui: &mut VisualTestContext, label: &str| {

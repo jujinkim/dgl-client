@@ -1,6 +1,6 @@
 //! GPUI 0.2 has no semantic controls. Publish launcher and Vibe buttons through AccessKit.
 use super::*;
-use accesskit::{Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{HasPopup, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 use accesskit_xplat::{Adapter, EventHandler, WindowEvent};
 use dgl_core::agent::Agent;
 use raw_window_handle::HasWindowHandle;
@@ -36,11 +36,16 @@ struct Bridge {
     next_id: u64,
     nodes: Vec<(NodeId, Node)>,
     trigger: Option<Node>,
+    /// The open tab menu. Only its items are offered while it is there.
+    tab_menu: Option<Node>,
+    /// The published tree shows the tab menu, so its actions are the menu's.
+    in_tab_menu: bool,
     focus: NodeId,
 }
 
 const ROOT: NodeId = NodeId(0);
 const MENU: NodeId = NodeId(1);
+const TAB_MENU: NodeId = NodeId(2);
 
 pub(super) type WorkspaceAction = Rc<dyn Fn(&mut Desktop, &mut Window, &mut Context<Desktop>)>;
 // Keep the same focused node across refreshes, but never reuse it for a different
@@ -49,6 +54,24 @@ type WorkspaceKey = (String, SharedString, SharedString);
 enum Target {
     Launcher(Control),
     Workspace(WorkspaceKey, WorkspaceAction, FocusHandle),
+    /// Opens a menu and has no focus of its own.
+    MenuButton(WorkspaceKey, WorkspaceAction),
+    MenuItem(WorkspaceKey, WorkspaceAction, FocusHandle),
+}
+
+/// The visible part of `bounds`, in physical pixels.
+fn set_bounds(node: &mut Node, bounds: Bounds<Pixels>, window: &Window) {
+    let clipped = bounds.intersect(&window.content_mask().bounds);
+    let scale = window.scale_factor() as f64;
+    let coord = |n: Pixels| f32::from(n) as f64 * scale;
+    if clipped.size.width > px(0.) && clipped.size.height > px(0.) {
+        node.set_bounds(Rect::new(
+            coord(clipped.left()),
+            coord(clipped.top()),
+            coord(clipped.right()),
+            coord(clipped.bottom()),
+        ));
+    }
 }
 
 impl LauncherAccessibility {
@@ -80,32 +103,8 @@ impl LauncherAccessibility {
                                 bridge.nodes.clear();
                             }
                             WindowEvent::ActionRequested(request) => {
-                                if request.action != accesskit::Action::Click || s.dialog.is_some()
-                                {
-                                    return;
-                                }
-                                if s.showing_vibe() {
-                                    let action = bridge.actions.get(&request.target_node).cloned();
-                                    bridge.focus = request.target_node;
-                                    drop(bridge);
-                                    if let Some(action) = action {
-                                        action(s, window, cx);
-                                        cx.notify();
-                                    }
-                                    return;
-                                }
-                                let control = if request.target_node == MENU {
-                                    Some(Control::Menu)
-                                } else {
-                                    bridge.ids.iter().find_map(|(key, &id)| {
-                                        (id == request.target_node).then_some(*key)
-                                    })
-                                };
-                                bridge.focus = request.target_node;
                                 drop(bridge);
-                                if let Some(control) = control {
-                                    s.activate_launcher_control(control, window, cx);
-                                }
+                                s.accessibility_action(&request, window, cx);
                             }
                         }
                         cx.notify();
@@ -128,9 +127,11 @@ impl LauncherAccessibility {
             ids: HashMap::new(),
             workspace: HashMap::new(),
             actions: HashMap::new(),
-            next_id: 2,
+            next_id: 3,
             nodes: Vec::new(),
             trigger: None,
+            tab_menu: None,
+            in_tab_menu: false,
             focus: ROOT,
         }))))
     }
@@ -176,6 +177,50 @@ impl LauncherAccessibility {
         )
     }
 
+    /// A control that only a screen reader reaches: `element` marks its place.
+    pub(super) fn menu_button(
+        &self,
+        element: Stateful<Div>,
+        key: WorkspaceKey,
+        action: WorkspaceAction,
+    ) -> Stateful<Div> {
+        let label = key.2.clone();
+        let target = Target::MenuButton(key, action);
+        self.publish(element, target, &label, "", None, true)
+    }
+
+    pub(super) fn menu_item(
+        &self,
+        element: Stateful<Div>,
+        key: WorkspaceKey,
+        action: WorkspaceAction,
+        focus: FocusHandle,
+    ) -> Stateful<Div> {
+        let label = key.2.clone();
+        let target = Target::MenuItem(key, action, focus);
+        self.publish(element, target, &label, "", None, true)
+    }
+
+    /// The panel around the items of the tab menu.
+    pub(super) fn menu(&self, element: Stateful<Div>, label: &str) -> Stateful<Div> {
+        let Some(bridge) = self.0.clone().filter(|b| b.borrow().active) else {
+            return element;
+        };
+        let mut node = Node::new(Role::Menu);
+        node.set_label(label);
+        element.child(
+            canvas(
+                move |bounds, window, _| {
+                    set_bounds(&mut node, bounds, window);
+                    bridge.borrow_mut().tab_menu = Some(node);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+
     fn publish(
         &self,
         element: Stateful<Div>,
@@ -192,11 +237,14 @@ impl LauncherAccessibility {
             return element;
         }
         let bridge = bridge.clone();
-        let mut node = Node::new(if checked.is_some() {
-            Role::CheckBox
-        } else {
-            Role::Button
+        let mut node = Node::new(match target {
+            Target::MenuItem(..) => Role::MenuItem,
+            _ if checked.is_some() => Role::CheckBox,
+            _ => Role::Button,
         });
+        if matches!(target, Target::MenuButton(..)) {
+            node.set_has_popup(HasPopup::Menu);
+        }
         node.set_label(label);
         if !description.is_empty() {
             node.set_description(description);
@@ -216,20 +264,16 @@ impl LauncherAccessibility {
                     if !bridge.active {
                         return;
                     }
-                    let clipped = bounds.intersect(&window.content_mask().bounds);
-                    let scale = window.scale_factor() as f64;
-                    let coord = |n: Pixels| f32::from(n) as f64 * scale;
-                    if clipped.size.width > px(0.) && clipped.size.height > px(0.) {
-                        node.set_bounds(Rect::new(
-                            coord(clipped.left()),
-                            coord(clipped.top()),
-                            coord(clipped.right()),
-                            coord(clipped.bottom()),
-                        ));
-                    }
+                    set_bounds(&mut node, bounds, window);
+                    let (target, focus) = match target {
+                        Target::Launcher(key) => (Err(key), None),
+                        Target::Workspace(key, action, focus)
+                        | Target::MenuItem(key, action, focus) => (Ok((key, action)), Some(focus)),
+                        Target::MenuButton(key, action) => (Ok((key, action)), None),
+                    };
                     match target {
-                        Target::Launcher(Control::Menu) => bridge.trigger = Some(node),
-                        Target::Launcher(key) => {
+                        Err(Control::Menu) => bridge.trigger = Some(node),
+                        Err(key) => {
                             let id = match bridge.ids.get(&key) {
                                 Some(&id) => id,
                                 None => {
@@ -241,7 +285,7 @@ impl LauncherAccessibility {
                             };
                             bridge.nodes.push((id, node));
                         }
-                        Target::Workspace(key, action, focus) => {
+                        Ok((key, action)) => {
                             let id = match bridge.workspace.get(&key) {
                                 Some(&id) => id,
                                 None => {
@@ -251,7 +295,7 @@ impl LauncherAccessibility {
                                     id
                                 }
                             };
-                            if focus.is_focused(window) {
+                            if focus.is_some_and(|focus| focus.is_focused(window)) {
                                 bridge.focus = id;
                             }
                             if bridge.actions.insert(id, action).is_none() {
@@ -272,6 +316,7 @@ impl LauncherAccessibility {
             let mut bridge = bridge.borrow_mut();
             bridge.actions.clear();
             bridge.nodes.clear();
+            bridge.tab_menu = None;
         }
     }
 
@@ -305,6 +350,13 @@ impl LauncherAccessibility {
                     if !workspace {
                         bridge.actions.clear();
                     }
+                    let tab_menu = bridge.tab_menu.take();
+                    bridge.in_tab_menu = tab_menu.is_some();
+                    if tab_menu.is_some() {
+                        nodes.retain(|(_, node)| node.role() == Role::MenuItem);
+                        let kept: Vec<_> = nodes.iter().map(|(id, _)| *id).collect();
+                        bridge.actions.retain(|id, _| kept.contains(id));
+                    }
                     let Bridge {
                         workspace: ids,
                         actions,
@@ -320,9 +372,16 @@ impl LauncherAccessibility {
                     }
                     let mut root = Node::new(Role::Window);
                     root.set_label("DaGaLi");
-                    root.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
-                    if !root.children().contains(&bridge.focus) {
+                    let children: Vec<_> = nodes.iter().map(|(id, _)| *id).collect();
+                    if !children.contains(&bridge.focus) {
                         bridge.focus = ROOT;
+                    }
+                    if let Some(mut menu) = tab_menu {
+                        menu.set_children(children);
+                        root.set_children(vec![TAB_MENU]);
+                        nodes.push((TAB_MENU, menu));
+                    } else {
+                        root.set_children(children);
                     }
                     nodes.push((ROOT, root));
                     let tree = TreeUpdate {
@@ -356,9 +415,54 @@ impl LauncherAccessibility {
     }
 }
 
+impl Desktop {
+    fn accessibility_action(
+        &mut self,
+        request: &accesskit::ActionRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bridge) = self.launch_access.0.clone() else {
+            return;
+        };
+        let mut bridge = bridge.borrow_mut();
+        let in_tab_menu = matches!(self.dialog, Some(Dialog::TabMenu(_)));
+        if request.action != accesskit::Action::Click
+            || (self.dialog.is_some() && !in_tab_menu)
+            // The request can come from the tree before the menu opened or closed.
+            || bridge.in_tab_menu != in_tab_menu
+        {
+            return;
+        }
+        if self.showing_vibe() || in_tab_menu {
+            let action = bridge.actions.get(&request.target_node).cloned();
+            bridge.focus = request.target_node;
+            drop(bridge);
+            if let Some(action) = action {
+                action(self, window, cx);
+                cx.notify();
+            }
+            return;
+        }
+        let control = if request.target_node == MENU {
+            Some(Control::Menu)
+        } else {
+            bridge
+                .ids
+                .iter()
+                .find_map(|(key, &id)| (id == request.target_node).then_some(*key))
+        };
+        bridge.focus = request.target_node;
+        drop(bridge);
+        if let Some(control) = control {
+            self.activate_launcher_control(control, window, cx);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Agent, Control, LauncherAccessibility, Role};
+    use super::{Agent, Control, HasPopup, LauncherAccessibility, Role};
     use gpui::{Modifiers, TestAppContext};
 
     #[gpui::test]
@@ -520,6 +624,100 @@ mod tests {
         let state = access.0.as_ref().unwrap().borrow();
         assert!(state.actions.len() > 2);
         assert!(!state.workspace.keys().any(|(_, key, _)| key == "v-yes"));
+    }
+
+    #[gpui::test]
+    fn vibe_tab_menus_open_and_act_through_the_tree(cx: &mut TestAppContext) {
+        let (view, ui) = crate::ui_tests::setup(cx);
+        let access = LauncherAccessibility::new(None);
+        ui.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+        view.update(ui, |s, cx| {
+            s.launch_access = access.clone();
+            s.preview_vibe("chat", cx);
+        });
+        crate::ui_tests::redraw(ui);
+        let state = || access.0.as_ref().unwrap().borrow();
+        let find = |id: &str| {
+            let state = state();
+            let mut keys = state.workspace.iter();
+            keys.find(|((_, key, _), _)| key == id).map(|(_, id)| *id)
+        };
+        let node = |id| {
+            let state = state();
+            let mut nodes = state.tree.as_ref().unwrap().nodes.iter();
+            nodes.find(|(n, _)| *n == id).unwrap().1.clone()
+        };
+        // The only tab of the only group has nowhere to move, and so no menu.
+        assert!(find("v-tab-1").is_some() && find("v-tab-menu-1").is_none());
+        for id in ["v-split-1-Horizontal", "v-new"] {
+            let center = ui.debug_bounds(id).unwrap().center();
+            ui.simulate_click(center, Modifiers::default());
+            crate::ui_tests::redraw(ui);
+        }
+        let button = node(find("v-tab-menu-1").unwrap());
+        assert_eq!(button.role(), Role::Button);
+        assert_eq!(button.has_popup(), Some(HasPopup::Menu));
+        assert!(button.supports_action(accesskit::Action::Click) && button.bounds().is_some());
+        let label = button.label().unwrap().to_owned();
+        assert!(label.contains("Reconnect after sleep"));
+
+        let press = |ui: &mut gpui::VisualTestContext, id: &str| {
+            let request = accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: find(id).unwrap(),
+                data: None,
+            };
+            ui.update(|w, cx| view.update(cx, |s, cx| s.accessibility_action(&request, w, cx)));
+            crate::ui_tests::redraw(ui);
+        };
+        press(ui, "v-tab-menu-1");
+        {
+            let state = state();
+            let tree = state.tree.as_ref().unwrap();
+            // The window, the menu and its one item. The page behind is not offered.
+            assert_eq!(tree.nodes.len(), 3);
+            assert_eq!(state.actions.len(), 1);
+            assert_eq!(
+                tree.focus,
+                state.workspace.values().copied().next().unwrap()
+            );
+        }
+        let menu = node(super::TAB_MENU);
+        assert_eq!((menu.role(), menu.label()), (Role::Menu, Some(&*label)));
+        let item = find("v-move-2").unwrap();
+        assert_eq!(menu.children(), [item]);
+        assert_eq!(node(super::ROOT).children(), [super::TAB_MENU]);
+        let item = node(item);
+        assert_eq!(item.role(), Role::MenuItem);
+        assert!(item.label().is_some() && item.bounds().is_some());
+
+        // Cancelling offers the page again, and a choice moves the tab.
+        ui.simulate_keystrokes("escape");
+        crate::ui_tests::redraw(ui);
+        assert!(find("v-move-2").is_none() && find("v-send").is_some());
+        press(ui, "v-tab-menu-1");
+        press(ui, "v-move-2");
+        view.read_with(ui, |s, _| assert!(s.dialog.is_none()));
+        assert!(find("v-move-2").is_none() && find("v-tab-menu-1").is_some());
+        // Both tabs now sit in the second group, so the first offers to move back.
+        press(ui, "v-tab-menu-1");
+        assert!(find("v-move-1").is_some() && find("v-move-2").is_none());
+        // Another dialog in its place takes no action from the menu.
+        let stale = find("v-move-1").unwrap();
+        view.update(ui, |s, _| s.dialog = Some(super::Dialog::Settings));
+        ui.update(|w, cx| {
+            let request = accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: stale,
+                data: None,
+            };
+            view.update(cx, |s, cx| s.accessibility_action(&request, w, cx));
+        });
+        crate::ui_tests::redraw(ui);
+        assert!(view.read_with(ui, |s, _| matches!(s.dialog, Some(super::Dialog::Settings))));
+        assert!(state().actions.is_empty());
     }
 
     #[gpui::test]

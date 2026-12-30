@@ -170,6 +170,14 @@ impl Modal {
             window.focus(first);
         }
     }
+    /// What takes the focus back once the open dialog closes.
+    pub fn previous(&self) -> Option<&FocusHandle> {
+        self.previous.as_ref()
+    }
+    /// The focus of a button in the frame being built.
+    pub fn built_button(&self, id: &str) -> Option<FocusHandle> {
+        self.buttons.borrow().get(id).cloned()
+    }
     /// Use when confirming removes the control that opened the dialog.
     pub fn restore_to(&mut self, focus: FocusHandle) {
         if self.kind.is_some() {

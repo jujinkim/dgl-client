@@ -1,5 +1,18 @@
 use super::activity::section;
 use super::*;
+
+impl Panel {
+    // Restore the subscription without opening a tab or adding a visit.
+    pub(super) fn request_current_page(&mut self) {
+        let place = &self.here;
+        self.requested = Some((
+            place.host.clone(),
+            json!({"op":"snapshot","project":place.project,
+                "conversation":place.conversation,"latest":self.selecting_latest()}),
+        ));
+    }
+}
+
 impl Desktop {
     pub(crate) fn vibe_host_name(&self, id: &str) -> String {
         let host = self.vibe_hosts().into_iter().find(|h| h.id == id);
@@ -59,7 +72,11 @@ impl Desktop {
         }
         // Resolve in-flight receipts even if the user switches to manual mode.
         let visible = self.showing_vibe();
-        if !visible && !self.vibe.saving() && self.vibe.sent.is_empty() {
+        if !visible
+            && !self.vibe.saving()
+            && self.vibe.sent.is_empty()
+            && !self.vibe.pending_prompt(None)
+        {
             return;
         }
         let now = dgl_core::agent::now_ms();
@@ -99,8 +116,9 @@ impl Desktop {
             let watching = visible
                 && (active && !selected
                     || self.vibe.tabs.background().any(|page| &page.host == id));
-            let pending =
-                self.vibe.sent.contains_key(id) || self.vibe.hosts.get(id).is_some_and(|s| s.busy);
+            let pending = self.vibe.sent.contains_key(id)
+                || self.vibe.pending_prompt(Some(id))
+                || self.vibe.hosts.get(id).is_some_and(|s| s.busy);
             if !home && !selected && !pending && !watching {
                 self.vibe.auto.remove(id);
                 continue;
@@ -157,13 +175,7 @@ impl Desktop {
                     && self.vibe.requested.is_none()
                     && !self.vibe.here.project.is_empty()
                 {
-                    let place = &self.vibe.here;
-                    self.vibe.requested = Some((
-                        id.clone(),
-                        json!({"op":"snapshot",
-                        "project":place.project, "conversation":place.conversation,
-                        "latest":self.vibe.selecting_latest()}),
-                    ));
+                    self.vibe.request_current_page();
                 }
             }
             let after = if same && !self.vibe.rechecking_import(id) {
@@ -172,8 +184,12 @@ impl Desktop {
                 0
             };
             if let Some(s) = conn.vibe().overview(after, home && !pending) {
+                self.vibe.accept(id, s, cx);
+                let s = self.vibe.host_state(id);
                 if selected
-                    && active
+                    && self.vibe.here.host == *id
+                    && self.vibe.here.screen != Home
+                    && !self.vibe.switching_page()
                     && s.connected
                     && !s.busy
                     && let Some(project) = s.selected()
@@ -188,14 +204,13 @@ impl Desktop {
                         id: project.id.clone(),
                         name: project.name.clone(),
                     };
-                    if recent.first() != Some(&item) && self.vibe.requested.is_none() {
+                    if recent.first() != Some(&item) {
                         recent.retain(|r| r.id != item.id);
                         recent.insert(0, item);
                         recent.truncate(12);
                         self.save();
                     }
                 }
-                self.vibe.accept(id, s, cx);
                 cx.notify();
             }
             // Home, notification leases and background tabs only inspect. An explicit
@@ -207,7 +222,7 @@ impl Desktop {
                 && self.vibe.prompt.as_ref().is_none_or(|f| {
                     f.sessions.is_some()
                         && f.host == *id
-                        && f.generation == Some(conn.state().generation.connection)
+                        && f.connection == self.vibe.prompt_connection(id)
                 })
                 && self.runner_target_matches(id, &conn)
                 && conn.state().browses_sessions()
@@ -479,7 +494,7 @@ impl Desktop {
         self.vibe.here.conversation = chat.unwrap_or_default();
         let request = json!({"op":"snapshot","project":project,
             "conversation":self.vibe.here.conversation,"latest":latest});
-        self.vibe.prompt = None;
+        self.vibe.suspend_prompt();
         #[cfg(debug_assertions)]
         if self.vibe.sample {
             self.dispatch_selection(self.vibe.state().version, request, cx);

@@ -327,8 +327,7 @@ impl Desktop {
     }
     pub(super) fn finish_close(&mut self, tab: TabId, cx: &mut Context<Self>) {
         self.close_tab(tab);
-        self.modal.restore_to(self.active_focus(cx));
-        self.focus_active_tab(cx);
+        self.keep_active_focus(cx);
         cx.notify();
     }
     /// A browser in a new tab, beside the terminal tab `beside` when that is open.
@@ -1578,6 +1577,57 @@ mod tests {
             assert!(s.dialog.is_none());
             assert!(s.files.is_empty() && s.tabs.len() == 1);
         });
+    }
+
+    #[gpui::test]
+    fn the_close_button_and_a_middle_click_ask_the_same_while_transfers_run(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::tab_menu::tests::press;
+        use gpui::MouseButton;
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(size(px(1200.), px(700.)));
+        let (tab, id) = view.update(ui, |s, cx| {
+            let (tab, id) = files_tab(s, cx);
+            s.files.get_mut(&id).unwrap().jobs = vec![super::Job {
+                request: super::CopyRequest {
+                    upload: true,
+                    sources: vec![],
+                    destination: "/".into(),
+                    name: None,
+                },
+                transfer: Default::default(),
+                progress: Default::default(),
+                temporary: None,
+                open: None,
+                #[cfg(target_os = "macos")]
+                promise: None,
+            }];
+            // The terminal is in front, so the SFTP tab is closed from the background.
+            let terminal = s.tabs[0].id;
+            s.workspace.select(1, terminal);
+            cx.notify();
+            (tab, id)
+        });
+        redraw(ui);
+        for (target, button) in [
+            (format!("close-{tab}"), MouseButton::Left),
+            (format!("tab-{tab}"), MouseButton::Middle),
+        ] {
+            press(ui, target.leak(), button);
+            view.read_with(ui, |s, _| {
+                assert!(matches!(
+                    &s.dialog,
+                    Some(super::Dialog::Delete {
+                        operation: super::DeleteOp::CloseFiles { tab: asked, running: 1 },
+                        ..
+                    }) if *asked == tab
+                ));
+                assert!(s.files.contains_key(&id));
+            });
+            click(ui, "cancel-dialog");
+            assert!(view.read_with(ui, |s, _| s.dialog.is_none() && s.files.contains_key(&id)));
+        }
     }
 
     #[gpui::test]

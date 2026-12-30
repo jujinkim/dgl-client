@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) struct Editor {
-    document: sftp::TextDocument,
+    document: Document,
     input: Entity<TextInput>,
     query: Entity<TextInput>,
     replacement: Entity<TextInput>,
@@ -9,6 +9,43 @@ pub(super) struct Editor {
     pub(super) saving: bool,
     pub(super) error: Option<String>,
     _observer: Subscription,
+}
+
+/// The opened file as the server last held it.
+#[derive(Clone)]
+enum Document {
+    Remote(sftp::TextDocument),
+    /// Lets tests edit without a server.
+    #[cfg(test)]
+    Memory(String),
+}
+
+impl Document {
+    fn text(&self) -> &str {
+        match self {
+            Self::Remote(document) => document.text(),
+            #[cfg(test)]
+            Self::Memory(text) => text,
+        }
+    }
+    fn path(&self) -> &str {
+        match self {
+            Self::Remote(document) => document.path(),
+            #[cfg(test)]
+            Self::Memory(_) => "/work/note.txt",
+        }
+    }
+    async fn save(&self, text: String) -> Result<Self, String> {
+        match self {
+            Self::Remote(document) => document
+                .save(text)
+                .await
+                .map(Self::Remote)
+                .map_err(|e| e.to_string()),
+            #[cfg(test)]
+            Self::Memory(_) => Ok(Self::Memory(text)),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -19,6 +56,20 @@ pub(crate) enum EditorClose {
 }
 
 impl Editor {
+    fn new(document: Document, cx: &mut Context<Desktop>) -> Self {
+        let input = cx.new(|cx| TextInput::code(document.text(), cx));
+        let observer = cx.observe(&input, |_, _, cx| cx.notify());
+        Self {
+            document,
+            input,
+            _observer: observer,
+            query: cx.new(|cx| TextInput::new("", "editor.find", false, cx)),
+            replacement: cx.new(|cx| TextInput::new("", "editor.replace", false, cx)),
+            searching: false,
+            saving: false,
+            error: None,
+        }
+    }
     fn dirty(&self, cx: &App) -> bool {
         self.input.read(cx).content.as_ref() != self.document.text()
     }
@@ -30,6 +81,16 @@ impl FileBrowser {
             .as_ref()
             .map(|editor| editor.input.focus_handle(cx))
             .unwrap_or_else(|| self.focus.clone())
+    }
+
+    /// Whether keys typed with `focus` go to this browser or a shown field of its editor.
+    pub(crate) fn takes_keys(&self, focus: &FocusHandle, cx: &App) -> bool {
+        self.focus == *focus
+            || self.editor.as_ref().is_some_and(|editor| {
+                let is = |input: &Entity<TextInput>| input.focus_handle(cx) == *focus;
+                is(&editor.input)
+                    || (editor.searching && (is(&editor.query) || is(&editor.replacement)))
+            })
     }
 
     pub(crate) fn editing(&self) -> bool {
@@ -70,19 +131,7 @@ impl Desktop {
                 tab.busy = None;
                 match result {
                     Ok(document) => {
-                        let input = cx.new(|cx| TextInput::code(document.text(), cx));
-                        let observer = cx.observe(&input, |_, _, cx| cx.notify());
-                        tab.editor = Some(Editor {
-                            document,
-                            input,
-                            _observer: observer,
-                            query: cx.new(|cx| TextInput::new("", "editor.find", false, cx)),
-                            replacement: cx
-                                .new(|cx| TextInput::new("", "editor.replace", false, cx)),
-                            searching: false,
-                            saving: false,
-                            error: None,
-                        });
+                        tab.editor = Some(Editor::new(Document::Remote(document), cx));
                         if s.active_files() == Some(id) && s.dialog.is_none() {
                             s.focus_active_tab(cx);
                         }
@@ -428,3 +477,6 @@ impl Desktop {
             )
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -170,6 +170,14 @@ impl TextInput {
         cx.notify();
     }
 
+    /// The IME may select the entire marked syllable and never send an unmark
+    /// when the editor leaves the window. Keep it before the next insertion.
+    pub(crate) fn commit_composition(&mut self, cx: &mut Context<Self>) {
+        if let Some(marked) = self.marked_range.take() {
+            self.move_to(marked.end, cx);
+        }
+    }
+
     pub fn secret_visible(&self) -> bool {
         self.secret_visible
     }

@@ -48,6 +48,7 @@ mod shell;
 mod size_claim;
 mod snackbar;
 mod storage;
+mod tab_menu;
 mod terminal;
 mod text_input;
 mod theme;
@@ -175,6 +176,7 @@ enum Dialog {
     OpenFile(files::OpenRequest),
     Preview(preview::Preview),
     TerminalSelection(Rc<selection_menu::Menu>),
+    TabMenu(tab_menu::Menu),
     /// A name for a new remote folder in `target`, or for the entry at `target`.
     FileName {
         title: String,
@@ -1381,6 +1383,13 @@ impl Render for Desktop {
         {
             self.dismiss_dialog(cx);
         }
+        if let Some(Dialog::TabMenu(menu)) = &mut self.dialog
+            && let left = menu.window_left(window)
+            && let menu = *menu
+            && (left || !menu.current(self, window))
+        {
+            self.dismiss_dialog(cx);
+        }
         let bg = self.palette.bg;
         if self.dialog.is_none() {
             self.modal.restore(window);
@@ -1429,6 +1438,7 @@ impl Render for Desktop {
                 Dialog::OpenFile(_) => ("open-file", vec![]),
                 Dialog::Preview(_) => ("preview", vec![]),
                 Dialog::TerminalSelection(_) => ("terminal-selection", vec![]),
+                Dialog::TabMenu(_) => ("tab-menu", vec![]),
                 Dialog::Settings => (self.settings.category.kind(), vec![]),
                 Dialog::LaunchEditor(edit) => ("launch-editor", edit.inputs()),
                 Dialog::Preset(edit) => (
@@ -1461,6 +1471,8 @@ impl Render for Desktop {
                 root = root.child(self.render_agent_status_panel(window, cx));
             } else if let Dialog::TerminalSelection(menu) = dialog {
                 root = root.child(self.render_selection_menu(menu, window, cx));
+            } else if let Dialog::TabMenu(menu) = dialog {
+                root = root.child(self.render_tab_menu(menu, window, cx));
             } else {
                 let viewport = window.viewport_size();
                 let settings_page = matches!(dialog, Dialog::Settings | Dialog::TerminalFont);
@@ -1660,6 +1672,7 @@ impl Render for Desktop {
                     Dialog::Notifications
                     | Dialog::GeneralNotifications
                     | Dialog::AgentStatus
+                    | Dialog::TabMenu(_)
                     | Dialog::TerminalSelection(_) => unreachable!(),
                     Dialog::Compose(id) => {
                         (body, footer) = self.composer_dialog(id, body, footer, window, cx);
@@ -1724,6 +1737,7 @@ impl Render for Desktop {
                 Some(
                     Dialog::GeneralNotifications
                         | Dialog::Notifications
+                        | Dialog::TabMenu(_)
                         | Dialog::TerminalSelection(_)
                 )
             )
@@ -1817,7 +1831,11 @@ impl Render for Desktop {
             root,
             self.launcher.opened.is_some(),
             self.dialog.is_none(),
-            showing_vibe && self.dialog.is_none(),
+            match self.dialog {
+                None => showing_vibe,
+                Some(Dialog::TabMenu(_)) => true,
+                Some(_) => false,
+            },
         );
         #[cfg(target_os = "linux")]
         let root = linux_titlebar::frame(

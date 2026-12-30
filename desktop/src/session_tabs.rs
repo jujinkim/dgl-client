@@ -359,6 +359,45 @@ impl Desktop {
             }
         }
     }
+    /// The tab that types with `focus`: its terminal, SFTP browser or a field in that.
+    pub(super) fn focus_owner(&self, focus: &FocusHandle, cx: &App) -> Option<TabId> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.terminal.focus_handle(cx) == *focus)
+            .map(|tab| tab.id)
+            .or_else(|| {
+                self.files
+                    .values()
+                    .find(|browser| browser.takes_keys(focus, cx))
+                    .map(|browser| browser.tab)
+            })
+    }
+    fn active_tab_has(&self, focus: Option<&FocusHandle>, cx: &App) -> bool {
+        let owner = focus.and_then(|focus| self.focus_owner(focus, cx));
+        owner.is_some() && owner == self.workspace.selected()
+    }
+    /// Focuses the active tab, unless it already has the focus in one of its fields. This
+    /// covers the focus an open dialog gives back as well.
+    pub(super) fn keep_active_focus(&mut self, cx: &mut Context<Self>) {
+        if !self.active_tab_has(self.modal.previous(), cx) {
+            self.modal.restore_to(self.active_focus(cx));
+        }
+        if self.workspace.selected().is_none() {
+            return;
+        }
+        let view = cx.entity();
+        // A click already updates its window, so its focus is read afterwards.
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                let _ = cx.update_window(handle, |_, w, cx| {
+                    let s = view.read(cx);
+                    if !s.active_tab_has(w.focused(cx).as_ref(), cx) {
+                        w.focus(&s.active_focus(cx));
+                    }
+                });
+            }
+        });
+    }
     pub(super) fn save_host_order(&mut self) {
         if let Err(e) = self
             .host_order
