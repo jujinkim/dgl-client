@@ -31,13 +31,30 @@ Windows는 기존 결과물을 재사용하거나 `-Test`를 마친 뒤에도 �
 Cargo 명령을 직접 사용하는 경우에는 빌드와 테스트를 한 묶음 마친 뒤 아래 명령으로 정리합니다.
 
 ```sh
-python3 scripts/prune_rust_cache.py          # 대상 수 미리보기
-python3 scripts/prune_rust_cache.py --apply  # 오래된 중간 파일 정리
+python3 scripts/prune_rust_cache.py                          # 원본과 Vibe 사본 미리보기
+python3 scripts/prune_rust_cache.py --apply                  # 검증된 대상 정리
+python3 scripts/prune_rust_cache.py --worktrees-only         # Vibe 사본만 미리보기
+python3 scripts/prune_rust_cache.py --worktrees-only --apply # 원본 target/을 그대로 두고 적용
 ```
+
+### 원본 체크아웃
 
 - 플랫폼·프로필별로 DGL의 라이브러리, 실행 파일, 각 테스트 등 종류별 최근 컴파일 결과 3개를 남깁니다. 증분 캐시도 종류별로 최근 3개를 보관하며 30분 이내에 생성·갱신한 결과는 추가로 보호합니다.
 - 저장소의 기본 `target/`과 그 아래 `android/`, `dgl-run-build/`, `vibe-host/`, `vibe-cross/`에서 Cargo가 만든 디렉터리만 검사합니다. 외부 의존성, 최종 실행 파일과 배포 패키지, 별도로 지정한 외부 빌드 경로는 유지합니다.
 - 다른 빌드가 사용 중이거나 구조를 확인할 수 없는 경로는 건너뜁니다. 정리 중 파일이 잠겨 있으면 다음 실행에서 다시 시도합니다.
+
+### 종료된 DGL Vibe 사본
+
+기본 체크아웃의 `main`에서 [사본 정리 도구](../scripts/prune_vibe_worktrees.py)가 `~/.local/share/dgl-vibe/v1/vibe.sqlite`를 읽기 전용으로 열고 `trees/<id>`, Git 등록 정보와 작업 기록을 대조합니다. 미리보기에는 사본 ID, 예상 정리 용량과 보존 사유가 나옵니다. 하드링크는 중복을 제외해 계산합니다. 파일 시스템의 블록 공유와 다른 프로세스의 쓰기로 실제 여유 공간 변화는 다를 수 있습니다.
+
+1. 작업과 상위 실행이 모두 끝나고 대기 중인 적용·승인이 없는 `clean`·`applied`만 검사합니다. 원본과 Git 관리 경로, 양방향 포인터, 분리된 HEAD와 기준 커밋, 잠금 및 사용 중인 프로세스를 확인합니다. 다른 프로젝트와 수동 Worktree, 후속 작업이 참조하는 사본은 건드리지 않습니다.
+2. Cargo 표식과 기존 잠금을 확인한 뒤 최근 30분간 사용 흔적이 없는 `target/debug/{deps,incremental,build,.fingerprint}` 안의 [식별 가능한 중간 파일](../scripts/rust_cache.py)만 정리합니다. 링크와 미확인 경로, 로그, 검증 결과, 배포물은 남깁니다. macOS의 폴더 변경 알림 전용 핸들은 해당 사본의 제거를 막습니다.
+3. [사본 제거 검사](../scripts/vibe_worktree_git.py)는 미추적 파일, 인덱스, 삭제·이름 변경, 실행 권한, 바이너리까지 대조합니다. `applied`는 원본에 적용됐다는 뜻입니다. 실제 결과가 기록된 파일 목록·패치 해시와 일치하고 모든 변경 경로가 `main`에서 도달 가능한 같은 커밋에 있어야 제거합니다. 시작 시점의 미커밋 스냅샷도 별도로 한 커밋에서 확인합니다. 이후 `main`에서 다시 수정한 파일은 과거 커밋으로 검증할 수 있습니다.
+4. 각 대화의 최신 실행에 표시되는 사본, 별도 커밋·설정·산출물이나 미확인 파일이 있는 사본은 남깁니다. 삭제 직전에 다시 검사하고 Git의 `worktree remove`를 사용합니다. 검증된 변경이 남은 `applied`에만 단일 `--force`를 사용합니다. Vibe의 과거 기록은 유지됩니다.
+
+빌드 성공 후에도 같은 검사를 수행합니다. 정리 실패는 빌드 결과에 영향을 주지 않습니다. 사본 정리에는 POSIX의 디렉터리 잠금과 링크 추적 방지, `lsof`, `ps`가 필요합니다. Windows 등에서 이 검사를 할 수 없으면 사본은 그대로 두고 원본 캐시 정책을 유지합니다. 동시에 실행한 두 번째 정리는 건너뜁니다. 작업이 중단되면 같은 명령을 다시 실행하세요. 최근 갱신된 캐시는 30분이 지난 뒤 다시 검사합니다.
+
+임시 Git 저장소와 SQLite DB를 사용한 검사는 `python3 -m unittest discover -s scripts/tests -p 'test_prune*.py' -v`로 실행합니다.
 
 ## 기본 검사
 

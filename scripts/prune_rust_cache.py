@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Preview old DGL compilation outputs in this checkout. Use --apply to remove them."""
+"""Preview stale local Rust outputs and finished DGL Vibe copies. Use --apply to clean up."""
 import argparse
 from collections import defaultdict
-from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import re
@@ -10,10 +9,14 @@ import shutil
 import sys
 import time
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True  # Keep a preview from populating scripts/__pycache__.
+
+from rust_cache import GRACE_SECONDS, TAG, cargo_idle, local_dir, tagged
+from prune_vibe_worktrees import prune_worktrees
+
 
 KEEP = 3
-GRACE_SECONDS = 30 * 60
-TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
 DESKTOP = ("x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu",
            "aarch64-apple-darwin", "x86_64-apple-darwin")
 ANDROID = ("aarch64-linux-android", "armv7-linux-androideabi", "i686-linux-android", "x86_64-linux-android")
@@ -24,35 +27,6 @@ INCREMENTAL = re.compile(rf"({UNIT})-[0-9a-z]{{13}}")
 OUTPUT = re.compile(rf"(?:lib)?(?:{UNIT})-([0-9a-f]{{16}})(?:\.(?:d|rlib|rmeta|pdb|exe|[\w.-]+\.rcgu\.o))?")
 # With a fixed library filename Cargo omits the package hash from these objects.
 BINDING_OBJECT = re.compile(r"dgl_uniffi\.(?:[a-z0-9]+\.([a-z0-9]{7})|dgl_uniffi\.([a-f0-9]{16})-cgu\.\d+)\.rcgu\.o")
-
-
-def local_dir(path):
-    return path.is_dir() and path.resolve() == path
-
-
-@contextmanager
-def cargo_idle(profile):
-    """Acquire existing Cargo locks without waiting or creating lock files."""
-    with ExitStack() as stack:
-        for name in (".cargo-build-lock", ".cargo-artifact-lock", ".cargo-lock"):
-            path = profile / name
-            if name == ".cargo-artifact-lock" and not path.exists():
-                continue
-            if not path.is_file() or path.resolve() != path:
-                yield False
-                return
-            handle = stack.enter_context(path.open("r+b"))
-            try:
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                yield False
-                return
-        yield True
 
 
 def stale(groups, cutoff):
@@ -121,9 +95,20 @@ def candidates(profile, cutoff):
     yield from stale(groups, cutoff)
 
 
-def tagged(base):
-    tag = base / "CACHEDIR.TAG"
-    return local_dir(base) and tag.is_file() and not tag.is_symlink() and tag.read_bytes().startswith(TAG)
+def preview_bytes(paths):
+    """Estimate reclaimable bytes without counting external or duplicate hard links."""
+    links = defaultdict(int)
+    size = 0
+    for path in paths:
+        for file in path.rglob("*") if path.is_dir() else (path,):
+            if file.is_symlink() or not file.is_file():
+                continue
+            info = file.stat()
+            key = (info.st_dev, info.st_ino)
+            links[key] += 1
+            if links[key] == info.st_nlink:
+                size += info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size
+    return size
 
 
 def prune(root, *, apply=False):
@@ -160,7 +145,8 @@ def prune(root, *, apply=False):
                                 path.unlink()
                     count += len(paths)
                     action = "removed" if apply else "would remove"
-                    print(f"Rust cache: {action} {len(paths)} files/directories in {profile}", file=sys.stderr)
+                    estimate = "" if apply else f" (estimated {preview_bytes(paths)} B)"
+                    print(f"Rust cache: {action} {len(paths)} files/directories in {profile}{estimate}", file=sys.stderr)
     return count
 
 
@@ -170,13 +156,20 @@ def after_build(root, target_dir):
         return
     try:
         prune(root, apply=True)
-    except (OSError, RuntimeError) as exc:
+    except Exception as exc:
         print(f"Rust cache cleanup deferred: {exc}", file=sys.stderr)
+    try:
+        prune_worktrees(root, apply=True, quiet=True)
+    except Exception as exc:
+        print(f"Vibe worktree cleanup deferred: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="remove old DGL build intermediates")
+    parser.add_argument("--apply", action="store_true", help="apply only verified cleanup actions")
+    parser.add_argument("--worktrees-only", action="store_true", help="leave the current checkout's target untouched")
     args = parser.parse_args()
-    if not prune(Path(__file__).resolve().parents[1], apply=args.apply):
+    root = Path(__file__).resolve().parents[1]
+    if not args.worktrees_only and not prune(root, apply=args.apply):
         print("No stale DGL build intermediates found in idle profiles.")
+    prune_worktrees(root, apply=args.apply)

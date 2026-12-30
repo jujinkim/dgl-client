@@ -24,7 +24,9 @@
 ## Rust 빌드 캐시
 
 - Android Rust 빌드와 데스크톱 패키징 스크립트는 성공 후 오래된 DGL 중간 산출물을 자동으로 정리한다. `cargo build`·`test`·`check`·`clippy` 등을 직접 실행하면 한 묶음의 작업을 마칠 때 `python3 scripts/prune_rust_cache.py --apply`를 실행한다.
-- [보관 기준](docs/DEVELOPMENT.md#rust-빌드-캐시)에 따라 최근 산출물과 공용 의존성을 재사용한다. 일상적인 용량 정리에 `cargo clean`이나 `target/` 전체 삭제를 사용하지 않는다.
+- [보관 기준](docs/DEVELOPMENT.md#rust-빌드-캐시)에 따라 원본의 최근 산출물과 공용 의존성을 재사용한다. 일상적인 용량 정리에 `cargo clean`이나 `target/` 전체 삭제를 사용하지 않는다.
+- 이 저장소의 Vibe 사본만 확인할 때는 기본 체크아웃의 `main`에서 `python3 scripts/prune_rust_cache.py --worktrees-only`로 미리 보고 `--apply`로 적용한다. 종료된 `applied`·`clean`의 유휴 Cargo 중간 파일만 정리한다. 사본 제거에는 작업 결과와 시작 시점 미커밋 변경 각각의 `main` 이력 대조가 필요하다.
+- 검토·적용 대기, 실행 중, 소유·사용 여부가 불명확한 사본은 보존한다. Vibe DB와 Git 관리 파일을 직접 수정하거나 사본을 일괄 삭제하지 않는다.
 
 ## 브랜치 운영
 
