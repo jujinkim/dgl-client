@@ -76,6 +76,9 @@ impl VibeTimeLine {
 
 impl VibeHostOverview {
     pub(super) fn prepare_timing(&mut self, offset: i64) {
+        if let Some(decision) = &mut self.decision {
+            decision.deadline += offset as f64 / 1000.;
+        }
         // A setting may have changed since the run. Label it as the current
         // project preference and never use it to decide a task's actual mode.
         let preference = self

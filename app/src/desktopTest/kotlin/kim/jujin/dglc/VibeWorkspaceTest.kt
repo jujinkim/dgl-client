@@ -1267,6 +1267,7 @@ class VibeWorkspaceTest {
         for (role in listOf("user", "note", "aside", "answer", "approved", "declined")) {
             val message = vibeJson.decodeFromString<VibeMessage>("""{"role":"$role","agent":"Codex"}""")
             assertTrue(message.isUserAction)
+            assertFalse(message.copy(role = "approved", state = "timeout").isUserAction)
             assertEquals("Codex", message.agent)
             assertFalse(message.copy(role = "assistant").isUserAction)
         }
@@ -1303,6 +1304,8 @@ class VibeWorkspaceTest {
         assertNull(elapsedTurn(start, 9000))
         assertEquals("00:00", elapsedTurn(start, 10500))
         assertEquals("01:03", elapsedTurn(start, 74000))
+        assertEquals("↓ 01:04", remainingDecision(74.0, 10500))
+        assertEquals("↓ 00:00", remainingDecision(74.0, 74001))
         val timer = assertNotNull(view.overview.runTiming).summary
         assertEquals("max 2  01:03", timer.display(74000))
         assertEquals(listOf(timer), live.logTiming(VibeEvent(seq = 3, kind = "user")))

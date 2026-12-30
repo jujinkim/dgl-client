@@ -454,20 +454,36 @@ pub fn review(db: &Db, work: &Value) -> Result<Vec<String>> {
     // Some CLIs cannot be held to reading. Their edits stay in their own copy, and
     // nobody has to wait for a decision about them.
     let offered = !change.data.is_empty() && spec["access"] != "read";
-    let coming = offered
-        && before.decode("settings")?.flag("autoApply")
-        && change.names.is_ok_and(|names| {
-            !names.is_empty()
-                && names.len() < 50_000
-                && in_scope(&names.into_iter().collect::<Vec<_>>(), &spec["paths"])
-        });
+    // Record the decision made from the sealed diff, never infer authority
+    // from a worker's report or from an answer to a free-form question.
+    let reason = if !offered {
+        ""
+    } else if !before.decode("settings")?.flag("autoApply") {
+        "manual"
+    } else {
+        match change.names {
+            Ok(names) if !names.is_empty() && names.len() < 50_000 => {
+                if in_scope(&names.into_iter().collect::<Vec<_>>(), &spec["paths"]) {
+                    ""
+                } else {
+                    "scope"
+                }
+            }
+            _ => "unverified",
+        }
+    };
     db.execute(
-        "UPDATE workspace SET digest=?,status=?,owner=?,pending=? WHERE id=?",
+        "UPDATE workspace SET digest=?,status=?,owner=?,pending=?,reviewReason=? WHERE id=?",
         params![
             digest(&change.data),
             if offered { "review" } else { "clean" },
             *PROCESS,
-            if coming { now() } else { 0. },
+            if offered && reason.is_empty() {
+                now()
+            } else {
+                0.
+            },
+            reason,
             work.s("id")
         ],
     )?;
@@ -881,7 +897,7 @@ pub fn automatic(db: &Db, work: &Value, generation: Option<&str>) -> Result<()> 
         && !db.is_autocommit()
     {
         db.execute(
-            "UPDATE workspace SET pending=0 WHERE id=? AND status='review' AND digest=?",
+            "UPDATE workspace SET pending=0,reviewReason='conflict' WHERE id=? AND status='review' AND digest=?",
             [work.s("id"), work.s("digest")],
         )?;
     }

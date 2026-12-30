@@ -85,6 +85,8 @@ fn error(value: &str) -> &str {
         "usage_limit" => t("vibe.usage_limit"),
         "resume" => t("vibe.resume_error"),
         "timeout" => t("vibe.timeout"),
+        "review_timeout" => t("vibe.review_timeout"),
+        "review_conflict" => t("vibe.review_conflict"),
         "transport" => t("vibe.transport"),
         "plan" => t("vibe.plan_error"),
         "changed" => t("vibe.changed"),
@@ -213,6 +215,8 @@ fn localize_event(kind: &str, state: &str, body: &mut String) {
             "edits" => "vibe.mode_edits",
             _ => "vibe.mode_limited",
         }),
+        "approved" if state == "timeout" => t("vibe.timeout_approved"),
+        "declined" if state == "timeout" => t("vibe.timeout_declined"),
         "approved" if body.is_empty() => t("vibe.approved"),
         "declined" if body.is_empty() => t("vibe.declined"),
         _ => return,
@@ -812,6 +816,10 @@ impl Board {
                 state.checking_agents = prior.checking_agents.clone();
                 state.tasks = prior.tasks.clone();
                 state.approvals = prior.approvals.clone();
+                state.decision = prior.decision.clone();
+                state.review_task = prior.review_task.clone();
+                state.review_reason = prior.review_reason.clone();
+                state.applying = prior.applying;
                 state.workspaces = prior.workspaces.clone();
                 state.git = prior.git.clone();
                 state.run = prior.run.clone();
@@ -1448,13 +1456,24 @@ mod tests {
             {"seq":3,"kind":"declined","agent":"Codex","body":""},
             {"seq":4,"kind":"assistant","agent":"Codex","body":"declined"},
             {"seq":5,"kind":"mode","agent":"Codex","body":"auto"},
-            {"seq":6,"kind":"mode","agent":"Codex","body":"limited"}
+            {"seq":6,"kind":"mode","agent":"Codex","body":"limited"},
+            {"seq":7,"kind":"approved","agent":"Codex","body":"","state":"timeout"},
+            {"seq":8,"kind":"declined","agent":"Codex","body":"","state":"timeout"}
         ]});
         board.accept(reply, &json!({"op":"snapshot"}), 5).unwrap();
         board.snapshot.home_events = board.snapshot.events.clone();
         drop(board);
         let view = client.overview(0, false).unwrap();
-        assert_eq!(view.messages.len(), 4);
+        assert_eq!(view.messages.len(), 6);
+        for (i, key) in ["vibe.timeout_approved", "vibe.timeout_declined"]
+            .iter()
+            .enumerate()
+        {
+            let message = &view.messages[4 + i];
+            assert!(!message.is_user_action());
+            assert_eq!(message.body, t(key));
+            assert_eq!(view.events[6 + i].body, message.body);
+        }
         for (i, expected) in [
             "approved",
             t("vibe.approved"),
@@ -2747,6 +2766,8 @@ mod tests {
         let client = Client::default();
         let summary = json!({"op":"snapshot","summary":true});
         let detail = json!({"installed":true,"project":"p","conversation":"c","seq":1,
+            "status":"waiting","reviewTask":"tabs","reviewReason":"scope",
+            "decision":{"deadline":120,"action":"stop"},
             "events":[{"seq":1,"kind":"user","body":"chat only"}]});
         let home = json!({"installed":true,"project":"p","conversation":"c","seq":2,
             "events":[{"seq":2,"project":"other","conversation":"archived","conversationName":"보관",
@@ -2758,6 +2779,9 @@ mod tests {
         }
         let first = client.overview(0, true).unwrap();
         assert_eq!(first.messages[0].body, "chat only");
+        assert_eq!(first.review_task, "tabs");
+        assert_eq!(first.decision.as_ref().unwrap().action, "stop");
+        assert!(first.progress.is_none());
         assert_eq!((first.seq, first.detail_seq()), (2, 1));
         let wire = serde_json::to_value(&first).unwrap();
         assert!(wire.get("cachedDetailSeq").is_none());
@@ -2794,6 +2818,7 @@ mod tests {
         b.accept(moved, &summary, 2).unwrap();
         assert_eq!(b.snapshot.home_events, first.home_events);
         assert_eq!(b.snapshot.detail_seq(), 0);
+        assert!(b.snapshot.decision.is_none() && b.snapshot.review_task.is_empty());
         assert!(b.snapshot.events.is_empty() && b.snapshot.messages.is_empty());
     }
     #[test]

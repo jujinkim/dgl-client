@@ -574,7 +574,13 @@ fn claude_merges_the_flag_overlay_and_preserves_streaming_resume_and_effort() {
                 .map(|a| a[1])
                 .collect::<Vec<_>>()
         };
-        assert_eq!(values("--settings"), [expected.to_string()]);
+        // Other workspace members can enable serde_json's preserve_order.
+        let settings = values("--settings");
+        assert_eq!(settings.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(settings[0]).unwrap(),
+            expected
+        );
         assert_eq!(values("--model"), ["m"]);
         assert_eq!(values("--resume"), ["thread"]);
         assert_eq!(values("--effort"), ["high"]);

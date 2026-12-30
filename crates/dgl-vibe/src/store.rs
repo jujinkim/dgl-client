@@ -57,6 +57,9 @@ pub fn open_path(path: &Path) -> Result<Db> {
             ("workspace", "head", "TEXT DEFAULT ''"),
             ("workspace", "owner", "TEXT DEFAULT ''"),
             ("workspace", "pending", "REAL DEFAULT 0"),
+            ("workspace", "reviewReason", "TEXT DEFAULT ''"),
+            ("run", "reviewDeadline", "REAL"),
+            ("approval", "deadline", "REAL"),
             // Beside the settings, because an older runner refuses fields that it does
             // not know and would drop them with its next save.
             ("project", "archiveDays", "INTEGER DEFAULT 0"),
@@ -74,6 +77,7 @@ pub fn open_path(path: &Path) -> Result<Db> {
         }
         db.execute_batch("CREATE INDEX IF NOT EXISTS event_conversation ON event(conversation,seq);
             CREATE INDEX IF NOT EXISTS task_run ON task(run);
+            CREATE INDEX IF NOT EXISTS pending_approval ON approval(run,deadline) WHERE answer IS NULL;
             CREATE INDEX IF NOT EXISTS run_conversation ON run(conversation);
             CREATE INDEX IF NOT EXISTS aside_conversation ON aside(conversation);
             CREATE INDEX IF NOT EXISTS note_queue ON event(conversation) WHERE kind='note' AND state='queued';
@@ -83,6 +87,19 @@ pub fn open_path(path: &Path) -> Result<Db> {
             CREATE TRIGGER IF NOT EXISTS conversation_restored AFTER UPDATE OF archived ON conversation
             WHEN OLD.archived<>0 AND NEW.archived=0 BEGIN
                 UPDATE conversation SET restored=(julianday('now')-2440587.5)*86400.0 WHERE id=NEW.id;
+            END;
+            -- A confirmed apply or an exact match in the original can come from
+            -- another client, including an older runner. Wake only this round.
+            -- Plan approvals have proposed tasks, never a queued dependent.
+            CREATE TRIGGER IF NOT EXISTS resume_after_review AFTER UPDATE OF status ON workspace
+            WHEN OLD.status='review' AND NEW.status='applied' BEGIN
+                UPDATE run SET status='running',reviewDeadline=NULL
+                WHERE id=(SELECT run FROM task WHERE id=NEW.task) AND status='waiting'
+                AND reviewDeadline IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM approval a WHERE a.run=run.id AND a.answer IS NULL)
+                AND EXISTS(SELECT 1 FROM task q JOIN task t ON t.id=NEW.task
+                    JOIN json_each(q.spec,'$.depends') d ON d.value=json_extract(t.spec,'$.id')
+                    WHERE q.run=run.id AND q.round=run.round AND q.round=t.round AND q.status='queued');
             END;")?;
         Ok(())
     })?;
@@ -237,11 +254,21 @@ pub fn question_form(item: &Value) -> Result<Option<crate::question::QuestionFor
     Ok(Some(form))
 }
 
+/// Host wall clock: a client disconnect or a manager restart must not restart the wait.
+pub const DECISION_SECONDS: f64 = 30. * 60.;
+
 pub fn approval(db: &Db, run: &str, task: &str, kind: &str, body: &Value) -> Result<String> {
     let id = uid();
     db.execute(
-        "INSERT INTO approval(id,run,task,kind,body) VALUES(?,?,?,?,?)",
-        params![id, run, task, kind, body.to_string()],
+        "INSERT INTO approval(id,run,task,kind,body,deadline) VALUES(?,?,?,?,?,?)",
+        params![
+            id,
+            run,
+            task,
+            kind,
+            body.to_string(),
+            now() + DECISION_SECONDS
+        ],
     )?;
     Ok(id)
 }

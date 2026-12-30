@@ -131,7 +131,7 @@ fn leave_out_pointless(db: &Db, run: &str, tasks: &mut [Value]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn pending_apply(db: &Db, run: &str) -> Result<bool> {
+pub(crate) fn pending_apply(db: &Db, run: &str) -> Result<bool> {
     db.exists(
         "SELECT 1 FROM workspace w JOIN task t ON t.id=w.task
          WHERE t.run=? AND w.status='review' AND w.pending>0",
@@ -196,6 +196,8 @@ fn admit(db: &Db, project: &Value, run: &Value, answer: &mut Option<Answer>) -> 
             }
         }
     }
+    let mut needs_review = false;
+    let mut waiting_for_writer = false;
     for task in tasks.iter().filter(|t| t["status"] == "queued") {
         let id = task.s("id");
         let spec = task.decode("spec")?;
@@ -209,6 +211,7 @@ fn admit(db: &Db, project: &Value, run: &Value, answer: &mut Option<Answer>) -> 
                 d.as_str()
                     .is_some_and(|s| finished.contains(s) || reviewing.contains(s))
             });
+            needs_review |= review;
             metrics::waiting(db, task, if review { "review" } else { "depends" })?;
             continue;
         }
@@ -223,6 +226,7 @@ fn admit(db: &Db, project: &Value, run: &Value, answer: &mut Option<Answer>) -> 
         }
         let writer = !readonly(task.s("kind"), &spec, &profile);
         if writer && store::writer_waits(db, &source)? {
+            waiting_for_writer = true;
             metrics::waiting(db, task, "writer")?;
             continue;
         }
@@ -290,6 +294,18 @@ fn admit(db: &Db, project: &Value, run: &Value, answer: &mut Option<Answer>) -> 
             }),
         ));
     }
+    // Only the user can advance this round. Keep the queue intact, just like
+    // a plan awaiting approval. Applying a dependency wakes admission again.
+    if needs_review
+        && !waiting_for_writer
+        && !tasks.iter().any(|t| t["status"] == "running")
+        && !pending_apply(db, rid)?
+    {
+        db.execute(
+            "UPDATE run SET status='waiting',reviewDeadline=? WHERE id=?",
+            params![now() + store::DECISION_SECONDS, rid],
+        )?;
+    }
     none
 }
 
@@ -297,7 +313,7 @@ fn admit(db: &Db, project: &Value, run: &Value, answer: &mut Option<Answer>) -> 
 /// the files. Applying again finishes that, or leaves the tree for a decision.
 fn recover(db: &Db, key: &str, generation: &str) -> Result<()> {
     for work in db.many(
-        "SELECT w.*,r.conversation FROM workspace w JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run
+        "SELECT w.*,r.conversation,t.run AS request FROM workspace w JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run
          JOIN conversation c ON c.id=r.conversation JOIN project p ON p.id=c.project
          WHERE p.id=? AND p.generation=? AND r.status='running'
          AND w.status='review' AND w.pending>0 AND w.pending<?",
@@ -306,8 +322,15 @@ fn recover(db: &Db, key: &str, generation: &str) -> Result<()> {
         write(db, || {
             match git::automatic(db, &work, Some(generation)) {
                 Err(e) if db.is_autocommit() => Err(e),
+                Ok(()) | Err(Problem("stale")) => Ok(()),
+                // A deadline is a single decision. A conflict or a busy
+                // destination must not start another wait/auto-apply cycle.
+                Err(_) if work["reviewReason"] == "timeout" => {
+                    event(db, work.s("conversation"), work.s("task"), "failed", "review_conflict")?;
+                    stop(db, work.s("request"), false)
+                }
                 // Another writer may finish before the next recovery tick.
-                Ok(()) | Err(Problem("stale" | "busy")) => Ok(()),
+                Err(Problem("busy")) => Ok(()),
                 Err(_) => event(
                     db,
                     work.s("conversation"),
@@ -435,6 +458,7 @@ fn pass(db: &Db, key: &str, generation: &str, answer: &mut Option<Answer>) -> Re
                 return Ok(Step::Done(true, None)); // Re-read admission state next time.
             }
         }
+        wait::expire(db, key)?;
         let active = db.many(
             "SELECT r.* FROM run r JOIN conversation c ON c.id=r.conversation
             WHERE c.project=? AND r.status IN ('running','waiting','stopping') ORDER BY r.rowid",

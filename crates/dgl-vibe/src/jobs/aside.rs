@@ -170,6 +170,16 @@ fn progress(db: &Db, cid: &str, follow_up: bool) -> Result<Value> {
     let request = excerpt(run.s("goal"), if follow_up { 2048 } else { 4096 });
     let mut data = json!({"status":run["status"],"request":request,"added":added,"waiting":waiting,
         "tasks":tasks,"tools":tools,"writing":writing});
+    if matches!(run.s("status"), "running" | "waiting") {
+        let mut decision = wait::decision(db, &run)?;
+        if decision.is_object() {
+            decision["secondsRemaining"] =
+                json!((decision.f("deadline") - now()).max(0.).ceil() as u64);
+            data["timeout"] = decision;
+        }
+        data["changeReviews"] = Value::Array(wait::reviews(db, id)?);
+        data["applying"] = json!(scheduler::pending_apply(db, id)?);
+    }
     if follow_up
         && let Some(row) = db.opt(
             "SELECT e.body FROM event e JOIN task t ON t.id=e.task
@@ -341,6 +351,42 @@ mod tests {
             "SELECT id,question FROM aside WHERE conversation=? ORDER BY question DESC LIMIT 1",
             [chat.s("id")],
         )
+    }
+
+    #[test]
+    fn follow_up_distinguishes_a_manual_review_from_an_automatic_apply() -> Result<()> {
+        let f = Fixture::new()?;
+        f.chat("c", 1)?;
+        let db = &f.db;
+        db.execute_batch(
+            r#"
+            INSERT INTO run(id,conversation,status,settings,goal,round)
+                VALUES('r','c','running','{"yolo":false}','goal',1);
+            INSERT INTO task(id,run,round,kind,status,profile,spec) VALUES
+                ('a','r',1,'work','done','{"agent":"Claude"}','{"id":"tabs","depends":[]}'),
+                ('b','r',1,'work','queued','{"agent":"Codex"}','{"id":"test","depends":["tabs"]}');
+            INSERT INTO workspace(id,task,status,reviewReason,path,pending)
+                VALUES('copy','a','review','scope','PRIVATE',1);
+        "#,
+        )?;
+        let p = progress(db, "c", true)?;
+        assert_eq!(p["applying"], true);
+        assert_eq!(p["changeReviews"], json!([]));
+        db.execute("UPDATE workspace SET pending=0", [])?;
+        db.execute(
+            "UPDATE run SET status='waiting',reviewDeadline=?",
+            [now() + 120.],
+        )?;
+        for follow in [false, true] {
+            let p = progress(db, "c", follow)?;
+            assert_eq!(p["waiting"], json!([]));
+            assert_eq!(p["changeReviews"][0]["name"], "tabs");
+            assert_eq!(p["changeReviews"][0]["reason"], "scope");
+            assert_eq!(p["timeout"]["action"], "stop");
+            assert!((1..=120).contains(&p["timeout"].i("secondsRemaining")));
+            assert!(!p.to_string().contains("PRIVATE"));
+        }
+        Ok(())
     }
 
     #[test]

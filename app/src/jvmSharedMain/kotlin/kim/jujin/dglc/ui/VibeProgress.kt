@@ -36,21 +36,28 @@ internal fun elapsedTurn(start: Double, now: Long): String? {
     return (ms / 60000).toString().padStart(2, '0') + ":" + (ms / 1000 % 60).toString().padStart(2, '0')
 }
 
-@Composable private fun TurnClock(start: Double) {
-    val now by produceState(System.currentTimeMillis(), start) {
+internal fun remainingDecision(deadline: Double, now: Long): String {
+    val seconds = kotlin.math.ceil((deadline - now / 1000.0).coerceAtLeast(0.0)).toLong()
+    return "↓ " + (seconds / 60).toString().padStart(2, '0') + ":" + (seconds % 60).toString().padStart(2, '0')
+}
+
+@Composable private fun TurnClock(start: Double?, deadline: Double?) {
+    val now by produceState(System.currentTimeMillis(), start, deadline) {
         while (true) {
             value = System.currentTimeMillis()
             delay(1000)
         }
     }
     // Announce phase changes, not every second on the clock.
-    elapsedTurn(start, now)?.let { VLabel(it, Modifier.clearAndSetSemantics {}) }
+    val clock = deadline?.let { remainingDecision(it, now) } ?: start?.let { elapsedTurn(it, now) }
+    clock?.let { VLabel(it, Modifier.clearAndSetSemantics {}) }
 }
 
 @Composable internal fun VibeMemory.ChatProgress(progress: VibeProgress, height: Dp) {
     val colors = MaterialTheme.colorScheme
     val compact = height < 280.dp
-    val label = t(progress.phase) + if (progress.agents.isEmpty()) "" else "  ·  " + progress.agents
+    val extra = if (compact && progress.deadline != null) progress.detail else progress.agents
+    val label = t(progress.phase) + if (extra.isEmpty()) "" else "  ·  " + extra
     val target = when {
         progress.phase == "vibe.sending" || progress.phase == "vibe.stopping" -> null
         overview.approvals.isNotEmpty() -> Approval
@@ -71,7 +78,7 @@ internal fun elapsedTurn(start: Double, now: Long): String? {
         else Box(track.background(ink))
         return
     }
-    val open = if (target == null || compact) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = action) {
+    val open = if (target == null || (compact && !attention)) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = action) {
         showScreen(target)
     }
     Row(Modifier.fillMaxWidth().background(surface).then(open)
@@ -86,7 +93,7 @@ internal fun elapsedTurn(start: Double, now: Long): String? {
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!compact && progress.detail.isNotEmpty()) VLabel(progress.detail)
         }
-        progress.started?.let { TurnClock(it) }
+        if (progress.started != null || progress.deadline != null) TurnClock(progress.started, progress.deadline)
         if (target != null && !compact) UiGlyph(UiIcons.chevronRight, tint = ink)
     }
 }

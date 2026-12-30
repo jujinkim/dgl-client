@@ -303,11 +303,19 @@ pub(super) fn finish_main(db: &Db, job: &Value, answer: &str, files: &[String]) 
 }
 
 pub fn decide(db: &Db, q: &Value) -> Result<()> {
+    answer_ticket(db, q, false)
+}
+
+pub(super) fn answer_ticket(db: &Db, q: &Value, expired: bool) -> Result<()> {
     let item = db.one(
         "SELECT * FROM approval WHERE id=? AND answer IS NULL AND revision=?",
         params![q.required("approval")?, q["revision"].as_i64()],
     )?;
     let (kind, run, task) = (item.s("kind"), item.s("run"), item.s("task"));
+    require(
+        expired == (item.f("deadline") > 0. && item.f("deadline") <= now()),
+        "stale",
+    )?;
     require(
         matches!(
             kind,
@@ -351,7 +359,11 @@ pub fn decide(db: &Db, q: &Value) -> Result<()> {
     } else {
         "declined"
     };
-    event(db, &cid, task, receipt, &display)?;
+    Event {
+        state: expired.then_some("timeout"),
+        ..Default::default()
+    }
+    .emit(db, &cid, task, receipt, &display)?;
     if kind == "proposal" && answer == true {
         let row = db.one("SELECT * FROM run WHERE id=? AND status='waiting'", [run])?;
         let mut settings = row.decode("settings")?;
@@ -390,8 +402,9 @@ pub fn decide(db: &Db, q: &Value) -> Result<()> {
 pub fn assign(db: &Db, q: &Value, project: &str) -> Result<()> {
     let a = db.one(
         "SELECT a.id,a.run,r.round FROM approval a JOIN run r ON r.id=a.run WHERE a.id=?
-         AND a.answer IS NULL AND a.revision=? AND a.kind IN ('plan','limit') AND r.status='waiting'",
-        params![q.required("approval")?,q["revision"].as_i64()],
+         AND a.answer IS NULL AND a.revision=? AND a.kind IN ('plan','limit') AND r.status='waiting'
+         AND (a.deadline IS NULL OR a.deadline>?)",
+        params![q.required("approval")?, q["revision"].as_i64(), now()],
     )?;
     validate_profile(db, project, &q["profile"])?;
     let n = db.execute(
@@ -400,8 +413,8 @@ pub fn assign(db: &Db, q: &Value, project: &str) -> Result<()> {
     )?;
     require(n == 1, "stale")?;
     db.execute(
-        "UPDATE approval SET revision=revision+1 WHERE id=?",
-        [a.s("id")],
+        "UPDATE approval SET revision=revision+1,deadline=? WHERE id=?",
+        params![now() + store::DECISION_SECONDS, a.s("id")],
     )?;
     Ok(())
 }

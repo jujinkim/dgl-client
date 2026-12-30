@@ -101,7 +101,7 @@ fn waiting(db: &Db, project: Option<&str>) -> Result<Vec<Value>> {
         "SELECT w.* FROM workspace w JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run
          JOIN conversation c ON c.id=r.conversation
          WHERE w.status='review' AND NOT(coalesce(w.pending,0)>=?1 AND r.status='running')
-         AND (?2 IS NULL OR (c.project=?2 AND r.status='running')) ORDER BY w.rowid DESC",
+         AND (?2 IS NULL OR (c.project=?2 AND r.status IN ('running','waiting'))) ORDER BY w.rowid DESC",
         params![now() - store::INTEGRATION, project],
     )?;
     // Take one snapshot for the whole batch. resolve checks current writers under lock.

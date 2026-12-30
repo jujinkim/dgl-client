@@ -91,6 +91,10 @@ impl VibeHostOverview {
                 names(self.tasks.iter().filter(|task| blocked(task))),
                 !active.is_empty(),
             )
+        } else if self.applying && active.is_empty() {
+            ("vibe.applying", String::new(), true)
+        } else if !self.review_task.is_empty() && active.is_empty() {
+            ("vibe.wait_review", self.review_task.clone(), false)
         } else if self.status == "waiting" {
             ("vibe.waiting", String::new(), false)
         } else if let Some(task) = active.first() {
@@ -120,6 +124,33 @@ impl VibeHostOverview {
         };
 
         let mut detail = Vec::new();
+        let deadline = self.decision.as_ref().and_then(|d| {
+            if !d.deadline.is_finite() || d.deadline <= 0. || self.status == "stopping" {
+                return None;
+            }
+            detail.push(
+                crate::i18n::t(match d.action.as_str() {
+                    "apply" => "vibe.timeout_apply",
+                    "stop" => "vibe.timeout_stop",
+                    "approve" => "vibe.timeout_approve",
+                    "decline" => "vibe.timeout_decline",
+                    _ => return None,
+                })
+                .to_owned(),
+            );
+            Some(d.deadline)
+        });
+        if phase == "vibe.wait_review" {
+            detail.push(
+                crate::i18n::t(match self.review_reason.as_str() {
+                    "scope" => "vibe.review_scope",
+                    "manual" => "vibe.review_manual",
+                    "conflict" => "vibe.conflict",
+                    _ => "vibe.review_needed",
+                })
+                .to_owned(),
+            );
+        }
         if self.approvals.len() > 1 {
             detail.push(crate::tr!("vibe.pending_requests", self.approvals.len()));
         }
@@ -214,6 +245,7 @@ impl VibeHostOverview {
             phase: phase.into(),
             agents,
             detail: detail.join("  ·  "),
+            deadline,
             started,
             animated,
         }
@@ -444,6 +476,34 @@ mod tests {
         s.events[2].state = "running".into();
         s.tasks[0].status = "done".into();
         assert_eq!(states(&mut s), ["done", "", "", ""]);
+    }
+
+    #[test]
+    fn a_review_has_a_deadline_and_never_looks_like_a_running_worker() {
+        let mut s: VibeHostOverview = serde_json::from_value(json!({
+            "connected":true,"status":"waiting","reviewTask":"tabs","reviewReason":"scope",
+            "decision":{"deadline":200.0,"action":"apply"},
+            "tasks":[{"status":"queued","wait":"review","kind":"work"}]
+        }))
+        .unwrap();
+        s.prepare_timing(1500);
+        s.update_progress("");
+        let p = s.progress.as_ref().unwrap();
+        assert_eq!(p.deadline, Some(201.5));
+        assert_eq!(p.phase, "vibe.wait_review");
+        assert_eq!(p.agents, "tabs");
+        assert!(!p.animated);
+        assert!(p.detail.contains(t("vibe.review_scope")));
+        assert!(p.detail.contains(t("vibe.timeout_apply")));
+        s.status = "running".into();
+        s.decision = None;
+        s.applying = true;
+        s.review_task.clear();
+        s.update_progress("");
+        let p = s.progress.unwrap();
+        assert!(p.animated);
+        assert_eq!(p.phase, "vibe.applying");
+        assert_eq!(p.deadline, None);
     }
 
     #[test]

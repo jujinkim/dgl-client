@@ -323,7 +323,7 @@ pub(super) fn instruction(db: &Db, job: &Value, native: bool, facts: &Facts) -> 
         prompt.push_str(TALK);
     }
     if let Some(row) = approved {
-        prompt.push_str("The user approved the plan in \"approved\". Keep to it.\n");
+        prompt.push_str("The plan in \"approved\" has been approved. Keep to it.\n");
         if kind == "plan" {
             prompt.push_str("It has to be carried out, so {\"complete\"} is not accepted now.\n");
         }

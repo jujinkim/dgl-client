@@ -28,7 +28,13 @@ impl Desktop {
         let progress = state.progress.as_ref()?;
         let p = self.palette;
         let now = dgl_core::agent::now_ms();
-        let clock = progress.started.and_then(|start| elapsed(start, now));
+        let clock = match progress.deadline {
+            Some(end) => {
+                let seconds = ((end * 1000.) as u64).saturating_sub(now).div_ceil(1000);
+                Some(format!("↓ {:02}:{:02}", seconds / 60, seconds % 60))
+            }
+            None => progress.started.and_then(|start| elapsed(start, now)),
+        };
         let approval = !state.approvals.is_empty();
         let review = progress.phase == "vibe.wait_review";
         let pending = matches!(progress.phase.as_str(), "vibe.sending" | "vibe.stopping");
@@ -38,7 +44,10 @@ impl Desktop {
             p.accent
         };
         let mut label = t(&progress.phase).to_string();
-        if !progress.agents.is_empty() {
+        if compact && progress.deadline.is_some() {
+            label.push_str("  ·  ");
+            label.push_str(&progress.detail);
+        } else if !progress.agents.is_empty() {
             label.push_str("  ·  ");
             label.push_str(&progress.agents);
         }
@@ -84,7 +93,9 @@ impl Desktop {
             );
         } else {
             line = line.child(
-                if approval {
+                if review {
+                    UiIcon::Changes
+                } else if approval {
                     UiIcon::Approval
                 } else {
                     UiIcon::Tasks
@@ -112,7 +123,11 @@ impl Desktop {
             } else {
                 "vibe.tasks"
             });
-            let spoken = format!("{label}\n{}\n{action}", progress.detail);
+            let spoken = if compact && progress.deadline.is_some() {
+                format!("{label}\n{}\n{action}", progress.agents)
+            } else {
+                format!("{label}\n{}\n{action}", progress.detail)
+            };
             strip = strip.child(
                 self.vbutton(
                     "v-progress-details".into(),
@@ -139,9 +154,54 @@ impl Desktop {
             self.vibe.progress_due = if progress.animated {
                 Some(now + 50)
             } else {
-                progress.started.map(|_| now + 1000)
+                progress.deadline.or(progress.started).map(|_| now + 1000)
             };
         }
         Some(strip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, px};
+
+    #[gpui::test]
+    fn a_review_countdown_opens_the_blocking_copy_even_in_a_short_window(cx: &mut TestAppContext) {
+        use crate::ui_tests::{redraw, setup};
+        use dgl_core::vibe::{VibeChanges, VibeDecision};
+        let (view, ui) = setup(cx);
+        ui.simulate_resize(gpui::size(px(480.), px(300.)));
+        view.update(ui, |s, cx| {
+            s.preview_vibe("chat", cx);
+            let mut state = s.vibe.state().clone();
+            state.tasks.clear();
+            state.approvals.clear();
+            state.status = "waiting".into();
+            state.review_task = "tabs".into();
+            state.review_reason = "scope".into();
+            state.decision = Some(VibeDecision {
+                action: "apply".into(),
+                deadline: dgl_core::agent::now_ms() as f64 / 1000. + 120.,
+            });
+            state.workspaces = ["blocking", "older"]
+                .map(|id| VibeChanges {
+                    id: id.into(),
+                    status: "review".into(),
+                    ..Default::default()
+                })
+                .to_vec();
+            s.vibe.accept("Mac Studio", state, cx);
+        });
+        redraw(ui);
+        view.read_with(ui, |s, _| {
+            let p = s.vibe.state().progress.as_ref().unwrap();
+            assert_eq!(p.phase, "vibe.wait_review");
+            assert!(!p.animated && p.deadline.is_some() && s.vibe.progress_due.is_some());
+        });
+        super::super::tests::click(ui, "v-progress-details");
+        view.read_with(ui, |s, _| {
+            assert_eq!(s.vibe.sample_request["op"], "git");
+            assert_eq!(s.vibe.sample_request["workspace"], "blocking");
+        });
     }
 }

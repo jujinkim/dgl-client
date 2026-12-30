@@ -5,10 +5,13 @@ mod plan;
 mod prompt;
 mod rules;
 mod scheduler;
+mod wait;
 mod worker;
 pub use aside::ask_aside;
 pub use plan::{assign, decide, stages};
+pub(crate) use scheduler::pending_apply;
 pub use scheduler::{at_capacity, interrupted, schedule};
+pub use wait::{decision, reviews};
 pub use worker::worker;
 
 use crate::{
@@ -317,6 +320,14 @@ pub fn add_note(db: &Db, run: &str, cid: &str, text: &Value) -> Result<()> {
         [run],
     )?;
     require(matches!(item.s("status"), "running" | "waiting"), "busy")?;
+    // A note on a proposal asks for a new plan. Like a direct reply it must
+    // not supersede an expired decision before the next manager tick.
+    if item["status"] == "waiting" {
+        require(!db.exists(
+            "SELECT 1 FROM approval WHERE run=? AND kind='proposal' AND answer IS NULL AND deadline<=?",
+            params![run, now()],
+        )?, "stale")?;
+    }
     let text = label(text, REQUEST)?;
     require(
         whole_request(db, cid, item.s("goal"))?.chars().count() + text.chars().count() + 2
@@ -357,7 +368,7 @@ pub fn readonly(kind: &str, spec: &Value, profile: &Value) -> bool {
 
 pub fn stop(db: &Db, run: &str, failed: bool) -> Result<()> {
     db.execute(
-        "UPDATE run SET status=? WHERE id=? AND status IN ('running','waiting','stopping')",
+        "UPDATE run SET status=?,reviewDeadline=NULL WHERE id=? AND status IN ('running','waiting','stopping')",
         [if failed { "failed" } else { "stopping" }, run],
     )?;
     db.execute(

@@ -53,6 +53,63 @@ fn decision(ticket: &Value, answer: bool) -> Value {
 }
 
 #[test]
+fn expiry_cannot_approve_a_question_or_replay_a_plan() -> Result<()> {
+    for yolo in [false, true] {
+        for proposal in [false, true] {
+            let f = start(1, yolo, proposal)?;
+            let db = &f.db;
+            if proposal {
+                finish(db, &take(db)?, "Plan")?;
+            } else {
+                lead(db, &plan(if yolo { 4 } else { 1 }, 1))?;
+            }
+            let ticket = f.pending()?;
+            assert!(ticket.f("deadline") > now());
+            let other = store::open_path(&f.db_path)?;
+            assert!(schedule(&other, "p", "manager")?.1.is_none());
+            assert_eq!(ticket["deadline"], f.pending()?["deadline"]);
+            db.execute("UPDATE approval SET deadline=1", [])?;
+            let stale = decision(&ticket, !yolo);
+            if proposal {
+                assert_eq!(
+                    write(db, || add_note(
+                        db,
+                        ticket.s("run"),
+                        "c",
+                        &json!("too late")
+                    )),
+                    Err(Problem("stale"))
+                );
+            }
+            assert_eq!(write(db, || decide(db, &stale)), Err(Problem("stale")));
+            let claim = schedule(&other, "p", "manager")?.1;
+            assert_eq!(claim.is_some(), yolo);
+            assert_eq!(f.status()?, if yolo { "running" } else { "stopped" });
+            assert_eq!(write(db, || decide(db, &stale)), Err(Problem("stale")));
+            assert!(schedule(db, "p", "manager")?.1.is_none());
+            assert_eq!(
+                f.count("SELECT count(*) FROM event WHERE state='timeout'")?,
+                1
+            );
+        }
+        let f = start(0, yolo, false)?;
+        let db = &f.db;
+        let main = take(db)?;
+        for kind in ["permission", "question"] {
+            let ticket = store::approval(db, main.s("run"), main.s("id"), kind, &json!("ask"))?;
+            db.execute("UPDATE approval SET deadline=1 WHERE id=?", [&ticket])?;
+            assert!(schedule(db, "p", "manager")?.1.is_none());
+            assert_eq!(
+                db.one("SELECT answer FROM approval WHERE id=?", [ticket])?
+                    .decode("answer")?,
+                yolo && kind == "permission"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn role_guidance_is_frozen_and_scoped_to_the_assigned_work_or_discussion() -> Result<()> {
     for discuss in [false, true] {
         let f = Fixture::new()?;

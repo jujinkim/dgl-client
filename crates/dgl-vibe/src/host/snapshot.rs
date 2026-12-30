@@ -23,7 +23,7 @@ pub(super) fn summaries(db: &Db) -> Result<Vec<Value>> {
     )?;
     for item in &mut rows {
         // Which questions are open, never what they say.
-        let asks = if item.i("approvals") > 0 {
+        let mut asks = if item.i("approvals") > 0 {
             db.many(
                 "SELECT a.id,a.kind,coalesce(nullif(json_extract(t.profile,'$.agent'),''),?) AS agent
                  FROM approval a LEFT JOIN task t ON t.id=a.task
@@ -33,6 +33,13 @@ pub(super) fn summaries(db: &Db) -> Result<Vec<Value>> {
         } else {
             vec![]
         };
+        // The inbox can follow a review without fabricating an approval
+        // ticket or disclosing the copy's path, file names or agent report.
+        if item.i("reviews") > 0 && matches!(item.s("status"), "running" | "waiting") {
+            for w in jobs::reviews(db, item.s("run"))? {
+                asks.push(json!({"id":w["id"],"kind":"review","agent":w["agent"]}));
+            }
+        }
         item.as_object_mut().unwrap().remove("run");
         item["asks"] = Value::Array(asks);
     }
@@ -384,7 +391,7 @@ pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
         return Ok(state);
     }
     let Some(run) = db.opt(
-        "SELECT id,status,settings,parallel FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1",
+        "SELECT id,status,settings,parallel,reviewDeadline FROM run WHERE conversation=? ORDER BY rowid DESC LIMIT 1",
         [&cid],
     )?
         else { return Ok(state); };
@@ -403,12 +410,35 @@ pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
         }
     }
     state["approvals"] = Value::Array(approvals);
-    state["workspaces"] = Value::Array(db.many(
+    let mut copies = db.many(
         "SELECT w.id,w.task,w.path,w.status,w.digest,w.source,w.base FROM workspace w
         JOIN task t ON t.id=w.task JOIN run r ON r.id=t.run WHERE r.conversation=?
-        AND (r.id=? OR w.status IN ('review','working','creating'))",
+        AND (r.id=? OR w.status IN ('review','working','creating')) ORDER BY w.rowid",
         [cid.as_str(), run.s("id")],
-    )?);
+    )?;
+    if matches!(run.s("status"), "running" | "waiting") {
+        if run.f("reviewDeadline") > 0. || !state["approvals"].list().is_empty() {
+            state["decision"] = jobs::decision(db, &run)?;
+        }
+        if copies.iter().any(|w| w["status"] == "review") {
+            let reviews = jobs::reviews(db, run.s("id"))?;
+            // Clients open the first copy awaiting review. Do not lead them
+            // to an unrelated copy from an older request.
+            copies.sort_by_key(|w| {
+                reviews
+                    .iter()
+                    .position(|r| r["id"] == w["id"])
+                    .unwrap_or(usize::MAX)
+            });
+            if let Some(first) = reviews.first() {
+                state["reviewTask"] = first["name"].clone();
+                state["reviewReason"] = first["reason"].clone();
+            } else if jobs::pending_apply(db, run.s("id"))? {
+                state["applying"] = json!(true);
+            }
+        }
+    }
+    state["workspaces"] = Value::Array(copies);
     state["tasks"] = tasks(db, q, &state, &run, &root.ok_or(Problem("stale"))?)?;
     if q.flag("metrics") {
         state["metrics"] = crate::metrics::snapshot(db, &run, state["tasks"].list())?;

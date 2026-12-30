@@ -29,6 +29,10 @@ fn page(state: VibeHostOverview) -> VibeHostOverview {
         older: state.older,
         tasks: state.tasks,
         approvals: state.approvals,
+        decision: state.decision,
+        review_task: state.review_task,
+        review_reason: state.review_reason,
+        applying: state.applying,
         workspaces: state.workspaces,
         run: state.run,
         status: state.status,
@@ -164,6 +168,7 @@ impl Client {
     ) -> Option<VibeHostOverview> {
         let mut board = self.board.lock().unwrap();
         board.expire_previews();
+        let offset = board.clock_offset_ms;
         if conversation.is_empty()
             || conversation.len() > 256
             || board.generation.is_none()
@@ -184,6 +189,7 @@ impl Client {
                 .clone();
             // Progress is only shown for a connected host. The reader knows whether it is one.
             view.connected = true;
+            view.prepare_timing(offset);
             view.update_progress("");
             view.connected = false;
             localize(&mut view);
@@ -246,6 +252,8 @@ mod tests {
         );
         let reply = json!({"installed":true,"project":"p","conversation":"b","conversations":[{"id":"b"}],
             "fast":{"Codex":{"enabled":true,"models":["m"]}},
+            "status":"waiting","reviewTask":"tabs","reviewReason":"scope",
+            "decision":{"deadline":120,"action":"stop"},
             "events":[{"seq":1,"kind":"assistant","body":"second"}],"ack":"other","connected":true});
         board.accept_preview(6, &request, reply.clone());
         board.accept_preview(5, &json!({"project":"p","conversation":"c"}), reply.clone());
@@ -255,8 +263,14 @@ mod tests {
         assert_eq!(board.snapshot.ack, "primary");
         assert_eq!(board.snapshot.conversation, "a");
         assert!(board.snapshot.fast.is_empty());
+        board.clock_offset_ms = 1500;
         drop(board);
         let view = client.preview("p", "b", 0).unwrap();
+        let progress = view.progress.as_ref().unwrap();
+        assert_eq!(progress.phase, "vibe.wait_review");
+        assert_eq!(progress.deadline, Some(121.5));
+        // Reading the same projection twice must not apply clock skew twice.
+        assert_eq!(client.preview("p", "b", 0).unwrap().progress, view.progress);
         assert_eq!(view.messages[0].body, "second");
         assert!(view.fast["Codex"].enabled);
         assert!(!view.connected && view.ack.is_empty() && view.version != version);

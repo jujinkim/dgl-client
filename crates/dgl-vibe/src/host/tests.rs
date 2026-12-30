@@ -440,6 +440,48 @@ fn a_writer_blocks_saves_inside_its_directory_and_blocks_deletion() -> Result<()
 }
 
 #[test]
+fn review_notice_and_progress_target_only_the_current_dependency() -> Result<()> {
+    let f = Fixture::new()?;
+    f.chat("c", 1)?;
+    let db = &f.db;
+    db.execute_batch(
+        r#"
+        INSERT INTO run(id,conversation,status,settings,goal,round,reviewDeadline)
+            VALUES('r','c','waiting','{"yolo":true}','goal',2,12345);
+        INSERT INTO task(id,run,round,kind,status,profile,spec) VALUES
+            ('old','r',1,'work','done','{"agent":"Codex"}','{"id":"tabs","depends":[]}'),
+            ('first','r',2,'work','done','{"agent":"Claude"}','{"id":"tabs","depends":[]}'),
+            ('next','r',2,'work','queued','{"agent":"Codex"}','{"id":"test","depends":["tabs"]}');
+        INSERT INTO workspace(id,task,status,reviewReason,path) VALUES
+            ('prior','old','review','manual','other'),
+            ('needed','first','review','scope','private');
+    "#,
+    )?;
+    let s = snapshot(db, "c")?;
+    assert_eq!(s["workspaces"][0]["id"], "needed");
+    assert_eq!(s["tasks"][2]["wait"], "review");
+    assert_eq!(s["reviewTask"], "tabs");
+    assert_eq!(s["reviewReason"], "scope");
+    assert_eq!(s["decision"], json!({"deadline":12345.0,"action":"apply"}));
+    assert_eq!(s["approvals"], json!([]));
+    assert_eq!(
+        s["summaries"][0]["asks"],
+        json!([{"id":"needed","agent":"Claude","kind":"review"}])
+    );
+    db.execute("UPDATE workspace SET status='applied' WHERE id='prior'", [])?;
+    assert_eq!(f.status()?, "waiting");
+    db.execute(
+        "UPDATE workspace SET status='applied' WHERE id='needed'",
+        [],
+    )?;
+    assert_eq!(f.status()?, "running");
+    let s = snapshot(db, "c")?;
+    assert!(s["decision"].is_null());
+    assert_eq!(s["summaries"][0]["asks"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn question_summary_keeps_ids_and_counts_but_no_prompt_or_permission_body() -> Result<()> {
     let f = Fixture::new()?;
     let db = &f.db;

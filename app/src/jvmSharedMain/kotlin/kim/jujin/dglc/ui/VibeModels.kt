@@ -111,6 +111,7 @@ internal val VibeHostOverview.runnerConsent: String get() =
     val detail: String = "",
     val started: Double? = null,
     val animated: Boolean = false,
+    val deadline: Double? = null,
 )
 
 @Serializable internal data class VibeFolders(
@@ -303,7 +304,7 @@ internal val VibeHostOverview.runnerConsent: String get() =
     val task: String = "",
     val exchange: VibeExchange? = null,
 ) {
-    val isUserAction: Boolean get() = when (role) {
+    val isUserAction: Boolean get() = state != "timeout" && when (role) {
         "user", "note", "aside", "answer", "approved", "declined" -> true
         else -> false
     }

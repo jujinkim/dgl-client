@@ -278,9 +278,128 @@ fn a_result_outside_its_paths_is_kept_for_a_decision() -> Result<()> {
     assert_eq!(left.f("pending"), 0.); // Nobody will apply it by itself.
     assert!(tick(db)?.is_none());
     assert_eq!(wait_of(db, "B")?, "review");
+    assert_eq!(repo.f.status()?, "waiting");
+    let run = repo.f.run()?;
+    assert!(run.f("reviewDeadline") > now());
+    assert_eq!(reviews(db, run.s("id"))?[0]["reason"], "scope");
+    assert!(tick(db)?.is_none());
+    assert_eq!(repo.f.run()?["reviewDeadline"], run["reviewDeadline"]);
     assert_eq!(repo.read("right/x"), None);
     fixture::bring(db, &left)?; // The user accepts it.
+    assert_eq!(repo.f.status()?, "running");
+    assert!(repo.f.run()?["reviewDeadline"].is_null());
     assert_eq!(next(db)?["name"], "B");
+    Ok(())
+}
+
+#[test]
+fn expired_review_uses_the_frozen_choice_and_only_the_needed_copy() -> Result<()> {
+    for (yolo, conflict) in [(false, false), (true, false), (true, true)] {
+        let repo = Repo::new()?;
+        delegate(
+            &repo,
+            &[
+                part("tabs", "write", &["tabs"], &[]),
+                part("extra", "write", &["extra"], &[]),
+                part("verify", "read", &["."], &["tabs"]),
+            ],
+        )?;
+        let db = &repo.f.db;
+        db.execute(
+            "UPDATE run SET settings=json_set(settings,'$.yolo',json(?))",
+            [yolo.to_string()],
+        )?;
+        let (a, b) = (next(db)?, next(db)?);
+        work(db, &a, |dir| {
+            fixture::edit(dir, "accessibility.rs", "change")
+        })?;
+        assert!(tick(db)?.is_none());
+        assert_eq!(repo.f.status()?, "running"); // Still an independent worker.
+        work(db, &b, |dir| {
+            fixture::edit(dir, "unrelated", "keep in copy")
+        })?;
+        assert!(tick(db)?.is_none());
+        assert_eq!(repo.f.status()?, "waiting");
+        let run = repo.f.run()?;
+        assert_eq!(
+            decision(db, &run)?["action"],
+            if yolo { "apply" } else { "stop" }
+        );
+        assert_eq!(reviews(db, run.s("id"))?.len(), 1);
+        assert!(tick(&repo.connect()?)?.is_none());
+        assert_eq!(repo.f.run()?["reviewDeadline"], run["reviewDeadline"]);
+        if conflict {
+            repo.write("accessibility.rs", "local")?;
+        }
+        db.execute("UPDATE run SET reviewDeadline=1", [])?;
+        assert!(schedule(db, "p", "wrong-generation").is_err());
+        assert_eq!(repo.f.status()?, "waiting");
+        assert!(tick(db)?.is_none());
+        let follower = tick(&repo.connect()?)?;
+        if yolo && !conflict {
+            assert_eq!(follower.unwrap()["name"], "verify");
+            assert_eq!(repo.read("accessibility.rs").as_deref(), Some("change"));
+            assert_eq!(fixture::row(db, a.s("id"))?["status"], "applied");
+        } else {
+            assert!(follower.is_none());
+            assert_eq!(repo.f.status()?, "stopped");
+            assert_eq!(
+                repo.read("accessibility.rs").as_deref(),
+                conflict.then_some("local")
+            );
+            assert_eq!(fixture::row(db, a.s("id"))?["status"], "review");
+            assert_eq!(
+                repo.f
+                    .count("SELECT count(*) FROM event WHERE kind='failed'")?,
+                1
+            );
+        }
+        assert!(tick(db)?.is_none());
+        assert_eq!(repo.read("unrelated"), None);
+        assert_eq!(fixture::row(db, b.s("id"))?["status"], "review");
+        assert_eq!(
+            repo.f
+                .count("SELECT count(*) FROM event WHERE kind='approved' AND state='timeout'")?,
+            i64::from(yolo)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expired_review_cannot_override_a_stop_or_a_changed_copy() -> Result<()> {
+    for cancel in [true, false] {
+        let repo = Repo::new()?;
+        delegate(
+            &repo,
+            &[
+                part("edit", "write", &["a"], &[]),
+                part("verify", "read", &["."], &["edit"]),
+            ],
+        )?;
+        let db = &repo.f.db;
+        db.execute("UPDATE run SET settings=json_set(settings,'$.yolo',json('true'),'$.autoApply',json('false'))", [])?;
+        let task = next(db)?;
+        work(db, &task, |dir| fixture::edit(dir, "a", "original patch"))?;
+        assert!(tick(db)?.is_none());
+        let run = repo.f.run()?;
+        assert_eq!(reviews(db, run.s("id"))?[0]["reason"], "manual");
+        db.execute("UPDATE run SET reviewDeadline=1", [])?;
+        assert!(tick(db)?.is_none());
+        assert!(pending_apply(db, run.s("id"))?);
+        if cancel {
+            write(db, || stop(db, run.s("id"), false))?;
+        } else {
+            fixture::edit(Path::new(task.s("cwd")), "a", "changed after seal")?;
+        }
+        for _ in 0..2 {
+            assert!(tick(db)?.is_none());
+            assert_eq!(repo.f.status()?, "stopped");
+            assert!(!pending_apply(db, run.s("id"))?);
+            assert_eq!(repo.read("a"), None);
+            assert_eq!(fixture::row(db, task.s("id"))?["status"], "review");
+        }
+    }
     Ok(())
 }
 

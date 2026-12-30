@@ -25,6 +25,10 @@ record!(VibeHostOverview {
     home_older:bool, home_loading:bool, home_error:String,
     home_events:Vec<VibeEvent>, events:Vec<VibeEvent>, messages:Vec<VibeMessage>, tasks:Vec<VibeTask>, approvals:Vec<VibeApproval>,
     workspaces:Vec<VibeChanges>, run:String, status:String, progress:Option<VibeProgress>, target:String, seq:u64,
+    #[serde(skip_serializing)] decision:Option<VibeDecision>,
+    #[serde(skip_serializing)] review_task:String,
+    #[serde(skip_serializing)] review_reason:String,
+    #[serde(skip_serializing)] applying:bool,
     /// Derived locally from the runner's optional, versioned observations.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     timing:Option<VibeTiming>,
@@ -59,8 +63,13 @@ record!(VibeTiming {
     steps:Vec<VibeTimeLine>, tasks:BTreeMap<String,Vec<VibeTimeLine>>
 });
 record!(VibeTimeLine { text:String, since_ms:Option<i64> });
+record!(VibeDecision {
+    deadline: f64,
+    action: String
+});
 record!(VibeProgress {
-    phase:String, agents:String, detail:String, started:Option<f64>, animated:bool
+    phase:String, agents:String, detail:String, started:Option<f64>, animated:bool,
+    #[serde(skip_serializing_if = "Option::is_none")] deadline:Option<f64>
 });
 // Input includes the cached part.
 record!(VibeTokens {
@@ -218,10 +227,11 @@ impl VibeMessage {
         }
     }
     pub fn is_user_action(&self) -> bool {
-        matches!(
-            self.role.as_str(),
-            "user" | "note" | "aside" | "answer" | "approved" | "declined"
-        )
+        self.state != "timeout"
+            && matches!(
+                self.role.as_str(),
+                "user" | "note" | "aside" | "answer" | "approved" | "declined"
+            )
     }
     /// What became of a message sent beside a request, as a translation key.
     /// Without a connection nobody knows whether it still waits.
