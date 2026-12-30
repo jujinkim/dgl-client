@@ -245,7 +245,10 @@ pub fn approval(db: &Db, run: &str, task: &str, kind: &str, body: &Value) -> Res
     )?;
     Ok(id)
 }
-fn overlaps(rows: &[Value], path: &Path) -> bool {
+pub fn overlaps(rows: &[Value], path: &Path) -> bool {
+    if rows.is_empty() {
+        return false;
+    }
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     rows.iter().any(|row| {
         let used = Path::new(row.s("path"));
@@ -255,12 +258,14 @@ fn overlaps(rows: &[Value], path: &Path) -> bool {
 }
 /// A task may write anywhere in its folder. The paths in its plan are a model's
 /// promise, so they never allow a second writer in the same or a nested folder.
-pub fn busy(db: &Db, path: &Path) -> Result<bool> {
-    let rows = db.many(
+pub fn writers(db: &Db) -> Result<Vec<Value>> {
+    db.many(
         "SELECT cwd AS path FROM task WHERE writer=1 AND status='running'",
         [],
-    )?;
-    Ok(overlaps(&rows, path))
+    )
+}
+pub fn busy(db: &Db, path: &Path) -> Result<bool> {
+    Ok(overlaps(&writers(db)?, path))
 }
 
 /// An automatic apply that has not been seen for this long lost its worker.

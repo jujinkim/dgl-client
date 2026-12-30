@@ -4,8 +4,8 @@ mod moved;
 mod workspace;
 pub use moved::{Moved, basis};
 pub use workspace::{
-    CREATING, Snapshot, allocate, apply, automatic, check_tree, create, inspection, review,
-    snapshot, untouched,
+    CREATING, Evidence, Snapshot, allocate, apply, automatic, check_tree, create, inspection,
+    reflected, resolve, review, snapshot, untouched,
 };
 
 use crate::{common::*, process};

@@ -170,6 +170,8 @@ pub fn manage(key: &str, generation: &str, python: &str) -> Result<()> {
     let executable = std::env::current_exe()?;
     let mut idle = Instant::now();
     let mut children: Vec<(String, Child)> = Vec::new();
+    // Work that waits for a review goes on without a connected client.
+    let mut watch = reflect::Watch::default();
     loop {
         for i in (0..children.len()).rev() {
             if children[i].1.try_wait()?.is_some() {
@@ -179,6 +181,7 @@ pub fn manage(key: &str, generation: &str, python: &str) -> Result<()> {
         }
         let seen = version(&db)?;
         let own = db.total_changes();
+        watch.tick(&db, Some(key));
         let (busy, claim) = jobs::schedule(&db, key, generation)?;
         if busy || !children.is_empty() {
             idle = Instant::now();

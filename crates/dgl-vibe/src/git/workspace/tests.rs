@@ -333,7 +333,8 @@ fn an_edit_between_the_check_and_the_write_wins() -> Result<()> {
             std::thread::sleep(Duration::from_millis(1));
         }
         write(&db, || {
-            std::thread::sleep(Duration::from_millis(900));
+            // Long enough for the check, also while other tests keep Git busy.
+            std::thread::sleep(Duration::from_millis(3000));
             assert_eq!(repo.read("a.txt").as_deref(), Some("a.txt\n"));
             repo.write("a.txt", "saved just now\n")
         })?;
@@ -753,5 +754,539 @@ fn recovery_rechecks_stop_ownership_and_manual_application() -> Result<()> {
     bring(db, &work)?;
     auto(db, &work)?; // The other apply already satisfied the request.
     assert_eq!(repo.read("a.txt").as_deref(), Some("worker"));
+    Ok(())
+}
+
+/// Everything of the user and of the copy that a mere look must leave alone.
+fn untouched_state(repo: &Repo, work: &Value) -> Result<(Vec<String>, Files)> {
+    let copy = Path::new(work.s("path"));
+    let index = Path::new(work.s("admin")).join("index");
+    let mut owned = repo.owned()?;
+    owned.push(repo.git(&["count-objects", "-v"])?);
+    owned.push(repo.git(&["worktree", "list", "--porcelain"])?);
+    owned.push(digest(fs::read(index)?));
+    owned.push(digest(status(&repo.path)?));
+    owned.push(digest(status(copy)?));
+    Ok((owned, changed_files(&repo.path)?))
+}
+/// A sealed copy with an edited, a new, a removed, a moved and a binary file.
+fn varied(repo: &Repo) -> Result<Value> {
+    let work = repo.copy("one", spec("write"))?;
+    let copy = Path::new(work.s("path"));
+    edit(copy, "a.txt", "task\n")?;
+    edit(copy, "새 폴더/new file.txt", "task\n")?;
+    fs::remove_file(copy.join("gone.txt"))?;
+    fs::rename(copy.join("src/deep/한글 file.txt"), copy.join("moved.txt"))?;
+    fs::write(copy.join("raw.bin"), [0, 159, 146, 150, 10, 13])?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        symlink("a.txt", copy.join("link"))?;
+        fs::set_permissions(copy.join("b.txt"), fs::Permissions::from_mode(0o755))?;
+    }
+    repo.seal(&work)
+}
+/// Do by hand what `varied` did, as an editor or another tool would.
+fn by_hand(repo: &Repo) -> Result<()> {
+    repo.write("a.txt", "task\n")?;
+    repo.write("새 폴더/new file.txt", "task\n")?;
+    fs::remove_file(repo.path.join("gone.txt"))?;
+    fs::rename(
+        repo.path.join("src/deep/한글 file.txt"),
+        repo.path.join("moved.txt"),
+    )?;
+    fs::write(repo.path.join("raw.bin"), [0, 159, 146, 150, 10, 13])?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        symlink("a.txt", repo.path.join("link"))?;
+        fs::set_permissions(repo.path.join("b.txt"), fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+fn settle(db: &Db, work: &Value) -> Result<bool> {
+    let (same, files) = reflected(work)?;
+    Ok(same && write(db, || resolve(db, work, &files))?)
+}
+
+#[test]
+fn a_result_that_is_already_in_the_folder_is_recognized_however_it_got_there() -> Result<()> {
+    type Bring = fn(&Repo) -> Result<()>;
+    let ways: [(&str, Bring); 6] = [
+        ("saved", |_| Ok(())),
+        ("staged", |r| r.git(&["add", "-A"]).map(|_| ())),
+        ("committed", |r| {
+            r.git(&["add", "-A"])?;
+            r.git(&["commit", "-qm", "mine"]).map(|_| ())
+        }),
+        ("committed twice beside other work", |r| {
+            r.git(&["commit", "-qam", "part"])?;
+            r.write("other/later.txt", "later\n")?;
+            r.git(&["add", "-A"])?;
+            r.git(&["commit", "-qm", "rest"])?;
+            r.write("other/draft.txt", "draft\n")?;
+            r.write(".gitignore", "ignored/\n*.log\n*.tmp\n")
+        }),
+        ("on another branch", |r| {
+            r.git(&["checkout", "-qb", "other"])?;
+            r.git(&["add", "-A"])?;
+            r.git(&["commit", "-qm", "mine"]).map(|_| ())
+        }),
+        ("merged", |r| {
+            r.git(&["checkout", "-qb", "topic"])?;
+            r.git(&["add", "-A"])?;
+            r.git(&["commit", "-qm", "mine"])?;
+            r.git(&["checkout", "-q", "main"])?;
+            r.write("elsewhere.txt", "x\n")?;
+            r.git(&["add", "-A"])?;
+            r.git(&["commit", "-qm", "elsewhere"])?;
+            r.git(&["merge", "-q", "--no-edit", "topic"]).map(|_| ())
+        }),
+    ];
+    std::thread::scope(|s| {
+        for (name, way) in ways {
+            for older in [false, true] {
+                s.spawn(move || {
+                    let run = || -> Result<()> {
+                        let repo = Repo::new()?;
+                        let db = &repo.f.db;
+                        // The task began beside uncommitted work, which has no commit.
+                        repo.write("mine.txt", "uncommitted\n")?;
+                        let mut work = varied(&repo)?;
+                        if older {
+                            // A tree of an older runner, whose request is long over.
+                            db.execute("UPDATE workspace SET head='',owner='',pending=0", [])?;
+                            db.execute("UPDATE run SET status='failed'", [])?;
+                            work = row(db, "one")?;
+                        }
+                        assert!(!settle(db, &work)?);
+                        by_hand(&repo)?;
+                        way(&repo)?;
+                        let states = || {
+                            db.many(
+                                "SELECT r.status AS run,t.* FROM task t JOIN run r ON r.id=t.run",
+                                [],
+                            )
+                        };
+                        let (before, state) = (untouched_state(&repo, &work)?, states()?);
+                        assert!(settle(db, &work)?);
+                        assert_eq!(untouched_state(&repo, &work)?, before);
+                        assert_eq!(states()?, state);
+                        let mut done = work.clone();
+                        done.merge(json!({"status":"applied","pending":0.0}));
+                        assert_eq!(row(db, "one")?, done);
+                        assert_eq!(store::epoch(db, &repo.path)?, work.s("id"));
+                        // Neither a second look nor an old card repeats it.
+                        assert!(!settle(db, &work)?);
+                        assert!(!settle(db, &done)?);
+                        assert_eq!(bring(db, &work), Err(Problem("stale")));
+                        assert_eq!(row(db, "one")?, done);
+                        check_tree(&work)
+                    };
+                    run().unwrap_or_else(|e| panic!("{name} {older}: {e:?}"));
+                });
+            }
+        }
+    });
+    Ok(())
+}
+
+#[test]
+fn anything_short_of_the_whole_result_stays_for_a_decision() -> Result<()> {
+    type Touch = fn(&Repo, &Path) -> Result<()>;
+    let cases: [(&str, Touch); 18] = [
+        ("one file missing", |r, _| {
+            Ok(fs::remove_file(r.path.join("새 폴더/new file.txt"))?)
+        }),
+        ("a removed file is still there", |r, _| {
+            r.write("gone.txt", "gone.txt\n")
+        }),
+        ("the old name is still there", |r, _| {
+            r.write("src/deep/한글 file.txt", "src/deep/한글 file.txt\n")
+        }),
+        ("edited further", |r, _| r.write("a.txt", "task\nmine\n")),
+        ("other bytes", |r, _| {
+            Ok(fs::write(
+                r.path.join("raw.bin"),
+                [0, 159, 146, 150, 10, 10],
+            )?)
+        }),
+        ("committed, then edited", |r, _| {
+            r.git(&["add", "-A"])?;
+            r.git(&["commit", "-qm", "mine"])?;
+            r.write("a.txt", "next\n")
+        }),
+        ("only staged", |r, _| {
+            r.git(&["add", "-A"])?;
+            r.write("a.txt", "a.txt\n")
+        }),
+        ("only in history", |r, _| {
+            r.git(&["add", "-A"])?;
+            r.git(&["commit", "-qm", "mine"])?;
+            r.git(&["revert", "--no-edit", "HEAD"]).map(|_| ())
+        }),
+        ("a folder in the way", |r, _| {
+            fs::remove_file(r.path.join("moved.txt"))?;
+            r.write("moved.txt/x", "mine\n")
+        }),
+        ("hidden by a flag", |r, _| {
+            r.git(&["update-index", "--assume-unchanged", "a.txt"])
+                .map(|_| ())
+        }),
+        ("left out by a sparse checkout", |r, _| {
+            r.git(&["update-index", "--skip-worktree", "gone.txt"])
+                .map(|_| ())
+        }),
+        ("a check that fails", |r, _| {
+            r.git(&["config", "filter.broken.clean", "exit 1"])?;
+            r.git(&["config", "filter.broken.required", "true"])?;
+            r.write(".git/info/attributes", "a.txt filter=broken\n")
+        }),
+        ("the copy was edited", |_, c| edit(c, "a.txt", "tampered\n")),
+        ("the copy has another file", |_, c| edit(c, "extra", "x")),
+        ("the copy has a commit", |_, c| {
+            let who = ["-c", "user.name=x", "-c", "user.email=x@x"];
+            git(
+                c,
+                &[&who[..], &["commit", "-qm", "x", "--allow-empty"]].concat(),
+            )
+            .map(|_| ())
+        }),
+        ("the copy is on a branch", |_, c| {
+            git(c, &["checkout", "-qb", "taken"]).map(|_| ())
+        }),
+        ("the copy is gone", |_, c| Ok(fs::remove_dir_all(c)?)),
+        ("the folder is no repository", |r, _| {
+            Ok(fs::rename(r.path.join(".git"), r.path.join("git"))?)
+        }),
+    ];
+    std::thread::scope(|s| {
+        for (name, touch) in cases {
+            s.spawn(move || {
+                let run = || -> Result<()> {
+                    let repo = Repo::new()?;
+                    let work = varied(&repo)?;
+                    by_hand(&repo)?;
+                    touch(&repo, Path::new(work.s("path")))?;
+                    let before = changed_files(&repo.path)?;
+                    assert!(!settle(&repo.f.db, &work).unwrap_or(false));
+                    assert_eq!(changed_files(&repo.path)?, before);
+                    assert_eq!(row(&repo.f.db, "one")?, work);
+                    Ok(())
+                };
+                run().unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            });
+        }
+    });
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn modes_and_links_belong_to_the_result() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let repo = Repo::new()?;
+    let work = varied(&repo)?;
+    by_hand(&repo)?;
+    let db = &repo.f.db;
+    let b = repo.path.join("b.txt");
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o644))?;
+    assert!(!settle(db, &work)?);
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o755))?;
+    // A file with the text of the link, then a link to somewhere else.
+    let link = repo.path.join("link");
+    fs::remove_file(&link)?;
+    fs::write(&link, "a.txt")?;
+    assert!(!settle(db, &work)?);
+    fs::remove_file(&link)?;
+    symlink("b.txt", &link)?;
+    assert!(!settle(db, &work)?);
+    fs::remove_file(&link)?;
+    symlink("a.txt", &link)?;
+    // The same files behind a linked folder are not files of this one.
+    let (inner, outside) = (repo.path.join("새 폴더"), tempfile::tempdir()?);
+    fs::rename(&inner, outside.path().join("moved"))?;
+    symlink(outside.path().join("moved"), &inner)?;
+    assert_eq!(settle(db, &work), Err(Problem("conflict")));
+    fs::remove_file(&inner)?;
+    fs::rename(outside.path().join("moved"), &inner)?;
+    assert!(settle(db, &work)?);
+    Ok(())
+}
+
+#[test]
+fn a_merge_with_conflicts_is_no_decision_until_it_is_resolved() -> Result<()> {
+    let repo = Repo::new()?;
+    let db = &repo.f.db;
+    let work = repo.copy("one", spec("write"))?;
+    edit(Path::new(work.s("path")), "b.txt", "task\n")?;
+    let work = repo.seal(&work)?;
+    repo.git(&["checkout", "-qb", "other"])?;
+    repo.write("a.txt", "theirs\n")?;
+    repo.write("b.txt", "task\n")?;
+    repo.git(&["commit", "-qam", "theirs"])?;
+    repo.git(&["checkout", "-q", "main"])?;
+    repo.write("a.txt", "ours\n")?;
+    repo.git(&["commit", "-qam", "ours"])?;
+    assert_eq!(repo.git(&["merge", "other"]), Err(Problem("git")));
+    // The merge already wrote the result of the task, and may still be aborted.
+    assert_eq!(repo.read("b.txt").as_deref(), Some("task\n"));
+    let (same, seen) = reflected(&work)?;
+    assert!(!same && seen.holds(&work));
+    repo.write("a.txt", "both\n")?;
+    repo.git(&["commit", "-qam", "merged"])?;
+    // Only the index tells that another look is worth it.
+    assert!(!seen.holds(&work));
+    assert!(settle(db, &work)?);
+    Ok(())
+}
+
+#[test]
+fn a_folder_that_is_a_linked_worktree_is_looked_at_with_its_own_index() -> Result<()> {
+    let mut repo = Repo::new()?;
+    let main = repo.path.clone();
+    repo.path = main.with_file_name("linked");
+    let linked = path_text(&repo.path)?.to_owned();
+    git(&main, &["worktree", "add", "-qb", "linked", &linked])?;
+    let work = repo.copy("one", spec("write"))?;
+    edit(Path::new(work.s("path")), "b.txt", "task\n")?;
+    let work = repo.seal(&work)?;
+    repo.write("a.txt", "ours\n")?;
+    repo.git(&["commit", "-qam", "ours"])?;
+    edit(&main, "a.txt", "theirs\n")?;
+    git(&main, &["commit", "-qam", "theirs"])?;
+    assert_eq!(repo.git(&["merge", "main"]), Err(Problem("git")));
+    repo.write("b.txt", "task\n")?;
+    let (same, seen) = reflected(&work)?;
+    assert!(!same && seen.holds(&work));
+    repo.write("a.txt", "both\n")?;
+    repo.git(&["commit", "-qam", "merged"])?;
+    // Otherwise the answer would count until the next complete look.
+    assert!(!seen.holds(&work));
+    assert!(settle(&repo.f.db, &work)?);
+    Ok(())
+}
+
+#[test]
+fn what_moves_between_the_look_and_the_lock_is_not_settled() -> Result<()> {
+    let repo = Repo::new()?;
+    let db = &repo.f.db;
+    let work = repo.copy("one", spec("write"))?;
+    edit(Path::new(work.s("path")), "a.txt", "task\n")?;
+    let work = repo.seal(&work)?;
+    repo.write("a.txt", "task\n")?;
+    let resolved = |seen: &Evidence| write(db, || resolve(db, &work, seen));
+    let (same, files) = reflected(&work)?;
+    assert!(same);
+    repo.write("a.txt", "mine\n")?;
+    assert!(!resolved(&files)?);
+    repo.write("a.txt", "task\n")?;
+    // The copy is no longer what was verified: other text, another commit, no copy.
+    let copy = Path::new(work.s("path"));
+    let who = ["-c", "user.name=x", "-c", "user.email=x@x"];
+    let (_, files) = reflected(&work)?;
+    edit(copy, "a.txt", "tampered\n")?;
+    assert!(!resolved(&files)?);
+    edit(copy, "a.txt", "task\n")?;
+    let (_, files) = reflected(&work)?;
+    git(
+        copy,
+        &[&who[..], &["commit", "-qm", "x", "--allow-empty"]].concat(),
+    )?;
+    assert!(!resolved(&files)?);
+    git(copy, &["update-ref", "--no-deref", "HEAD", work.s("base")])?;
+    let (_, files) = reflected(&work)?;
+    let aside = copy.with_extension("aside");
+    fs::rename(copy, &aside)?;
+    assert!(!resolved(&files)?);
+    fs::rename(&aside, copy)?;
+    let (_, files) = reflected(&work)?;
+    // A writer in the folder or in the copy.
+    for path in [path_text(&repo.path.join("src"))?, work.s("path")] {
+        db.execute(
+            "INSERT INTO task(id,run,kind,status,writer,cwd) VALUES('w','r','main','running',1,?)",
+            [path],
+        )?;
+        assert!(!resolved(&files)?);
+        db.execute("DELETE FROM task WHERE id='w'", [])?;
+    }
+    // An automatic apply that is still alive renews its row.
+    db.execute("UPDATE workspace SET pending=pending+1", [])?;
+    assert!(!resolved(&files)?);
+    db.execute("UPDATE workspace SET pending=?", [work.f("pending")])?;
+    assert_eq!(row(db, "one")?, work);
+    assert!(resolved(&files)?);
+    // The apply finds its work done. It neither writes nor reports a conflict.
+    auto(db, &work)?;
+    assert_eq!(repo.read("a.txt").as_deref(), Some("task\n"));
+    Ok(())
+}
+
+#[test]
+fn a_copy_that_only_removes_files_has_to_be_there_until_the_lock() -> Result<()> {
+    let repo = Repo::new()?;
+    let work = repo.copy("one", spec("write"))?;
+    let copy = Path::new(work.s("path"));
+    fs::remove_file(copy.join("gone.txt"))?;
+    let work = repo.seal(&work)?;
+    fs::remove_file(repo.path.join("gone.txt"))?;
+    let (same, files) = reflected(&work)?;
+    assert!(same && files.holds(&work));
+    let aside = copy.with_extension("aside");
+    fs::rename(copy, &aside)?;
+    assert!(!write(&repo.f.db, || resolve(&repo.f.db, &work, &files))?);
+    fs::rename(&aside, copy)?;
+    // Missing paths alone cannot prove a deletion if the original folder disappeared.
+    let (_, files) = reflected(&work)?;
+    let moved = repo.path.with_extension("moved");
+    fs::rename(&repo.path, &moved)?;
+    assert!(!write(&repo.f.db, || resolve(&repo.f.db, &work, &files))?);
+    fs::rename(&moved, &repo.path)?;
+    assert!(settle(&repo.f.db, &work)?);
+    Ok(())
+}
+
+#[test]
+fn hiding_a_path_after_the_comparison_keeps_the_review_open() -> Result<()> {
+    let repo = Repo::new()?;
+    let work = repo.copy("one", spec("write"))?;
+    edit(Path::new(work.s("path")), "a.txt", "task\n")?;
+    let work = repo.seal(&work)?;
+    repo.write("a.txt", "task\n")?;
+    let (same, files) = reflected(&work)?;
+    assert!(same);
+    repo.git(&["update-index", "--skip-worktree", "a.txt"])?;
+    assert!(!write(&repo.f.db, || resolve(&repo.f.db, &work, &files))?);
+    assert!(!settle(&repo.f.db, &work)?);
+    assert_eq!(row(&repo.f.db, "one")?, work);
+    repo.git(&["update-index", "--no-skip-worktree", "a.txt"])?;
+    assert!(settle(&repo.f.db, &work)?);
+    Ok(())
+}
+
+/// More objects in one pack than Git tells apart with its shortest names.
+fn grow(repo: &Repo) -> Result<()> {
+    let mut blobs = String::new();
+    for i in 0..17_000 {
+        let text = i.to_string();
+        blobs.push_str(&format!("blob\ndata {}\n{text}\n", text.len()));
+    }
+    let args = ["fast-import", "--quiet"];
+    execute(&repo.path, &args, Some(blobs.as_bytes()), None, 40).map(|_| ())
+}
+
+#[test]
+fn a_repository_that_grew_or_has_other_settings_does_not_make_a_copy_look_tampered_with()
+-> Result<()> {
+    for (key, value) in [("", ""), ("core.abbrev", "20"), ("diff.noprefix", "true")] {
+        let repo = Repo::new()?;
+        let db = &repo.f.db;
+        let work = varied(&repo)?;
+        if key.is_empty() {
+            grow(&repo)?;
+        } else {
+            repo.git(&["config", key, value])?;
+        }
+        // Otherwise this would show nothing.
+        assert_ne!(digest(&change(&work)?.data), work.s("digest"), "{key}");
+        assert!(!settle(db, &work)?, "{key}");
+        by_hand(&repo)?;
+        // Real changes of the copy are still noticed, whether of text, bytes or modes.
+        let copy = Path::new(work.s("path"));
+        edit(copy, "a.txt", "tampered\n")?;
+        assert_eq!(settle(db, &work), Err(Problem("conflict")), "{key}");
+        edit(copy, "a.txt", "task\n")?;
+        fs::write(copy.join("raw.bin"), [0, 159, 146, 150, 10, 10])?;
+        assert_eq!(settle(db, &work), Err(Problem("conflict")), "{key}");
+        fs::write(copy.join("raw.bin"), [0, 159, 146, 150, 10, 13])?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode =
+                |bits| fs::set_permissions(copy.join("b.txt"), fs::Permissions::from_mode(bits));
+            mode(0o644)?;
+            assert_eq!(settle(db, &work), Err(Problem("conflict")), "{key}");
+            mode(0o755)?;
+        }
+        let before = untouched_state(&repo, &work)?;
+        assert!(settle(db, &work)?, "{key}");
+        assert_eq!(untouched_state(&repo, &work)?, before, "{key}");
+    }
+    // Sealed in a repository that was large already, and looked at with other settings.
+    let repo = Repo::new()?;
+    grow(&repo)?;
+    let lines =
+        |middle: &str| format!("{}{middle}\n{}", "above\n".repeat(20), "below\n".repeat(20));
+    repo.write("long.txt", &lines("old"))?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-qm", "long"])?;
+    let work = repo.copy("one", spec("write"))?;
+    edit(Path::new(work.s("path")), "long.txt", &lines("new"))?;
+    let work = repo.seal(&work)?;
+    repo.git(&["config", "diff.context", "9"])?;
+    assert_ne!(digest(&change(&work)?.data), work.s("digest"));
+    repo.write("long.txt", &lines("new"))?;
+    assert!(settle(&repo.f.db, &work)?);
+    Ok(())
+}
+
+#[test]
+fn looks_and_applies_at_the_same_time_settle_a_copy_once() -> Result<()> {
+    let repo = Repo::new()?;
+    let db = &repo.f.db;
+    let work = repo.copy("one", spec("write"))?;
+    edit(Path::new(work.s("path")), "a.txt", "task\n")?;
+    let work = repo.seal(&work)?;
+    repo.write("a.txt", "task\n")?;
+    db.execute_batch(
+        "CREATE TABLE log(x); CREATE TRIGGER once AFTER UPDATE OF status ON workspace
+         BEGIN INSERT INTO log VALUES(NEW.status); END;",
+    )?;
+    let owned = repo.owned()?;
+    std::thread::scope(|s| {
+        let work = &work;
+        for i in 0..6 {
+            let db = repo.connect().unwrap();
+            s.spawn(move || {
+                match i % 3 {
+                    0 => drop(settle(&db, work).unwrap()),
+                    1 => auto(&db, work).unwrap(),
+                    // Outdated only if it starts after another one ended.
+                    _ => assert!(matches!(bring(&db, work), Ok(()) | Err(Problem("stale")))),
+                }
+            });
+        }
+    });
+    assert_eq!(repo.f.count("SELECT count(*) FROM log")?, 1);
+    assert_eq!(row(db, "one")?["status"], "applied");
+    assert_eq!(repo.read("a.txt").as_deref(), Some("task\n"));
+    assert_eq!(repo.owned()?, owned);
+    Ok(())
+}
+
+#[test]
+fn an_apply_in_progress_accepts_that_its_changes_were_found() -> Result<()> {
+    let repo = Repo::new()?;
+    let work = repo.copy("one", spec("write"))?;
+    edit(Path::new(work.s("path")), "a.txt", "task\n")?;
+    let work = repo.seal(&work)?;
+    repo.write("a.txt", "task\n")?;
+    // The pressed apply looks at the copy for a while, and a look ends first.
+    git(
+        &repo.path,
+        &["config", "filter.slow.clean", "sleep 0.5; cat"],
+    )?;
+    let (_, files) = reflected(&work)?;
+    repo.write(".git/info/attributes", "a.txt filter=slow\n")?;
+    let (db, other) = (repo.connect()?, repo.connect()?);
+    let result = std::thread::scope(|s| {
+        let work = &work;
+        let apply = s.spawn(move || bring(&other, work));
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(write(&db, || resolve(&db, work, &files))?);
+        Ok::<_, Problem>(apply.join().unwrap())
+    })?;
+    assert_eq!(result, Ok(()));
+    assert_eq!(row(&db, "one")?["status"], "applied");
     Ok(())
 }

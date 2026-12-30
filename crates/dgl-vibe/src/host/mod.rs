@@ -3,6 +3,7 @@ mod archive;
 mod discovery;
 mod mutation;
 mod mux;
+mod reflect;
 mod snapshot;
 
 use crate::{common::*, editor, git, jobs, store};
@@ -269,6 +270,8 @@ pub fn serve(mux: Vec<String>, session_mux: Vec<String>) -> Result<()> {
     )?;
     let mut keeper = archive::Keeper::default();
     keeper.tick(&db);
+    let mut watch = reflect::Watch::default();
+    watch.tick(&db, None);
     let mut client = Client {
         db,
         mux,
@@ -276,6 +279,16 @@ pub fn serve(mux: Vec<String>, session_mux: Vec<String>) -> Result<()> {
         cache: Cache::default(),
         monitor: discovery::Monitor::default(),
     };
+    let result = converse(&mut client, &mut watch, &mut keeper);
+    // Also after a broken pipe. The client may be back before the next look ends.
+    watch.close(&client.db);
+    result
+}
+fn converse(
+    client: &mut Client,
+    watch: &mut reflect::Watch,
+    keeper: &mut archive::Keeper,
+) -> Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     writeln!(output, "\x1e{{\"installed\":true}}")?;
@@ -297,6 +310,7 @@ pub fn serve(mux: Vec<String>, session_mux: Vec<String>) -> Result<()> {
         writeln!(output, "\x1e{}", client.reply(&line))?;
         output.flush()?;
         // After the reply, so that no request waits for it.
+        watch.tick(&client.db, None);
         keeper.tick(&client.db);
     }
     Ok(())

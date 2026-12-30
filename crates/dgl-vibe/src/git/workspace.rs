@@ -308,6 +308,45 @@ fn change(work: &Value) -> Result<Change> {
     })
 }
 
+/// Whether the copy still holds exactly the patch that was sealed.
+///
+/// Git abbreviates the object names in a patch by the size of the repository, and the
+/// settings of the user decide about its context and prefixes. An old copy would look
+/// tampered with after a `git gc`. So the patch is also written as Git does without any
+/// settings, with each length that a repository of up to 16 million objects gets. The
+/// changed lines, binary data, names and modes are part of every one of them.
+fn intact(change: &Change, work: &Value) -> Result<bool> {
+    let sealed = work.s("digest");
+    if digest(&change.data) == sealed {
+        return Ok(true);
+    }
+    for length in 7..=12 {
+        let abbrev = format!("--abbrev={length}");
+        let args = [
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--binary",
+            "--no-color",
+            "--unified=3",
+            "--inter-hunk-context=0",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &abbrev,
+            work.s("base"),
+            "--",
+            ".",
+        ];
+        let data = change.index.run(Path::new(work.s("path")), &args, None)?;
+        if digest(data) == sealed {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Can an interrupted task's record be settled without losing track of edits?
 /// Never delete the checkout. Before "working" no prompt could have been sent.
 pub fn untouched(work: &Value) -> Result<bool> {
@@ -492,6 +531,10 @@ fn parents_safe(source: &Path, name: &str) -> bool {
             Err(e) => missing(&e),
         })
 }
+/// Whether these files are still exactly as they were when they were read.
+fn unmoved(source: &Path, before: &Files) -> bool {
+    before.keys().all(|n| parents_safe(source, n)) && stamps(source, before.keys()) == *before
+}
 fn missing(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
@@ -551,10 +594,6 @@ impl Ready {
             copies,
             directories,
         })
-    }
-    fn current(&self, source: &Path) -> bool {
-        self.before.keys().all(|n| parents_safe(source, n))
-            && stamps(source, self.before.keys()) == self.before
     }
     fn restore(&self, source: &Path, proposal: &Path) -> Result<()> {
         // Remove children before their parents, restore in the opposite order.
@@ -741,8 +780,10 @@ fn integrate(db: &Db, work: &Value, expected: &str, how: Apply<'_>) -> Result<()
             "SELECT status,digest,pending,owner FROM workspace WHERE id=?",
             [work.s("id")],
         )?;
-        if auto && row["status"] == "applied" && row["digest"] == expected {
-            return Ok(()); // The user pressed apply first.
+        // The user pressed apply first, or the changes were found in the folder while
+        // this attempt was looking at it. An apply that starts afterwards is outdated.
+        if (auto || attempts > 0) && row["status"] == "applied" && row["digest"] == expected {
+            return Ok(());
         }
         require(
             row["status"] == "review"
@@ -799,7 +840,7 @@ fn integrate(db: &Db, work: &Value, expected: &str, how: Apply<'_>) -> Result<()
         }
         if let Some(Ok(ready)) = ready.take()
             && head(source) == commit(work)
-            && ready.current(source)
+            && unmoved(source, &ready.before)
         {
             ready.write(source, Path::new(work.s("path")))?;
             break;
@@ -808,6 +849,10 @@ fn integrate(db: &Db, work: &Value, expected: &str, how: Apply<'_>) -> Result<()
         attempts += 1;
         ready = Some(unlocked(db, || Ok(prepare(work, expected)))?);
     }
+    arrived(db, work)
+}
+/// The folder has everything of this copy. Whatever was read from it before is outdated.
+fn arrived(db: &Db, work: &Value) -> Result<()> {
     db.execute(
         "UPDATE workspace SET status='applied',pending=0 WHERE id=?",
         [work.s("id")],
@@ -841,6 +886,108 @@ pub fn automatic(db: &Db, work: &Value, generation: Option<&str>) -> Result<()> 
         )?;
     }
     result
+}
+
+/// The state of the files on both sides that an answer of `reflected` depends on.
+#[derive(Debug)]
+pub struct Evidence {
+    source: Files,
+    copy: Files,
+}
+impl Evidence {
+    /// Costs one look at each file, and no Git.
+    pub fn holds(&self, work: &Value) -> bool {
+        unmoved(Path::new(work.s("source")), &self.source)
+            && unmoved(Path::new(work.s("path")), &self.copy)
+    }
+}
+/// A file of Git's own, whose place differs in a linked worktree. The absolute name
+/// stays as it is when it is joined to a folder.
+fn internal(admin: &Path, name: &str) -> Result<String> {
+    Ok(path_text(&dunce::canonicalize(admin)?.join(name))?.to_owned())
+}
+
+/// Whether the folder already holds everything that a sealed copy changed, no matter
+/// who brought it there, on which commit, or whether it is committed at all. The files
+/// on disk decide, with their modes. Only reads, and never under the database lock.
+///
+/// A different answer needs a change of the evidence. An error means that nothing could
+/// be established.
+pub fn reflected(work: &Value) -> Result<(bool, Evidence)> {
+    let source = Path::new(work.s("source"));
+    let (path, base) = (Path::new(work.s("path")), work.s("base"));
+    let change = change(work)?;
+    require(
+        !change.data.is_empty() && intact(&change, work)?,
+        "conflict",
+    )?;
+    let wanted = entries(&change.index, path, base)?;
+    require(
+        !wanted.is_empty()
+            && !wanted.values().any(|e| e.starts_with(b"160000 "))
+            && wanted.keys().all(|name| parents_safe(source, name)),
+        "conflict",
+    )?;
+    // Edits, a commit or a branch in the copy end what was just verified. Its marker
+    // tells that it is still there, even if the task did nothing but remove files.
+    let mut copy = stamps(path, wanted.keys());
+    let marker = stamp(&path.join(".git")).ok_or(Problem("changing"))?;
+    copy.insert(".git".to_owned(), Some(marker));
+    let head = internal(Path::new(work.s("admin")), "HEAD")?;
+    let state = stamp(Path::new(&head)).ok_or(Problem("changing"))?;
+    copy.insert(head, Some(state));
+    let mut before = stamps(source, wanted.keys());
+    // An index operation can hide a path or start a merge without touching its
+    // contents. Take the stamp before reading the flags, including in a linked tree.
+    let marker = stamp(&source.join(".git")).ok_or(Problem("changing"))?;
+    let index = text(source, &["rev-parse", "--git-path", "index"])?;
+    let state = stamp(&source.join(&index));
+    // During a merge the folder is not in a state that anybody has decided on. A flag
+    // that hides a file, as in a sparse checkout, says nothing about its removal.
+    let settled = records(&listing(source)?).all(|row| {
+        let mut parts = row.splitn(2, |b| *b == b'\t');
+        let meta = parts.next().unwrap_or_default();
+        let name = parts.next().and_then(|n| std::str::from_utf8(n).ok());
+        meta.ends_with(b" 0")
+            && (meta.starts_with(b"H ") || !name.is_some_and(|n| wanted.contains_key(n)))
+    });
+    let same = if settled {
+        let now = Index::open(source, base)?;
+        now.update(source, wanted.keys())?;
+        entries(&now, source, base)? == wanted
+    } else {
+        false
+    };
+    if same || !settled {
+        before.insert(index, state);
+    }
+    if same {
+        before.insert(".git".to_owned(), Some(marker));
+    }
+    let evidence = Evidence {
+        source: before,
+        copy,
+    };
+    require(evidence.holds(work), "changing")?;
+    Ok((same, evidence))
+}
+
+/// Settle the review of a copy that `reflected` found in its folder. Called inside a
+/// short transaction. False if anything moved since, and then nothing is written.
+/// The state of the task and its run is not touched.
+pub fn resolve(db: &Db, work: &Value, evidence: &Evidence) -> Result<bool> {
+    let source = Path::new(work.s("source"));
+    let row = db.opt("SELECT * FROM workspace WHERE id=?", [work.s("id")])?;
+    if work["status"] != "review"
+        || row.as_ref() != Some(work)
+        || busy(db, source)?
+        || busy(db, Path::new(work.s("path")))?
+        || !evidence.holds(work)
+    {
+        return Ok(false);
+    }
+    arrived(db, work)?;
+    Ok(true)
 }
 
 #[cfg(test)]

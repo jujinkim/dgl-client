@@ -1224,7 +1224,41 @@ def s16_user_concurrent_edit(binary, home, delay):
         rev_calls = [json.loads(c["data"]) for c in env.trace("call") if c["phase"] == "review"]
         assert rev_calls[0]["reports"][0].get("later") == ["A.txt"], rev_calls[0]
 
-    return dict(conflictProtected=True, disjointMerged=True, followupUserEditDetected=True)
+    # 16d. without autoApply the user commits A's result by hand, while no client is connected:
+    # the manager notices it, and B starts from that commit.
+    sc_by_hand = dict(
+        plan=dict(parallel=3, tasks=[
+            task_spec("A", role="a", paths=["one.txt", "two.txt"]),
+            task_spec("B", role="b", paths=["b.txt"], deps=("A",)),
+        ]),
+        tasks=dict(
+            A=dict(write_files={"one.txt": "A\n", "two.txt": "A\n"}),
+            B=dict(expect_files={"one.txt": "A\n", "two.txt": "A\n"}, write_files={"b.txt": "B\n"}),
+        ),
+    )
+    with Env(binary, home / "by_hand", delay=delay, scenario=sc_by_hand,
+             settings_overrides=dict(autoApply=False)) as env:
+        cid = env.send("two steps")
+        env.server.stdin.close()
+        env.server.wait(timeout=10)
+        end = time.monotonic() + 15.0
+        while env.db.execute("select count(*) from workspace where status='review'").fetchone()[0] == 0:
+            assert time.monotonic() < end, "A was never offered"
+            time.sleep(0.01)
+        (env.repo / "one.txt").write_text("A\n")
+        env.git_cmd("add", "one.txt")
+        (env.repo / "two.txt").write_text("A\n")
+        env.git_cmd("add", "two.txt")
+        env.git_cmd("-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "by hand")
+        head = env.git_cmd("rev-parse", "HEAD")
+        assert env.wait_status(cid) == "done"
+        rows = env.db.execute("select status,pending,base from workspace order by rowid").fetchall()
+        assert [r[0] for r in rows] == ["applied", "review"], rows
+        assert rows[0][1] == 0 and rows[1][2] == head.strip(), rows
+        assert env.git_cmd("rev-parse", "HEAD") == head and env.git_cmd("status", "--porcelain") == ""
+
+    return dict(conflictProtected=True, disjointMerged=True, followupUserEditDetected=True, byHandRecognized=True)
 
 
 def s17_concurrent_task_conflict(binary, home, delay):

@@ -733,6 +733,60 @@ class LiveRunner(unittest.TestCase):
         self.assertEqual((self.path / 'new.txt').read_text(), 'from worker\n')
         self.assertTrue(Path(work['path']).is_dir())
 
+    def test_a_result_that_the_user_brought_over_needs_no_review_during_or_after_a_connection(self):
+        initialize(self.path)
+        self.assertNotIn('error', self.call('register', text=str(self.path)))
+        for agent in ('Codex', 'Claude'):
+            self.install(agent)
+        settings = dict(DEFAULTS, **dict(SETTINGS, autoPlan=True))
+        self.assertFalse(settings['autoApply'])
+        self.assertNotIn('error', self.call('settings', projectRevision=0, settings=settings))
+        commit = ('-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'by hand')
+
+        def offer(**args):
+            self.assertNotIn('error', self.call('send', text='start', yolo=True, **args))
+            state = self.wait(lambda s: s.get('status') == 'done')
+            work = state['workspaces'][-1]
+            self.assertEqual(work['status'], 'review')
+            self.assertEqual(state['summaries'][0]['reviews'], 1)
+            self.assertFalse((self.path / 'new.txt').exists())
+            return state['run'], work
+
+        def settled(run, work):
+            state = self.wait(lambda s: s['summaries'][0]['reviews'] == 0)
+            # Nothing but the review changed, and nothing was applied a second time.
+            self.assertEqual((state['run'], state['status']), (run, 'done'))
+            self.assertEqual(state['workspaces'], [dict(work, status='applied')])
+            self.assertEqual((self.path / 'new.txt').read_text(), 'from worker\n')
+            self.assertEqual(self.call('apply', workspace=work['id'], digest=work['digest'], confirmed=True)['error'],
+                             'stale')
+            self.assertTrue(Path(work['path'], 'new.txt').is_file())
+
+        # A connected client only keeps asking for its snapshots.
+        first = offer(projectRevision=1)
+        (self.path / 'new.txt').write_text('from worker\n')
+        (self.path / 'base').write_text('unrelated\n')
+        git(self.path, 'add', 'new.txt')
+        git(self.path, *commit)
+        head, status = (git(self.path, *args) for args in (('rev-parse', 'HEAD'), ('status', '--porcelain')))
+        settled(*first)
+        self.assertEqual(git(self.path, 'rev-parse', 'HEAD'), head)
+        self.assertEqual(git(self.path, 'status', '--porcelain'), status)
+
+        # The next result is brought over between two connections, and not committed.
+        git(self.path, 'rm', '-q', 'new.txt')
+        git(self.path, *commit)
+        second = offer(conversationRevision=self.call()['conversations'][0]['revision'])
+        self.close(self.proc)
+        (self.path / 'new.txt').write_text('from worker\n')
+        # Even a connection without a single request leaves nothing to be found again.
+        self.connect()
+        self.close(self.proc)
+        self.connect()
+        self.assertEqual(self.call()['summaries'][0]['reviews'], 0)
+        settled(*second)
+        self.assertEqual(git(self.path, 'status', '--porcelain'), b' M base\n?? new.txt\n')
+
     def test_agents_discuss_a_question_and_the_main_agent_decides(self):
         initialize(self.path)
         self.call('register', text=str(self.path))

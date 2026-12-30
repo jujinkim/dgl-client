@@ -285,6 +285,49 @@ fn a_result_outside_its_paths_is_kept_for_a_decision() -> Result<()> {
 }
 
 #[test]
+fn a_follower_starts_once_the_user_committed_what_it_waits_for() -> Result<()> {
+    let repo = Repo::new()?;
+    delegate(
+        &repo,
+        &[
+            part("A", "write", &["left"], &[]),
+            part("B", "write", &["right"], &["A"]),
+        ],
+    )?;
+    let db = &repo.f.db;
+    db.execute(
+        "UPDATE run SET settings=json_set(settings,'$.autoApply',json('false'))",
+        [],
+    )?;
+    let task = next(db)?;
+    let id = task.s("id");
+    fixture::open(db, id)?;
+    for name in ["left/one", "left/two"] {
+        fixture::edit(Path::new(task.s("cwd")), name, "A")?;
+    }
+    report(db, id)?;
+    let left = fixture::row(db, id)?;
+    assert!(tick(db)?.is_none());
+    assert_eq!(wait_of(db, "B")?, "review");
+    // Half of it does not let B start.
+    repo.write("left/one", "A")?;
+    assert!(!git::reflected(&left)?.0);
+    repo.write("left/two", "A")?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-qm", "by the user"])?;
+    let (same, files) = git::reflected(&left)?;
+    assert!(same && write(db, || git::resolve(db, &left, &files))?);
+    assert_eq!(repo.f.status()?, "running");
+    let follower = next(db)?;
+    assert_eq!(follower["name"], "B");
+    // Its copy starts from the commit that has the changes of A.
+    let copy = fixture::open(db, follower.s("id"))?;
+    assert_eq!(copy["base"], json!(repo.git(&["rev-parse", "HEAD"])?));
+    assert!(Path::new(copy.s("path")).join("left/two").exists());
+    Ok(())
+}
+
+#[test]
 fn a_conflict_holds_back_only_what_depends_on_it() -> Result<()> {
     let repo = Repo::new()?;
     delegate(
