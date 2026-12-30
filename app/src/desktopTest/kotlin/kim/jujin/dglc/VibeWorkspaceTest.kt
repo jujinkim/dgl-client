@@ -2848,7 +2848,10 @@ class VibeWorkspaceTest {
                 val pixels = image.toPixelMap()
                 assertEquals(caution, pixels[5, 5].toArgb())
                 assertNotEquals(scheme.primary.toArgb(), caution)
-                assertEquals(scheme.error.toArgb(), pixels[5, 15].toArgb())
+                // Sample each stroke away from the crossing, where antialiasing can round a channel by one.
+                assertEquals(scheme.error.toArgb(), pixels[3, 13].toArgb())
+                assertEquals(scheme.error.toArgb(), pixels[3, 16].toArgb())
+                assertEquals(1f, pixels[5, 15].alpha)
                 assertEquals(scheme.onSurfaceVariant.toArgb(), pixels[5, 25].toArgb())
                 // A diamond reaches each side, an X its corners, a square both.
                 assertTrue(pixels[1, 5].alpha > 0.9f && pixels[1, 1].alpha == 0f)
