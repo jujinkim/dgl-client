@@ -126,6 +126,8 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `stop` | 중지할 실행 ID `run` |
 | `restart` | 확인창을 연 시점의 실행 ID `run`과 `confirmed=true`. 대화 리비전이 같고 그 실행이 최신이며 `failed` 또는 `stopped`인 경우에만 허용. `send`처럼 `yolo`를 받음 |
 | `model` · `orchestrate` | `picker=main`은 프로젝트 기본 모델, `picker=chat`과 `orchestrate`는 기존 대화의 모델과 협업 단계 `level`(0~3) 변경 |
+| `model` · `picker=add` 또는 `picker=role:<이름>` | 추가는 새 이름 `text`와 `profile`을 함께 저장. 변경은 기존 역할의 모델과 추론 수준만 교체. 이름은 중복 없이 한 줄 1~48자, 역할은 최대 32개 |
+| `renameRole` · `rolePrompt` · `removeRole` | 기존 이름 `role`을 지정. 이름 변경과 지침 편집은 새 값 `text`를 전달. 지침은 한 줄 최대 256자이며 빈 값으로 지움. 역할 삭제에는 `confirmed=true` 필요 |
 | `collaborate` | 프로젝트 기본 협업 단계 `level`(0~3). 프로젝트 설정의 `orchestrate`(1·2), `discuss`(2), `native`(3)로 저장. 메인 에이전트가 지원하지 않는 3도 저장할 수 있으며 0처럼 작동 |
 | `importSettings` | [구성 가져오기](#구성-가져오기). 원본 프로젝트 ID `source`, 확인한 미리보기의 `token`, `confirmed=true` |
 | `usage` | 추가 입력 없이 남은 한도를 다시 확인. 홈 요약에서도 사용할 수 있고 `busy`와 `ack`를 바꾸지 않음. 처리 중인 요청이 있으면 접수하지 않음 |
@@ -196,7 +198,9 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 
 ### 구성 가져오기
 
-같은 호스트 계정의 다른 프로젝트에서 메인 에이전트, 역할, 대체 에이전트와 순서, 기본 협업 단계를 한 번 복사합니다. 코어가 상세 스냅샷의 `projects[].settings`를 비교해 미리보기를 만들고, 적용할 때 기존 `settings` 저장 요청으로 바꿉니다. 호스트에 추가로 조회하지 않으며 실행기와 파일 동기화 형식은 그대로입니다.
+같은 호스트 계정의 다른 프로젝트에서 메인 에이전트, 역할과 추가 지침, 대체 에이전트와 순서, 기본 협업 단계를 한 번 복사합니다. 코어가 상세 스냅샷의 `projects[].settings`를 비교해 미리보기를 만들고, 적용할 때 기존 `settings` 저장 요청으로 바꿉니다. 호스트에 추가로 조회하지 않습니다.
+
+`settings.roles[이름]`은 모델 정보와 선택 항목인 `prompt`를 담습니다. 지침도 구성 비교와 토큰 계산에 포함합니다. 실행기는 요청 시작 시점의 설정에서 해당 역할의 지침만 작업·토론 입력의 `rolePrompt`에 넣습니다. 모델 선택 요청의 `profile`과 작업의 `profile`에는 지침이 들어가지 않습니다.
 
 `imports[]`는 상세 조회에서만 채웁니다. 홈 요약, 연결 단절과 탭 미리보기에서는 비어 있습니다. 선택한 프로젝트 자신과 메인 에이전트가 없는 프로젝트는 제외합니다. 스냅샷은 호스트 계정별이므로 다른 호스트의 프로젝트는 들어가지 않습니다.
 

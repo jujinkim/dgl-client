@@ -403,12 +403,14 @@ fn value_label(value: &Value) -> String {
     if value.is_null() {
         return t("vibe.import_unset").into();
     }
-    let label = profile(value);
+    let mut label = profile(value);
     if text(&value["effort"]).is_empty() {
-        format!("{label} · {}", t("vibe.default"))
-    } else {
-        label
+        label.push_str(&format!(" · {}", t("vibe.default")));
     }
+    if let Some(prompt) = value["prompt"].as_str() {
+        label.push_str(&format!("\n{} · {prompt}", t("vibe.role_prompt")));
+    }
+    label
 }
 
 fn comparison(p: theme::Palette, i: usize, item: &VibeImportItem, spoken: &mut String) -> Div {

@@ -444,6 +444,107 @@ fn usage_figures_keep_limits_and_blocks_readable(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn role_name_precedes_model_and_each_edit_returns_to_the_list(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1020.), px(760.)));
+    view.update(ui, |s, cx| s.preview_vibe("roles", cx));
+    redraw(ui);
+    let fill = |ui: &mut VisualTestContext, value: &str| {
+        view.update(ui, |s, cx| {
+            s.vibe
+                .prompt
+                .as_ref()
+                .unwrap()
+                .input
+                .update(cx, |i, cx| i.set_content(value, cx));
+        });
+        redraw(ui);
+        click(ui, "v-yes");
+    };
+    click(ui, "v-picker-add");
+    fill(ui, " UX ");
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.is_some());
+        assert_eq!(s.vibe.setup, Some(super::Settings));
+    });
+    fill(ui, " QA ");
+    view.read_with(ui, |s, _| {
+        assert!(s.vibe.prompt.is_none());
+        assert_eq!(s.vibe.setup, Some(super::Models));
+        assert!(
+            s.vibe.state().selected().unwrap().settings["roles"]
+                .get("QA")
+                .is_none()
+        );
+    });
+    click(ui, "v-setup-back");
+    click(ui, "v-picker-add");
+    view.read_with(ui, |s, cx| {
+        assert!(
+            s.vibe
+                .prompt
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .content
+                .is_empty()
+        )
+    });
+    fill(ui, "QA");
+    click(ui, "v-model-Codex-gpt-5-");
+    view.read_with(ui, |s, _| {
+        assert_eq!(s.vibe.setup, Some(super::Settings));
+        assert_eq!(s.vibe.category, Some(1));
+        assert_eq!(
+            s.vibe.state().selected().unwrap().settings["roles"]["QA"]["agent"],
+            "Codex"
+        );
+    });
+    click(ui, "v-role-prompt-QA");
+    // Streaming chat progress does not discard an edit of unchanged settings.
+    view.update(ui, |s, cx| {
+        let mut state = s.vibe.state().clone();
+        state.version += 1;
+        state.seq += 1;
+        s.vibe.accept("Mac Studio", state, cx);
+    });
+    fill(ui, "Check reconnects");
+    click(ui, "v-role-rename-QA");
+    view.read_with(ui, |s, cx| {
+        assert_eq!(
+            s.vibe
+                .prompt
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .content
+                .as_ref(),
+            "QA"
+        )
+    });
+    fill(ui, "Review");
+    click(ui, "v-picker-role:Review");
+    click(ui, "v-model-Claude-Sonnet-low");
+    view.read_with(ui, |s, _| {
+        let roles = &s.vibe.state().selected().unwrap().settings["roles"];
+        assert!(roles.get("QA").is_none());
+        assert_eq!(roles["Review"]["prompt"], "Check reconnects");
+        assert_eq!(roles["Review"]["effort"], "low");
+    });
+    click(ui, "v-role-prompt-Review");
+    fill(ui, "");
+    view.read_with(ui, |s, _| {
+        assert!(
+            s.vibe.state().selected().unwrap().settings["roles"]["Review"]
+                .get("prompt")
+                .is_none()
+        );
+    });
+}
+
+#[gpui::test]
 fn fallbacks_are_ordered_in_settings_and_a_change_of_agent_shows_in_chat(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1020.), px(720.)));

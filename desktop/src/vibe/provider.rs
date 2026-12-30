@@ -628,60 +628,33 @@ impl Desktop {
                 ),
             );
             let settings = &project.settings;
-            for (picker, label) in std::iter::once((
-                "main".to_owned(),
-                format!("{}  {}", t("vibe.main"), profile(&settings["main"])),
-            ))
-            .chain(
-                settings["roles"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(name, value)| {
-                        (
-                            format!("role:{name}"),
-                            format!("{name}  {}", profile(value)),
-                        )
-                    }),
-            )
-            .chain([("add".to_owned(), t("vibe.add_role").into())])
-            {
-                let role = picker.strip_prefix("role:").map(str::to_owned);
-                let agent = match &role {
-                    Some(role) => &settings["roles"][role]["agent"],
-                    None if picker == "main" => &settings["main"]["agent"],
-                    None => &Value::Null,
-                };
-                let mut line = row().children(self.logo(text(agent), 16.)).child(
-                    self.vbtn(
-                        format!("v-picker-{picker}"),
-                        label.clone(),
-                        cx,
-                        move |s, _, _| {
-                            s.vibe.picker = picker.clone();
-                            s.vibe.open_setup(Models)
-                        },
-                    )
+            let main = &settings["main"];
+            let label = format!("{}  {}", t("vibe.main"), profile(main));
+            out = out.child(
+                row().children(self.logo(text(&main["agent"]), 16.)).child(
+                    self.vbtn("v-picker-main", label.clone(), cx, |s, _, _| {
+                        s.vibe.picker = "main".into();
+                        s.vibe.open_setup(Models)
+                    })
                     .native_tooltip(label)
                     .min_w_0()
                     .flex_shrink()
                     .bg(rgb(p.panel))
                     .child(UiIcon::ChevronRight.render(p.muted)),
-                );
-                if let Some(role) = role {
-                    line = line.child(
-                        self.ask(
-                            format!("v-drop-{role}"),
-                            t("vibe.delete"),
-                            "",
-                            json!({"op":"removeRole","role":role,"context":role}),
-                            cx,
-                        )
-                        .text_color(rgb(p.danger)),
-                    );
-                }
-                out = out.child(line);
+                ),
+            );
+            for (name, role) in settings["roles"].as_object().into_iter().flatten() {
+                out = out.child(self.role_row(name, role, cx));
             }
+            out = out.child(fit(self
+                .ask(
+                    "v-picker-add",
+                    t("vibe.add_role"),
+                    t("vibe.role"),
+                    json!({"op":"addRole"}),
+                    cx,
+                )
+                .bg(rgb(p.panel))));
             out = out.child(section(p, t("vibe.fallback")).px_0()).child(
                 div()
                     .text_color(rgb(p.muted))

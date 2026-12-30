@@ -28,6 +28,12 @@ pub fn aside(text: &str) -> Option<&str> {
 }
 
 impl VibeHostOverview {
+    /// Apply the same validation to the in-memory demo as to a connected project.
+    #[cfg(debug_assertions)]
+    pub fn preview_settings(&self, input: &Value) -> Option<Value> {
+        self.prepare(input).ok()?.get("settings").cloned()
+    }
+
     fn checked_approval(&self, input: &Value) -> Result<&VibeApproval> {
         self.approvals
             .iter()
@@ -321,8 +327,8 @@ impl VibeHostOverview {
                     self.imported(string(&input["source"])?, string(&input["token"])?)?;
                 q["op"] = "settings".into();
             }
-            "toggle" | "collaborate" | "autoArchive" | "removeRole" | "model"
-            | "removeFallback" | "raiseFallback" => {
+            "toggle" | "collaborate" | "autoArchive" | "removeRole" | "renameRole"
+            | "rolePrompt" | "model" | "removeFallback" | "raiseFallback" => {
                 let mut config = project.ok_or(Error::NotReady)?.settings.clone();
                 require(config.is_object())?;
                 q["op"] = "settings".into();
@@ -341,11 +347,25 @@ impl VibeHostOverview {
                             .ok_or(Error::InvalidArgument)?
                             .into();
                     }
-                    "removeRole" => {
-                        config["roles"]
-                            .as_object_mut()
-                            .ok_or(Error::Protocol)?
-                            .remove(string(&input["role"])?);
+                    "removeRole" | "renameRole" | "rolePrompt" => {
+                        let roles = config["roles"].as_object_mut().ok_or(Error::Protocol)?;
+                        let old = string(&input["role"])?;
+                        let mut role = roles.remove(old).ok_or(Error::StaleGeneration)?;
+                        if op == "renameRole" {
+                            let name = string(&input["text"])?.trim();
+                            require(valid_role_name(name) && !roles.contains_key(name))?;
+                            roles.insert(name.into(), role);
+                        } else if op == "rolePrompt" {
+                            let prompt = string(&input["text"])?.trim();
+                            require(valid_role_prompt(prompt))?;
+                            let fields = role.as_object_mut().ok_or(Error::Protocol)?;
+                            if prompt.is_empty() {
+                                fields.remove("prompt");
+                            } else {
+                                fields.insert("prompt".into(), prompt.into());
+                            }
+                            roles.insert(old.into(), role);
+                        }
                     }
                     // The snapshot's version is checked first, so an index always
                     // means the entry that the user saw.
@@ -393,17 +413,25 @@ impl VibeHostOverview {
                             require(list.len() < MAX_FALLBACKS)?;
                             list.push(profile.clone());
                         } else {
-                            let role = if picker == "add" {
-                                string(&input["text"])?.trim()
+                            let roles = config["roles"].as_object_mut().ok_or(Error::Protocol)?;
+                            if picker == "add" {
+                                let name = string(&input["text"])?.trim();
+                                require(
+                                    valid_role_name(name)
+                                        && roles.len() < 32
+                                        && !roles.contains_key(name),
+                                )?;
+                                roles.insert(name.into(), profile.clone());
                             } else {
-                                picker.strip_prefix("role:").ok_or(Error::InvalidArgument)?
-                            };
-                            require(
-                                !role.is_empty()
-                                    && role.chars().count() <= 48
-                                    && config["roles"].is_object(),
-                            )?;
-                            config["roles"][role] = profile.clone();
+                                let name =
+                                    picker.strip_prefix("role:").ok_or(Error::InvalidArgument)?;
+                                let role = roles.get_mut(name).ok_or(Error::StaleGeneration)?;
+                                let mut next = profile.clone();
+                                if let Some(prompt) = role.get("prompt") {
+                                    next["prompt"] = prompt.clone();
+                                }
+                                *role = next;
+                            }
                         }
                     }
                 }

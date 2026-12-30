@@ -92,7 +92,14 @@ impl VibeHostOverview {
             let known = item.kind == "fallback" && old.fallback.contains(&item.next);
             if item.kind != "level" && !known && matches!(item.state.as_str(), "added" | "changed")
             {
-                item.error = self.unusable(&item.next);
+                if item.kind == "role" {
+                    let next = role::profile(&item.next);
+                    if next != role::profile(&item.current) {
+                        item.error = self.unusable(&next);
+                    }
+                } else {
+                    item.error = self.unusable(&item.next);
+                }
             }
         }
         let changed = items.iter().any(|item| item.state != "kept");
@@ -198,6 +205,29 @@ mod tests {
     }
     fn apply(token: &str) -> Value {
         json!({"op":"importSettings","source":"source","token":token,"confirmed":true})
+    }
+
+    #[test]
+    fn role_guidance_is_visible_in_the_comparison_and_included_in_the_token() {
+        let mut state = state();
+        let mut role = state.projects[0].settings["roles"]["review"].clone();
+        role["prompt"] = "Review recovery".into();
+        state.projects[1].settings["roles"]["review"] = role.clone();
+        state.projects[1].settings["roles"]["test"]["prompt"] = "Cover retries".into();
+        let shown = preview(&state);
+        assert!(shown.ready);
+        let row = shown.items.iter().find(|i| i.name == "review").unwrap();
+        assert_eq!(row.state, "changed");
+        assert_eq!(row.next, role);
+        assert_eq!(
+            state.prepare(&apply(&shown.token)).unwrap()["settings"]["roles"]["review"],
+            role
+        );
+        state.projects[1].settings["roles"]["review"]["prompt"] = "Review logs".into();
+        assert_eq!(
+            state.prepare(&apply(&shown.token)),
+            Err(Error::StaleGeneration)
+        );
     }
 
     #[test]

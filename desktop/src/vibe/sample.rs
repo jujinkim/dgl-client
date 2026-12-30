@@ -549,21 +549,10 @@ impl Desktop {
                     c.profile = q["profile"].clone();
                 }
             }
-            "model" => {
+            "model" | "renameRole" | "rolePrompt" | "removeRole" => {
+                let settings = state.preview_settings(&q)?;
                 let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
-                let picker = text(&q["picker"]);
-                if picker == "main" {
-                    project.settings["main"] = q["profile"].clone();
-                } else if picker == "fallback" {
-                    project.settings["fallback"]
-                        .as_array_mut()?
-                        .push(q["profile"].clone());
-                } else {
-                    let role = picker
-                        .strip_prefix("role:")
-                        .unwrap_or_else(|| text(&q["text"]));
-                    project.settings["roles"][role] = q["profile"].clone();
-                }
+                project.settings = settings;
             }
             "removeFallback" | "raiseFallback" => {
                 let project = state.projects.iter_mut().find(|p| p.id == state.project)?;

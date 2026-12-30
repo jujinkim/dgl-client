@@ -672,10 +672,13 @@ impl Panel {
         }
         if let Some(f) = &mut self.prompt
             && f.host == host
-            && matches!(text(&f.command["op"]), "hook" | "model" | "removeRole")
             && let Some(old) = self.hosts.get(host)
             && old.version == f.version
-            && old.checking_agents != s.checking_agents
+            && match text(&f.command["op"]) {
+                "addRole" | "renameRole" | "rolePrompt" => s.installed && s.selected().is_some(),
+                "hook" | "removeRole" => old.checking_agents != s.checking_agents,
+                _ => false,
+            }
             && s.connected
             && !s.busy
             && old.selected() == s.selected()
@@ -686,11 +689,9 @@ impl Panel {
                     .get(host)
                     .map(|c| c.state().generation.connection)
         {
-            // Another CLI may finish checking while a role name or hook choice
-            // is being edited. Keep the exact reviewed project and agent pinned.
-            let agent = f.command["agent"]
-                .as_str()
-                .or_else(|| f.command["profile"]["agent"].as_str());
+            // A chat may advance while a role is being edited. Pin the reviewed
+            // project and, for hooks, the specific agent under inspection.
+            let agent = f.command["agent"].as_str();
             if agent.is_none_or(|name| {
                 old.agents.iter().find(|a| a.agent == name)
                     == s.agents.iter().find(|a| a.agent == name)
@@ -1173,6 +1174,19 @@ impl Desktop {
                 .map(|a| a.body.clone())
                 .unwrap_or_default(),
             "fast" => t("vibe.fast_claude").to_owned(),
+            "renameRole" => {
+                input.update(cx, |i, cx| i.set_content(text(&command["role"]), cx));
+                String::new()
+            }
+            "rolePrompt" => {
+                let name = text(&command["role"]);
+                if let Some(project) = self.vibe.state().selected() {
+                    input.update(cx, |i, cx| {
+                        i.set_content(text(&project.settings["roles"][name]["prompt"]), cx)
+                    });
+                }
+                format!("{name}\n{}", t("vibe.role_prompt_note"))
+            }
             _ => text(&command["context"]).to_owned(),
         };
         self.vibe.prompt = Some(Prompt {
@@ -1209,12 +1223,19 @@ impl Desktop {
             || f.folder_request.is_some()
             || f.sessions.is_some()
             || input.is_composing()
-            || (!f.hint.is_empty() && input.content.trim().is_empty())
+            || (!f.hint.is_empty()
+                && input.content.trim().is_empty()
+                && f.command["op"] != "rolePrompt")
+            || f.role_error(self.vibe.state(), cx).is_some()
         {
             return;
         }
         let mut q = f.command;
-        if q["op"] == "install" && f.generation != self.vibe.generation(&f.host) {
+        if matches!(
+            text(&q["op"]),
+            "install" | "addRole" | "renameRole" | "rolePrompt"
+        ) && f.generation != self.vibe.generation(&f.host)
+        {
             self.vibe.prompt = None;
             self.snackbar.show_snackbar(t("vibe.stale"));
             return;
@@ -1251,6 +1272,14 @@ impl Desktop {
             self.vibe.close_setup();
         }
         match text(&q["op"]) {
+            "addRole" => {
+                if self.vibe.state().version != f.version {
+                    self.snackbar.show_snackbar(t("vibe.stale"));
+                    return;
+                }
+                self.vibe.picker = format!("add:{}", text(&q["text"]).trim());
+                self.vibe.open_setup(Models);
+            }
             "discard" => self.discard_vibe(&q, cx),
             "comment" => self.add_comment(&q, cx),
             "auto" => {
@@ -1733,6 +1762,14 @@ impl Desktop {
                 } else if !f.hint.is_empty() {
                     prompt = prompt.child(f.input.clone());
                 }
+                if let Some(error) = f.role_error(self.vibe.state(), cx) {
+                    prompt = prompt.child(div().text_color(rgb(p.danger)).child(error));
+                }
+                let confirm = match text(&f.command["op"]) {
+                    "addRole" => t("vibe.choose"),
+                    "rolePrompt" => t("common.save"),
+                    _ => &f.label,
+                };
                 prompt = prompt.child(
                     row()
                         .flex_wrap()
@@ -1741,11 +1778,13 @@ impl Desktop {
                             self.vbtn("v-no", t("vibe.cancel"), cx, |s, _, _| s.vibe.prompt = None),
                         )
                         .child(
-                            self.vbtn("v-yes", f.label.clone(), cx, |s, _, cx| s.confirm_vibe(cx))
-                                .bg(rgb(p.selection))
-                                .when(f.hooks.as_ref().is_some_and(|h| !h.install), |button| {
-                                    button.text_color(rgb(p.danger))
-                                }),
+                            self.vbtn("v-yes", confirm.to_owned(), cx, |s, _, cx| {
+                                s.confirm_vibe(cx)
+                            })
+                            .bg(rgb(p.selection))
+                            .when(f.hooks.as_ref().is_some_and(|h| !h.install), |button| {
+                                button.text_color(rgb(p.danger))
+                            }),
                         ),
                 );
             }

@@ -216,20 +216,24 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
             m.ProjectFolderDialog(folders)
             return@let
         }
+        val roleError = prompt.roleError?.invoke(m.response.text)
         AlertDialog(onDismissRequest = { m.prompt = null }, title = { Text(prompt.label) },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (prompt.context.isNotEmpty()) Text(prompt.context)
-                if (prompt.hint.isNotEmpty()) OutlinedTextField(m.response, { m.response = it }, placeholder = { Text(prompt.hint) })
+                if (prompt.hint.isNotEmpty()) OutlinedTextField(m.response, { m.response = it },
+                    singleLine = prompt.roleError != null, placeholder = { Text(prompt.hint) })
+                if (roleError != null && m.response.text.isNotEmpty()) Text(roleError, color = MaterialTheme.colorScheme.error)
                 if (folders != null) {
                     BorderedButton({ m.browseFolders(folders) }, Modifier.fillMaxWidth()) { Text(t("vibe.pick_folder")) }
                     BorderedButton({ m.pickSession(folders) }, Modifier.fillMaxWidth()) { Text(t("vibe.import_session")) }
                 }
             } }, confirmButton = { BorderedButton({
-                if (m.response.composition == null) {
+                if (m.response.composition == null || prompt.roleError != null) {
                     if (folders == null) m.prompt = null
                     prompt.confirm(m.response.text)
                 }
-            }, enabled = prompt.hint.isEmpty() || m.response.text.isNotBlank()) { Text(prompt.label) } },
+            }, enabled = if (prompt.roleError != null) roleError == null else
+                prompt.hint.isEmpty() || m.response.text.isNotBlank()) { Text(prompt.action) } },
             dismissButton = { BorderedButton({ m.prompt = null }) { Text(t("common.cancel")) } })
     }
 }

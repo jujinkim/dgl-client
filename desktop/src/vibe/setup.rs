@@ -67,7 +67,12 @@ impl Panel {
             && !self.picker.starts_with("task:")
         {
             self.open_setup(Settings);
-            self.restore_control = Some(format!("v-picker-{}", self.picker).into());
+            let picker = if self.picker.starts_with("add:") {
+                "add"
+            } else {
+                &self.picker
+            };
+            self.restore_control = Some(format!("v-picker-{picker}").into());
         } else if let Some(menu) = self.menu.take() {
             self.leave_project_menu(menu);
         } else {
@@ -286,15 +291,24 @@ impl Desktop {
             }
         }
         let state = self.vibe.target_state();
-        let heading = match state.selected().filter(|_| panel != Projects) {
-            _ if self.vibe.menu.is_some() => self.project_heading(t(name)),
-            Some(project) => format!(
+        let role = self
+            .vibe
+            .picker
+            .strip_prefix("add:")
+            .or_else(|| self.vibe.picker.strip_prefix("role:"));
+        let heading = if let Some(role) = role.filter(|_| panel == Models) {
+            format!("{}  ·  {role}", t(name))
+        } else if self.vibe.menu.is_some() {
+            self.project_heading(t(name))
+        } else if let Some(project) = state.selected().filter(|_| panel != Projects) {
+            format!(
                 "{}  ·  {} / {}",
                 t(name),
                 self.host_label(self.vibe.target_host()),
                 project.name
-            ),
-            None => t(name).to_owned(),
+            )
+        } else {
+            t(name).to_owned()
         };
         let header = (!anchored).then(|| {
             toolbar(p)

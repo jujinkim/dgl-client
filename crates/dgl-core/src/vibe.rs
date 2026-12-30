@@ -15,6 +15,9 @@ mod question;
 pub use question::{Choice, QuestionAnswer, QuestionForm};
 mod request;
 pub use request::{MAX_FALLBACKS, aside};
+#[path = "../../dgl-vibe/src/role.rs"]
+mod role;
+pub use role::{valid_name as valid_role_name, valid_prompt as valid_role_prompt};
 mod timing;
 mod usage;
 use crate::i18n::t;
@@ -1878,6 +1881,67 @@ mod tests {
         let request = state.prepare(&remove).unwrap();
         assert_eq!(request["confirmed"], true);
         assert_eq!(request["settings"]["roles"], json!({}));
+    }
+
+    #[test]
+    fn role_edits_preserve_other_fields_and_cannot_overwrite_or_recreate_roles() {
+        let model = json!({"agent":"Codex","model":"test","effort":"high"});
+        let mut state: VibeHostOverview = serde_json::from_value(json!({
+            "installed":true, "project":"p",
+            "projects":[{"id":"p","revision":3,"settings":{"main":model,"roles":{"QA":model}}}],
+            "agents":[{"agent":"Codex","active":true,"models":{"test":["high"]}}]
+        }))
+        .unwrap();
+        let add = |name: &str| json!({"op":"model","picker":"add","profile":model,"text":name});
+        for name in [" QA ", " ", "a\nb", &"글".repeat(49)] {
+            assert_eq!(state.prepare(&add(name)), Err(Error::InvalidArgument));
+        }
+        let edit = |op: &str, name: &str, text: &str| json!({"op":op,"role":name,"text":text});
+        let replace = |name: &str| {
+            json!({"op":"model","picker":format!("role:{name}"),
+            "profile":{"agent":"Codex","model":"test","effort":""}})
+        };
+        let apply = |s: &mut VibeHostOverview, input: Value| {
+            let next = s.prepare(&input).unwrap();
+            assert_eq!(next["op"], "settings");
+            assert_eq!(next["projectRevision"], 3);
+            assert_eq!(next["settings"]["main"], model);
+            s.projects[0].settings = next["settings"].clone();
+        };
+        apply(&mut state, add(" Review "));
+        assert_eq!(
+            state.prepare(&edit("renameRole", "Review", "QA")),
+            Err(Error::InvalidArgument)
+        );
+        assert!(
+            state
+                .prepare(&edit("rolePrompt", "Review", &"a".repeat(257)))
+                .is_err()
+        );
+        apply(
+            &mut state,
+            edit("rolePrompt", "Review", "  Check retries  "),
+        );
+        apply(&mut state, edit("renameRole", "Review", " 검토 "));
+        assert_eq!(
+            state.prepare(&replace("Review")),
+            Err(Error::StaleGeneration)
+        );
+        assert_eq!(
+            state.prepare(&edit("rolePrompt", "Review", "x")),
+            Err(Error::StaleGeneration)
+        );
+        let mut expected = model.clone();
+        expected["prompt"] = "Check retries".into();
+        assert_eq!(state.projects[0].settings["roles"]["검토"], expected);
+        apply(&mut state, replace("검토"));
+        expected["effort"] = "".into();
+        assert_eq!(state.projects[0].settings["roles"]["검토"], expected);
+        apply(&mut state, edit("rolePrompt", "검토", "  "));
+        assert_eq!(
+            state.projects[0].settings["roles"],
+            json!({"QA":model,"검토":replace("검토")["profile"]})
+        );
     }
 
     #[test]

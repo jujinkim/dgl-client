@@ -13,7 +13,7 @@ pub use worker::worker;
 
 use crate::{
     common::*,
-    git, metrics, observer, providers,
+    git, metrics, observer, providers, role,
     store::{self, Event, event, mark_notes, notes},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,9 +80,23 @@ pub fn validate_settings(db: &Db, key: &str, settings: &Value, previous: &Value)
     let roles = settings["roles"].as_object().ok_or(Problem("invalid"))?;
     require(roles.len() <= 32, "invalid")?;
     for (name, p) in roles {
-        label(&json!(name), 48)?;
-        if previous["roles"].get(name) != Some(p) {
-            validate(db, p, &checked)?;
+        let old = &previous["roles"][name];
+        if old.is_null() {
+            require(role::valid_name(name), "invalid")?;
+        }
+        if let Some(prompt) = p.get("prompt") {
+            require(prompt.as_str().is_some_and(role::valid_prompt), "invalid")?;
+        }
+        let profile = role::profile(p);
+        // Editing guidance or renaming an existing role makes no new model choice.
+        let renamed = old.is_null()
+            && previous["roles"].as_object().is_some_and(|before| {
+                before
+                    .iter()
+                    .any(|(key, value)| !roles.contains_key(key) && value == p)
+            });
+        if !renamed && (old.is_null() || profile != role::profile(old)) {
+            validate(db, &profile, &checked)?;
         }
     }
     let fallback = settings["fallback"].as_array().ok_or(Problem("invalid"))?;
@@ -127,7 +141,7 @@ fn participants(db: &Db, project: &str, settings: &Value) -> Result<Broken> {
     let mut broken = Broken::new();
     if settings.flag("orchestrate") {
         for (role, p) in settings["roles"].as_object().ok_or(Problem("invalid"))? {
-            match validate(db, p, &checked) {
+            match validate(db, &role::profile(p), &checked) {
                 Err(Problem("busy")) => return Err(Problem("busy")),
                 Ok(()) | Err(Problem("unchecked")) => (),
                 Err(err) => {

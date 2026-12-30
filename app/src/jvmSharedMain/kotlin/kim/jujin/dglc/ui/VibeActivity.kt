@@ -440,17 +440,12 @@ private fun VibeMemory.archiveAction(): () -> Unit {
                             VAction("${t("vibe.main")}  ${config.getField("main").profile()}",
                                 modifier = Modifier.weight(1f), maxLines = 2) { pick("main") }
                         }
-                        (config.getField("roles") as? JsonObject)?.forEach { (name, value) ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
-                                AgentLogo(value.str("agent"))
-                                VAction("$name · ${value.profile()}", modifier = Modifier.weight(1f), maxLines = 2) { pick("role:$name") }
-                                VAction(t("vibe.delete"), style = VActionStyle.Danger) {
-                                    confirm("vibe.delete", command("removeRole", "role" to name), name)
-                                }
-                            }
+                        val roles = (config.getField("roles") as? JsonObject).orEmpty()
+                        roles.forEach { (name, value) -> RoleRow(name, value) }
+                        if (roles.size >= 32) VLabel(t("vibe.role_limit"))
+                        else VAction(t("vibe.add_role")) {
+                            confirm("vibe.add_role", command("addRole"), hint = t("vibe.role"))
                         }
-                        VAction(t("vibe.add_role")) { pick("add") }
                         FallbackSettings(config)
                     }
                     VibeCategory.Collaboration, VibeCategory.Git -> {
@@ -471,6 +466,33 @@ private fun VibeMemory.archiveAction(): () -> Unit {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable private fun VibeMemory.RoleRow(name: String, role: JsonElement) {
+    VGroup {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+            AgentLogo(role.str("agent"))
+            Column(Modifier.weight(1f)) {
+                Text(name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(role.profile(), fontSize = 13.sp, lineHeight = 18.sp)
+            }
+        }
+        role.str("prompt").takeIf { it.isNotEmpty() }?.let { VLabel(it) }
+        FlowRow(Modifier.fillMaxWidth()) {
+            VAction(t("vibe.rename")) {
+                confirm("vibe.rename", command("renameRole", "role" to name), hint = t("vibe.role"))
+            }
+            VAction(t("vibe.change_model")) { pick("role:$name") }
+            VAction(t("vibe.role_prompt")) {
+                confirm("vibe.role_prompt", command("rolePrompt", "role" to name),
+                    "$name\n${t("vibe.role_prompt_note")}", t("vibe.role_prompt_hint"))
+            }
+            VAction(t("vibe.delete"), style = VActionStyle.Danger) {
+                confirm("vibe.delete", command("removeRole", "role" to name), name)
             }
         }
     }
@@ -550,12 +572,12 @@ private fun VibeMemory.archiveAction(): () -> Unit {
         for (level in listOf("") + levels) VAction(level.ifEmpty {
             if (levels.isEmpty()) t("vibe.use_model") else t("vibe.default")
         }) {
-            chooseProfile(buildJsonObject {
+            val profile = buildJsonObject {
                 put("agent", agent)
                 put("model", model)
                 put("effort", level)
-            })
-            dismissPopup()
+            }
+            if (chooseProfile(profile)) dismissPopup()
         }
     }
     HorizontalDivider()

@@ -198,7 +198,7 @@ fn finish_plan(db: &Db, job: &Value, answer: &str, settings: &Value) -> Result<O
             step,
             "work",
             spec,
-            &settings["roles"][spec.s("role")],
+            &role::profile(&settings["roles"][spec.s("role")]),
             if waiting { "proposed" } else { "queued" },
         )?;
     }

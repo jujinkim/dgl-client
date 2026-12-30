@@ -3,6 +3,28 @@ use super::activity::section;
 use super::team::agent_label;
 use super::*;
 
+impl Prompt {
+    pub(super) fn role_error(&self, state: &VibeHostOverview, cx: &App) -> Option<&'static str> {
+        let value = self.input.read(cx).content.trim();
+        match text(&self.command["op"]) {
+            "rolePrompt" => (!valid_role_prompt(value)).then(|| t("vibe.role_prompt_hint")),
+            "addRole" | "renameRole" => {
+                let roles = state.selected()?.settings["roles"].as_object()?;
+                if self.command["op"] == "addRole" && roles.len() >= 32 {
+                    Some(t("vibe.role_limit"))
+                } else if !value.is_empty() && !valid_role_name(value) {
+                    Some(t("vibe.role_invalid"))
+                } else if self.command["role"] != value && roles.contains_key(value) {
+                    Some(t("vibe.role_duplicate"))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Every word has to appear in the name of the agent or the model.
 fn matching<'a>(agent: &'a VibeAgent, query: &str) -> Vec<(&'a String, &'a Vec<String>)> {
     agent
@@ -17,6 +39,68 @@ fn matching<'a>(agent: &'a VibeAgent, query: &str) -> Vec<(&'a String, &'a Vec<S
 }
 
 impl Desktop {
+    pub(super) fn role_row(&self, name: &str, role: &Value, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let picker = format!("role:{name}");
+        let guidance = text(&role["prompt"]);
+        let label = format!("{name}  ·  {}", profile(role));
+        group(p)
+            .p_2()
+            .gap_1()
+            .child(
+                row().children(self.logo(text(&role["agent"]), 16.)).child(
+                    title(label.clone())
+                        .id(SharedString::from(format!("v-role-{name}")))
+                        .native_tooltip(label),
+                ),
+            )
+            .when(!guidance.is_empty(), |d| {
+                d.child(
+                    div()
+                        .truncate()
+                        .text_color(rgb(p.muted))
+                        .child(guidance.to_owned()),
+                )
+            })
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(self.ask(
+                        format!("v-role-rename-{name}"),
+                        t("vibe.rename"),
+                        t("vibe.role"),
+                        json!({"op":"renameRole","role":name}),
+                        cx,
+                    ))
+                    .child(self.vbtn(
+                        format!("v-picker-{picker}"),
+                        t("vibe.change_model"),
+                        cx,
+                        move |s, _, _| {
+                            s.vibe.picker = picker.clone();
+                            s.vibe.open_setup(Models)
+                        },
+                    ))
+                    .child(self.ask(
+                        format!("v-role-prompt-{name}"),
+                        t("vibe.role_prompt"),
+                        t("vibe.role_prompt_hint"),
+                        json!({"op":"rolePrompt","role":name}),
+                        cx,
+                    ))
+                    .child(
+                        self.ask(
+                            format!("v-drop-{name}"),
+                            t("vibe.delete"),
+                            "",
+                            json!({"op":"removeRole","role":name,"context":name}),
+                            cx,
+                        )
+                        .text_color(rgb(p.danger)),
+                    ),
+            )
+    }
+
     pub(super) fn model_picker(&self, s: &VibeHostOverview, cx: &mut Context<Self>) -> Div {
         let v = &self.vibe;
         let p = self.palette;
@@ -159,6 +243,10 @@ impl Desktop {
         let mut choices = row().max_w_full().flex_wrap();
         for effort in std::iter::once("").chain(levels.iter().map(String::as_str)) {
             let mut q = json!({"op":"model","picker":v.picker,"profile":{"agent":agent,"model":name,"effort":effort}});
+            if let Some(role) = v.picker.strip_prefix("add:") {
+                q["picker"] = "add".into();
+                q["text"] = role.into();
+            }
             if let Some(ticket) = assignment {
                 q["approval"] = ticket.id.clone().into();
                 q["revision"] = ticket.revision.into();
@@ -171,16 +259,7 @@ impl Desktop {
             } else {
                 effort
             };
-            choices = choices.child(
-                if v.picker == "add" {
-                    self.vbtn(id, label.to_string(), cx, move |s, _, cx| {
-                        s.form(t("vibe.add_role"), t("vibe.role"), q.clone(), cx)
-                    })
-                } else {
-                    self.cmd(id, label.to_string(), q, cx)
-                }
-                .min_w(px(60.)),
-            );
+            choices = choices.child(self.cmd(id, label.to_string(), q, cx).min_w(px(60.)));
         }
         row()
             .flex_wrap()

@@ -45,7 +45,20 @@ internal fun JsonElement?.str(key: String) = (getField(key) as? JsonPrimitive)?.
 internal fun JsonElement?.profile() = listOf("agent","model","effort").map(::str).filter(String::isNotEmpty).joinToString(" · ")
 internal data class VibePrompt(val label: String, val hint: String, val context: String, val confirm: (String) -> Unit,
                               val folders: ProjectFolders? = null, val sessions: SessionImport? = null,
-                              val hooks: HookReview? = null, val question: QuestionKey? = null)
+                              val hooks: HookReview? = null, val question: QuestionKey? = null,
+                              val action: String = label, val roleError: ((String) -> String?)? = null)
+
+private fun roleInputError(op: String, name: String, roles: JsonElement?, value: String): String? {
+    val text = value.trim()
+    val length = text.codePointCount(0, text.length)
+    val control = text.any(Char::isISOControl)
+    return when {
+        op == "rolePrompt" -> if (length > 256 || control) t("vibe.role_prompt_hint") else null
+        length !in 1..48 || control -> t("vibe.role_invalid")
+        name != text && roles.getField(text) != null -> t("vibe.role_duplicate")
+        else -> null
+    }
+}
 internal data class VibePlace(
     val screen: VibeScreen,
     val host: String,
@@ -388,13 +401,13 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         if (overview.conversation.isEmpty()) setInitialOption("orchestrate", JsonPrimitive(level))
         else submit(command("orchestrate", "level" to level), version)
     }
-    fun chooseProfile(profile: JsonObject) {
+    fun chooseProfile(profile: JsonObject): Boolean {
         if (picker == "chat" && overview.conversation.isEmpty()) {
             setInitialOption("profile", profile)
-            return
+            return true
         }
-        val request = modelRequest(profile) ?: run { warning = t("vibe.stale"); return }
-        if (picker == "add") confirm("vibe.add_role", request, hint = t("vibe.role")) else submit(request)
+        val request = modelRequest(profile) ?: run { warning = t("vibe.stale"); return false }
+        return submit(request) != null
     }
     val documents = mutableStateMapOf<Pair<String,String>, VibeBuffer>()
     val active = mutableStateMapOf<String,String>()
@@ -452,6 +465,8 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
 
     fun modelRequest(profile: JsonObject): JsonObject? {
         if (staleAssignment) return null
+        if (picker.startsWith("add:")) return command("model", "picker" to "add",
+            "profile" to profile, "text" to picker.substringAfter(':'))
         val ticket = assignment.takeIf { picker.startsWith("task:") }
         return command("model", "picker" to picker, "profile" to profile,
             "approval" to ticket?.id, "revision" to ticket?.revision)
@@ -687,24 +702,50 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
         val selected = host
         val client = source(host)
         val generation = client?.generation
+        val op = q.str("op")
+        val role = q.str("role")
+        val roles = project?.settings.getField("roles")
+        val editingRole = op in setOf("addRole", "renameRole", "rolePrompt")
         ask(t(label), hint, context) { value ->
             if (host != selected || client == null || source(host) !== client || client.generation != generation) {
                 warning = t("vibe.stale")
                 return@ask
             }
-            // Finishing a different agent's check does not invalidate the reviewed choice.
-            val agent = q.str("agent").ifEmpty { q.getField("profile").str("agent") }
-            val version = if (q.str("op") in setOf("hook", "model", "removeRole") &&
-                original.checkingAgents != overview.checkingAgents &&
+            // A role edit survives chat progress only while the reviewed project is unchanged.
+            val agent = q.str("agent")
+            val refresh = when {
+                editingRole -> overview.connected && overview.installed && project != null && !loadingPage
+                op == "hook" || op == "removeRole" -> original.checkingAgents != overview.checkingAgents &&
+                    original.agents.find { it.agent == agent } == overview.agents.find { it.agent == agent }
+                else -> false
+            }
+            val version = if (refresh &&
                 original.project == overview.project && original.conversation == overview.conversation &&
-                original.projects.find { it.id == original.project } == project &&
-                original.agents.find { it.agent == agent } == overview.agents.find { it.agent == agent })
+                original.projects.find { it.id == original.project } == project)
                 overview.version else original.version
+            if (op == "addRole") {
+                if (version != overview.version || roleInputError(op, role, roles, value) != null) {
+                    warning = t("vibe.stale")
+                    return@ask
+                }
+                picker = "add:${value.trim()}"
+                go(VibeScreen.Models)
+                return@ask
+            }
             submit(buildJsonObject {
                 q.forEach { (k,v) -> put(k,v) }; put("confirmed", true)
                 hooks?.detailChoice?.let { put("detailed", it) }
                 if (hint.isNotEmpty()) put("text", value)
             }, version)
+        }
+        if (editingRole) {
+            val initial = if (op == "rolePrompt") roles.getField(role).str("prompt") else role
+            response = TextFieldValue(initial, TextRange(initial.length))
+            prompt = prompt?.copy(action = t(when (op) {
+                "addRole" -> "vibe.choose"
+                "rolePrompt" -> "common.save"
+                else -> label
+            }), roleError = { roleInputError(op, role, roles, it) })
         }
         if (hooks != null) prompt = prompt?.copy(hooks = hooks)
         if (q.str("op") == "decide") {

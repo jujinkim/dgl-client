@@ -194,7 +194,11 @@ private fun VibeImportItem.label() = when (kind) {
 internal fun importValue(value: JsonElement): String = when (value) {
     is JsonNull -> t("vibe.import_unset")
     is JsonPrimitive -> value.intOrNull?.let { "$it  ${t(levelName(it))}" } ?: value.content
-    else -> value.profile() + if (value.str("effort").isEmpty()) " · ${t("vibe.default")}" else ""
+    else -> buildString {
+        append(value.profile())
+        if (value.str("effort").isEmpty()) append(" · ${t("vibe.default")}")
+        if (value.str("prompt").isNotEmpty()) append("\n${t("vibe.role_prompt")} · ${value.str("prompt")}")
+    }
 }
 
 /** Read as one element, so the state is always heard together with both values. */

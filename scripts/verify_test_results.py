@@ -156,6 +156,7 @@ TESTS = {
                       'aShownTabOnTheSelectedTabsServerWindowDoesNotClaim',
                       'aWaitingClaimOfATabNowOnTheSelectedServerWindowDoesNotFire',
                       'vibeProjectSwitchesSubmitDirectlyOnlyWhenReadyAndRoleRemovalStillAsks',
+                      'vibeRoleNamesComeFirstAndModelSelectionReturnsToTheList',
                       'vibeHostRemovalForgetsPreviewsEvenAfterDisconnect',
                       'vibeSetupSavesOnlyAConfirmedChoiceBeforeConnecting',
                       'vibeRunnerOnlyUpdatesTheSelectedCurrentHostAndOffersManualRetry',

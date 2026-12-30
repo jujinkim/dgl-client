@@ -295,7 +295,8 @@ import kim.jujin.dglc.ui.VibeScreen.*
                         panel == Usage -> "vibe.usage"
                         panel == Team -> "vibe.orchestrate"
                         else -> "vibe.manage_projects"
-                    }),
+                    }) + if (modelsOverSettings && (picker.startsWith("role:") || picker.startsWith("add:")))
+                        " · ${picker.substringAfter(':')}" else "",
                         Modifier.weight(1f),fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                     if (panel == Usage) VIcon(UiIcons.refresh,t("vibe.refresh")) { refreshUsage(usageHost ?: host) }
                     VIcon(UiIcons.close,t("common.close"),click=::closePopup)

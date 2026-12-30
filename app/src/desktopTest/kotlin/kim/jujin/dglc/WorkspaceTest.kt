@@ -924,6 +924,80 @@ class WorkspaceTest {
         assertEquals(command("removeRole", "role" to "review", "confirmed" to true).toString(), client.requests.last())
     }
 
+    @Test fun vibeRoleNamesComeFirstAndModelSelectionReturnsToTheList() {
+        val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        val config = vibeJson.parseToJsonElement(
+            """{"roles":{"QA":{"agent":"Codex","model":"fixture","effort":"","prompt":"Check retries"}}}""")
+        val ready = VibeHostOverview(connected = true, installed = true, project = "p",
+            projects = listOf(VibeProject("p", settings = config)),
+            agents = listOf(VibeAgent("Claude", active = true, models = mapOf("other" to listOf("low")))))
+        view.accept(view.host, ready)
+        view.go(VibeScreen.Chat)
+        view.showCategory(VibeCategory.ModelsRoles)
+        fun click(label: String) {
+            inspectVibePanel(320, 640, content = { view.AgentSettings({}, narrow = true) }) { nodes ->
+                val button = nodes.vibeControl(label)
+                assertTrue(button.boundsInRoot.right <= 320 && button.boundsInRoot.bottom <= 640)
+                assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+        }
+        fun enter(text: String) {
+            val form = assertNotNull(view.prompt)
+            assertNull(form.roleError!!.invoke(text))
+            view.prompt = null
+            form.confirm(text)
+        }
+        click(t("vibe.add_role"))
+        assertEquals(VibeScreen.Settings, view.popup)
+        val error = assertNotNull(view.prompt?.roleError)
+        assertNotNull(error(" QA "))
+        assertNotNull(error(" "))
+        assertNotNull(error("글".repeat(49)))
+        enter(" Review ")
+        assertTrue(view.modelsOverSettings)
+        assertTrue(client.requests.isEmpty())
+        view.back()
+        click(t("vibe.add_role"))
+        assertTrue(view.response.text.isEmpty())
+        enter(" Review ")
+        click("low")
+        assertNull(view.prompt)
+        assertEquals(VibeScreen.Settings, view.popup)
+        assertEquals(VibeCategory.ModelsRoles, view.category)
+        val add = vibeJson.parseToJsonElement(client.requests.single())
+        assertEquals("add", add.str("picker"))
+        assertEquals("Review", add.str("text"))
+        assertEquals("low", add.getField("profile").str("effort"))
+        view.accept(view.host, ready)
+        click(t("vibe.rename"))
+        assertEquals("QA", view.response.text)
+        enter("Tester")
+        assertEquals("renameRole", vibeJson.parseToJsonElement(client.requests.last()).str("op"))
+        view.accept(view.host, ready)
+        click(t("vibe.role_prompt"))
+        assertEquals("Check retries", view.response.text)
+        assertNotNull(view.prompt?.roleError?.invoke("글".repeat(257)))
+        view.accept(view.host, ready.copy(version = ready.version + 1))
+        enter("")
+        assertEquals(JsonPrimitive(""), vibeJson.parseToJsonElement(client.requests.last()).getField("text"))
+        val saved = client.requests.size
+        view.accept(view.host, ready)
+        click(t("vibe.rename"))
+        view.accept(view.host, ready.copy(version = ready.version + 1,
+            projects = listOf(ready.projects.single().copy(revision = 1))))
+        enter("Late edit")
+        assertEquals(saved, client.requests.size)
+        assertEquals(t("vibe.stale"), view.warning)
+        view.accept(view.host, ready)
+        click(t("vibe.change_model"))
+        click("low")
+        assertEquals("role:QA", vibeJson.parseToJsonElement(client.requests.last()).str("picker"))
+        assertEquals(VibeScreen.Settings, view.popup)
+    }
+
     @Test fun vibeSetupSavesOnlyAConfirmedChoiceBeforeConnecting() = runBlocking {
         withModel { model, created ->
             val host = HostProfile("lab", "Lab", "example.test", username = "test")

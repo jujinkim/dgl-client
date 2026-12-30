@@ -11,6 +11,7 @@ mod observer;
 mod process;
 mod providers;
 mod question;
+mod role;
 mod store;
 
 use common::*;

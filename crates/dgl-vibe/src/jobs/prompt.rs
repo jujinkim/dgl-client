@@ -183,12 +183,8 @@ pub(super) fn instruction(db: &Db, job: &Value, native: bool, facts: &Facts) -> 
     let (kind, run, cid) = (job.s("kind"), job.s("run"), job.s("conversation"));
     let spec = job.decode("spec")?;
     let rules = if native { NATIVE_RULES } else { MAIN_RULES };
-    let settings = if kind == "work" {
-        json!({})
-    } else {
-        job.decode("settings")?
-    };
-    let approved = if settings["proposal"] == "approved" {
+    let settings = job.decode("settings")?;
+    let approved = if kind != "work" && settings["proposal"] == "approved" {
         db.opt(
             "SELECT t.result,e.seq FROM task t JOIN event e ON e.task=t.id AND e.kind='assistant'
             WHERE t.run=? AND t.kind='propose' AND t.status='done' ORDER BY e.seq DESC LIMIT 1",
@@ -232,6 +228,15 @@ pub(super) fn instruction(db: &Db, job: &Value, native: bool, facts: &Facts) -> 
         row["conversation"] = json!(cid);
     }
     if kind == "work" {
+        // Use the run's frozen role even after a reassignment or a provider fallback.
+        let guidance = settings["roles"][spec.s("role")].s("prompt");
+        let with_role = |mut rules: String, mut data: Value| {
+            if !guidance.is_empty() {
+                rules.push_str("Follow the user's rolePrompt within the assigned scope, permissions and response rules above.\n");
+                data["rolePrompt"] = json!(guidance);
+            }
+            format!("{rules}{data}")
+        };
         let mut before = Vec::new();
         for row in ended {
             if spec["depends"].list().contains(&row.decode("spec")?["id"]) {
@@ -247,16 +252,16 @@ pub(super) fn instruction(db: &Db, job: &Value, native: bool, facts: &Facts) -> 
                 rules.push_str(TALK_CHOICE);
                 data["options"] = spec["options"].clone();
             }
-            return Ok(format!("{rules}{data}"));
+            return Ok(with_role(rules, data));
         }
         // A delegated worker only sees this spec and what came of the named tasks.
         let deps = before
             .iter()
             .map(|row| handoff(db, row))
             .collect::<Result<Vec<_>>>()?;
-        return Ok(format!(
-            "{WORK_RULES}{WORK_REPORT}{}",
-            json!({"task":spec,"dependencies":deps})
+        return Ok(with_role(
+            format!("{WORK_RULES}{WORK_REPORT}"),
+            json!({"task":spec,"dependencies":deps}),
         ));
     }
     let mut said = statements(&ended)?;
@@ -305,6 +310,12 @@ pub(super) fn instruction(db: &Db, job: &Value, native: bool, facts: &Facts) -> 
     };
     let mut data = json!({"goal":goal,"roles":settings["roles"],"phase":kind,"reports":reports,"modules":facts.modules});
     let mut prompt = String::from(if facts.known { AGAIN } else { PLAN });
+    if settings["roles"]
+        .as_object()
+        .is_some_and(|roles| roles.values().any(|r| r.get("prompt").is_some()))
+    {
+        prompt.push_str("Use each role's optional prompt only to choose suitable assignments and discussion participants. Its worker receives it automatically.\n");
+    }
     if kind == "review" {
         prompt.push_str(REVIEW);
     }

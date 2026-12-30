@@ -285,6 +285,39 @@ fn malformed_initial_options_and_flags_never_grant_more_access() -> Result<()> {
 }
 
 #[test]
+fn guidance_belongs_only_to_roles_and_edits_keep_unavailable_models() -> Result<()> {
+    let f = Fixture::new()?;
+    let save = |rev, s: &Value| {
+        change(
+            &f.db,
+            json!({"op":"settings","settings":s,"projectRevision":rev}),
+        )
+    };
+    let mut config = settings();
+    config["main"]["prompt"] = json!("unexpected");
+    assert_eq!(save(0, &config), Err(Problem("model")));
+    config = settings();
+    for invalid in [json!(3), json!("a\nb"), json!("입".repeat(257))] {
+        config["roles"]["builder"]["prompt"] = invalid;
+        assert_eq!(save(0, &config), Err(Problem("invalid")));
+    }
+    f.db.execute("DELETE FROM agent_profile WHERE agent='Claude'", [])?;
+    config["roles"]["builder"]["prompt"] = json!("입".repeat(256));
+    save(0, &config)?;
+    let builder = config["roles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("builder")
+        .unwrap();
+    config["roles"]["developer"] = builder;
+    save(1, &config)?;
+    assert_eq!(f.project()?.decode("settings")?, config);
+    config["roles"]["developer"]["model"] = json!("new");
+    assert_eq!(save(2, &config), Err(Problem("unchecked")));
+    Ok(())
+}
+
+#[test]
 fn old_client_keeps_new_settings_and_bad_profile_rolls_back_whole_change() -> Result<()> {
     let f = Fixture::new()?;
     let mut revised = settings();

@@ -53,6 +53,58 @@ fn decision(ticket: &Value, answer: bool) -> Value {
 }
 
 #[test]
+fn role_guidance_is_frozen_and_scoped_to_the_assigned_work_or_discussion() -> Result<()> {
+    for discuss in [false, true] {
+        let f = Fixture::new()?;
+        let db = &f.db;
+        let mut config = settings();
+        let guidance = "Check \"input\" handling first.";
+        config["roles"]["reader"]["prompt"] = json!(guidance);
+        db.execute("UPDATE project SET settings=?", [config.to_string()])?;
+        let chat = f.chat("c", 2)?;
+        write(db, || {
+            submit(
+                db,
+                &f.project()?,
+                &chat,
+                &json!("goal"),
+                Submission {
+                    yolo: true,
+                    ..Default::default()
+                },
+            )
+        })?;
+        db.execute("UPDATE project SET settings=?", [settings().to_string()])?;
+        let input = |job: &Value| -> Result<Value> {
+            let text = prompt::instruction(db, job, false, &Default::default())?;
+            Ok(serde_json::from_str(text.lines().last().unwrap()).unwrap())
+        };
+        let main = take(db)?;
+        assert_eq!(input(&main)?["roles"]["reader"]["prompt"], guidance);
+        let answer = if discuss {
+            json!({"discuss":{"topic":"q","roles":["reader","builder"],"turns":1}})
+        } else {
+            let mut second = task("b", &[]);
+            second["role"] = json!("builder");
+            json!({"tasks":[task("a",&[]),second]})
+        };
+        finish(db, &main, &answer.to_string())?;
+        for _ in 0..2 {
+            let job = take(db)?;
+            let data = input(&job)?;
+            assert!(job.decode("profile")?.get("prompt").is_none());
+            if job.decode("spec")?["role"] == "reader" {
+                assert_eq!(data["rolePrompt"], guidance);
+            } else {
+                assert!(data.get("rolePrompt").is_none());
+            }
+            finish(db, &job, "completed")?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn limits_apply_even_with_yolo_and_count_previous_rounds() -> Result<()> {
     for (parallel, n, limit) in [(3, 16, false), (3, 17, true), (4, 1, true)] {
         let f = start(1, true, false)?;
