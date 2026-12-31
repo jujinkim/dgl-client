@@ -5417,6 +5417,30 @@ fn runner_updates_need_a_selected_host_and_manual_retry_after_a_failed_attempt(
         assert!(!s.vibe.state().busy);
         cx.notify();
     });
+    // A newer runner asks for an app update. The downgrade is never automatic.
+    runner.runner_offer("99.99.99.99999");
+    view.update(ui, |s, cx| {
+        s.local.preferences.vibe_runner_auto_update = true;
+        s.vibe.tick = 0;
+        s.poll_vibe(cx);
+        assert!(!s.vibe.state().busy);
+        s.local.preferences.vibe_runner_auto_update = false;
+        cx.notify();
+    });
+    redraw(ui);
+    click(ui, "v-install");
+    view.update(ui, |s, cx| {
+        let f = s.vibe.prompt.take().unwrap();
+        assert_eq!(f.label, super::t("vibe.runner_downgrade"));
+        assert!(f.context.contains("99.99.99.99999"));
+        assert!(!s.vibe.state().busy);
+        cx.notify();
+    });
+    runner.runner_offer("0.0.0.1");
+    view.update(ui, |s, cx| {
+        s.vibe.tick = 0;
+        s.poll_vibe(cx);
+    });
     redraw(ui);
     click(ui, "v-runner-auto");
     let poll = |ui: &mut VisualTestContext| {

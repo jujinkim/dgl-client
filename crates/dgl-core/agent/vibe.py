@@ -194,8 +194,9 @@ def launch():
             if not matches(exe, size, sha):
                 if offered:
                     found = installed_version(exe, offered)
-                    if (found != header.get('expected') or
-                            (found not in ('', '?') and version(found) > offered)):
+                    # A newer build is fine only when the user saw that exact version
+                    # and chose to downgrade. It stays installed beside this one.
+                    if found != header.get('expected'):
                         reply(installed=False, installedVersion=found)
                         return
                 install(exe, sha, size, compressed)

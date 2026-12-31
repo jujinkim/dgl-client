@@ -530,6 +530,7 @@ impl Desktop {
                 if let Some(label) = state.runner_action() {
                     let host = v.target_host().to_owned();
                     let version = state.version;
+                    let newer = state.runner.as_ref().is_some_and(|r| r.installed_newer);
                     panel = panel.child(
                         fit(self
                             .vbtn("v-install", label, cx, move |s, _, cx| {
@@ -539,7 +540,14 @@ impl Desktop {
                                     s.form(label, "", json!({"op":"install"}), cx);
                                 }
                             })
-                            .bg(rgb(p.selection)))
+                            // Updating the app is the normal way out, so don't highlight a downgrade.
+                            .map(|b| {
+                                if newer {
+                                    b.text_color(rgb(p.muted))
+                                } else {
+                                    b.bg(rgb(p.selection))
+                                }
+                            }))
                         .px(px(GUTTER))
                         .py_3(),
                     );

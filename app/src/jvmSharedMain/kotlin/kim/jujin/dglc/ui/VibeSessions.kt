@@ -119,7 +119,7 @@ internal fun VibeMemory.importSession(dialog: SessionImport, page: VibeFolders, 
                 when {
                     !state.connected || state.busy -> item { Text(state.error.ifEmpty { t("files.loading") }) }
                     !state.installed -> item {
-                        Text(if (state.runnerAction == null) state.runnerNotice else state.runnerConsent)
+                        Text(if (state.runnerAction == null || state.runner?.installedNewer == true) state.runnerNotice else state.runnerConsent)
                         if (state.error.isNotEmpty() && state.error != state.runnerNotice)
                             Text(state.error, color = MaterialTheme.colorScheme.error)
                     }
@@ -154,7 +154,8 @@ internal fun VibeMemory.importSession(dialog: SessionImport, page: VibeFolders, 
             }
         },
         confirmButton = {
-            val action = state.runnerAction
+            // This button installs at once. A downgrade is rare and needs the setup screen's prompt.
+            val action = state.runnerAction.takeIf { state.runner?.installedNewer != true }
             if (action != null) {
                 BorderedButton({ if (dialog.current(this)) projectRequest(command("install", "confirmed" to true), state.version) }) {
                     Text(action)

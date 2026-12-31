@@ -1039,7 +1039,7 @@ class WorkspaceTest {
         view.bind(client)
         view.host = host.id
         val offered = vibeJson.decodeFromString<VibeHostOverview>("""{"version":1,"connected":true,
-            "runner":{"installedVersion":"1.2.3.9","bundledVersion":"1.2.3.10","canInstall":true,
+            "runner":{"installedVersion":"1.2.3.9","bundledVersion":"1.2.3.10","installedNewer":false,
             "updateAvailable":true,"canAutoUpdate":true}}""")
         val info = assertNotNull(offered.runner)
         withModel { model, created ->
@@ -1108,7 +1108,13 @@ class WorkspaceTest {
         stale.confirm("")
         assertEquals(2, client.requests.size)
         assertNull(offered.copy(installed = true).runnerAction)
-        assertNull(offered.copy(runner = info.copy(canInstall = false)).runnerAction)
+        assertEquals(tr("vibe.runner_update", "1.2.3.9", "1.2.3.10"), offered.runnerNotice)
+        val newer = offered.copy(runner = info.copy(installedVersion = "1.2.3.11", updateAvailable = false,
+            installedNewer = true, canAutoUpdate = false))
+        assertEquals(tr("vibe.runner_newer", "1.2.3.11", "1.2.3.10"), newer.runnerNotice)
+        assertEquals(t("vibe.runner_downgrade"), newer.runnerAction)
+        assertEquals(tr("vibe.runner_different", "1.2.3.10"), offered.copy(runner = info.copy(
+            installedVersion = "1.2.3.10", updateAvailable = false, canAutoUpdate = false)).runnerNotice)
         assertEquals(t("vibe.install"), offered.copy(runner = info.copy(installedVersion = "")).runnerAction)
         assertEquals(tr("vibe.runner_unknown", info.bundledVersion),
             offered.copy(runner = info.copy(installedVersion = "?")).runnerNotice)

@@ -1514,7 +1514,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '1.2.3.10')
         newer = self.previous(b'DGL-VIBE-RUNNER:1.2.3+12!')
         broken = self.previous(b'DGL-VIBE-RUNNER:bad!')
-        for expected in ('1.2.3.10', '1.2.3.12', ''):
+        for expected in ('1.2.3.10', ''):
             reply, _ = self.exchange(True, dict(header, expected=expected))
             self.assertEqual(reply, dict(installed=False, installedVersion='1.2.3.12'))
         self.assertFalse(self.exe.exists())
@@ -1523,6 +1523,14 @@ class BootstrapTest(unittest.TestCase):
         broken.unlink()
         self.assertTrue(self.exchange(True, header)[0]['installed'])
         self.assertTrue(prior.is_file())
+
+    def test_a_confirmed_downgrade_keeps_the_newer_build(self):
+        header = dict(self.header, version='1.2.3.11')
+        newer = self.previous(b'DGL-VIBE-RUNNER:1.2.3+12!')
+        self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '1.2.3.12')
+        self.assertTrue(self.exchange(True, dict(header, expected='1.2.3.12'))[0]['installed'])
+        self.assertTrue(newer.is_file())
+        self.assertTrue(self.exchange(header=header)[0]['installed'])
 
     def test_unknown_version_and_broken_install_require_explicit_repair(self):
         header = dict(self.header, version='1.2.3.4', expected='1.2.3.3')

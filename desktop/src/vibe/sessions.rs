@@ -232,7 +232,9 @@ impl Desktop {
                 );
             }
             items = items.child(div().flex_shrink_0().child(state.runner_notice()));
-            if let Some(label) = state.runner_action() {
+            // This button installs at once. A downgrade is rare and needs the setup screen's prompt.
+            let newer = state.runner.as_ref().is_some_and(|r| r.installed_newer);
+            if let Some(label) = state.runner_action().filter(|_| !newer) {
                 if state
                     .runner
                     .as_ref()

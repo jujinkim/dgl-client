@@ -32,7 +32,8 @@ pub struct VibeRunner {
     pub installed_version: String,
     pub bundled_version: String,
     pub update_available: bool,
-    pub can_install: bool,
+    /// The app is the outdated side. Only an explicit downgrade may install its copy.
+    pub installed_newer: bool,
     pub can_auto_update: bool,
 }
 
@@ -53,7 +54,7 @@ impl VibeRunner {
             .into(),
             bundled_version,
             update_available,
-            can_install: found.is_none_or(|v| v <= bundled),
+            installed_newer: found.is_some_and(|v| v > bundled),
             can_auto_update: update_available,
         }
     }
@@ -88,8 +89,7 @@ impl Board {
         }
         let offer = self.runner.as_ref().ok_or(Error::NotReady)?;
         let automatic = input["automatic"] == true;
-        if !offer.can_install || (automatic && (!offer.update_available || self.install_attempted))
-        {
+        if automatic && (!offer.update_available || self.install_attempted) {
             return Err(Error::NotReady);
         }
         let mut q = self.snapshot.prepare(input)?;
@@ -154,7 +154,7 @@ impl VibeHostOverview {
             return None;
         }
         match &self.runner {
-            Some(r) if !r.can_install => None,
+            Some(r) if r.installed_newer => Some(t("vibe.runner_downgrade")),
             Some(r) if !r.installed_version.is_empty() => Some(t("vibe.runner_reinstall")),
             None if !self.error.is_empty() => None,
             _ => Some(t("vibe.install")),
@@ -178,8 +178,8 @@ impl VibeHostOverview {
             "" => t("vibe.consent").into(),
             "?" => crate::tr!("vibe.runner_unknown", new),
             _ if r.update_available => crate::tr!("vibe.runner_update", old, new),
-            _ if r.can_install => crate::tr!("vibe.runner_different", new),
-            _ => crate::tr!("vibe.runner_newer", old, new),
+            _ if r.installed_newer => crate::tr!("vibe.runner_newer", old, new),
+            _ => crate::tr!("vibe.runner_different", old),
         }
     }
 }
@@ -210,24 +210,55 @@ mod tests {
             assert_eq!(version(text), None, "{text}");
         }
         let bundled = env!("CARGO_PKG_VERSION").replace('+', ".");
-        for (installed, manual, auto) in [
-            (json!(""), true, false),
-            (Value::Null, true, false),
-            (json!("broken"), true, false),
-            (json!("0.0.0.1"), true, true),
-            (json!(bundled), true, false), // another hash can only be repaired explicitly
-            (json!("99.99.99.99999"), false, false),
+        for (installed, newer, auto) in [
+            (json!(""), false, false),
+            (Value::Null, false, false),
+            (json!("broken"), false, false),
+            (json!("0.0.0.1"), false, true),
+            (json!(bundled), false, false), // another hash can only be repaired explicitly
+            (json!("99.99.99.99999"), true, false),
         ] {
             let runner = VibeRunner::offer("linux-aarch64", &installed);
-            assert_eq!(runner.can_install, manual);
+            assert_eq!(runner.installed_newer, newer);
             assert_eq!(runner.can_auto_update, auto);
             let wire = serde_json::to_value(&runner).unwrap();
             assert_eq!(wire["updateAvailable"], auto);
+            assert_eq!(wire["installedNewer"], newer);
             assert_eq!(wire["bundledVersion"], bundled);
             assert!(wire.get("target").is_none());
             if installed.is_null() || installed == "broken" {
                 assert_eq!(wire["installedVersion"], "?");
             }
+        }
+    }
+
+    #[test]
+    fn runner_notice_says_which_side_is_older() {
+        let bundled = env!("CARGO_PKG_VERSION").replace('+', ".");
+        for (installed, notice, action) in [
+            (
+                "0.0.0.1",
+                crate::tr!("vibe.runner_update", "0.0.0.1", bundled),
+                "vibe.runner_reinstall",
+            ),
+            (
+                "99.99.99.99999",
+                crate::tr!("vibe.runner_newer", "99.99.99.99999", bundled),
+                "vibe.runner_downgrade",
+            ),
+            (
+                bundled.as_str(),
+                crate::tr!("vibe.runner_different", bundled),
+                "vibe.runner_reinstall",
+            ),
+        ] {
+            let state = VibeHostOverview {
+                connected: true,
+                runner: Some(VibeRunner::offer("linux-aarch64", &json!(installed))),
+                ..Default::default()
+            };
+            assert_eq!(state.runner_notice(), notice);
+            assert_eq!(state.runner_action(), Some(t(action)));
         }
     }
 
@@ -249,7 +280,8 @@ mod tests {
         for text in ["", "?", "99.99.99.99999"] {
             b.runner = offer(text);
             assert_eq!(b.prepare(&auto), Err(Error::NotReady));
-            assert_eq!(b.prepare(&manual).is_ok(), text != "99.99.99.99999");
+            // A newer runner is replaced only by an explicit downgrade from the version shown.
+            assert_eq!(b.prepare(&manual).unwrap()["expected"], text);
         }
         b.runner = offer("0.0.0.1");
         assert!(b.prepare(&json!({"op":"install"})).is_err());

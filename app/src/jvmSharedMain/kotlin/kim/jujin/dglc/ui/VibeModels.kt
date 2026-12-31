@@ -65,13 +65,14 @@ internal fun VibeHostOverview.restartRequest(): JsonObject? =
     val installedVersion: String,
     val bundledVersion: String,
     val updateAvailable: Boolean,
-    val canInstall: Boolean,
+    val installedNewer: Boolean,
     val canAutoUpdate: Boolean,
 )
 
 internal val VibeHostOverview.runnerAction: String? get() = when {
-    installed || busy || !connected || runner?.canInstall == false || runner == null && error.isNotEmpty() -> null
+    installed || busy || !connected || runner == null && error.isNotEmpty() -> null
     runner?.installedVersion.isNullOrEmpty() -> t("vibe.install")
+    runner?.installedNewer == true -> t("vibe.runner_downgrade")
     else -> t("vibe.runner_reinstall")
 }
 
@@ -81,8 +82,8 @@ internal val VibeHostOverview.runnerNotice: String get() = when {
     runner.installedVersion.isEmpty() -> t("vibe.consent")
     runner.installedVersion == "?" -> tr("vibe.runner_unknown", runner.bundledVersion)
     runner.updateAvailable -> tr("vibe.runner_update", runner.installedVersion, runner.bundledVersion)
-    runner.canInstall -> tr("vibe.runner_different", runner.bundledVersion)
-    else -> tr("vibe.runner_newer", runner.installedVersion, runner.bundledVersion)
+    runner.installedNewer -> tr("vibe.runner_newer", runner.installedVersion, runner.bundledVersion)
+    else -> tr("vibe.runner_different", runner.installedVersion)
 }
 
 internal val VibeHostOverview.runnerConsent: String get() =

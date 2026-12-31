@@ -63,7 +63,7 @@ Rust·Android 어댑터는 같은 계약을 사용한다. 제목·프로세스 �
 
 Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConnection.vibeOverview(after, summary)`는 버전이 달라진 경우에만 `VibeHostOverview`를 반환합니다.
 처음에는 `after = 0`을 사용합니다. 버전은 연결 인스턴스별 값이므로 서로 다른 연결 사이에서 크기를 비교하지 않습니다.
-`installed`는 이 앱이 SHA-256을 검증한 실행기를 시작했는지 나타냅니다. 일치하는 파일이 없으면 `runner`에 `installedVersion`(최초 설치는 빈 문자열, 확인 불가는 `?`), `bundledVersion`, `updateAvailable`, `canInstall`, `canAutoUpdate`를 제공합니다. `version`은 기존처럼 연결별 스냅샷 버전입니다. 자동 설치에는 `canAutoUpdate`와 기기 설정 `vibeRunnerAutoUpdate`(기본 false)가 모두 필요합니다. 실패 후 동일 연결에서 자동 요청을 반복하지 않습니다.
+`installed`는 이 앱이 SHA-256을 검증한 실행기를 시작했는지 나타냅니다. 일치하는 파일이 없으면 `runner`에 `installedVersion`(최초 설치는 빈 문자열, 확인 불가는 `?`), `bundledVersion`, `updateAvailable`, `installedNewer`, `canAutoUpdate`를 제공합니다. `installedNewer`이면 앱 업데이트를 안내하며, 사용자가 확인한 수동 설치(다운그레이드)만 허용합니다. `version`은 기존처럼 연결별 스냅샷 버전입니다. 자동 설치에는 `canAutoUpdate`와 기기 설정 `vibeRunnerAutoUpdate`(기본 false)가 모두 필요합니다. 실패 후 동일 연결에서 자동 요청을 반복하지 않습니다.
 
 홈은 `summary = true`로 호스트별 프로젝트·요약·최근 이벤트를 약 5초마다 조회합니다. 선택한 호스트의 상세 구독은 약 900ms 간격입니다.
 조회가 멈추면 전용 SSH exec 또는 Local 프로세스의 표준 입출력 채널을 정리합니다. 관리자와 진행 중인 작업은 호스트에 남습니다.

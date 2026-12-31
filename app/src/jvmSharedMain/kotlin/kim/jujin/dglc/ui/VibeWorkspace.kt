@@ -419,7 +419,10 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
                         if (setup.error.isNotEmpty() && setup.error != setup.runnerNotice)
                             Text(setup.error, color = colors.error)
                         setup.runnerAction?.let { label ->
-                            VAction(label, true, Modifier.fillMaxWidth()) { confirmInstall(target, setup) }
+                            // Updating the app is the normal way out, so don't highlight a downgrade.
+                            VAction(label, setup.runner?.installedNewer != true, Modifier.fillMaxWidth()) {
+                                confirmInstall(target, setup)
+                            }
                         }
                     }
                     else -> VAction(t("vibe.register"), modifier = Modifier.fillMaxWidth(), style = VActionStyle.Primary) {
