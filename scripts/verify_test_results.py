@@ -155,6 +155,7 @@ TESTS = {
                       'focusClaimsRefusedWhileReconnectingWaitForReadyOnlyWhileStillFocused',
                       'aShownTabOnTheSelectedTabsServerWindowDoesNotClaim',
                       'aWaitingClaimOfATabNowOnTheSelectedServerWindowDoesNotFire',
+                      'vibeImagesAndFullPathsOpenThePreviewAndTextStaysInTheEditor',
                       'vibeYoloCapSavesModeAndCountTogetherAndNeedsARunnerThatKnowsIt',
                       'vibeProjectSwitchesSubmitDirectlyOnlyWhenReadyAndRoleRemovalStillAsks',
                       'vibeRoleNamesComeFirstAndModelSelectionReturnsToTheList',

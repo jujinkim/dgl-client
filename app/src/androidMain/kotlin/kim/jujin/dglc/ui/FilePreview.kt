@@ -129,7 +129,7 @@ private fun decodePreview(file: PreviewReference, bytes: ByteArray): Preview {
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton({ scale = (scale / 1.5f).coerceAtLeast(1f); offset = Offset.Zero }) { Text("−") }
-            Text("undefined × undefined", style = MaterialTheme.typography.labelSmall)
+            Text("${image.width} × ${image.height}", style = MaterialTheme.typography.labelSmall)
             TextButton({ scale = (scale * 1.5f).coerceAtMost(16f) }) { Text("+") }
             TextButton({ scale = 1f; offset = Offset.Zero }) { Text(t("preview.fit")) }
         }

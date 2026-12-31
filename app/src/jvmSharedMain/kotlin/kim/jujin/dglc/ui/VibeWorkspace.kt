@@ -22,6 +22,8 @@ import kotlinx.serialization.json.*
 
 @Composable internal expect fun rememberVibeExit(): () -> Unit
 @Composable internal expect fun VibeBack(enabled: Boolean, back: () -> Unit)
+@Composable internal expect fun VibeFilePreview(file: PreviewReference, host: String, close: () -> Unit,
+    load: suspend () -> PreviewContent)
 @Composable internal expect fun VibeCodeField(buffer: VibeBuffer, modifier: Modifier, readOnly: Boolean)
 
 internal fun timeOf(seconds: Double?) = seconds?.let {

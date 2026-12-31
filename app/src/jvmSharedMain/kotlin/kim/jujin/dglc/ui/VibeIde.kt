@@ -69,6 +69,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
         }
         val shown = readableChats(layout.center && overlay == null, right, projectMode)
         SideEffect { chatsOnScreen = shown }
+        VibePreviewDialog(model)
         DisposableEffect(this@Ide) { onDispose { chatsOnScreen = emptySet() } }
         val s = overview
         val fileList = screen == Files || !wide && screen == Code && current == null
@@ -110,7 +111,7 @@ import kim.jujin.dglc.ui.VibeScreen.*
                         Spacer(Modifier.weight(1f))
                     } else {
                         val title = when (screen) {
-                            Home -> t("vibe.home")
+                            Home -> homeTitle()
                             HomeLogs -> t("vibe.home_logs")
                             Code -> current?.base?.file?.substringAfterLast('/') ?: t("vibe.code")
                             Diff, Changes -> t("vibe.diff")

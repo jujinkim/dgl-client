@@ -206,7 +206,7 @@ private fun VibeMemory.chatTitle(page: VibeTab): String = when (page.conversatio
 }
 
 private fun VibeMemory.tabTitle(page: VibeTab): String {
-    if (page.screen == Home) return t("vibe.home")
+    if (page.screen == Home) return homeTitle()
     val state = hosts[page.host]
     val name = when (page.screen) {
         Chat -> chatTitle(page)

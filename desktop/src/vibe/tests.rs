@@ -239,6 +239,57 @@ fn agent_connection_review_keeps_changes_local_and_controls_visible(cx: &mut Tes
 }
 
 #[gpui::test]
+fn image_files_and_full_paths_open_in_the_preview_and_text_in_the_editor(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1020.), px(680.)));
+    let dir = tempfile::tempdir().unwrap();
+    let image = include_bytes!("../../../assets/app-icon/linux-48.png");
+    std::fs::write(dir.path().join("shot.png"), image).unwrap();
+    std::fs::write(dir.path().join("fake.png"), "text").unwrap();
+    std::fs::write(dir.path().join("note.md"), "# Title").unwrap();
+    let note = format!("{}/note.md:1", dir.path().display());
+    view.update(ui, |s, cx| {
+        s.preview_vibe("chat", cx);
+        let mut state = s.vibe.hosts.remove("Mac Studio").unwrap();
+        state.projects[0].path = dir.path().to_str().unwrap().into();
+        s.vibe.hosts.insert(crate::local_host::ID.into(), state);
+        s.vibe.here.host = crate::local_host::ID.into();
+    });
+    redraw(ui);
+    let screen = view.read_with(ui, |s, _| s.vibe.here.screen);
+    for (name, image, failed) in [
+        ("shot.png", true, false),
+        ("fake.png", false, true),
+        ("gone.png", false, true),
+        (note.as_str(), false, false),
+    ] {
+        view.update(ui, |s, cx| s.open_document(name, cx));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            redraw(ui);
+            let state = view.read_with(ui, |s, _| match &s.dialog {
+                Some(crate::Dialog::Preview(p)) => p.shown(),
+                _ => panic!("no preview for {name}"),
+            });
+            if let Some(state) = state {
+                assert_eq!(state, (image, failed), "{name}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{name}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        view.read_with(ui, |s, _| assert_eq!(s.vibe.here.screen, screen));
+        click(ui, "cancel-dialog");
+        view.read_with(ui, |s, _| assert!(s.dialog.is_none()));
+    }
+    view.update(ui, |s, cx| s.open_document("src/test.rs", cx));
+    view.read_with(ui, |s, _| {
+        assert!(s.dialog.is_none());
+        assert_eq!(s.vibe.here.screen, super::Files);
+    });
+}
+
+#[gpui::test]
 fn the_yolo_cap_is_set_with_the_project_and_hides_its_count_when_off(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1020.), px(680.)));

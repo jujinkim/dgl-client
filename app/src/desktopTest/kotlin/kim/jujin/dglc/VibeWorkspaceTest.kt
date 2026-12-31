@@ -493,7 +493,7 @@ class VibeWorkspaceTest {
         val ide: @Composable () -> Unit = { view.Ide(model, {}, {}, {}) }
         fun SemanticsNode.press() = assertTrue(config[SemanticsActions.OnClick].action!!.invoke())
         inspectVibePanel(390, 800, content = ide) { nodes ->
-            nodes.filter { it.boundsInRoot.top < 48 }.vibeControl(t("vibe.home")).press()
+            nodes.filter { it.boundsInRoot.top < 48 }.vibeControl(homeTitle()).press()
         }
         assertEquals(VibeScreen.Projects, view.popup)
         view.back()

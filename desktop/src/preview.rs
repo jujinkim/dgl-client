@@ -21,6 +21,8 @@ pub(super) struct Preview {
 enum Source {
     Pane(TabId, PaneTarget),
     Files(workspace::FileId, Arc<Browser>),
+    /// A file of an open Vibe project, by the host and the page's scope.
+    Vibe(HostProfile, String),
 }
 
 #[derive(Clone)]
@@ -116,6 +118,17 @@ impl Preview {
                 Arc::ptr_eq(browser, &f.browser)
                     && desktop.workspace.visible_tabs().contains(&f.tab)
             }),
+            Source::Vibe(_, scope) => desktop.showing_vibe() && desktop.vibe_scope() == *scope,
+        }
+    }
+    /// Whether an image is shown and whether reading failed, once that is known.
+    #[cfg(test)]
+    pub(super) fn shown(&self) -> Option<(bool, bool)> {
+        match self.state {
+            Stage::Confirm | Stage::Reading(_) => None,
+            Stage::Error(_) => Some((false, true)),
+            Stage::Image(..) => Some((true, false)),
+            Stage::Text(..) => Some((false, false)),
         }
     }
     pub(super) fn release(&self, cx: &mut Context<Desktop>) {
@@ -177,6 +190,29 @@ impl Desktop {
         self.read_preview(cx);
     }
 
+    /// Reads at once: the user selected this very path in the project.
+    pub(super) fn preview_vibe_file(
+        &mut self,
+        host: HostProfile,
+        scope: String,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = PreviewFile::parse(path).filter(|_| self.dialog.is_none()) else {
+            return;
+        };
+        self.dialog = Some(Dialog::Preview(Preview {
+            source: Source::Vibe(host.clone(), scope),
+            path: file.path().to_owned(),
+            link: Link::File(file),
+            host: host.alias,
+            state: Stage::Confirm,
+            scale: 1.,
+            formatted: true,
+        }));
+        self.read_preview(cx);
+    }
+
     fn read_preview(&mut self, cx: &mut Context<Self>) {
         let Some(Dialog::Preview(p)) = self.dialog.clone() else {
             return;
@@ -213,6 +249,14 @@ impl Desktop {
                 (browser, pane)
             }
             Source::Files(_, browser) => (Some(browser), String::new()),
+            Source::Vibe(host, _) if host.id == local_host::ID => (None, String::new()),
+            Source::Vibe(host, _) => {
+                let Some((cred, trust)) = self.credentials(&host, cx) else {
+                    return;
+                };
+                let browser = Browser::new(host, cred, trust, None, None);
+                (Some(Arc::new(browser)), String::new())
+            }
         };
         let Some(Dialog::Preview(p)) = &mut self.dialog else {
             return;

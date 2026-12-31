@@ -72,7 +72,23 @@ impl Panel {
     }
 }
 impl Desktop {
+    pub(crate) fn vibe_scope(&self) -> String {
+        self.vibe.scope()
+    }
     pub(super) fn open_document(&mut self, name: &str, cx: &mut Context<Self>) {
+        let root = self.vibe.state().selected().map(|p| p.path.clone());
+        if let Some(path) = preview_link(&root.unwrap_or_default(), name) {
+            let id = &self.vibe.here.host;
+            let host = if id == local_host::ID {
+                Some(self.local_host())
+            } else {
+                self.local.hosts.iter().find(|h| &h.id == id).cloned()
+            };
+            if let Some(host) = host {
+                self.preview_vibe_file(host, self.vibe.scope(), &path, cx);
+            }
+            return;
+        }
         let v = &mut self.vibe;
         if v.here.screen != Files {
             v.go(Files)

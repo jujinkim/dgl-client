@@ -161,6 +161,9 @@ internal fun VibeMemory.openSection(to: VibeScreen) {
     }
 }
 
+/** The overview opens Vibe, so its title tells what to expect. */
+internal fun homeTitle() = "${t("vibe.home")} (experimental)"
+
 @Composable internal fun VibeMemory.ProjectTitle(title: String?, modifier: Modifier = Modifier, click: () -> Unit) {
     val projectsLabel = t("vibe.projects")
     Row(modifier.height(VibeTarget).semantics {

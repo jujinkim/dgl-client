@@ -33,6 +33,18 @@ internal fun command(op: String, vararg params: Pair<String, Any?>) = buildJsonO
     }
 }
 
+internal data class VibePreview(val host: String, val scope: String, val path: String)
+
+private val fullPath = Regex("^(/|~/|file:|[A-Za-z]:[/\\\\])")
+private val imageName = Regex("(?i)\\.(png|jpe?g|webp|gif)$")
+
+/** What to read for a file that the text editor cannot show, as `preview_link` in the core. */
+internal fun previewLink(root: String, link: String): String? = when {
+    fullPath.containsMatchIn(link) -> link
+    imageName.containsMatchIn(link) -> "${root.trimEnd('/', '\\')}/$link"
+    else -> null
+}
+
 /** A late click cannot start work or change the archived chat's composer. Project settings stay independent. */
 private fun JsonObject.blockedWhileArchived() = when (str("op")) {
     "send", "aside", "restart", "decide", "revise", "assign", "orchestrate" -> true
@@ -795,7 +807,14 @@ internal class VibeMemory(geometry: kim.jujin.dglc.storage.WorkspaceRepository? 
             "newline" to doc.newline,"bom" to doc.bom))
         if (buffer.saving == null) buffer.editor.finishSave(t("vibe.stale"))
     }
+    /** The file that the read-only preview shows, if any. */
+    var preview by mutableStateOf<VibePreview?>(null)
+
     fun openFile(name: String) {
+        previewLink(project?.path.orEmpty(), name)?.let {
+            preview = VibePreview(host, scope, it)
+            return
+        }
         if (documents.containsKey(scope to name)) { active[scope] = name; go(VibeScreen.Code) }
         val receipt = submit(command("file", "name" to name)) ?: return
         openingFile = FileRequest(key,receipt,name)

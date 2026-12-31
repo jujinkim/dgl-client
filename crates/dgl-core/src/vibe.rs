@@ -2,7 +2,7 @@
 mod archive;
 mod import;
 mod markdown;
-pub use markdown::{VibeAlignment, VibeBlock, VibeColumn, VibeSpan};
+pub use markdown::{VibeAlignment, VibeBlock, VibeColumn, VibeSpan, preview_link};
 mod model;
 pub use model::*;
 mod notice;

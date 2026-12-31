@@ -14,6 +14,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.*
+import kim.jujin.dglc.AppModel
+import kim.jujin.dglc.FileTabKey
 import kim.jujin.dglc.core.t
 import kim.jujin.dglc.ui.VibeScreen.*
 
@@ -249,5 +251,20 @@ private data class EditorTool(
                 "$outdated ${c.file}:${c.start}-${c.end} (${c.side} ${c.task} ${c.digest})\n${c.context}\n${c.body}\n"
             })) comments.remove(scopeKey)
         }
+    }
+}
+
+/** Reads over a connection of its own, so the chat and an open SFTP tab stay as they are. */
+@Composable internal fun VibeMemory.VibePreviewDialog(model: AppModel) {
+    val request = preview ?: return
+    val files = model.fileTabs
+    val target = clients[request.host]?.host
+    val file = files?.previewReference(request.path)
+    if (request.scope != scope || files == null || target == null || file == null) {
+        SideEffect { preview = null }
+        return
+    }
+    VibeFilePreview(file, target.alias, { preview = null }) {
+        files.preview(FileTabKey(target.id, null), file, target, "")
     }
 }

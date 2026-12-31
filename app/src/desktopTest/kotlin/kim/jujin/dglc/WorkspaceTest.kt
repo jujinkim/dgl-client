@@ -871,6 +871,26 @@ class WorkspaceTest {
         }
     }
 
+    @Test fun vibeImagesAndFullPathsOpenThePreviewAndTextStaysInTheEditor() {
+        for ((link, preview) in listOf("docs/login.png" to "/work/docs/login.png", "/tmp/a.png" to "/tmp/a.png",
+            "/work/src/main.rs:42" to "/work/src/main.rs:42", "~/out/report.md" to "~/out/report.md",
+            "src/lib.rs" to null, "a.svg" to null)) assertEquals(preview, previewLink("/work/", link), link)
+        assertEquals("C:\\work/a b.webp", previewLink("C:\\work", "a b.webp"))
+        val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        view.accept(view.host, VibeHostOverview(connected = true, installed = true, project = "p",
+            projects = listOf(VibeProject("p", path = "/work"))))
+        view.openFile("docs/Login.PNG")
+        assertEquals("/work/docs/Login.PNG", view.preview?.path)
+        assertTrue(client.requests.isEmpty())
+        view.preview = null
+        view.openFile("src/lib.rs")
+        assertNull(view.preview)
+        assertEquals(command("file", "name" to "src/lib.rs").toString(), client.requests.single())
+    }
+
     @Test fun vibeYoloCapSavesModeAndCountTogetherAndNeedsARunnerThatKnowsIt() {
         val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
         val view = VibeMemory()

@@ -91,6 +91,9 @@ internal fun SftpEditor(editor: TextFileEditor, save: () -> Unit, close: () -> U
 @Composable
 internal actual fun VibeBack(enabled: Boolean, back: () -> Unit) = androidx.activity.compose.BackHandler(enabled, back)
 
+@Composable internal actual fun VibeFilePreview(file: kim.jujin.dglc.PreviewReference, host: String, close: () -> Unit,
+    load: suspend () -> kim.jujin.dglc.PreviewContent) = FilePreviewDialog(file, host, close, load)
+
 @Composable internal actual fun VibeCodeField(buffer: VibeBuffer, modifier: Modifier, readOnly: Boolean) =
     CodeField(buffer.editor, modifier, readOnly, buffer)
 

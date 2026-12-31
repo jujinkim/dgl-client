@@ -111,9 +111,40 @@ impl Line {
     }
 }
 
-fn add_link(links: &mut Vec<String>, dest: &str) -> bool {
-    let path = dest.trim_start_matches("./");
-    if path == "." || !valid_path(path) {
+fn outside_project(path: &str) -> bool {
+    path.starts_with(['/', '~']) || path.as_bytes().get(1) == Some(&b':')
+}
+
+/// What to read for a file that the project's text editor cannot show: an image,
+/// or a full path from an answer. None means the editor.
+pub fn preview_link(root: &str, link: &str) -> Option<String> {
+    let file = crate::sftp::PreviewFile::parse(link)?;
+    if outside_project(file.path()) {
+        return Some(link.to_owned());
+    }
+    file.image
+        .then(|| format!("{}/{link}", root.trim_end_matches(['/', '\\'])))
+}
+
+/// A file that the project's editor can open, or a full path that only the
+/// read-only preview takes. Nothing is read before the user selects it.
+fn add_link(links: &mut Vec<String>, dest: &str, image: bool) -> bool {
+    let file = crate::sftp::PreviewFile::parse(dest);
+    if image && !file.as_ref().is_some_and(|f| f.image) {
+        return false;
+    }
+    let mut path = dest.trim_start_matches("./");
+    let mut full = false;
+    if let Some(file) = &file {
+        if outside_project(file.path()) {
+            full = true;
+            path = dest;
+        } else if file.line.is_some() {
+            // The editor takes the name alone.
+            path = file.path().trim_start_matches("./");
+        }
+    }
+    if path == "." || !(full || valid_path(path)) {
         return false;
     }
     if links.iter().any(|s| s == path) {
@@ -182,7 +213,14 @@ pub(super) fn parse(body: &str) -> (Vec<VibeBlock>, Vec<String>) {
                 ..
             }) if !line.unfinished
                 && !body[range.clone()].contains('\\')
-                && add_link(&mut links, &dest_url) => {}
+                && add_link(&mut links, &dest_url, false) => {}
+            Event::Start(Tag::Image {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }) if !line.unfinished
+                && !body[range.clone()].contains('\\')
+                && add_link(&mut links, &dest_url, true) => {}
             Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
                 line.push(&body[range], false);
                 skip = 1;
@@ -323,10 +361,47 @@ mod tests {
     }
 
     #[test]
+    fn images_full_paths_and_line_numbers_become_links_without_loading_anything() {
+        let (blocks, links) = parse(
+            "![Login](./docs/login.png) [shot](/tmp/a%20b.PNG) [src](/work/src/main.rs:42)\n\
+             [line](src/lib.rs#L7) [same](src/lib.rs:9) [home](~/out/report.md)\n\
+             ![web](https://host/a.png) ![up](../a.png) ![svg](a.svg) [up](/work/../b.png)",
+        );
+        assert_eq!(
+            links,
+            [
+                "docs/login.png",
+                "/tmp/a%20b.PNG",
+                "/work/src/main.rs:42",
+                "src/lib.rs",
+                "~/out/report.md"
+            ]
+        );
+        let VibeBlock::Text { spans } = &blocks[0] else {
+            panic!()
+        };
+        assert!(spans[0].text.starts_with("Login shot src"), "{spans:?}");
+        for (link, preview) in [
+            ("docs/login.png", Some("/work/docs/login.png")),
+            ("/tmp/a.png", Some("/tmp/a.png")),
+            ("/work/src/main.rs:42", Some("/work/src/main.rs:42")),
+            ("~/out/report.md", Some("~/out/report.md")),
+            ("src/lib.rs", None),
+            ("a.svg", None),
+        ] {
+            assert_eq!(preview_link("/work/", link).as_deref(), preview, "{link}");
+        }
+        assert_eq!(
+            preview_link(r"C:\work", "a b.webp").as_deref(),
+            Some(r"C:\work/a b.webp")
+        );
+    }
+
+    #[test]
     fn code_never_creates_a_file_action_even_when_a_real_link_has_the_same_path() {
         let source = "`[a](same.rs)` [b](./same.rs) [c](same.rs) ``copy ` [d](other.rs)``\n\n\
                       ~~~txt\n[tool](fake.rs)\n~~~\n\n    [again](inside.rs)\n\n\
-                      [한글](<src/한글 日本語.rs>) [x](../secret) [bad](/tmp/x) ![img](image.png)\n\
+                      [한글](<src/한글 日本語.rs>) [x](../secret) [bad](/tmp/x) ![img](image.exe)\n\
                       [url](https://host) [hide](.git/config) [bad](a\\b) [x](.) [bad](command:edit)\n\
                       ````rust\n```\n[unfinished](private.rs)";
         let (blocks, links) = parse(source);

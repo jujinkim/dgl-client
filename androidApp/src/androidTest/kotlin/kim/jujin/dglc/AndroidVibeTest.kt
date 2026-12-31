@@ -1228,7 +1228,7 @@ class AndroidVibeTest {
                 }
                 capture("home")
                 if (ide && !wideWorkspace) {
-                    awaitNode(t("vibe.home"), true)
+                    awaitNode("${t("vibe.home")} (experimental)", true)
                     awaitNode("${t("vibe.new")} · DGL · Mac Studio")
                     instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     awaitNode(t("vibe.home_logs"))

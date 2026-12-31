@@ -628,7 +628,9 @@ impl Desktop {
             .count();
         let bar = self
             .vstrip("v-overview-actions")
-            .when(width >= 600., |d| d.child(title(t("vibe.home"))))
+            .when(width >= 600., |d| {
+                d.child(title(format!("{} (experimental)", t("vibe.home"))))
+            })
             .child(
                 div()
                     .flex_1()
