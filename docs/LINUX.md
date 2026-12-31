@@ -3,14 +3,14 @@
 배포 기준은 **Ubuntu 24.04 이상 x86_64, X11·Wayland**입니다. 배포 바이너리는 Ubuntu 24.04에서
 빌드합니다. Vulkan을 지원하는 그래픽 드라이버, 시스템 폰트, 파일 선택용 XDG Desktop Portal이 필요합니다.
 
-DEB와 AppImage는 같은 릴리스에서 받을 수 있습니다. [v0.5.4.463 Linux 다운로드](https://github.com/jujinkim/dgl-client/releases/tag/v0.5.4.463)
+DEB와 AppImage는 같은 릴리스에서 받을 수 있습니다. [v0.5.4.464 Linux 다운로드](https://github.com/jujinkim/dgl-client/releases/tag/v0.5.4.464)
 
 ### Ubuntu에 설치하기
 
 다운로드한 파일이 있는 폴더에서 실행합니다. APT가 필요한 시스템 라이브러리를 함께 설치합니다.
 
 ```sh
-sudo apt install ./dagali_0.5.4.463_amd64.deb
+sudo apt install ./dagali_0.5.4.464_amd64.deb
 dgl-desktop
 ```
 
@@ -19,8 +19,8 @@ dgl-desktop
 ### AppImage 실행하기
 
 ```sh
-chmod +x DaGaLi-0.5.4.463-x86_64.AppImage
-./DaGaLi-0.5.4.463-x86_64.AppImage
+chmod +x DaGaLi-0.5.4.464-x86_64.AppImage
+./DaGaLi-0.5.4.464-x86_64.AppImage
 ```
 
 AppImage도 시스템의 Vulkan·Wayland·XCB·xkbcommon을 사용합니다. 최소 설치에서 라이브러리가 빠졌다면
@@ -66,7 +66,7 @@ python3 scripts/verify_app_versions.py --linux
 `build.json`, `SHA256SUMS`를 생성합니다. 두 패키지에는 같은 Release 실행 파일, 아이콘, desktop entry,
 Rust 라이선스와 빌드 메타데이터가 들어갑니다. DEB는 Ubuntu의 `dpkg-deb`로 생성합니다.
 `Cargo.lock`의 libc는 0.2.189로 고정합니다. GPUI가 쓰는 `xattr 0.2.3`이 참조하는 `ENOATTR`를 libc 0.2.190부터
-Linux에서 제거해 그 이상에서는 컴파일되지 않습니다.
+Linux에서 제거해 그 이상에서는 컴파일되지 않습니다. `rustix`는 1.1.7부터 libc 0.2.192 이상을 요구하므로 1.1.6을 씁니다.
 appimagetool 1.9.1과 type2-runtime 20251108은 URL·SHA-256을 고정하고 캐시도 매번 검증합니다.
 패키징 검사는 두 산출물을 추출하여 실행 파일 해시와 공유 라이브러리 혼입 여부를 확인합니다.
 CI는 별도 Ubuntu 26.04 컨테이너에 DEB를 설치하고 두 실행 파일과 Mesa Vulkan 드라이버의 동적 링크를 검사합니다.

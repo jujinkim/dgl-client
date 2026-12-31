@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 import struct
 import json
@@ -14,6 +15,14 @@ sys.path.insert(0, str(SCRIPTS))
 import package_rust_linux as package
 
 class LinuxPackageTests(unittest.TestCase):
+    def test_locked_libc_still_has_what_the_xattr_of_gpui_needs_on_linux(self):
+        # macOS and Windows build without it, so only this check or the Linux CI notices.
+        lock = (SCRIPTS.parent / "Cargo.lock").read_text(encoding="utf-8")
+        versions = dict(re.findall(r'name = "(libc|xattr)"\nversion = "([^"]+)"', lock))
+        if versions.get("xattr") == "0.2.3":
+            self.assertLessEqual(tuple(map(int, versions["libc"].split("."))), (0, 2, 189),
+                                 "libc 0.2.190 removed ENOATTR on Linux")
+
     def test_both_packages_use_the_same_payload_and_host_libraries(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -56,8 +56,8 @@ DaGaLi(DGL)는 Android, macOS, Windows, Linux에서 SSH 연결과 tmux 세션을
 
 ## 플랫폼과 배포 상태
 
-[v0.5.4.463 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.5.4.463)에서 데스크톱용 파일과 SHA-256 체크섬을 받습니다.
-소스 버전은 **0.5.4.463**입니다. 설치한 앱의 버전은 **설정 → 앱 정보**에서 확인합니다.
+[v0.5.4.464 사전 릴리스](https://github.com/jujinkim/dgl-client/releases/tag/v0.5.4.464)에서 데스크톱용 파일과 SHA-256 체크섬을 받습니다.
+소스 버전은 **0.5.4.464**입니다. 설치한 앱의 버전은 **설정 → 앱 정보**에서 확인합니다.
 
 | 플랫폼 | 패키지와 설치 방법 | 검증 범위 |
 |---|---|---|

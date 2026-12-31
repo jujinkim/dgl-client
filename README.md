@@ -56,8 +56,8 @@ Change the interface language under **Settings → General → Language**. DGL s
 
 ## Downloads and platforms
 
-Download desktop packages and SHA-256 checksums from the [v0.5.4.463 pre-release](https://github.com/jujinkim/dgl-client/releases/tag/v0.5.4.463).
-The source version is **0.5.4.463**. Check your installed version under **Settings → About app**.
+Download desktop packages and SHA-256 checksums from the [v0.5.4.464 pre-release](https://github.com/jujinkim/dgl-client/releases/tag/v0.5.4.464).
+The source version is **0.5.4.464**. Check your installed version under **Settings → About app**.
 
 | Platform | Package and installation | Testing status |
 |---|---|---|
