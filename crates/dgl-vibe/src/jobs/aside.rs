@@ -122,7 +122,7 @@ fn progress(db: &Db, cid: &str, follow_up: bool) -> Result<Value> {
     };
     let id = run.s("id");
     let rows = db.many(
-        "SELECT kind,spec,profile,status,substr(result,-2048) result FROM task
+        "SELECT id,kind,spec,profile,status,heard,replied,coalesce(crew,0) crew,substr(result,-2048) result FROM task
          WHERE run=? ORDER BY rowid DESC LIMIT ?",
         params![id, if follow_up { 8 } else { 32 }],
     )?;
@@ -139,6 +139,11 @@ fn progress(db: &Db, cid: &str, follow_up: bool) -> Result<Value> {
             if let Some(text) = spec[key].as_str() {
                 task[key] = json!(prefix(text, 300));
             }
+        }
+        if let Some(quiet) = quiet::observe(db, cid, t)? {
+            task["silentSeconds"] = json!((now() - quiet.f("since")).max(0.) as u64);
+            task["toolRunning"] = quiet["tool"].clone();
+            task["cliResponds"] = quiet["alive"].clone();
         }
         tasks.push(task);
     }
@@ -385,6 +390,37 @@ mod tests {
             assert_eq!(p["timeout"]["action"], "stop");
             assert!((1..=120).contains(&p["timeout"].i("secondsRemaining")));
             assert!(!p.to_string().contains("PRIVATE"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_side_question_gets_the_facts_about_a_silent_task() -> Result<()> {
+        let f = Fixture::new()?;
+        f.chat("c", 0)?;
+        let db = &f.db;
+        db.execute_batch(
+            r#"
+            INSERT INTO run(id,conversation,status,settings,goal) VALUES('r','c','running','{}','goal');
+            INSERT INTO task(id,run,kind,status,profile,spec) VALUES
+                ('a','r','main','running','{"agent":"Codex"}','{}');
+        "#,
+        )?;
+        // An older runner did not measure. That is not the same as no silence.
+        assert!(progress(db, "c", false)?["tasks"][0]["silentSeconds"].is_null());
+        db.execute("UPDATE task SET heard=?", [now() - 700.])?;
+        event(db, "c", "a", "tool", "cargo test")?;
+        db.execute("UPDATE event SET state='running'", [])?;
+        for (replied, responds) in [
+            (None, json!(null)),
+            (Some(now() - 100.), json!(true)),
+            (Some(now() - 400.), json!(false)),
+        ] {
+            db.execute("UPDATE task SET replied=?", [replied])?;
+            let task = progress(db, "c", true)?["tasks"][0].take();
+            assert!((700..710).contains(&task.i("silentSeconds")));
+            assert_eq!(task["toolRunning"], true);
+            assert_eq!(task["cliResponds"], responds);
         }
         Ok(())
     }

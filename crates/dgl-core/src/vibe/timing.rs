@@ -79,6 +79,9 @@ impl VibeHostOverview {
         if let Some(decision) = &mut self.decision {
             decision.deadline += offset as f64 / 1000.;
         }
+        for quiet in self.tasks.iter_mut().filter_map(|t| t.quiet.as_mut()) {
+            quiet.since += offset as f64 / 1000.;
+        }
         // A setting may have changed since the run. Label it as the current
         // project preference and never use it to decide a task's actual mode.
         let preference = self

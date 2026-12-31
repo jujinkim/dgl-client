@@ -1,7 +1,7 @@
 use super::*;
 use crate::metrics::Trace;
 use crate::providers::{
-    Effect, FastState, Inquiry, Mode, Options, Session, Sink, check,
+    Effect, FastState, Inquiry, Mode, Options, Pulse, Session, Sink, check,
     quota::{self, Tokens},
 };
 use lineage::Kept;
@@ -114,6 +114,9 @@ struct Worker<'a> {
     renew: bool,
     continuing: bool,
     kept: Option<Kept>,
+    /// Only while a turn is open. Written with the next heartbeat.
+    heard: Option<f64>,
+    replied: Option<f64>,
 }
 
 impl<'a> Worker<'a> {
@@ -145,6 +148,8 @@ impl<'a> Worker<'a> {
             renew: false,
             continuing: false,
             kept: None,
+            heard: None,
+            replied: None,
         })
     }
     fn id(&self) -> &str {
@@ -218,9 +223,15 @@ impl<'a> Worker<'a> {
     fn checkpoint(&mut self) -> Result<()> {
         self.last = now();
         let changed = self.db.execute(
-            "UPDATE task SET heartbeat=? WHERE id=? AND token=? AND status='running'
+            "UPDATE task SET heartbeat=?,heard=?,replied=? WHERE id=? AND token=? AND status='running'
             AND run IN (SELECT id FROM run WHERE status='running')",
-            params![self.last, self.id(), self.job.s("token")],
+            params![
+                self.last,
+                self.heard,
+                self.replied,
+                self.id(),
+                self.job.s("token")
+            ],
         )?;
         require(changed == 1, "stale")?;
         if !self.buffer.is_empty() {
@@ -248,6 +259,15 @@ impl Sink for Worker<'_> {
             write(self.db, || self.checkpoint())?;
         }
         Ok(())
+    }
+    fn pulse(&mut self, sign: Pulse) {
+        match sign {
+            // Before the prompt there is no turn that could be silent.
+            Pulse::Output => self.heard = self.heard.map(|_| now()),
+            Pulse::Asked => self.replied = self.replied.or_else(|| Some(now())),
+            Pulse::Replied => self.replied = Some(now()),
+            Pulse::Unsupported => self.replied = None,
+        }
     }
     fn emit(&mut self, e: Effect<'_>) -> Result<()> {
         if let Effect::Delta(text) = e {
@@ -309,6 +329,8 @@ impl Sink for Worker<'_> {
             self.tick(false)?;
             let answer = db.one("SELECT answer FROM approval WHERE id=?", [&key])?;
             if !answer["answer"].is_null() {
+                // The agent waited for the user until now.
+                self.pulse(Pulse::Output);
                 self.tick(true)?;
                 open()?;
                 return answer.decode("answer");
@@ -595,6 +617,7 @@ impl Worker<'_> {
     fn attempt(&mut self, settings: &mut Value, trace: &mut Trace) -> Result<String> {
         self.sent = false;
         self.kept = None;
+        (self.heard, self.replied) = (None, None);
         if self.probes.has(self.agent()) {
             // A fallback to a role's CLI. Not every CLI can run twice at the same time.
             self.collect_probes(settings, trace)?;
@@ -711,7 +734,9 @@ impl Worker<'_> {
             }
             fields["bytes"] = json!(request.len());
             self.sent = true;
+            self.heard = Some(now());
             let last = trace.measure("prompt", fields, || client.prompt(&request, self));
+            self.heard = None;
             trace.sent(client.calls, client.steers, std::mem::take(&mut self.waits));
             let last = last?;
             self.kept = kept.map(|k| k.ended(client.identity(), client.context));
@@ -1057,6 +1082,40 @@ mod tests {
         w.profile = profile("Codex");
         w.job["kind"] = json!("work");
         assert_eq!(w.begin_fast()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn silence_counts_only_inside_an_open_turn_and_not_while_the_user_is_asked() -> Result<()> {
+        let f = Fixture::new()?;
+        let db = &f.db;
+        let mut w = owner(&f)?;
+        let seen = || db.one("SELECT heard,replied FROM task", []);
+        // The start has its own time limit, and its messages open no turn.
+        w.pulse(Pulse::Output);
+        w.tick(true)?;
+        assert_eq!(seen()?, json!({"heard":null,"replied":null}));
+        w.heard = Some(1.);
+        w.pulse(Pulse::Asked);
+        w.tick(true)?;
+        assert_eq!(seen()?["heard"], 1.);
+        assert!(seen()?.f("replied") > 1.);
+        // Another request does not make up for a reply that never came.
+        w.replied = Some(2.);
+        w.pulse(Pulse::Asked);
+        assert_eq!(w.replied, Some(2.));
+        w.pulse(Pulse::Replied);
+        assert!(w.replied > Some(2.));
+        assert_eq!(w.heard, Some(1.));
+        w.pulse(Pulse::Unsupported);
+        assert_eq!(w.replied, None);
+        let details = json!({"command":"cargo test"});
+        let mut open = || {
+            db.execute("UPDATE approval SET answer='true'", [])?;
+            Ok(())
+        };
+        w.ask(Inquiry::Permission(&details), &mut open)?;
+        assert!(seen()?.f("heard") > 1.);
         Ok(())
     }
 

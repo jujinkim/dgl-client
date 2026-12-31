@@ -69,7 +69,7 @@ internal fun remainingDecision(deadline: Double, now: Long): String {
         Changes -> t("vibe.changes")
         else -> t("vibe.tasks")
     }
-    val attention = target == Approval || target == Changes
+    val attention = target == Approval || target == Changes || progress.phase == "vibe.no_response"
     val surface = if (attention) colors.secondaryContainer else colors.surfaceContainer
     val ink = if (attention) colors.onSecondaryContainer else colors.primary
     if (height < 88.dp) {

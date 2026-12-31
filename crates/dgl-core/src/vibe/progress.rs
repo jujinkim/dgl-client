@@ -75,6 +75,17 @@ impl VibeHostOverview {
                 "depends" => 3,
                 _ => 2,
             });
+        // A tool may be silent for long. A CLI that no longer answers is a reason
+        // to look even then. Neither says for certain that the task hangs.
+        let silent: Vec<_> = active
+            .iter()
+            .copied()
+            .filter(|t| {
+                t.quiet
+                    .as_ref()
+                    .is_some_and(|q| !q.tool || q.alive == Some(false))
+            })
+            .collect();
         let (phase, agents, animated) = if self.status == "stopping" {
             ("vibe.stopping", names(active.iter().copied()), true)
         } else if let Some(request) = self.approvals.first() {
@@ -97,6 +108,9 @@ impl VibeHostOverview {
             ("vibe.wait_review", self.review_task.clone(), false)
         } else if self.status == "waiting" {
             ("vibe.waiting", String::new(), false)
+        } else if !silent.is_empty() {
+            let working = active.len() > silent.len();
+            ("vibe.no_response", names(silent.iter().copied()), working)
         } else if let Some(task) = active.first() {
             let phase = match task.kind.as_str() {
                 "plan" => "vibe.planning",
@@ -140,6 +154,39 @@ impl VibeHostOverview {
             );
             Some(d.deadline)
         });
+        if self.status == "running" {
+            if !silent.is_empty() {
+                let mut hint = crate::i18n::t(
+                    // The worst answer counts, then the lack of one.
+                    match silent
+                        .iter()
+                        .filter_map(|t| t.quiet.as_ref())
+                        .map(|q| q.alive)
+                        .min_by_key(|alive| match alive {
+                            Some(false) => 0,
+                            None => 1,
+                            Some(true) => 2,
+                        })
+                        .flatten()
+                    {
+                        Some(true) => "vibe.quiet_alive",
+                        Some(false) => "vibe.quiet_mute",
+                        None => "vibe.quiet_unknown",
+                    },
+                )
+                .to_owned();
+                if phase != "vibe.no_response" {
+                    hint = format!(
+                        "{} ({})  {hint}",
+                        crate::i18n::t("vibe.no_response"),
+                        names(silent.iter().copied())
+                    );
+                }
+                detail.push(hint);
+            } else if active.iter().any(|t| t.quiet.is_some()) {
+                detail.push(crate::i18n::t("vibe.quiet_tool").to_owned());
+            }
+        }
         if phase == "vibe.wait_review" {
             detail.push(
                 crate::i18n::t(match self.review_reason.as_str() {
@@ -241,6 +288,16 @@ impl VibeHostOverview {
                     .and_then(|e| e.time)
             })
             .filter(|start| start.is_finite() && *start > 0.);
+        // Beside this notice the clock tells how long nothing has come.
+        let started = if phase == "vibe.no_response" {
+            silent
+                .iter()
+                .filter_map(|t| t.quiet.as_ref())
+                .map(|q| q.since)
+                .min_by(f64::total_cmp)
+        } else {
+            started
+        };
         VibeProgress {
             phase: phase.into(),
             agents,
@@ -504,6 +561,72 @@ mod tests {
         assert!(p.animated);
         assert_eq!(p.phase, "vibe.applying");
         assert_eq!(p.deadline, None);
+    }
+
+    #[test]
+    fn silence_is_a_notice_with_its_own_clock_and_a_long_tool_is_not() {
+        let mut s = view();
+        let quiet = |tool, alive| {
+            Some(VibeQuiet {
+                since: 100.,
+                tool,
+                alive,
+            })
+        };
+        for (alive, hint) in [
+            (Some(true), "vibe.quiet_alive"),
+            (Some(false), "vibe.quiet_mute"),
+            (None, "vibe.quiet_unknown"),
+        ] {
+            s.tasks[0].quiet = quiet(false, alive);
+            let mut shown = s.clone();
+            shown.prepare_timing(1500);
+            shown.update_progress("");
+            let p = shown.progress.unwrap();
+            assert_eq!(p.phase, "vibe.no_response");
+            assert_eq!(p.started, Some(101.5));
+            assert_eq!(p.agents, "Codex");
+            assert!(!p.animated && p.detail.starts_with(t(hint)));
+        }
+        for alive in [Some(true), None] {
+            s.tasks[0].quiet = quiet(true, alive);
+            s.update_progress("");
+            let p = s.progress.as_ref().unwrap();
+            assert_eq!(p.phase, "vibe.working");
+            assert_eq!(p.started, Some(10.25));
+            assert!(p.animated && p.detail.starts_with(t("vibe.quiet_tool")));
+        }
+        // A CLI that answers nothing is suspicious even while its tool runs.
+        s.tasks[0].quiet = quiet(true, Some(false));
+        s.tasks.push(VibeTask {
+            id: "b".into(),
+            kind: "work".into(),
+            status: "running".into(),
+            profile: json!({"agent":"Claude"}),
+            ..Default::default()
+        });
+        s.update_progress("");
+        let p = s.progress.as_ref().unwrap();
+        assert_eq!(
+            (p.phase.as_str(), p.agents.as_str()),
+            ("vibe.no_response", "Codex")
+        );
+        assert!(p.animated); // Claude still works.
+        // A request of the user's own comes first, but does not hide the silence.
+        s.approvals = vec![VibeApproval {
+            task: "b".into(),
+            kind: "question".into(),
+            ..Default::default()
+        }];
+        s.update_progress("");
+        let p = s.progress.as_ref().unwrap();
+        assert_eq!(p.phase, "vibe.wait_answer");
+        assert!(p.detail.contains(t("vibe.no_response")) && p.detail.contains("Codex"));
+        s.status = "stopping".into();
+        s.update_progress("");
+        let p = s.progress.as_ref().unwrap();
+        assert_eq!(p.phase, "vibe.stopping");
+        assert!(!p.detail.contains(t("vibe.quiet_mute")));
     }
 
     #[test]

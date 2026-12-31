@@ -79,6 +79,49 @@ fn scope() -> Value {
 }
 
 #[test]
+fn a_reply_about_limits_shows_a_live_cli_but_never_a_live_turn() -> Result<()> {
+    #[derive(Default)]
+    struct Pulses(Vec<Pulse>);
+    impl Sink for Pulses {
+        fn pulse(&mut self, sign: Pulse) {
+            self.0.push(sign);
+        }
+    }
+    let usage = json!({"rate_limits":{"limits":[{"group":"session","percent":39,
+        "resets_at":"2030-01-01T00:00:00+00:00"}]}});
+    assert!(!quota::claude(&usage).list().is_empty());
+    for (reply, sign) in [(usage, Pulse::Replied), (json!({}), Pulse::Unsupported)] {
+        let mock = Mock::default();
+        let mut client = mock.connect("Claude");
+        client.next_reading = Some(Instant::now());
+        let mut pulses = Pulses::default();
+        mock.input
+            .borrow_mut()
+            .push_back(json!({"type":"tool_progress"}));
+        client.receive(&mut pulses)?;
+        assert_eq!(pulses.0, [Pulse::Asked]);
+        let key = client.reading.clone().unwrap();
+        mock.input.borrow_mut().extend([
+            json!({"type":"control_response","response":{"request_id":key,"response":reply}}),
+            json!({"type":"stream_event"}),
+        ]);
+        client.receive(&mut pulses)?;
+        assert_eq!(pulses.0, [Pulse::Asked, sign, Pulse::Output]);
+    }
+    let mock = Mock::default();
+    let mut client = mock.connect("Codex");
+    let mut pulses = Pulses::default();
+    for method in ["account/rateLimits/updated", "item/started"] {
+        mock.input
+            .borrow_mut()
+            .push_back(json!({"method":method,"params":{}}));
+        client.receive(&mut pulses)?;
+    }
+    assert_eq!(pulses.0, [Pulse::Output]);
+    Ok(())
+}
+
+#[test]
 fn fast_control_is_opt_in_and_never_uses_the_message_inbox_or_replays_input() -> Result<()> {
     #[derive(Default)]
     struct Settings {

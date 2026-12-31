@@ -5,7 +5,7 @@ impl Session {
         loop {
             sink.tick(false)?;
             self.check_hook(false)?;
-            self.request_quota()?;
+            self.request_quota(sink)?;
             self.forward(sink)?;
             require(
                 self.deadline.is_none_or(|end| Instant::now() < end),
@@ -26,6 +26,12 @@ impl Session {
                     return Ok(None);
                 }
                 continue;
+            }
+            // Clocks and account news go on when the turn does not.
+            if !matches!(m.s("type"), "keep_alive" | "tool_progress")
+                && !m.s("method").starts_with("account/")
+            {
+                sink.pulse(Pulse::Output);
             }
             let identity = if self.agent != "Claude" && m.get("id").is_some() {
                 Some((
@@ -204,13 +210,14 @@ impl Session {
             self.next_reading = Some(Instant::now());
         }
     }
-    fn request_quota(&mut self) -> Result<()> {
+    fn request_quota(&mut self, sink: &mut dyn Sink) -> Result<()> {
         if self.reading.is_some() || self.next_reading.is_none_or(|t| Instant::now() < t) {
             return Ok(());
         }
         self.next_reading = Some(Instant::now() + Duration::from_secs(120));
         let key = format!("quota-{}", uid());
         self.reading = Some(key.clone());
+        sink.pulse(Pulse::Asked);
         if self.agent == "Claude" {
             self.send(json!({"type":"control_request","request_id":key,"request":{"subtype":"get_usage","skip_behaviors":true}}))
         } else {
@@ -239,7 +246,9 @@ impl Session {
         };
         if limits.list().is_empty() {
             self.next_reading = None;
+            sink.pulse(Pulse::Unsupported);
         } else {
+            sink.pulse(Pulse::Replied);
             sink.limits(&limits)?;
         }
         Ok(true)

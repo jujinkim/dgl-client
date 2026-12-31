@@ -183,6 +183,8 @@ record!(VibePlan { id:String, role:String, goal:String, depends:Vec<String>, pat
 record!(VibeTask { id:String, round:u32, stage:u32, kind:String, spec:VibePlan, profile:Value, origin:Value, access:String, status:String, error:String,
     #[serde(skip_serializing_if = "String::is_empty")]
     skipped:String,
+    /// The host points out a running task without output. It goes into `progress`.
+    #[serde(skip_serializing)] quiet:Option<VibeQuiet>,
     files:Vec<String>, cwd:String, result:String, wait:String, crew:u32, blocks:Vec<VibeBlock>, links:Vec<String> });
 impl VibeTask {
     /// Its words go straight to the chat. The other steps of the main agent only write JSON.
@@ -190,6 +192,14 @@ impl VibeTask {
         matches!(self.kind.as_str(), "main" | "propose")
     }
 }
+record!(VibeQuiet {
+    /// Unix seconds of the last output, by the host's clock until `prepare_timing`.
+    since: f64,
+    /// A tool or an agent of the CLI is still running, which is often silent.
+    tool: bool,
+    /// Whether the CLI answers other requests. None if it cannot be asked.
+    alive: Option<bool>
+});
 record!(VibeMember {
     role: String,
     agent: String

@@ -162,10 +162,22 @@ impl FastState {
         }
     }
 }
+/// Signs of life while a turn is open. Only `Output` says something about the turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pulse {
+    Output,
+    /// The CLI was asked for its account limits. It answers even while a tool runs.
+    Asked,
+    Replied,
+    /// It has no limits to tell and is not asked again.
+    Unsupported,
+}
 pub trait Sink {
     fn tick(&mut self, _force: bool) -> Result<()> {
         Ok(())
     }
+    /// Must not write by itself. It is called for every message.
+    fn pulse(&mut self, _sign: Pulse) {}
     fn emit(&mut self, _e: Effect<'_>) -> Result<()> {
         Ok(())
     }

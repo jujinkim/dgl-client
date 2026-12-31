@@ -482,6 +482,48 @@ fn review_notice_and_progress_target_only_the_current_dependency() -> Result<()>
 }
 
 #[test]
+fn only_a_long_silence_is_pointed_out_and_an_open_question_is_none() -> Result<()> {
+    let f = Fixture::new()?;
+    f.chat("c", 0)?;
+    let db = &f.db;
+    db.execute_batch(
+        r#"
+        INSERT INTO run(id,conversation,status,settings,goal) VALUES('r','c','running','{}','goal');
+        INSERT INTO task(id,run,round,kind,status,profile,spec) VALUES
+            ('a','r',0,'main','running','{"agent":"Codex"}','{}');
+    "#,
+    )?;
+    let task = |heard: f64| -> Result<Value> {
+        db.execute("UPDATE task SET heard=?", [heard])?;
+        let task = snapshot(db, "c")?["tasks"][0].take();
+        assert!(task.get("heard").is_none() && task.get("replied").is_none());
+        Ok(task["quiet"].clone())
+    };
+    assert!(task(0.)?.is_null());
+    assert!(task(now() - 590.)?.is_null());
+    let since = now() - 610.;
+    assert_eq!(
+        task(since)?,
+        json!({"since":since,"tool":false,"alive":null})
+    );
+    let seq = store::event(db, "c", "a", "tool", "cargo build")?;
+    db.execute("UPDATE event SET state='running' WHERE seq=?", [seq])?;
+    db.execute("UPDATE task SET replied=?", [now()])?;
+    assert_eq!(
+        task(since)?,
+        json!({"since":since,"tool":true,"alive":true})
+    );
+    db.execute("UPDATE event SET state='done' WHERE seq=?", [seq])?;
+    assert_eq!(task(since)?["tool"], false);
+    store::approval(db, "r", "a", "permission", &json!({}))?;
+    assert!(task(since)?.is_null());
+    db.execute("UPDATE approval SET answer='true'", [])?;
+    db.execute("UPDATE task SET status='done'", [])?;
+    assert!(task(since)?.is_null());
+    Ok(())
+}
+
+#[test]
 fn question_summary_keeps_ids_and_counts_but_no_prompt_or_permission_body() -> Result<()> {
     let f = Fixture::new()?;
     let db = &f.db;

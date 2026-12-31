@@ -3,12 +3,14 @@
 mod aside;
 mod plan;
 mod prompt;
+mod quiet;
 mod rules;
 mod scheduler;
 mod wait;
 mod worker;
 pub use aside::ask_aside;
 pub use plan::{assign, decide, stages};
+pub(crate) use quiet::{QUIET, observe};
 pub(crate) use scheduler::pending_apply;
 pub use scheduler::{at_capacity, interrupted, schedule};
 pub use wait::{decision, reviews};

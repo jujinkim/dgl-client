@@ -49,6 +49,10 @@ pub fn open_path(path: &Path) -> Result<Db> {
             // The state of the folder that a task without a copy reported on.
             ("task", "basis", "TEXT DEFAULT ''"),
             ("task", "skipped", "TEXT DEFAULT ''"),
+            // When the open turn last produced something, and when its CLI last
+            // answered a request that has nothing to do with the turn.
+            ("task", "heard", "REAL"),
+            ("task", "replied", "REAL"),
             ("event", "exchange", "TEXT"),
             ("event", "model", "TEXT"),
             ("event", "state", "TEXT"),

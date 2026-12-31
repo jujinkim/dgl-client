@@ -38,7 +38,8 @@ impl Desktop {
         let approval = !state.approvals.is_empty();
         let review = progress.phase == "vibe.wait_review";
         let pending = matches!(progress.phase.as_str(), "vibe.sending" | "vibe.stopping");
-        let color = if !pending && (approval || review) {
+        let silent = progress.phase == "vibe.no_response";
+        let color = if !pending && (approval || review || silent) {
             p.caution
         } else {
             p.accent
@@ -164,6 +165,44 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, px};
+
+    #[gpui::test]
+    fn a_silent_agent_is_a_notice_that_opens_the_tasks_beside_the_usual_stop(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui_tests::{redraw, setup};
+        use dgl_core::vibe::VibeQuiet;
+        let (view, ui) = setup(cx);
+        view.update(ui, |s, cx| {
+            s.preview_vibe("chat", cx);
+            let mut state = s.vibe.state().clone();
+            state.approvals.clear();
+            state.review_task.clear();
+            state.status = "running".into();
+            state.tasks.truncate(1);
+            state.tasks[0].status = "running".into();
+            state.tasks[0].wait.clear();
+            state.tasks[0].quiet = Some(VibeQuiet {
+                since: dgl_core::agent::now_ms() as f64 / 1000. - 700.,
+                tool: false,
+                alive: Some(true),
+            });
+            s.vibe.accept("Mac Studio", state, cx);
+        });
+        redraw(ui);
+        view.read_with(ui, |s, _| {
+            let p = s.vibe.state().progress.as_ref().unwrap();
+            assert_eq!(p.phase, "vibe.no_response");
+            // The clock keeps counting without the moving bar.
+            assert!(!p.animated && s.vibe.progress_due.is_some());
+        });
+        assert!(ui.debug_bounds("v-progress-track").is_none());
+        assert!(ui.debug_bounds("v-stop").is_some());
+        super::super::tests::click(ui, "v-progress-details");
+        view.read_with(ui, |s, _| {
+            assert!(s.vibe.here.screen == super::Tasks);
+        });
+    }
 
     #[gpui::test]
     fn a_review_countdown_opens_the_blocking_copy_even_in_a_short_window(cx: &mut TestAppContext) {

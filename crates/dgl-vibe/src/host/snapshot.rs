@@ -224,7 +224,7 @@ fn tasks(db: &Db, q: &Value, state: &Value, run: &Value, root: &Path) -> Result<
         .or_else(|| q.get("resultTask"))
         .and_then(Value::as_str);
     let mut tasks = db.many(
-        "SELECT id,coalesce(round,0) AS round,kind,spec,profile,origin,status,skipped,error,files,cwd,
+        "SELECT id,coalesce(round,0) AS round,kind,spec,profile,origin,status,skipped,error,files,cwd,heard,replied,
         CASE WHEN status='running' THEN coalesce(crew,0) ELSE 0 END AS crew,
         CASE WHEN id=? OR (kind IN ('main','propose') AND status='running') OR length(result)<=8192
             THEN result ELSE '' END AS result
@@ -313,6 +313,17 @@ fn tasks(db: &Db, q: &Value, state: &Value, run: &Value, root: &Path) -> Result<
         if !wait.is_empty() {
             task["wait"] = json!(wait);
         }
+        // Only what is pointed out leaves the host. The time of every output
+        // would make each snapshot differ from the one before.
+        if task.f("heard") > 0.
+            && now() - task.f("heard") >= jobs::QUIET
+            && let Some(quiet) = jobs::observe(db, state.s("conversation"), task)?
+        {
+            task["quiet"] = quiet;
+        }
+        let fields = task.as_object_mut().unwrap();
+        fields.remove("heard");
+        fields.remove("replied");
     }
     Ok(Value::Array(tasks))
 }
