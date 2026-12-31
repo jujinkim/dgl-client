@@ -431,7 +431,9 @@ private fun VibeMemory.archiveAction(): () -> Unit {
                     VibeCategory.Agents -> {
                         SettingsGroup(null) { YoloToggle(yolo, onYoloChange) }
                         ProjectAgentConnections()
-                        VAction(t("vibe.rename")) { confirm("vibe.rename", command("renameProject"), hint = t("vibe.name")) }
+                        VAction(t("vibe.rename")) {
+                            project?.let { showProjectSheet(RenameProjectSheet(host, it.id, it.name)) }
+                        }
                     }
                     VibeCategory.ModelsRoles -> {
                         VAction(t("vibe.import_project"), maxLines = 2) { setupImport = SetupImport() }

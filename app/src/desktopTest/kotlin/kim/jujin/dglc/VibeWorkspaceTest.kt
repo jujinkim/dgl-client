@@ -3403,6 +3403,141 @@ class VibeWorkspaceTest {
         assertEquals(1, other.requests.size)
     }
 
+    private fun VibeMemory.chooseProjectAction(model: AppModel, label: String, action: String) {
+        driveVibePanel(320, 900, content = { ProjectList(model, {}) }) {
+            nodes().pressDescribed("${t("vibe.project_actions")} · $label")
+            render()
+            assertTrue(nodes().vibeControl(t(action)).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+    }
+
+    @Test fun projectMenuRenamesOnlyTheReviewedProjectOnItsOwnHost() = withIdeModel { model ->
+        val lab = client()
+        val build = client("build")
+        val view = archiveView(lab)
+        view.bind(build)
+        view.accept("build", archiveState)
+        view.go(VibeScreen.Projects)
+        val draft = TextFieldValue("stay here")
+        view.drafts[view.key] = draft
+        fun rename(): RenameProjectSheet {
+            view.chooseProjectAction(model, "Dashboard · build", "vibe.rename")
+            return assertIs<RenameProjectSheet>(view.sheet)
+        }
+        val cancelled = rename()
+        driveVibePanel(320, 640, 1.5f, { view.ProjectSheetDialog(cancelled, 640.dp) }) {
+            assertEquals("Dashboard", field().config[SemanticsProperties.EditableText].text)
+            assertTrue(nodes().vibeControl(t("common.cancel")).config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertNull(view.sheet)
+        assertEquals(VibeScreen.Projects, view.popup)
+        val page = rename()
+        for (invalid in listOf("  ", "two\nlines", "a".repeat(121))) {
+            page.input = TextFieldValue(invalid)
+            assertFalse(page.valid)
+            view.saveProjectEdit(page)
+        }
+        page.input = TextFieldValue("  이름 수정  ")
+        val changed = archiveState.copy(projects = archiveState.projects.map { it.copy(revision = it.revision + 1) })
+        view.accept("build", changed)
+        view.saveProjectEdit(page)
+        assertEquals(t("vibe.stale"), page.error)
+        assertNull(view.pending)
+        assertEquals("lab:p:c", view.key)
+        assertTrue(build.requests.isEmpty())
+        view.saveProjectEdit(page)
+        assertEquals(VibeTab(VibeScreen.Chat, "build", "other", null), view.requestedPage)
+        view.submitSelection()
+        val opened = changed.copy(project = "other", conversation = "", version = 6, ack = "request-1")
+        view.accept("build", opened)
+        view.advanceProjectSheet()
+        assertEquals(command("renameProject", "text" to "이름 수정").toString(), build.requests.last())
+        assertEquals(2, build.requests.size)
+        view.accept("build", opened.copy(ack = "request-2", version = 7, projects = opened.projects.map {
+            if (it.id == "other") it.copy(name = "이름 수정", revision = it.revision + 1) else it
+        }))
+        view.advanceProjectSheet()
+        assertNull(view.sheet)
+        assertEquals("이름 수정", view.project?.name)
+        assertEquals(draft, view.drafts["lab:p:c"])
+        assertTrue(lab.requests.isEmpty())
+    }
+
+    @Test fun projectHostAndSelectedHostHeadingsStandOutInBothThemes() = withIdeModel { model ->
+        val lab = client()
+        val view = archiveView(lab)
+        model.local.value = LocalState(hosts = listOf(lab.host))
+        view.go(VibeScreen.Projects)
+        for (theme in listOf(lightColorScheme(), darkColorScheme())) {
+            driveVibePanel(320, 1000, content = { MaterialTheme(colorScheme = theme) { view.ProjectList(model, {}) } }) {
+                val headers = nodes().filter { it.config.contains(SemanticsProperties.Heading) }
+                val sections = listOf(t("vibe.projects"), t("common.hosts"), tr("vibe.selected_host", "lab"))
+                    .map { headers.withText(it).single().boundsInRoot }
+                assertTrue(sections.zipWithNext().all { (before, after) -> before.bottom < after.top })
+                val pixels = image.toPixelMap()
+                val row = nodes().vibeControl("Dashboard").boundsInRoot
+                for (section in sections)
+                    assertNotEquals(pixels[2, row.center.y.toInt()], pixels[2, section.center.y.toInt()])
+            }
+        }
+    }
+
+    @Test fun removedProjectsStayOffDeviceListsUntilRestoredEvenAfterReconnect() = withIdeModel { model ->
+        val lab = client()
+        val build = client("build")
+        val view = archiveView(lab)
+        view.bind(build)
+        view.accept("build", archiveState)
+        val recent = listOf(RecentProject("p", "Workspace"))
+        model.local.value = LocalState(hosts = listOf(lab.host, build.host),
+            preferences = Preferences(vibeRecent = mapOf("lab" to recent, "build" to recent)))
+        view.go(VibeScreen.Projects)
+        val list: @Composable () -> Unit = { view.ProjectList(model, {}) }
+        val label = "Workspace · lab"
+        fun remove(): VibePrompt {
+            view.chooseProjectAction(model, label, "vibe.remove_from_list")
+            return assertNotNull(view.prompt).also { view.prompt = null }
+        }
+        assertTrue(label in remove().context)
+        assertTrue(model.local.value.preferences.vibeHiddenProjects.isEmpty())
+        remove().confirm("")
+        model.local.value = model.repository.read()
+        assertTrue(model.local.value.preferences.projectHidden("lab", "p"))
+        assertFalse(model.local.value.preferences.projectHidden("build", "p"))
+        assertEquals("lab:p:c", view.key)
+        assertTrue(lab.requests.isEmpty() && build.requests.isEmpty())
+        view.unbind("lab")
+        view.bind(lab)
+        view.accept("lab", archiveState.copy(version = 9))
+        view.submitSelection()
+        view.accept("lab", archiveState.copy(version = 10, ack = "request-1"))
+        assertFalse(view.loadingPage)
+        assertEquals("snapshot", vibeJson.parseToJsonElement(lab.requests.single()).str("op"))
+        inspectVibePanel(320, 900, content = list) {
+            assertTrue(it.described(label).isEmpty())
+            assertTrue(it.described("Workspace · build").isNotEmpty())
+        }
+        view.closePopup()
+        view.tabs.resize(true, view)
+        driveVibePanel(960, 640, content = { view.ProjectPicker(model) }) {
+            assertTrue(nodes().vibeControl("Workspace").config[SemanticsActions.OnClick].action!!.invoke())
+            render()
+            assertTrue(nodes().withText(label).isEmpty())
+            assertTrue(nodes().withText("Workspace · build").isNotEmpty())
+        }
+        view.tabs.resize(false, view)
+        view.go(VibeScreen.Projects)
+        driveVibePanel(320, 900, content = list) {
+            assertTrue(nodes().vibeControl(tr("vibe.hidden_projects", 1)).config[SemanticsActions.OnClick].action!!.invoke())
+            render()
+            nodes().pressDescribed("${t("vibe.show_project")} · $label")
+            render()
+            assertTrue(nodes().described(label).isNotEmpty())
+        }
+        assertTrue(model.repository.read().preferences.vibeHiddenProjects.isEmpty())
+        assertEquals(recent, model.local.value.preferences.vibeRecent["lab"])
+    }
+
     @Test fun cancellingAnotherProjectsMenuOrSavingStaleSettingsKeepsTheActiveChat() = withIdeModel { model ->
         val lab = client()
         val build = client("build")
@@ -3413,13 +3548,7 @@ class VibeWorkspaceTest {
         view.accept("build", archiveState)
         val draft = TextFieldValue("do not move", TextRange(2, 4))
         view.editDraft(view.key, draft)
-        fun menu(action: String) {
-            driveVibePanel(320, 900, content = { view.ProjectList(model, {}) }) {
-                nodes().pressDescribed("${t("vibe.project_actions")} · Dashboard · build")
-                render()
-                assertTrue(nodes().vibeControl(t(action)).config[SemanticsActions.OnClick].action!!.invoke())
-            }
-        }
+        fun menu(action: String) = view.chooseProjectAction(model, "Dashboard · build", action)
         fun unchanged() {
             assertEquals("lab:p:c", view.key)
             assertEquals(tab, view.tabs.selected)
@@ -3442,17 +3571,17 @@ class VibeWorkspaceTest {
             assertTrue(it.vibeControl(t("common.cancel")).config[SemanticsActions.OnClick].action!!.invoke())
         }
         assertNull(view.sheet)
-        view.saveAutoArchive(cancelled)
+        view.saveProjectEdit(cancelled)
         unchanged()
         menu("vibe.auto_archive")
         val page = assertIs<AutoArchiveSheet>(view.sheet)
         page.choice = 1
         view.accept("build", archiveState.copy(projects = archiveState.projects.map { it.copy(revision = 9) }))
-        view.saveAutoArchive(page)
+        view.saveProjectEdit(page)
         assertEquals(t("vibe.stale"), page.error)
         unchanged()
         build.generation++
-        view.saveAutoArchive(page)
+        view.saveProjectEdit(page)
         assertFalse(page.saving)
         unchanged()
         assertEquals(listOf(command("archivedChats", "project" to "other").toString()), build.requests)
@@ -3481,13 +3610,13 @@ class VibeWorkspaceTest {
             }
         }
         sheet().choice = 7
-        view.saveAutoArchive(sheet())
+        view.saveProjectEdit(sheet())
         view.advanceProjectSheet()
         assertEquals(listOf(command("autoArchive", "days" to 7).toString()), client.requests)
         view.accept("lab", archiveState.copy(version = 6, ack = "request-1", error = "changed elsewhere"))
         view.advanceProjectSheet()
         assertEquals("changed elsewhere", sheet().error)
-        view.saveAutoArchive(sheet())
+        view.saveProjectEdit(sheet())
         view.advanceProjectSheet()
         val saved = archiveState.projects.map {
             if (it.id == "p") it.copy(revision = 8, settings = buildJsonObject { put("autoArchiveDays", 7) }) else it
@@ -3503,7 +3632,7 @@ class VibeWorkspaceTest {
         assertEquals(15, sheet().days)
         sheet().choice = 3
         assertNull(view.pending)
-        view.saveAutoArchive(sheet())
+        view.saveProjectEdit(sheet())
         assertEquals(VibeTab(VibeScreen.Chat, "lab", "other", null), view.requestedPage)
         view.advanceProjectSheet()
         assertTrue(client.requests.isEmpty())
@@ -3515,7 +3644,7 @@ class VibeWorkspaceTest {
         assertEquals(1, client.requests.size)
         assertEquals(t("vibe.stale"), sheet().error)
         assertEquals(3, sheet().days)
-        view.saveAutoArchive(sheet())
+        view.saveProjectEdit(sheet())
         view.advanceProjectSheet()
         assertEquals(command("autoArchive", "days" to 3).toString(), client.requests.last())
         view.unbind("lab")

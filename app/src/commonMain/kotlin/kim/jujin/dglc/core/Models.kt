@@ -108,6 +108,10 @@ private object SidebarOrderSerializer : JsonTransformingSerializer<Map<String, L
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val vibeRecent: Map<String, List<RecentProject>> = emptyMap(),
+    /** Projects removed from this device's list, including the label for offline restoration. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val vibeHiddenProjects: Map<String, List<RecentProject>> = emptyMap(),
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val vibeAuto: List<String> = emptyList(),

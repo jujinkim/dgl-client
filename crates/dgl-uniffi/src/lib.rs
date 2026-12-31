@@ -389,6 +389,13 @@ mod tests {
                 name: "Private project".into(),
             }],
         );
+        local.preferences.vibe_hidden_projects.insert(
+            "demo".into(),
+            vec![dgl_core::model::RecentProject {
+                id: "b".repeat(32),
+                name: "Hidden project".into(),
+            }],
+        );
         local.preferences.vibe_auto.push("demo".into());
         let saved = serde_json::to_string(&local).unwrap();
         let shared = export_settings(saved.clone()).unwrap();
@@ -397,6 +404,10 @@ mod tests {
         let sync: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(sync["local"]["preferences"]["vibeEnterSends"], true);
         assert_eq!(sync["local"]["preferences"]["vibeYolo"], true);
+        assert_eq!(
+            sync["local"]["preferences"]["vibeHiddenProjects"]["demo"][0]["name"],
+            "Hidden project"
+        );
         assert_eq!(
             sync["local"]["preferences"]["vibeFastConsent"]["demo"][0],
             "Claude"
@@ -410,6 +421,8 @@ mod tests {
             "Private project",
             "vibeAuto",
             "vibeRecent",
+            "vibeHiddenProjects",
+            "Hidden project",
         ] {
             assert!(saved.contains(token), "{token}");
             assert!(!shared.contains(token), "{token}");

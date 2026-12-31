@@ -121,6 +121,9 @@ pub struct Preferences {
     pub vibe_fast_consent: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub vibe_recent: BTreeMap<String, Vec<RecentProject>>,
+    /// Local project list exclusions. Keep them across sync without exporting them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub vibe_hidden_projects: BTreeMap<String, Vec<RecentProject>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub vibe_auto: Vec<String>,
     /// Only for an explicitly selected Vibe host on this device. Never synced.
@@ -178,6 +181,7 @@ impl Default for Preferences {
             vibe_yolo: None,
             vibe_fast_consent: Default::default(),
             vibe_recent: Default::default(),
+            vibe_hidden_projects: Default::default(),
             vibe_auto: vec![],
             vibe_runner_auto_update: false,
             language: "system".into(),
@@ -352,17 +356,24 @@ impl LocalState {
             .vibe_auto
             .iter()
             .chain(preferences.vibe_recent.keys())
+            .chain(preferences.vibe_hidden_projects.keys())
             .any(|id| id != ":local" && !valid_id(id))
-            || preferences.vibe_recent.values().any(|items| {
-                items.len() > 12
-                    || items.iter().any(|p| {
-                        p.id.len() != 32
-                            || !p.id.bytes().all(|b| b.is_ascii_hexdigit())
-                            || p.name.trim().is_empty()
-                            || p.name.chars().count() > 120
-                            || p.name.contains('\0')
-                    })
-            })
+            || preferences
+                .vibe_recent
+                .values()
+                .any(|items| items.len() > 12)
+            || preferences
+                .vibe_recent
+                .values()
+                .chain(preferences.vibe_hidden_projects.values())
+                .flatten()
+                .any(|p| {
+                    p.id.len() != 32
+                        || !p.id.bytes().all(|b| b.is_ascii_hexdigit())
+                        || p.name.trim().is_empty()
+                        || p.name.chars().count() > 120
+                        || p.name.contains('\0')
+                })
         {
             return Err(Error::InvalidArgument);
         }

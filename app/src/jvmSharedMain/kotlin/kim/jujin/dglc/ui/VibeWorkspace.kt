@@ -7,6 +7,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
@@ -158,11 +160,10 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
                     if (selected && state.connected && !state.busy && !loadingPage && id in saved) {
                         project?.let { p ->
                             val recent = RecentProject(p.id,p.name)
-                            if (model.local.value.preferences.vibeRecent[id]?.firstOrNull()!=recent) {
+                            val prefs = model.local.value.preferences
+                            if (prefs.vibeRecent[id]?.firstOrNull() != recent && !prefs.projectHidden(id, p.id)) {
                                 runCatching { model.modify { value ->
-                                    val all=value.preferences.vibeRecent
-                                    val items=(listOf(recent)+all[id].orEmpty().filterNot { it.id==p.id }).take(12)
-                                    value.copy(preferences=value.preferences.copy(vibeRecent=all+(id to items)))
+                                    value.copy(preferences = value.preferences.withRecent(id, recent))
                                 } }.onFailure { warning=t("connection.recent_save_failed") }
                             }
                         }
@@ -240,6 +241,19 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
     }
 }
 
+@Composable private fun ProjectSection(icon: ImageVector, title: String, count: Int? = null) {
+    val colors = MaterialTheme.colorScheme
+    val background = colors.primary.copy(alpha = 0.12f).compositeOver(colors.surface)
+    Row(Modifier.fillMaxWidth().background(background).semantics(mergeDescendants = true) { heading() }
+        .padding(horizontal = VibeInset, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        UiGlyph(icon, tint = colors.primary)
+        Text(title, Modifier.weight(1f), fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
+        if (count != null) VLabel(count.toString(), accent = true)
+    }
+    HorizontalDivider(color = colors.primary.copy(alpha = 0.5f))
+}
+
 @Composable private fun ProjectRow(
     label: String, active: Boolean, modifier: Modifier = Modifier, indent: Dp = VibeInset, click: () -> Unit,
 ) {
@@ -256,6 +270,36 @@ internal fun AppModel.connectVibeHost(profile: HostProfile) {
 
 private data class ListedProject(val hostId: String, val alias: String, val id: String, val name: String, val active: Boolean)
 
+internal fun Preferences.projectHidden(host: String, project: String) =
+    vibeHiddenProjects[host].orEmpty().any { it.id == project }
+
+private fun Preferences.withRecent(host: String, project: RecentProject): Preferences {
+    val items = (listOf(project) + vibeRecent[host].orEmpty().filterNot { it.id == project.id }).take(12)
+    return copy(vibeRecent = vibeRecent + (host to items))
+}
+
+private fun VibeMemory.setProjectHidden(model: AppModel, p: ListedProject, hide: Boolean) {
+    runCatching {
+        model.modify { local ->
+            val prefs = local.preferences
+            val id = p.hostId
+            val project = RecentProject(p.id, p.name)
+            val hidden = prefs.vibeHiddenProjects[id].orEmpty().filterNot { it.id == p.id }
+            val updated = if (hide) {
+                val recent = prefs.vibeRecent[id].orEmpty().filterNot { it.id == p.id }
+                prefs.copy(
+                    vibeHiddenProjects = prefs.vibeHiddenProjects + (id to (listOf(project) + hidden)),
+                    vibeRecent = if (recent.isEmpty()) prefs.vibeRecent - id else prefs.vibeRecent + (id to recent),
+                )
+            } else {
+                val remaining = if (hidden.isEmpty()) prefs.vibeHiddenProjects - id else prefs.vibeHiddenProjects + (id to hidden)
+                prefs.copy(vibeHiddenProjects = remaining).withRecent(id, project)
+            }
+            local.copy(preferences = updated)
+        }
+    }.onFailure { warning = tr("app.settings_save_failed", it.message.orEmpty()) }
+}
+
 private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<ListedProject> = buildList {
     // A search belongs to the page behind the sheet. Dismissing the sheet keeps it intact.
     val filter = if (mobile && popup == Projects) "" else query
@@ -265,6 +309,7 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
         val names = linkedMapOf<String, String>()
         for (p in local.preferences.vibeRecent[hostId].orEmpty()) names[p.id] = p.name
         for (p in hosts[hostId]?.projects.orEmpty()) names[p.id] = p.name
+        for (p in local.preferences.vibeHiddenProjects[hostId].orEmpty()) names.remove(p.id)
         for ((id, name) in names) {
             if (!name.contains(filter, true)) continue
             val entry = ListedProject(hostId, alias, id, name, hostId == host && id == overview.project)
@@ -273,11 +318,15 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
     }
 }
 
-@Composable private fun VibeMemory.ProjectMenu(p: ListedProject, label: String) {
+@Composable private fun VibeMemory.ProjectMenu(p: ListedProject, label: String, remove: () -> Unit) {
     var open by remember(p.hostId, p.id) { mutableStateOf(false) }
     Box {
         VIcon(UiIcons.more, "${t("vibe.project_actions")} · $label", open) { open = true }
         DropdownMenu(open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text(t("vibe.rename")) }, onClick = {
+                open = false
+                showProjectSheet(RenameProjectSheet(p.hostId, p.id, p.name))
+            })
             DropdownMenuItem(text = { Text(t("vibe.archived_chats")) }, onClick = {
                 open = false
                 showProjectSheet(ArchiveSheet(p.hostId, p.id, p.name))
@@ -289,17 +338,23 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
                 val days = project.autoArchiveDays
                 VLabel(if (days == 0) t("vibe.off") else tr("vibe.auto_archive_days", days))
             } })
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text(t("vibe.remove_from_list"), color = MaterialTheme.colorScheme.error) },
+                onClick = {
+                    open = false
+                    ask(t("vibe.remove_from_list"), context = tr("vibe.remove_from_list_note", label)) { remove() }
+                })
         }
     }
 }
 
-@Composable private fun VibeMemory.ProjectHeader(p: ListedProject, mobile: Boolean, drafting: Set<String>) {
+@Composable private fun VibeMemory.ProjectHeader(p: ListedProject, mobile: Boolean, drafting: Set<String>, remove: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val label = "${p.name} · ${p.alias}"
     // An open project marks its chats one by one.
     val writing = !p.active && drafting.any { it.startsWith(draftScope(p.hostId, p.id)) }
     val draftLabel = t("vibe.draft")
-    Row(Modifier.fillMaxWidth().background(if (p.active) colors.surfaceContainer else colors.surface),
+    Row(Modifier.fillMaxWidth().background(colors.surface),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).heightIn(min = VibeTarget)
             .semantics {
@@ -310,8 +365,10 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
             .clickable(role = Role.Button) { openProjectByName(p.hostId, p.id) }
             .padding(horizontal = VibeInset, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                UiGlyph(if (p.active) UiIcons.chevronDown else UiIcons.chevronRight)
+                UiGlyph(if (p.active) UiIcons.chevronDown else UiIcons.chevronRight,
+                    tint = if (p.active) colors.primary else colors.onSurfaceVariant)
                 Text(p.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (p.active) colors.primary else colors.onSurface,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             VLabel(p.alias, Modifier.padding(start = 16.dp))
@@ -322,7 +379,7 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
             VerticalDivider(Modifier.height(22.dp))
             NewChat(p, drafting, Modifier.widthIn(max = 144.dp), "$newChat · $label")
         }
-        ProjectMenu(p, label)
+        ProjectMenu(p, label, remove)
     }
 }
 
@@ -358,12 +415,24 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
     val status = client?.status?.collectAsState()?.value
     val colors = MaterialTheme.colorScheme
     val mobile = !tabs.wide
+    val projects = listedProjects(local, mobile)
+    val hidden = local.preferences.vibeHiddenProjects.flatMap { (id, items) ->
+        val alias = local.hosts.find { it.id == id }?.alias ?: clients[id]?.host?.alias ?: return@flatMap emptyList()
+        val current = hosts[id]?.projects.orEmpty().associateBy { it.id }
+        items.map { p ->
+            ListedProject(id, alias, p.id, current[p.id]?.name ?: p.name, false)
+        }
+    }
+    var showHidden by remember { mutableStateOf(false) }
     // Typing changes a draft all the time, but rarely which chats have one.
     val drafting by remember(this) { derivedStateOf { drafts.keys.filterTo(mutableSetOf(), ::hasDraft).toSet() } }
     LazyColumn(Modifier.fillMaxSize().background(colors.surface)) {
-        if (mobile) item { VHeading(t("vibe.projects")) }
-        for (p in listedProjects(local, mobile)) {
-            item { ProjectHeader(p, mobile, drafting) }
+        if (mobile || popup == Projects) item { ProjectSection(UiIcons.projects, t("vibe.projects"), projects.size) }
+        for ((index, p) in projects.withIndex()) {
+            item {
+                if (index > 0) HorizontalDivider()
+                ProjectHeader(p, mobile, drafting) { setProjectHidden(model, p, true) }
+            }
             if (!p.active) continue
             items(state.conversations.filter { it.archived == 0 }) { c ->
                 ChatRow(c, c.id == state.conversation, draftScope(p.hostId, p.id) + c.id in drafting, state.connected, stacked,
@@ -377,7 +446,29 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
             item { VAction(t("vibe.manage_projects"),modifier=Modifier.fillMaxWidth()) { go(Projects) } }
             return@LazyColumn
         }
-        item { VHeading(t("common.hosts")) }
+        if (hidden.isNotEmpty()) {
+            item {
+                HorizontalDivider()
+                VAction(tr("vibe.hidden_projects", hidden.size), showHidden, Modifier.fillMaxWidth(), maxLines = 2) {
+                    showHidden = !showHidden
+                }
+            }
+            if (showHidden) items(hidden) { p ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = VibeInset), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        VLabel(p.alias)
+                    }
+                    VAction(t("vibe.show_project"), modifier = Modifier.semantics {
+                        contentDescription = "${t("vibe.show_project")} · ${p.name} · ${p.alias}"
+                    }) { setProjectHidden(model, p, false) }
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(16.dp))
+            ProjectSection(UiIcons.hosts, t("common.hosts"), local.hosts.size)
+        }
         item {
             SettingsToggleRow(t("vibe.runner_auto"), local.preferences.vibeRunnerAutoUpdate) { enabled ->
                 runCatching {
@@ -386,6 +477,7 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
             }
         }
         items(local.hosts) { h ->
+            HorizontalDivider(Modifier.padding(horizontal = VibeInset))
             Row(Modifier.fillMaxWidth().padding(end = VibeInset), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
                 ProjectRow(h.alias, h.id == target, Modifier.weight(1f)) {
@@ -402,7 +494,11 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
         }
         item { VAction(t("host.add_short"), modifier = Modifier.fillMaxWidth().padding(horizontal = VibeInset)) { edit(null) } }
         item {
-            if (target.isNotEmpty()) VHeading(local.hosts.find { it.id == target }?.alias ?: client?.host?.alias ?: target)
+            if (target.isNotEmpty()) {
+                val alias = local.hosts.find { it.id == target }?.alias ?: client?.host?.alias ?: target
+                Spacer(Modifier.height(16.dp))
+                ProjectSection(UiIcons.settings, tr("vibe.selected_host", alias))
+            }
             Column(Modifier.fillMaxWidth().padding(horizontal = VibeInset, vertical = 4.dp)) {
                 when {
                     trust != null -> {

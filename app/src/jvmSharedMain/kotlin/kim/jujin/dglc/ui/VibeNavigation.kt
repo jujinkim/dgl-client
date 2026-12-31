@@ -194,6 +194,7 @@ internal fun homeTitle() = "${t("vibe.home")} (experimental)"
                 val items = hosts[id]?.projects.orEmpty().map { it.id to it.name } +
                     local.preferences.vibeRecent[id].orEmpty().map { it.id to it.name }
                 for ((pid,name) in items.distinctBy { it.first }) {
+                    if (local.preferences.projectHidden(id, pid)) continue
                     DropdownMenuItem(text = { Text("$name · $alias", maxLines=1, overflow=TextOverflow.Ellipsis) },
                         onClick = { open = false; openProjectByName(id, pid) })
                 }
