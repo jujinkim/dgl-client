@@ -5418,7 +5418,7 @@ fn runner_updates_need_a_selected_host_and_manual_retry_after_a_failed_attempt(
         cx.notify();
     });
     // A newer runner asks for an app update. The downgrade is never automatic.
-    runner.runner_offer("99.99.99.99999");
+    runner.runner_offer("991231.1");
     view.update(ui, |s, cx| {
         s.local.preferences.vibe_runner_auto_update = true;
         s.vibe.tick = 0;
@@ -5432,7 +5432,7 @@ fn runner_updates_need_a_selected_host_and_manual_retry_after_a_failed_attempt(
     view.update(ui, |s, cx| {
         let f = s.vibe.prompt.take().unwrap();
         assert_eq!(f.label, super::t("vibe.runner_downgrade"));
-        assert!(f.context.contains("99.99.99.99999"));
+        assert!(f.context.contains("991231.1"));
         assert!(!s.vibe.state().busy);
         cx.notify();
     });

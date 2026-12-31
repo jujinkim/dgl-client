@@ -1325,13 +1325,13 @@ private object UiCatalogKo {
         "workspace.try_reconnecting_again" to "재접속 다시 시도",
         "workspace.waiting_list" to "목록 대기 중",
         "vibe.runner_auto" to "선택한 호스트의 실행기 자동 업데이트",
-        "vibe.runner_different" to "설치된 실행기 버전({0})은 앱 버전과 같지만 빌드가 다릅니다. 재설치하면 앱에 포함된 빌드가 설치됩니다.",
+        "vibe.runner_different" to "설치된 실행기 버전({0})은 앱에 포함된 버전과 같지만 빌드가 다릅니다. 재설치하면 앱의 빌드가 설치됩니다.",
         "vibe.runner_downgrade" to "실행기 다운그레이드",
         "vibe.runner_failed" to "실행기 설치를 확인하지 못했습니다. 호스트 연결과 저장 공간을 확인한 뒤 다시 시도하세요.",
-        "vibe.runner_newer" to "설치된 실행기 버전({0})이 앱 버전({1})보다 높습니다. 앱을 업데이트하세요. 업데이트할 수 없을 때만 실행기를 앱 버전으로 다운그레이드하세요.",
+        "vibe.runner_newer" to "설치된 실행기 버전({0})이 앱에 포함된 버전({1})보다 높습니다. 앱을 업데이트하세요. 업데이트할 수 없을 때만 실행기를 앱에 포함된 버전으로 다운그레이드하세요.",
         "vibe.runner_reinstall" to "실행기 재설치",
         "vibe.runner_unknown" to "설치된 실행기 버전을 확인할 수 없습니다. 직접 재설치하면 이 앱의 실행기 {0}을 사용합니다.",
-        "vibe.runner_update" to "설치된 실행기 버전({0})이 앱 버전({1})보다 낮습니다. 재설치하면 앱 버전이 설치됩니다.",
+        "vibe.runner_update" to "설치된 실행기 버전({0})이 앱에 포함된 버전({1})보다 낮습니다. 재설치하면 앱에 포함된 버전이 설치됩니다.",
     )
 }
 
@@ -2648,13 +2648,13 @@ private object UiCatalogEn {
         "workspace.try_reconnecting_again" to "Try reconnecting again",
         "workspace.waiting_list" to "Waiting for list",
         "vibe.runner_auto" to "Automatically update the runner on selected hosts",
-        "vibe.runner_different" to "The installed runner version ({0}) matches the app, but the build is different. Reinstall to use the app’s build.",
+        "vibe.runner_different" to "The installed runner version ({0}) matches the bundled version, but the build is different. Reinstall to use the app’s build.",
         "vibe.runner_downgrade" to "Downgrade runner",
         "vibe.runner_failed" to "Couldn’t verify the runner installation. Check the connection and available disk space, then retry.",
-        "vibe.runner_newer" to "The installed runner version ({0}) is higher than the app version ({1}). Update the app. Downgrade the runner to the app version only if you can’t update.",
+        "vibe.runner_newer" to "The installed runner version ({0}) is higher than the bundled version ({1}). Update the app. Downgrade the runner to the bundled version only if you can’t update.",
         "vibe.runner_reinstall" to "Reinstall runner",
         "vibe.runner_unknown" to "The installed runner version is unknown. Reinstall manually to use the bundled version {0}.",
-        "vibe.runner_update" to "The installed runner version ({0}) is lower than the app version ({1}). Reinstall to use the app version.",
+        "vibe.runner_update" to "The installed runner version ({0}) is lower than the bundled version ({1}). Reinstall to use the bundled version.",
     )
 }
 
@@ -3971,12 +3971,12 @@ private object UiCatalogJa {
         "workspace.try_reconnecting_again" to "もう一度再接続",
         "workspace.waiting_list" to "一覧を待機中",
         "vibe.runner_auto" to "選択したホストのランナーを自動更新",
-        "vibe.runner_different" to "インストール済みのランナーのバージョン（{0}）はアプリと同じですが、ビルドが異なります。再インストールすると、アプリ付属のビルドを使用します。",
+        "vibe.runner_different" to "インストール済みのランナーのバージョン（{0}）はアプリ付属のバージョンと同じですが、ビルドが異なります。再インストールすると、アプリ付属のビルドを使用します。",
         "vibe.runner_downgrade" to "ランナーをダウングレード",
         "vibe.runner_failed" to "ランナーのインストールを確認できません。ホストの接続と空き容量を確認し、もう一度お試しください。",
-        "vibe.runner_newer" to "インストール済みのランナーのバージョン（{0}）はアプリのバージョン（{1}）より新しいため、アプリを更新してください。更新できない場合のみ、ランナーをアプリのバージョンにダウングレードしてください。",
+        "vibe.runner_newer" to "インストール済みのランナーのバージョン（{0}）はアプリ付属のバージョン（{1}）より新しいため、アプリを更新してください。更新できない場合のみ、ランナーをアプリ付属のバージョンにダウングレードしてください。",
         "vibe.runner_reinstall" to "ランナーを再インストール",
         "vibe.runner_unknown" to "インストール済みのランナーのバージョンを確認できません。手動で再インストールすると、アプリ付属の {0} を使用します。",
-        "vibe.runner_update" to "インストール済みのランナーのバージョン（{0}）はアプリのバージョン（{1}）より古いです。再インストールすると、アプリのバージョンを使用します。",
+        "vibe.runner_update" to "インストール済みのランナーのバージョン（{0}）はアプリ付属のバージョン（{1}）より古いです。再インストールすると、アプリ付属のバージョンを使用します。",
     )
 }

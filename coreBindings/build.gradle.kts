@@ -20,7 +20,7 @@ val buildRustBindings by tasks.registering(Exec::class) {
     }
     inputs.files(rootProject.file("scripts/build_rust_android.py"), rootProject.fileTree("crates"), rootProject.fileTree("locales"), rootProject.file("Cargo.toml"), rootProject.file("Cargo.lock"))
     inputs.file(rootProject.file("scripts/prune_rust_cache.py"))
-    inputs.files(rootProject.file("scripts/build_vibe_runners.py"), rootProject.file("scripts/vibe-build-tools.txt"))
+    inputs.files(rootProject.file("scripts/build_vibe_runners.py"), rootProject.file("scripts/vibe-build-tools.txt"), rootProject.file("scripts/vibe_runner_version.py"))
     providers.environmentVariable("DGL_VIBE_RUNNERS_DIR").orNull?.let { inputs.dir(it) }
     outputs.dir("src/main/jniLibs")
     outputs.dir("src/main/kotlin/uniffi")

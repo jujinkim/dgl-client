@@ -9,6 +9,7 @@
 | 도구 | 역할·출력 |
 |---|---|
 | `build_vibe_runners.py` | [바이브 호스트용 Rust 실행기](../docs/DEVELOPMENT.md#바이브-실행기와-클라이언트) 다섯 개를 `target/vibe-runners/`에 준비. Android·데스크톱 패키저에서 호출 |
+| `vibe_runner_version.py` | 앱 버전과 별개인 바이브 실행기 버전(`yymmdd.build`) 검사. 실행기를 바꾼 뒤 `--bump`로 버전과 기록 갱신 |
 | `build_rust_android.py` | Windows·macOS·Linux에서 Gradle이 선택한 SDK/NDK로 Rust 네 ABI 빌드·UniFFI 생성 |
 | `prune_rust_cache.py` | [Rust 빌드 캐시](../docs/DEVELOPMENT.md#rust-빌드-캐시) 및 종료된 DGL Vibe 사본 정리 미리보기. `--apply`로 적용하고 `--worktrees-only`로 사본만 선택. Android Rust 빌드와 데스크톱 패키징 성공 시 자동 실행 |
 | `collect_rust_android.py` | 원본 Debug APK의 ID·SDK·네 ABI·Rust payload·서명 확인, `artifacts/rust-candidate/android/build.json` 기록 |

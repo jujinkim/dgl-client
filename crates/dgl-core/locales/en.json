@@ -1,10 +1,10 @@
 {
   "vibe.runner_auto": "Automatically update the runner on selected hosts",
-  "vibe.runner_different": "The installed runner version ({0}) matches the app, but the build is different. Reinstall to use the app’s build.",
+  "vibe.runner_different": "The installed runner version ({0}) matches the bundled version, but the build is different. Reinstall to use the app’s build.",
   "vibe.runner_downgrade": "Downgrade runner",
   "vibe.runner_failed": "Couldn’t verify the runner installation. Check the connection and available disk space, then retry.",
-  "vibe.runner_newer": "The installed runner version ({0}) is higher than the app version ({1}). Update the app. Downgrade the runner to the app version only if you can’t update.",
+  "vibe.runner_newer": "The installed runner version ({0}) is higher than the bundled version ({1}). Update the app. Downgrade the runner to the bundled version only if you can’t update.",
   "vibe.runner_reinstall": "Reinstall runner",
   "vibe.runner_unknown": "The installed runner version is unknown. Reinstall manually to use the bundled version {0}.",
-  "vibe.runner_update": "The installed runner version ({0}) is lower than the app version ({1}). Reinstall to use the app version."
+  "vibe.runner_update": "The installed runner version ({0}) is lower than the bundled version ({1}). Reinstall to use the bundled version."
 }

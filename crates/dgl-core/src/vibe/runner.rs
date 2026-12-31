@@ -11,17 +11,28 @@ struct Runner {
 
 const RUNNERS: &[Runner] = include!(concat!(env!("OUT_DIR"), "/vibe_runners.rs"));
 
-fn version(text: &str) -> Option<[u32; 4]> {
-    let mut parts = text.split('.');
-    let mut numbers = [0; 4];
-    for (number, width) in numbers.iter_mut().zip([2, 2, 2, 5]) {
-        let part = parts.next()?;
-        if part.len() > width || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+const BUNDLED: &str = env!("DGL_VIBE_RUNNER_VERSION");
+
+/// Runners are versioned yymmdd.build. The first ones carried the app version and sort below.
+fn version(text: &str) -> Option<[u32; 2]> {
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let parts: Vec<_> = text.split('.').collect();
+    match parts.as_slice() {
+        [day, build] => {
+            let valid = day.len() == 6
+                && build.len() <= 5
+                && [day, build]
+                    .iter()
+                    .all(|p| digits(p) && !p.starts_with('0'));
+            valid.then_some([day.parse().ok()?, build.parse().ok()?])
         }
-        *number = part.parse().ok()?;
+        [_, _, _, _] => parts
+            .iter()
+            .zip([2, 2, 2, 5])
+            .all(|(p, width)| !p.is_empty() && p.len() <= width && digits(p))
+            .then_some([0, 0]),
+        _ => None,
     }
-    parts.next().is_none().then_some(numbers)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -39,8 +50,7 @@ pub struct VibeRunner {
 
 impl VibeRunner {
     pub(super) fn offer(target: &str, installed: &Value) -> Self {
-        let bundled_version = env!("CARGO_PKG_VERSION").replace('+', ".");
-        let bundled = version(&bundled_version).expect("valid workspace version");
+        let bundled = version(BUNDLED).expect("valid runner version");
         let text = installed.as_str().unwrap_or("?");
         let found = version(text);
         let update_available = found.is_some_and(|v| v < bundled);
@@ -52,7 +62,7 @@ impl VibeRunner {
                 "?"
             }
             .into(),
-            bundled_version,
+            bundled_version: BUNDLED.into(),
             update_available,
             installed_newer: found.is_some_and(|v| v > bundled),
             can_auto_update: update_available,
@@ -125,7 +135,7 @@ pub(super) async fn open(
     let mut reply = pipe
         .exchange(&json!({
             "sha256":runner.sha256, "size":runner.size, "compressed":runner.data.len(),
-            "version":env!("CARGO_PKG_VERSION").replace('+', "."), "expected":request["expected"]
+            "version":BUNDLED, "expected":request["expected"]
         }))
         .await?;
     if reply["upload"] == true {
@@ -190,12 +200,24 @@ mod tests {
 
     #[test]
     fn runner_versions_are_numeric_bounded_and_never_inferred_from_a_digest() {
-        assert!(version("1.2.3.10") > version("1.2.3.9"));
-        assert!(version("1.2.4.1") > version("1.2.3.99999"));
-        assert!(version("1.10.0.20") > version("1.9.0.19"));
-        assert_eq!(version("99.99.99.99999"), Some([99, 99, 99, 99999]));
+        assert!(version("261231.10") > version("261231.9"));
+        assert!(version("270101.1") > version("261231.99999"));
+        assert_eq!(version("991231.99999"), Some([991231, 99999]));
+        // Every runner that carried an app version is older than the first one with its own.
+        assert_eq!(version("99.99.99.99999"), Some([0, 0]));
+        assert!(version("0.5.3.461") < version("261231.1"));
         for text in [
             "",
+            "261231",
+            "261231.",
+            "261231.0",
+            "261231.01",
+            "261231.100000",
+            "261231.+1",
+            "061231.1",
+            "26123.1",
+            "2612311.1",
+            "261231.1.0",
             "1.2.3",
             "100.1.1.1",
             "1.100.1.1",
@@ -209,14 +231,14 @@ mod tests {
         ] {
             assert_eq!(version(text), None, "{text}");
         }
-        let bundled = env!("CARGO_PKG_VERSION").replace('+', ".");
         for (installed, newer, auto) in [
             (json!(""), false, false),
             (Value::Null, false, false),
             (json!("broken"), false, false),
             (json!("0.0.0.1"), false, true),
-            (json!(bundled), false, false), // another hash can only be repaired explicitly
-            (json!("99.99.99.99999"), true, false),
+            (json!(BUNDLED), false, false), // another hash can only be repaired explicitly
+            (json!("99.99.99.99999"), false, true),
+            (json!("991231.1"), true, false),
         ] {
             let runner = VibeRunner::offer("linux-aarch64", &installed);
             assert_eq!(runner.installed_newer, newer);
@@ -224,7 +246,7 @@ mod tests {
             let wire = serde_json::to_value(&runner).unwrap();
             assert_eq!(wire["updateAvailable"], auto);
             assert_eq!(wire["installedNewer"], newer);
-            assert_eq!(wire["bundledVersion"], bundled);
+            assert_eq!(wire["bundledVersion"], BUNDLED);
             assert!(wire.get("target").is_none());
             if installed.is_null() || installed == "broken" {
                 assert_eq!(wire["installedVersion"], "?");
@@ -234,21 +256,20 @@ mod tests {
 
     #[test]
     fn runner_notice_says_which_side_is_older() {
-        let bundled = env!("CARGO_PKG_VERSION").replace('+', ".");
         for (installed, notice, action) in [
             (
                 "0.0.0.1",
-                crate::tr!("vibe.runner_update", "0.0.0.1", bundled),
+                crate::tr!("vibe.runner_update", "0.0.0.1", BUNDLED),
                 "vibe.runner_reinstall",
             ),
             (
-                "99.99.99.99999",
-                crate::tr!("vibe.runner_newer", "99.99.99.99999", bundled),
+                "991231.1",
+                crate::tr!("vibe.runner_newer", "991231.1", BUNDLED),
                 "vibe.runner_downgrade",
             ),
             (
-                bundled.as_str(),
-                crate::tr!("vibe.runner_different", bundled),
+                BUNDLED,
+                crate::tr!("vibe.runner_different", BUNDLED),
                 "vibe.runner_reinstall",
             ),
         ] {
@@ -277,7 +298,7 @@ mod tests {
         assert!(b.snapshot.runner.is_none());
         assert_eq!(b.prepare(&auto), Err(Error::NotReady));
         b.summary = false;
-        for text in ["", "?", "99.99.99.99999"] {
+        for text in ["", "?", "991231.1"] {
             b.runner = offer(text);
             assert_eq!(b.prepare(&auto), Err(Error::NotReady));
             // A newer runner is replaced only by an explicit downgrade from the version shown.

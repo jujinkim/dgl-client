@@ -51,9 +51,13 @@ def matches(exe, size, sha):
 
 
 def version(value):
-    if not isinstance(value, str) or not re.fullmatch(r'(?:[0-9]{1,2}\.){3}[0-9]{1,5}', value):
+    """Runners are versioned yymmdd.build. The first ones carried the app version and sort below."""
+    if not isinstance(value, str):
         raise ValueError()
-    return tuple(map(int, value.split('.')))
+    own = re.fullmatch(r'[1-9][0-9]{5}\.[1-9][0-9]{0,4}', value)
+    if not own and not re.fullmatch(r'(?:[0-9]{1,2}\.){3}[0-9]{1,5}', value):
+        raise ValueError()
+    return (bool(own), *map(int, value.split('.')))
 
 
 def read_version(path):
@@ -67,10 +71,10 @@ def read_version(path):
         raise ValueError()
     if b'DGL-VIBE-RUNNER:' not in data:
         return None  # Verified legacy build with no version record.
-    match = re.search(rb'DGL-VIBE-RUNNER:([0-9.]+)\+([0-9]+)!', data)
+    match = re.search(rb'DGL-VIBE-RUNNER:([0-9.]+(?:\+[0-9]+)?)!', data)
     if not match:
         raise ValueError()
-    return version(b'.'.join(match.groups()).decode('ascii'))
+    return version(match[1].decode('ascii').replace('+', '.'))
 
 
 def installed_version(exe, offered):
@@ -107,7 +111,7 @@ def installed_version(exe, offered):
         return '?' if legacy or uncertain else ''
     if uncertain and latest < offered:
         return '?'
-    return '.'.join(map(str, latest))
+    return '.'.join(map(str, latest[1:]))
 
 
 def install_lock(root):

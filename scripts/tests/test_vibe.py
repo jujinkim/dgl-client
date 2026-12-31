@@ -1524,6 +1524,21 @@ class BootstrapTest(unittest.TestCase):
         self.assertTrue(self.exchange(True, header)[0]['installed'])
         self.assertTrue(prior.is_file())
 
+    def test_runners_with_their_own_version_are_newer_than_ones_with_an_app_version(self):
+        header = dict(self.header, version='261231.10')
+        self.previous(b'DGL-VIBE-RUNNER:99.99.99+99999!')
+        self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '99.99.99.99999')
+        self.previous(b'DGL-VIBE-RUNNER:261231.9!')
+        self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '261231.9')
+        newer = self.previous(b'DGL-VIBE-RUNNER:270101.1!')
+        self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '270101.1')
+        newer.unlink()
+        for marker in (b'DGL-VIBE-RUNNER:261231.0!', b'DGL-VIBE-RUNNER:1.2.3!', b'DGL-VIBE-RUNNER:261231!'):
+            bad = self.previous(marker)
+            self.assertEqual(self.exchange(header=header)[0]['installedVersion'], '?')
+            bad.unlink()
+        self.assertTrue(self.exchange(True, dict(header, expected='261231.9'))[0]['installed'])
+
     def test_a_confirmed_downgrade_keeps_the_newer_build(self):
         header = dict(self.header, version='1.2.3.11')
         newer = self.previous(b'DGL-VIBE-RUNNER:1.2.3+12!')

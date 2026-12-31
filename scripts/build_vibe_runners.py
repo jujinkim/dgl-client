@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from vibe_runner_version import check as check_version
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "scripts/vibe-build-tools.txt"
@@ -49,6 +50,7 @@ def build():
             if not (directory / name).is_file():
                 raise ValueError(f"Missing Vibe runner: {directory / name}")
         return str(directory)
+    check_version()
     env = dict(os.environ, PATH=tool_path())
     for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR",
                 "CC", "CXX", "AR", "SDKROOT"):

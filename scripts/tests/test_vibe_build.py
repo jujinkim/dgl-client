@@ -30,6 +30,7 @@ class VibeBuildTest(unittest.TestCase):
                 patch.dict(os.environ, {"DGL_VIBE_RUNNERS_DIR": "", "CARGO_TARGET_DIR": "client path",
                                         "RUSTFLAGS": "client flags", "CC": "client compiler"}), \
                 patch.object(runners, "tool_path", return_value="fixture"), \
+                patch.object(runners, "check_version") as version, \
                 patch.object(runners.subprocess, "check_output", return_value="aarch64-apple-darwin\n"), \
                 patch.object(runners.subprocess, "run") as run:
             triples = set(runners.TARGETS.values())
@@ -41,6 +42,7 @@ class VibeBuildTest(unittest.TestCase):
                 (path / binary).write_bytes(triple.encode())
             staged = Path(runners.build())
             self.assertEqual(run.call_count, 2)
+            version.assert_called_once_with()
             install, build = run.call_args_list
             self.assertEqual(install.args[0], ["rustup", "target", "add", *sorted(triples - {"aarch64-apple-darwin"})])
             command = build.args[0]

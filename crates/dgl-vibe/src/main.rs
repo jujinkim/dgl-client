@@ -25,7 +25,13 @@ fn run() -> Result<()> {
         [cmd] if cmd == "--version" => {
             println!(
                 "{}",
-                concat!("DGL-VIBE-RUNNER:", env!("CARGO_PKG_VERSION"), "!")
+                concat!(
+                    "DGL-VIBE-RUNNER:",
+                    env!("CARGO_PKG_VERSION_MAJOR"),
+                    ".",
+                    env!("CARGO_PKG_VERSION_MINOR"),
+                    "!"
+                )
             );
             Ok(())
         }

@@ -117,16 +117,33 @@ fn matches_target(name: &str, bytes: &[u8]) -> bool {
     }
 }
 
-fn embed(out: &Path, table: &mut String, name: &str, path: &Path) {
+// The runner is versioned yymmdd.build, apart from the app. Cargo's third part is always 0.
+fn runner_version() -> String {
+    let path = "../dgl-vibe/Cargo.toml";
+    println!("cargo:rerun-if-changed={path}");
+    let manifest = fs::read_to_string(path).unwrap();
+    manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix(".0\""))
+        .filter(|v| {
+            v.split_once('.').is_some_and(|(day, build)| {
+                day.len() == 6 && day.parse::<u32>().is_ok() && build.parse::<u32>().is_ok()
+            })
+        })
+        .expect("dgl-vibe needs a yymmdd.build version")
+        .to_owned()
+}
+
+fn embed(out: &Path, table: &mut String, version: &str, name: &str, path: &Path) {
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     assert!(
         bytes.len() <= 64 * 1024 * 1024 && matches_target(name, &bytes),
         "invalid Vibe runner for {name}"
     );
-    let marker = concat!("DGL-VIBE-RUNNER:", env!("CARGO_PKG_VERSION"), "!").as_bytes();
+    let marker = format!("DGL-VIBE-RUNNER:{version}!").into_bytes();
     assert!(
         bytes.windows(marker.len()).any(|window| window == marker),
-        "Vibe runner for {name} does not match the workspace version"
+        "Vibe runner for {name} is not version {version}"
     );
     let hash = Sha256::digest(&bytes)
         .iter()
@@ -145,16 +162,18 @@ fn embed(out: &Path, table: &mut String, name: &str, path: &Path) {
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut table = String::from("&[\n");
+    let version = runner_version();
+    println!("cargo:rustc-env=DGL_VIBE_RUNNER_VERSION={version}");
     println!("cargo:rerun-if-env-changed=DGL_VIBE_RUNNERS_DIR");
     if let Some(dir) = env::var_os("DGL_VIBE_RUNNERS_DIR") {
         for name in TARGETS {
             let path = Path::new(&dir).join(name);
             println!("cargo:rerun-if-changed={}", path.display());
-            embed(&out, &mut table, name, &path);
+            embed(&out, &mut table, &version, name, &path);
         }
     } else {
         let (name, exe) = native();
-        embed(&out, &mut table, &name, &exe);
+        embed(&out, &mut table, &version, &name, &exe);
     }
     table.push_str("]\n");
     fs::write(out.join("vibe_runners.rs"), table).unwrap();

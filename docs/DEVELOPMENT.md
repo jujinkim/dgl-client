@@ -113,9 +113,11 @@ GPUI 검사는 실제 OS 표시와 Windows MSVC 빌드를 대신하지 않습니
 [설치·시작 코드](../crates/dgl-core/agent/vibe.py)와 [공통 CLI 관측·훅 설정](../crates/dgl-core/agent/observer.py)은 호스트의 Python 3.9 이상을 사용합니다. Rust 실행기에 포함한 관측 코드를 격리 모드에서 호출합니다. 최초 설치와 CLI 설정 변경에는 각각 동의가 필요합니다. 이후 [실행기 업데이트](VIBE.md#실행기-업데이트)는 기기 설정을 따릅니다.
 
 일반 Cargo 빌드는 빌드 머신용 실행기 한 개만 `target/vibe-host/`에 만들어 코어에 넣습니다. Android와 데스크톱 패키저는 [실행기 빌드 스크립트](../scripts/build_vibe_runners.py)로 macOS·Linux의 ARM64와 x86_64, Windows x64용 파일을 모두 준비합니다. Linux용은 musl 정적 링크를 사용합니다. 첫 빌드에서 Rustup으로 누락된 타깃을 추가하고, pip로 [버전과 해시가 고정된 도구](../scripts/vibe-build-tools.txt)를 `.tools/`에 설치합니다. Windows의 cargo-zigbuild는 `cargo install --locked`를 사용합니다. 빌드 캐시는 `target/vibe-cross/`, 내장할 파일은 `target/vibe-runners/`에 둡니다.
-같은 실행기를 여러 기기용 앱에 넣으려면 신뢰할 수 있는 빌드에서 생성한 다섯 파일을 함께 사용하세요. `DGL_VIBE_RUNNERS_DIR`가 있으면 패키저가 도구 설치와 실행기 빌드를 건너뜁니다. 코어는 형식, CPU와 workspace 버전 표식을 검사하고 원본 SHA-256과 압축 파일을 내장합니다. 이전 빌드의 실행기 묶음은 새 버전에 사용할 수 없습니다.
+같은 실행기를 여러 기기용 앱에 넣으려면 신뢰할 수 있는 빌드에서 생성한 다섯 파일을 함께 사용하세요. `DGL_VIBE_RUNNERS_DIR`가 있으면 패키저가 도구 설치와 실행기 빌드를 건너뜁니다. 코어는 형식, CPU와 실행기 버전 표식을 검사하고 원본 SHA-256과 압축 파일을 내장합니다. 실행기 버전이 다른 묶음은 사용할 수 없습니다.
 
-실행기의 `--version`은 `DGL-VIBE-RUNNER:<Cargo 버전>!`을 출력합니다. 호스트에 앱과 일치하는 실행기가 없을 때만 시작 코드가 기존 파일의 해시를 디렉터리 이름과 대조하고 파일 안의 표식을 읽습니다. 다른 실행기를 실행해 버전을 조회하지 않습니다. [공통 코어](../crates/dgl-core/src/vibe/runner.rs)는 네 자리를 숫자로 비교합니다. 설치할 때는 계정별 `v1/install.lock`을 잡고 기존 버전을 다시 확인합니다. `python3 -m unittest scripts.tests.test_vibe.BootstrapTest scripts.tests.test_vibe_build`로 설치, 동시 실행, 전송 실패와 플랫폼별 묶음 준비를 검사합니다.
+실행기 버전은 앱 버전과 별개이며 `yymmdd.build` 형식입니다. 빌드 번호는 날짜마다 1부터 시작합니다. `crates/dgl-vibe/Cargo.toml`에는 Cargo 형식에 맞춰 끝에 `.0`을 붙여 기록합니다. 실행기 소스·의존성·빌드 프로필을 바꿨으면 빌드 전에 `python3 scripts/vibe_runner_version.py --bump`를 실행하세요. 마지막 기록과 내용이 다를 때만 버전을 올리고 `Cargo.lock`과 `runner-source.sha256`을 함께 갱신합니다. 버전을 올리지 않으면 패키징과 Python 단위 검사가 실패합니다. Rust 툴체인 변경은 감지하지 못하므로 Rust를 올릴 때 확인하세요. 개발용 단일 실행기와 패키지용 실행기는 빌드 방식이 달라 버전이 같아도 파일이 다를 수 있습니다.
+
+실행기의 `--version`은 `DGL-VIBE-RUNNER:<실행기 버전>!`을 출력합니다. 호스트에 앱과 일치하는 실행기가 없을 때만 시작 코드가 기존 파일의 해시를 디렉터리 이름과 대조하고 파일 안의 표식을 읽습니다. 다른 실행기를 실행해 버전을 조회하지 않습니다. [공통 코어](../crates/dgl-core/src/vibe/runner.rs)는 날짜와 빌드 번호를 숫자로 비교하고, 앱 버전 네 자리를 쓰던 이전 실행기는 항상 더 낮게 봅니다. 설치할 때는 계정별 `v1/install.lock`을 잡고 기존 버전을 다시 확인합니다. `python3 -m unittest scripts.tests.test_vibe.BootstrapTest scripts.tests.test_vibe_build`로 설치, 동시 실행, 전송 실패와 플랫폼별 묶음 준비를 검사합니다.
 
 ```sh
 python3 scripts/build_vibe_runners.py
@@ -370,7 +372,7 @@ Google Play Console에 DGL 앱과 첫 AAB를 먼저 등록하고 Play App Signin
 ### 앱 버전 관리
 
 앱 버전은 `major.minor.patch.revision`입니다. 루트 [Cargo.toml](../Cargo.toml)의 `[workspace.package].version`에
-마지막 자리를 SemVer 빌드 메타데이터로 기록합니다. 예를 들어 `1.2.3+45`는 앱에서 `1.2.3.45`로 표시합니다.
+마지막 자리를 SemVer 빌드 메타데이터로 기록합니다. [바이브 실행기](#바이브-실행기와-클라이언트)는 별도 버전을 씁니다. 예를 들어 `1.2.3+45`는 앱에서 `1.2.3.45`로 표시합니다.
 
 - 디버그와 릴리스 모두 새 빌드마다 직전 revision에 1을 더합니다. 상위 자리가 바뀌어도 revision을 유지하며 증가시킵니다.
 - 릴리스마다 patch에 1을 더합니다. major와 minor는 명시적 요청이 있을 때만 올립니다.

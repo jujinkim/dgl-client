@@ -49,6 +49,8 @@ def main():
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
     for package in metadata["packages"]:
+        if package["name"] == "dgl-vibe":
+            continue  # Versioned on its own by vibe_runner_version.py.
         assert from_cargo(package["version"]) == version, package["name"]
     checked = ["Cargo"]
     if args.android or not (args.mac or args.windows or args.linux):
