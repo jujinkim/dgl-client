@@ -185,6 +185,13 @@ fn localize_approval(kind: &str, body: &mut String) {
         )
     {
         *body = crate::tr!("vibe.plan_size", tasks, total, parallel);
+        if let Some((mode, tasks)) = model::yolo_cap(&size["cap"]) {
+            body.push('\n');
+            body.push_str(&match mode {
+                "block" => crate::tr!("vibe.cap_over_block", tasks),
+                _ => crate::tr!("vibe.cap_over_warn", tasks),
+            });
+        }
     }
 }
 
@@ -215,8 +222,16 @@ fn localize_event(kind: &str, state: &str, body: &mut String) {
             "edits" => "vibe.mode_edits",
             _ => "vibe.mode_limited",
         }),
-        "approved" if state == "timeout" => t("vibe.timeout_approved"),
-        "declined" if state == "timeout" => t("vibe.timeout_declined"),
+        // Beyond the cap of a YOLO request the runner adds how many tasks it allows.
+        "approved" | "declined" if state == "timeout" => {
+            *body = match (kind, body.parse::<u32>()) {
+                ("approved", Ok(cap)) => crate::tr!("vibe.cap_approved", cap),
+                (_, Ok(cap)) => crate::tr!("vibe.cap_declined", cap),
+                ("approved", _) => t("vibe.timeout_approved").into(),
+                _ => t("vibe.timeout_declined").into(),
+            };
+            return;
+        }
         "approved" if body.is_empty() => t("vibe.approved"),
         "declined" if body.is_empty() => t("vibe.declined"),
         _ => return,
@@ -1847,6 +1862,35 @@ mod tests {
         snapshot["approvals"] = json!([]);
         b.accept(snapshot, &b.scope(), 1).unwrap();
         assert_eq!(b.scope()["task"], "");
+    }
+
+    #[test]
+    fn a_yolo_cap_is_named_on_the_card_and_in_the_receipt() {
+        let size = |cap: Value| {
+            let mut body = json!({"tasks":2,"total":50,"parallel":1,"cap":cap}).to_string();
+            localize_approval("limit", &mut body);
+            body
+        };
+        let plain = crate::tr!("vibe.plan_size", 2, 50, 1);
+        assert_eq!(size(Value::Null), plain);
+        assert_eq!(
+            size(json!({"mode":"warn","tasks":48})),
+            format!("{plain}\n{}", crate::tr!("vibe.cap_over_warn", 48))
+        );
+        assert_eq!(
+            size(json!({"mode":"block","tasks":48})),
+            format!("{plain}\n{}", crate::tr!("vibe.cap_over_block", 48))
+        );
+        for (kind, body, shown) in [
+            ("approved", "48", crate::tr!("vibe.cap_approved", 48)),
+            ("declined", "48", crate::tr!("vibe.cap_declined", 48)),
+            ("approved", "", t("vibe.timeout_approved").into()),
+            ("declined", "", t("vibe.timeout_declined").into()),
+        ] {
+            let mut text = body.to_owned();
+            localize_event(kind, "timeout", &mut text);
+            assert_eq!(text, shown);
+        }
     }
 
     #[test]

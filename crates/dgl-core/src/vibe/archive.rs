@@ -129,6 +129,29 @@ mod tests {
     }
 
     #[test]
+    fn a_yolo_cap_replaces_only_itself_and_needs_a_runner_that_knows_it() {
+        let mut b = board();
+        let change = json!({"op":"yoloCap","mode":"block","tasks":96});
+        assert_eq!(b.prepare(&change), Err(Error::NotReady));
+        assert_eq!(b.snapshot.projects[0].yolo_cap(), None);
+        b.snapshot.projects[0].settings["yoloCap"] = json!({"mode":"warn","tasks":48});
+        assert_eq!(b.snapshot.projects[0].yolo_cap(), Some(("warn", 48)));
+        let mut expected = b.snapshot.projects[0].settings.clone();
+        expected["yoloCap"] = json!({"mode":"block","tasks":96});
+        let q = b.prepare(&change).unwrap();
+        assert_eq!((&q["op"], &q["settings"]), (&json!("settings"), &expected));
+        for invalid in [
+            json!({"op":"yoloCap","mode":"block"}),
+            json!({"op":"yoloCap","mode":"other","tasks":48}),
+            json!({"op":"yoloCap","mode":"warn","tasks":15}),
+            json!({"op":"yoloCap","mode":"warn","tasks":513}),
+            json!({"op":"yoloCap","mode":"warn","tasks":48,"project":"other"}),
+        ] {
+            assert_eq!(b.prepare(&invalid), Err(Error::InvalidArgument));
+        }
+    }
+
+    #[test]
     fn auto_archive_replaces_only_the_checked_projects_days() {
         let mut b = board();
         let change = |days: Value| json!({"op":"autoArchive","days":days});

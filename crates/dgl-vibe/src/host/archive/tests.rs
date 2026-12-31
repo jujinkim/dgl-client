@@ -99,6 +99,50 @@ fn extending_three_days_to_seven_moves_the_deadline_from_the_same_answer() -> Re
 }
 
 #[test]
+fn the_yolo_cap_is_kept_apart_from_the_settings_and_survives_old_clients() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    let shown = || -> Result<Value> {
+        let state = snapshot::snapshot(db, &json!({"project":"p"}))?;
+        assert!(state["projects"][0].get("yoloCap").is_none());
+        Ok(state["projects"][0]["settings"]["yoloCap"].clone())
+    };
+    let save = |fields: Value| {
+        let mut next = settings();
+        next.merge(fields);
+        let revision = f.project()?.i("revision");
+        change(
+            db,
+            json!({"op":"settings","settings":next,"projectRevision":revision}),
+        )
+    };
+    assert_eq!(shown()?, json!({"mode":"warn","tasks":48}));
+    for bad in [
+        json!({"mode":"warn","tasks":15}),
+        json!({"mode":"warn","tasks":513}),
+        json!({"mode":"warn","tasks":"48"}),
+        json!({"mode":"stop","tasks":48}),
+        json!({"mode":"warn"}),
+        json!({"mode":"warn","tasks":48,"more":1}),
+        json!("off"),
+        Value::Null,
+    ] {
+        assert_eq!(
+            save(json!({"yoloCap":bad})),
+            Err(Problem("invalid")),
+            "{bad}"
+        );
+    }
+    let cap = json!({"mode":"block","tasks":96});
+    save(json!({"yoloCap":cap}))?;
+    // A client from before this field sends the settings without it.
+    save(json!({"isolate":true}))?;
+    assert_eq!(shown()?, cap);
+    assert!(!f.project()?.s("settings").contains("yoloCap"));
+    Ok(())
+}
+
+#[test]
 fn turning_it_on_gives_old_chats_a_full_period_and_old_clients_keep_it() -> Result<()> {
     let f = answered(0)?;
     let db = &f.db;

@@ -327,7 +327,7 @@ impl VibeHostOverview {
                     self.imported(string(&input["source"])?, string(&input["token"])?)?;
                 q["op"] = "settings".into();
             }
-            "toggle" | "collaborate" | "autoArchive" | "removeRole" | "renameRole"
+            "toggle" | "collaborate" | "autoArchive" | "yoloCap" | "removeRole" | "renameRole"
             | "rolePrompt" | "model" | "removeFallback" | "raiseFallback" => {
                 let mut config = project.ok_or(Error::NotReady)?.settings.clone();
                 require(config.is_object())?;
@@ -346,6 +346,13 @@ impl VibeHostOverview {
                         config["autoArchiveDays"] = model::archive_days(&input["days"])
                             .ok_or(Error::InvalidArgument)?
                             .into();
+                    }
+                    "yoloCap" => {
+                        require(input.as_object().is_some_and(|q| q.len() == 3))?;
+                        // An older runner would refuse the whole save.
+                        model::yolo_cap(&config["yoloCap"]).ok_or(Error::NotReady)?;
+                        let (mode, tasks) = model::yolo_cap(input).ok_or(Error::InvalidArgument)?;
+                        config["yoloCap"] = serde_json::json!({"mode":mode,"tasks":tasks});
                     }
                     "removeRole" | "renameRole" | "rolePrompt" => {
                         let roles = config["roles"].as_object_mut().ok_or(Error::Protocol)?;

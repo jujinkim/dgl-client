@@ -185,7 +185,9 @@ fn finish_plan(db: &Db, job: &Value, answer: &str, settings: &Value) -> Result<O
         (discussion(&talk, settings)?, 3)
     };
     let total = spent as i64 + settings.i("previousTasks") + tasks.len() as i64;
-    let over = parallel > 3 || total > 16 || (!talk.is_null() && talked.len() >= 2);
+    let cap = cap::exceeded(settings, total);
+    let over =
+        cap.is_some() || parallel > 3 || total > 16 || (!talk.is_null() && talked.len() >= 2);
     let waiting = over
         || !(settings.flag("autoPlan")
             || settings.flag("yolo")
@@ -212,13 +214,11 @@ fn finish_plan(db: &Db, job: &Value, answer: &str, settings: &Value) -> Result<O
         ],
     )?;
     if waiting {
-        approval(
-            db,
-            run,
-            task,
-            if over { "limit" } else { "plan" },
-            &json!({"tasks":tasks.len(),"total":total,"parallel":parallel}),
-        )?;
+        let mut body = json!({"tasks":tasks.len(),"total":total,"parallel":parallel});
+        if let Some(cap) = cap {
+            body["cap"] = cap.clone();
+        }
+        approval(db, run, task, if over { "limit" } else { "plan" }, &body)?;
     }
     if talk.is_null() {
         event(db, cid, task, "plan", &tasks.len().to_string())?;
@@ -359,6 +359,13 @@ pub(super) fn answer_ticket(db: &Db, q: &Value, expired: bool) -> Result<()> {
     } else {
         "declined"
     };
+    // The receipt stays in the chat after the card with the cap is gone.
+    if expired && kind == "limit" {
+        let cap = &item.decode("body")?["cap"]["tasks"];
+        if cap.is_i64() {
+            display = cap.to_string();
+        }
+    }
     Event {
         state: expired.then_some("timeout"),
         ..Default::default()

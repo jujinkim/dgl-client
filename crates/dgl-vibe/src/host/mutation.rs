@@ -6,11 +6,14 @@ use std::fmt::Write;
 
 pub(super) fn defaults() -> Value {
     json!({"main":null,"roles":{},"orchestrate":true,"discuss":false,"native":false,"isolate":false,
-        "autoPlan":false,"autoApply":false,"fallback":[],"autoArchiveDays":0})
+        "autoPlan":false,"autoApply":false,"fallback":[],"autoArchiveDays":0,
+        "yoloCap":jobs::cap::default()})
 }
-/// What the settings column holds. The archive interval has a column of its own.
+/// What the settings column holds. The later settings have columns of their own.
 fn stored(mut settings: Value) -> String {
-    settings.as_object_mut().unwrap().remove("autoArchiveDays");
+    let fields = settings.as_object_mut().unwrap();
+    fields.remove("autoArchiveDays");
+    fields.remove("yoloCap");
     settings.to_string()
 }
 
@@ -177,9 +180,16 @@ fn update_settings(db: &Db, q: &Value, project: &Value) -> Result<()> {
     let mut previous = project.decode("settings")?;
     let days = project.i("archiveDays");
     previous["autoArchiveDays"] = json!(days);
+    previous["yoloCap"] = jobs::cap::read(project);
     let defaults = defaults();
     let fields = settings.as_object_mut().ok_or(Problem("invalid"))?;
-    for field in ["fallback", "discuss", "native", "autoArchiveDays"] {
+    for field in [
+        "fallback",
+        "discuss",
+        "native",
+        "autoArchiveDays",
+        "yoloCap",
+    ] {
         fields
             .entry(field)
             .or_insert_with(|| previous.get(field).unwrap_or(&defaults[field]).clone());
@@ -198,8 +208,14 @@ fn update_settings(db: &Db, q: &Value, project: &Value) -> Result<()> {
         _ => project["archiveSince"].as_f64(),
     };
     db.execute(
-        "UPDATE project SET settings=?,archiveDays=?,archiveSince=? WHERE id=?",
-        params![stored(settings), next, since, project.s("id")],
+        "UPDATE project SET yoloCap=?,settings=?,archiveDays=?,archiveSince=? WHERE id=?",
+        params![
+            settings["yoloCap"].to_string(),
+            stored(settings),
+            next,
+            since,
+            project.s("id")
+        ],
     )?;
     Ok(())
 }

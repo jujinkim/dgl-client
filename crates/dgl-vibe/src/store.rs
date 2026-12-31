@@ -68,6 +68,7 @@ pub fn open_path(path: &Path) -> Result<Db> {
             // not know and would drop them with its next save.
             ("project", "archiveDays", "INTEGER DEFAULT 0"),
             ("project", "archiveSince", "REAL"),
+            ("project", "yoloCap", "TEXT DEFAULT ''"),
             ("conversation", "restored", "REAL"),
         ] {
             if !db.exists(

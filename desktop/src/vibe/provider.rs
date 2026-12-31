@@ -755,6 +755,9 @@ impl Desktop {
                     .child(checked_state(p, enabled))
                     .when(s.busy || !s.connected, |d| d.opacity(0.6))));
             }
+            if !git {
+                options = options.children(self.cap_choices(cx));
+            }
             out = out.child(options);
         }
         column().flex_1().child(out)

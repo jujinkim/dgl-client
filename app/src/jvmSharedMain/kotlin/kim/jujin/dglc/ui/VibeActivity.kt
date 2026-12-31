@@ -464,6 +464,7 @@ private fun VibeMemory.archiveAction(): () -> Unit {
                                 AccentSwitch(checked, onCheckedChange = null, enabled = canSubmit)
                             }
                         }
+                        if (chosen == VibeCategory.Collaboration) CapChoices()
                     }
                 }
             }

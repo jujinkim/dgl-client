@@ -871,6 +871,37 @@ class WorkspaceTest {
         }
     }
 
+    @Test fun vibeYoloCapSavesModeAndCountTogetherAndNeedsARunnerThatKnowsIt() {
+        val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
+        val view = VibeMemory()
+        view.host = client.host.id
+        view.bind(client)
+        fun show(cap: String) {
+            val config = vibeJson.parseToJsonElement("""{"orchestrate":true,"roles":{"review":{}}$cap}""")
+            view.accept(view.host, VibeHostOverview(connected = true, installed = true, project = "p",
+                projects = listOf(VibeProject("p", settings = config))))
+            view.go(VibeScreen.Chat)
+            view.showCategory(VibeCategory.Collaboration)
+        }
+        fun panel(check: (List<SemanticsNode>) -> Unit) =
+            inspectVibePanel(320, 2400, content = { view.AgentSettings({}, narrow = true) }, check = check)
+        fun has(nodes: List<SemanticsNode>, label: String) = runCatching { nodes.vibeControl(label) }.isSuccess
+        for ((label, mode, count) in listOf(Triple(t("vibe.cap_block"), "block", 48),
+            Triple(tr("vibe.cap_tasks", 96), "warn", 96))) {
+            show(""","yoloCap":{"mode":"warn","tasks":48}""")
+            panel { assertTrue(it.vibeControl(label).config[SemanticsActions.OnClick].action!!.invoke()) }
+            assertEquals(command("yoloCap", "mode" to mode, "tasks" to count).toString(), client.requests.last())
+        }
+        show(""","yoloCap":{"mode":"off","tasks":48}""")
+        panel {
+            assertTrue(has(it, t("vibe.cap_off")))
+            assertFalse(has(it, tr("vibe.cap_tasks", 48)))
+        }
+        show("")
+        panel { assertFalse(has(it, t("vibe.cap_off"))) }
+        assertEquals(2, client.requests.size)
+    }
+
     @Test fun vibeProjectSwitchesSubmitDirectlyOnlyWhenReadyAndRoleRemovalStillAsks() {
         val client = Connection(HostProfile("lab", "Lab", "example.test", username = "test"))
         val view = VibeMemory()

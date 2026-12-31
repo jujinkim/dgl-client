@@ -134,6 +134,22 @@ impl VibeProject {
     }
 }
 
+impl VibeProject {
+    /// The ceiling for tasks of one YOLO request: what happens beyond it and their
+    /// number. None if the runner is too old to know it.
+    pub fn yolo_cap(&self) -> Option<(&str, u64)> {
+        yolo_cap(&self.settings["yoloCap"])
+    }
+}
+
+pub(super) fn yolo_cap(value: &Value) -> Option<(&str, u64)> {
+    let mode = value["mode"]
+        .as_str()
+        .filter(|m| matches!(*m, "warn" | "block" | "off"))?;
+    let tasks = value["tasks"].as_u64().filter(|n| (16..=512).contains(n))?;
+    Some((mode, tasks))
+}
+
 pub(super) fn archive_days(value: &Value) -> Option<u8> {
     value
         .as_u64()

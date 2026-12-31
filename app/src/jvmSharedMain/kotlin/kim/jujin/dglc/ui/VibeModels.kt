@@ -157,6 +157,15 @@ internal val VibeHostOverview.runnerConsent: String get() =
     val autoArchiveDays: Int
         get() = ((settings as? JsonObject)?.get("autoArchiveDays") as? JsonPrimitive)
             ?.takeUnless { it.isString }?.intOrNull?.takeIf { it in 0..15 } ?: 0
+
+    /** What happens beyond how many tasks of one YOLO request. Null if the runner is too old to know it. */
+    val yoloCap: Pair<String, Int>?
+        get() {
+            val cap = settings.getField("yoloCap") ?: return null
+            val mode = cap.str("mode").takeIf { it in setOf("warn", "block", "off") } ?: return null
+            val tasks = (cap.getField("tasks") as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+            return tasks?.takeIf { it in 16..512 }?.let { mode to it }
+        }
 }
 
 /** What the open project would take over from another one of this host. [token] names the compared state of both. */

@@ -124,6 +124,7 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 | `archivedChats` | 홈·상세 구독에서 같은 호스트의 프로젝트 ID `project`로 [보관 목록](#대화-보관)을 한 번 조회 |
 | `archive` | 상세 조회에서 선택한 대화의 보관 상태 전환. 추가 입력 없이 현재 `conversationRevision`으로 보관 또는 복구 |
 | `autoArchive` | 상세 조회에서 선택한 프로젝트의 자동 보관 기간 `days` 변경. 정수 0은 꺼짐, 1~15는 일수 |
+| `yoloCap` | 상세 조회에서 선택한 프로젝트의 YOLO 작업 상한 변경. `mode`(`warn`·`block`·`off`)와 `tasks`(정수 16~512)를 함께 전달. 실행기가 이 설정을 모르면 `NotReady` |
 | `send` | 메시지 `text`와 첫 전송용 선택값 `initial`, 권한 모드 `yolo`, 계획만 쓰고 멈출지 정하는 `plan`. 실행 중이면 진행 중인 요청에 추가 |
 | `send`의 `/btw 질문` | 코어가 `aside` 요청으로 바꾸고 `yolo`와 `plan`을 뺌. 기존 대화에서만 사용하며 질문은 8,192자까지 |
 | `stop` | 중지할 실행 ID `run` |
@@ -186,6 +187,12 @@ Rust의 `Connection::vibe().overview(after, summary)`와 Android의 `NativeConne
 4. 연결마다 가장 최근 조회 한 건만 유지하고 이전 요청의 늦은 응답은 버립니다. 구독 만료, 홈과 상세 구독 전환, 연결 세대 변경, 대상 프로젝트 제거 시 결과를 비웁니다. 대기 중인 조회가 다른 명령으로 교체되거나 같은 프로젝트의 `archive`·`delete`가 반영될 때도 비웁니다. 목록은 한 번 조회한 결과이므로 최신 목록이 필요하면 다시 요청합니다.
 
 목록에서 대화를 열 때는 `{"op":"snapshot","project":"p","conversation":"c","latest":false}`로 상세 조회하고 `ack`와 두 ID를 확인합니다. `archived=1`이면 일반 전송, 실행 중 추가 메시지, `/btw`, 재시작, 승인·수정·작업 재배정을 거절합니다. 복구하려면 현재 상세 조회의 `version`으로 `{"op":"archive"}`를 보내고 새 `ack`와 `archived=0`을 확인합니다. 목록의 리비전으로 직접 실행하거나 복구하지 않습니다.
+
+#### YOLO 작업 상한
+
+`projects[].settings.yoloCap`은 `{"mode":"warn","tasks":48}` 형태이며 이 값이 기본값입니다. 호스트는 `project.yoloCap`에 따로 저장하고, 이 필드를 모르는 클라이언트가 설정을 저장해도 유지합니다. Rust의 `VibeProject::yolo_cap()`과 Kotlin의 `VibeProject.yoloCap`은 이전 실행기처럼 필드가 없으면 `None`/`null`을 반환하며, 이때 화면에서 설정을 숨깁니다.
+
+호스트는 요청을 받을 때 값을 실행 설정에 고정합니다. YOLO 실행의 누적 작업 수가 `tasks`를 넘으면 `limit` 승인의 본문에 `cap`을 더합니다. `block`이면 시간이 만료될 때 거절해 실행을 중지하며 `decision.action`은 `decline`입니다. `warn`은 승인하며 `approve`입니다. 만료로 처리한 `approved`·`declined` 이벤트의 본문에는 넘은 상한이 숫자로 들어가며 코어가 문장으로 바꿉니다.
 
 #### 자동 보관 기간과 기준 시각
 

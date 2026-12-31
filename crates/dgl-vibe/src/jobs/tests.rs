@@ -110,6 +110,72 @@ fn expiry_cannot_approve_a_question_or_replay_a_plan() -> Result<()> {
 }
 
 #[test]
+fn a_yolo_cap_warns_or_blocks_beyond_its_count_and_off_leaves_the_usual_limit() -> Result<()> {
+    // The request has handed out `spent` tasks before it wants to add another two.
+    let over = |yolo: bool, cap: Value, spent: usize| -> Result<(Fixture, Value)> {
+        let f = Fixture::new()?;
+        let c = f.chat("c", 1)?;
+        let text = cap.to_string();
+        f.db.execute("UPDATE project SET yoloCap=?", [&text])?;
+        write(&f.db, || {
+            submit(
+                &f.db,
+                &f.project()?,
+                &c,
+                &json!("goal"),
+                Submission {
+                    yolo,
+                    ..Default::default()
+                },
+            )
+        })?;
+        // Later changes leave a started request alone.
+        f.db.execute("UPDATE project SET yoloCap=''", [])?;
+        f.db.execute(
+            "UPDATE run SET settings=json_set(settings,'$.previousTasks',?)",
+            [spent as i64],
+        )?;
+        lead(&f.db, &plan(1, 2))?;
+        let ticket = f.pending()?;
+        assert_eq!(ticket["kind"], "limit");
+        Ok((f, ticket))
+    };
+    let expire = |f: &Fixture| -> Result<Value> {
+        f.db.execute("UPDATE approval SET deadline=1", [])?;
+        schedule(&f.db, "p", "manager")?;
+        f.db.one("SELECT kind,body FROM event WHERE state='timeout'", [])
+    };
+    for (mode, spent, shown, action) in [
+        ("warn", 18, false, "approve"),
+        ("warn", 19, true, "approve"),
+        ("block", 18, false, "approve"),
+        ("block", 19, true, "decline"),
+        ("off", 400, false, "approve"),
+    ] {
+        let cap = json!({"mode":mode,"tasks":20});
+        let (f, ticket) = over(true, cap.clone(), spent)?;
+        let body = ticket.decode("body")?;
+        assert_eq!(body["cap"], if shown { cap } else { Value::Null }, "{mode}");
+        assert_eq!(wait::decision(&f.db, &f.run()?)?["action"], action);
+        let receipt = expire(&f)?;
+        let go = action == "approve";
+        assert_eq!(f.status()?, if go { "running" } else { "stopped" });
+        assert_eq!(receipt["kind"], if go { "approved" } else { "declined" });
+        assert_eq!(receipt["body"], if shown { "20" } else { "" });
+    }
+    // The user can still let a blocked request go on.
+    let (f, ticket) = over(true, json!({"mode":"block","tasks":20}), 100)?;
+    write(&f.db, || decide(&f.db, &decision(&ticket, true)))?;
+    assert_eq!(f.status()?, "running");
+    // Without YOLO nothing goes on by itself, so the cap has nothing to say.
+    let (f, ticket) = over(false, json!({"mode":"warn","tasks":20}), 100)?;
+    assert!(ticket.decode("body")?.get("cap").is_none());
+    assert_eq!(expire(&f)?["body"], "");
+    assert_eq!(f.status()?, "stopped");
+    Ok(())
+}
+
+#[test]
 fn role_guidance_is_frozen_and_scoped_to_the_assigned_work_or_discussion() -> Result<()> {
     for discuss in [false, true] {
         let f = Fixture::new()?;

@@ -28,7 +28,7 @@ pub fn decision(db: &Db, run: &Value) -> Result<Value> {
             "action":if yolo {"apply"} else {"stop"}}));
     }
     let Some(a) = db.opt(
-        "SELECT a.kind,a.deadline,t.kind AS step,t.spec FROM approval a JOIN task t ON a.task=t.id
+        "SELECT a.kind,a.body,a.deadline,t.kind AS step,t.spec FROM approval a JOIN task t ON a.task=t.id
          WHERE a.run=? AND a.answer IS NULL AND a.deadline IS NOT NULL ORDER BY a.deadline,a.rowid LIMIT 1",
         [run.s("id")],
     )? else { return Ok(Value::Null); };
@@ -41,7 +41,9 @@ fn allow(a: &Value, yolo: bool) -> Result<bool> {
         && match a.s("kind") {
             "question" => false,
             "permission" => !requests_read(a.s("step"), &a.decode("spec")?),
-            "plan" | "proposal" | "limit" => true,
+            "plan" | "proposal" => true,
+            // Over a blocking cap only the user can let the request go on.
+            "limit" => a.decode("body")?["cap"]["mode"] != "block",
             _ => false,
         })
 }
@@ -56,7 +58,7 @@ pub(super) fn expire(db: &Db, project: &str) -> Result<()> {
         params![at + store::DECISION_SECONDS, project],
     )?;
     for a in db.many(
-        "SELECT a.id,a.run,a.task,a.kind,a.revision,r.settings,t.kind AS step,t.spec
+        "SELECT a.id,a.run,a.task,a.kind,a.body,a.revision,r.settings,t.kind AS step,t.spec
          FROM approval a JOIN run r ON r.id=a.run JOIN conversation c ON c.id=r.conversation
          JOIN task t ON t.id=a.task AND t.run=r.id
          WHERE c.project=? AND a.answer IS NULL AND a.deadline<=?

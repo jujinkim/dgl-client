@@ -349,12 +349,14 @@ pub(super) fn chats(db: &Db, key: &str, archived: bool) -> Result<Vec<Value>> {
 
 pub(super) fn snapshot(db: &Db, q: &Value) -> Result<Value> {
     let mut projects = db.many(
-        "SELECT id,name,path,settings,revision,archiveDays FROM project ORDER BY name",
+        "SELECT id,name,path,settings,revision,archiveDays,yoloCap FROM project ORDER BY name",
         [],
     )?;
     for p in &mut projects {
         let mut settings = mutation::defaults();
         settings.merge(p.decode("settings")?);
+        settings["yoloCap"] = jobs::cap::read(p);
+        p.as_object_mut().unwrap().remove("yoloCap");
         settings["autoArchiveDays"] = p.as_object_mut().unwrap().remove("archiveDays").unwrap();
         p["settings"] = settings;
     }

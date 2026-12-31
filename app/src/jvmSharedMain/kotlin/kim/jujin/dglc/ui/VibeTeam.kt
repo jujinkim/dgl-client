@@ -92,6 +92,47 @@ private fun roles(settings: JsonElement?) = (settings.getField("roles") as? Json
     }
 }
 
+/** What happens to a YOLO request beyond its task cap. */
+private val caps = listOf(Triple("warn", "vibe.cap_warn", "vibe.cap_warn_hint"),
+    Triple("block", "vibe.cap_block", "vibe.cap_block_hint"), Triple("off", "vibe.cap_off", "vibe.cap_off_hint"))
+
+/** The usual limit asks from 16 tasks on, so a lower cap would never matter. */
+private val capTasks = listOf(16, 32, 48, 96, 192, 384)
+
+/** The project's ceiling for tasks that one YOLO request adds by itself. */
+@Composable internal fun VibeMemory.CapChoices() {
+    val (current, tasks) = project?.yoloCap ?: return
+    val version = overview.version
+    val colors = MaterialTheme.colorScheme
+    fun save(mode: String, count: Int) = submit(command("yoloCap", "mode" to mode, "tasks" to count), version)
+    HorizontalDivider()
+    Text(t("vibe.cap"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    Text(t("vibe.cap_note"), fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant)
+    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((mode, name, hint) in caps) {
+            val chosen = mode == current
+            Row(Modifier.fillMaxWidth().heightIn(min = VibeTarget)
+                .background(if (chosen) colors.secondaryContainer else colors.surfaceContainer)
+                .border(1.dp, if (chosen) colors.primary else colors.outlineVariant)
+                .selectable(chosen, enabled = canSubmit, role = Role.RadioButton) { if (!chosen) save(mode, tasks) }
+                .padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RadioButton(chosen, onClick = null, enabled = canSubmit)
+                Column(Modifier.weight(1f)) {
+                    Text(t(name), fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(t(hint), fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    if (current != "off") FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(VibeGap)) {
+        for (count in (capTasks + tasks).distinct().sorted()) {
+            VAction(tr("vibe.cap_tasks", count), count == tasks, enabled = canSubmit) {
+                if (count != tasks) save(current, count)
+            }
+        }
+    }
+}
+
 /** Say what a level costs and whose limits it uses where it is chosen. */
 @Composable private fun VibeMemory.TeamNote(level: Int, config: JsonElement?, main: JsonElement?, yolo: Boolean) {
     val roles = roles(config)

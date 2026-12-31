@@ -1,5 +1,5 @@
 //! How far agents work together, what that costs, and what they tell each other.
-use super::activity::stamp;
+use super::activity::{section, stamp};
 use super::*;
 use dgl_core::agent::Agent;
 
@@ -10,6 +10,15 @@ pub(super) const LEVELS: [(&str, &str); 4] = [
     ("vibe.level_2", "vibe.level_2_hint"),
     ("vibe.level_3", "vibe.level_3_hint"),
 ];
+
+/// What happens to a YOLO request beyond its task cap.
+const CAPS: [(&str, &str, &str); 3] = [
+    ("warn", "vibe.cap_warn", "vibe.cap_warn_hint"),
+    ("block", "vibe.cap_block", "vibe.cap_block_hint"),
+    ("off", "vibe.cap_off", "vibe.cap_off_hint"),
+];
+/// The usual limit asks from 16 tasks on, so a lower cap would never matter.
+const CAP_TASKS: [u64; 6] = [16, 32, 48, 96, 192, 384];
 
 pub(super) fn agent_label(name: &str) -> &str {
     Agent::named(name).map_or(name, |agent| agent.label())
@@ -141,6 +150,106 @@ impl Desktop {
             out = out.child(self.team_note(level, state, main, cx));
         }
         out
+    }
+
+    /// The project's ceiling for tasks that one YOLO request adds by itself.
+    pub(super) fn cap_choices(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        let state = self.vibe.target_state();
+        let (mode, tasks) = state.selected()?.yolo_cap()?;
+        let dim = state.busy || !state.connected;
+        let small = |key| {
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(p.muted))
+                .child(t(key))
+        };
+        let mut out = column()
+            .flex_shrink_0()
+            .gap_1()
+            .child(section(p, t("vibe.cap")).px_0())
+            .child(small("vibe.cap_note"));
+        for (key, name, hint) in CAPS {
+            let selected = key == mode;
+            let choose = self.cmd_action(json!({"op":"yoloCap","mode":key,"tasks":tasks}));
+            let mut spoken = format!("{}  {}", t(name), t(hint));
+            if selected {
+                spoken = format!("{spoken}  {}", t("vibe.selected"));
+            }
+            out = out.child(
+                self.vbutton(
+                    format!("v-cap-{key}").into(),
+                    spoken.into(),
+                    cx,
+                    move |s, w, cx| {
+                        if !selected {
+                            choose(s, w, cx)
+                        }
+                    },
+                )
+                .w_full()
+                .h_auto()
+                .items_start()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if selected { p.accent } else { p.line }))
+                .when(selected, |d| d.bg(rgb(p.selection)))
+                .when(dim, |d| d.opacity(0.6))
+                .child(if selected {
+                    UiIcon::RadioSelected.render(p.accent)
+                } else {
+                    UiIcon::Radio.render(p.muted)
+                })
+                .child(
+                    column()
+                        .flex_1()
+                        .gap_1()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(t(name)))
+                        .child(small(hint)),
+                ),
+            );
+        }
+        if mode != "off" {
+            let mut counts = CAP_TASKS.to_vec();
+            if !counts.contains(&tasks) {
+                counts.push(tasks);
+                counts.sort_unstable();
+            }
+            let mut choices = row().flex_shrink_0().flex_wrap().gap_1();
+            for n in counts {
+                let chosen = n == tasks;
+                let label = tr!("vibe.cap_tasks", n);
+                let choose = self.cmd_action(json!({"op":"yoloCap","mode":mode,"tasks":n}));
+                let spoken = if chosen {
+                    format!("{label} · {}", t("vibe.selected"))
+                } else {
+                    label.clone()
+                };
+                choices = choices.child(
+                    self.vbutton(
+                        format!("v-cap-tasks-{n}").into(),
+                        spoken.into(),
+                        cx,
+                        move |s, w, cx| {
+                            if !chosen {
+                                choose(s, w, cx)
+                            }
+                        },
+                    )
+                    .rounded_sm()
+                    .border_color(rgb(if chosen { p.accent } else { p.line }))
+                    .when(chosen, |d| {
+                        d.bg(rgb(p.selection)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(dim, |d| d.opacity(0.6))
+                    .child(label),
+                );
+            }
+            out = out.child(choices);
+        }
+        Some(out)
     }
 
     /// Say what a level costs and whose limits it uses where it is chosen.

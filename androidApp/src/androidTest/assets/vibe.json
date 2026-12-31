@@ -23,6 +23,10 @@
           }
         },
         "isolate": true,
+        "yoloCap": {
+          "mode": "warn",
+          "tasks": 48
+        },
         "orchestrate": true,
         "fallback": [
           {
@@ -56,6 +60,10 @@
           }
         },
         "isolate": true,
+        "yoloCap": {
+          "mode": "warn",
+          "tasks": 48
+        },
         "orchestrate": true,
         "fallback": [
           {
@@ -89,6 +97,10 @@
           }
         },
         "isolate": true,
+        "yoloCap": {
+          "mode": "warn",
+          "tasks": 48
+        },
         "orchestrate": true,
         "fallback": [
           {
@@ -122,6 +134,10 @@
           }
         },
         "isolate": true,
+        "yoloCap": {
+          "mode": "warn",
+          "tasks": 48
+        },
         "orchestrate": true,
         "fallback": [
           {

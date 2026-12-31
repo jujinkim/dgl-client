@@ -476,6 +476,11 @@ impl Desktop {
                 // Keep the displayed version busy until the deferred reply arrives.
                 self.vibe.hosts.get_mut(&host)?.busy = true;
             }
+            "yoloCap" => {
+                let project = state.projects.iter_mut().find(|p| p.id == state.project)?;
+                project.settings["yoloCap"] = json!({"mode":q["mode"],"tasks":q["tasks"]});
+                self.vibe.hosts.get_mut(&host)?.busy = true;
+            }
             "collaborate" | "importSettings" => {
                 let source = if q["op"] == "importSettings" {
                     let preview = state.imports.iter().find(|p| {

@@ -239,6 +239,63 @@ fn agent_connection_review_keeps_changes_local_and_controls_visible(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_yolo_cap_is_set_with_the_project_and_hides_its_count_when_off(cx: &mut TestAppContext) {
+    let (view, ui) = setup(cx);
+    ui.simulate_resize(size(px(1020.), px(680.)));
+    view.update(ui, |s, cx| s.preview_vibe("chat", cx));
+    redraw(ui);
+    click(ui, "v-nav-Settings");
+    click(ui, "v-category-2");
+    // The choices follow the levels, so they are reached by scrolling the panel.
+    let panel = ui.debug_bounds("v-setup-panel").unwrap();
+    ui.simulate_event(gpui::ScrollWheelEvent {
+        position: panel.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    redraw(ui);
+    let last = ui.debug_bounds("v-cap-tasks-384").unwrap();
+    assert!(last.bottom() <= panel.bottom(), "{last:?} in {panel:?}");
+    for (id, mode, tasks) in [
+        ("v-cap-block", "block", 48),
+        ("v-cap-tasks-96", "block", 96),
+        ("v-cap-off", "off", 96),
+        ("v-cap-warn", "warn", 96),
+    ] {
+        click(ui, id);
+        view.read_with(ui, |s, _| {
+            let state = s.vibe.state();
+            assert_eq!(state.selected().unwrap().yolo_cap(), Some((mode, tasks)));
+        });
+    }
+    // Bounds outlive their frame, so what is absent needs a window that never had it.
+    for known in [true, false] {
+        let (view, ui) = setup(cx);
+        view.update(ui, |s, cx| {
+            s.preview_vibe("chat", cx);
+            let host = s.vibe.here.host.clone();
+            for project in &mut s.vibe.hosts.get_mut(&host).unwrap().projects {
+                let settings = project.settings.as_object_mut().unwrap();
+                settings.remove("yoloCap");
+                if known {
+                    settings.insert(
+                        "yoloCap".into(),
+                        serde_json::json!({"mode":"off","tasks":48}),
+                    );
+                }
+            }
+        });
+        redraw(ui);
+        click(ui, "v-nav-Settings");
+        click(ui, "v-category-2");
+        assert!(ui.debug_bounds("v-toggle-autoPlan").is_some());
+        // A runner from before the cap would refuse the change.
+        assert_eq!(ui.debug_bounds("v-cap-off").is_some(), known);
+        assert!(ui.debug_bounds("v-cap-tasks-48").is_none());
+    }
+}
+
+#[gpui::test]
 fn project_checkboxes_apply_immediately_but_role_removal_still_prompts(cx: &mut TestAppContext) {
     let (view, ui) = setup(cx);
     ui.simulate_resize(size(px(1020.), px(680.)));

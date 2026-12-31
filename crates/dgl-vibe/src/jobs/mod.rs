@@ -1,6 +1,7 @@
 //! Durable jobs. A request contains a frozen copy of its profiles and permissions.
 //! Every mutation below runs inside the caller's immediate transaction.
 mod aside;
+pub(crate) mod cap;
 mod plan;
 mod prompt;
 mod quiet;
@@ -128,6 +129,7 @@ pub fn validate_settings(db: &Db, key: &str, settings: &Value, previous: &Value)
             .is_some_and(|days| (0..=15).contains(&days)),
         "invalid",
     )?;
+    require(cap::valid(&settings["yoloCap"]), "invalid")?;
     Ok(())
 }
 
@@ -253,6 +255,7 @@ pub fn submit(
         propose = settings.get("proposal").is_some();
     } else {
         settings = project.decode("settings")?;
+        settings["yoloCap"] = cap::read(project);
         if chat["profile"].is_string() {
             settings["main"] = chat.decode("profile")?;
         }
