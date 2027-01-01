@@ -65,6 +65,7 @@ TESTS = {
                           'newChatPreviewKeepsLocalChoicesSeparateFromProjectShortcutsAndFirstSend',
                           'splitPagesReuseTheRightGroupAndFollowFirstSendReceipts',
                           'chatAndTaskResultsDecodeTheSameNativeBlocks',
+                          'chatProgressMovesContinuouslyAcrossUpdatesAndWraps',
                           'chatProgressFollowsReceiptsAndStopsOnDisconnect',
                           'failedProviderKeepsRecoveryTextAndPinsRestartToTheVisibleRun',
                           'usageDropsTheResetDateAtLocalMidnight',

@@ -6,11 +6,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -1270,6 +1272,36 @@ class VibeWorkspaceTest {
             assertFalse(message.copy(role = "approved", state = "timeout").isUserAction)
             assertEquals("Codex", message.agent)
             assertFalse(message.copy(role = "assistant").isUserAction)
+        }
+    }
+
+    @Test fun chatProgressMovesContinuouslyAcrossUpdatesAndWraps() {
+        val view = VibeMemory()
+        val scheme = lightColorScheme(primary = Color.Black)
+        val progress = mutableStateOf(VibeProgress("vibe.sending", animated = true))
+        val height = mutableStateOf(360.dp)
+        driveVibePanel(160, 48, content = {
+            MaterialTheme(colorScheme = scheme) { view.ChatProgress(progress.value, height.value) }
+        }) {
+            // Sample both layouts in 40 columns. Each render advances 32 ms (one column).
+            var first = 0
+            repeat(90) { frame ->
+                if (frame == 8) progress.value = VibeProgress("vibe.working", agents = "Codex", animated = true)
+                val fullWidth = frame in 50..84
+                height.value = if (fullWidth) 64.dp else 360.dp
+                render()
+                val pixels = image.toPixelMap()
+                val lit = (0 until 40).filter { x ->
+                    val color = if (fullWidth) pixels[4 * x + 2, 2] else pixels[VibeInset.value.toInt() + x, 24]
+                    color.red < 0.5f
+                }
+                assertTrue(lit.size in 13..15, "frame $frame: $lit")
+                val start = lit.single { (it + 39) % 40 !in lit }
+                if (frame == 0) first = start
+                // Allow one column for antialiasing at the rounded ends.
+                val expected = (first + frame) % 40
+                assertTrue(start in setOf((expected + 39) % 40, expected, (expected + 1) % 40), "frame $frame: $lit")
+            }
         }
     }
 

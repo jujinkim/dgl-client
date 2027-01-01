@@ -1,12 +1,20 @@
 package kim.jujin.dglc.ui
 
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +61,22 @@ internal fun remainingDecision(deadline: Double, now: Long): String {
     clock?.let { VLabel(it, Modifier.clearAndSetSemantics {}) }
 }
 
+@Composable private fun ChatProgressBar(position: State<Float>, modifier: Modifier) {
+    val color = ProgressIndicatorDefaults.linearColor
+    val track = ProgressIndicatorDefaults.linearTrackColor
+    Canvas(modifier.clip(CircleShape).background(track)) {
+        val segment = Size(size.width * 0.35f, size.height)
+        val start = position.value * size.width
+        fun drawSegment(x: Float) {
+            val left = if (layoutDirection == LayoutDirection.Ltr) x else size.width - x - segment.width
+            drawRoundRect(color, Offset(left, 0f), segment, CornerRadius(size.height / 2))
+        }
+        drawSegment(start)
+        // Wrap the leading edge onto the track before the trailing edge leaves it.
+        if (start + segment.width > size.width) drawSegment(start - size.width)
+    }
+}
+
 @Composable internal fun VibeMemory.ChatProgress(progress: VibeProgress, height: Dp) {
     val colors = MaterialTheme.colorScheme
     val compact = height < 280.dp
@@ -72,9 +96,17 @@ internal fun remainingDecision(deadline: Double, now: Long): String {
     val attention = target == Approval || target == Changes || progress.phase == "vibe.no_response"
     val surface = if (attention) colors.secondaryContainer else colors.surfaceContainer
     val ink = if (attention) colors.onSecondaryContainer else colors.primary
+    // Keep the same clock across status updates and changes in keyboard height.
+    val position = if (progress.animated) {
+        rememberInfiniteTransition(label = "Chat progress").animateFloat(
+            initialValue = 0f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1280, easing = LinearEasing)),
+            label = "Segment position",
+        )
+    } else null
     if (height < 88.dp) {
         val track = Modifier.fillMaxWidth().height(4.dp).semantics { contentDescription = label }
-        if (progress.animated) LinearProgressIndicator(track)
+        if (position != null) ChatProgressBar(position, track.progressSemantics())
         else Box(track.background(ink))
         return
     }
@@ -84,8 +116,8 @@ internal fun remainingDecision(deadline: Double, now: Long): String {
     Row(Modifier.fillMaxWidth().background(surface).then(open)
         .heightIn(min = if (compact) 24.dp else VibeTarget).padding(horizontal = VibeInset),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (progress.animated) {
-            LinearProgressIndicator(Modifier.width(40.dp).height(4.dp).clearAndSetSemantics {})
+        if (position != null) {
+            ChatProgressBar(position, Modifier.width(40.dp).height(4.dp).clearAndSetSemantics {})
         } else UiGlyph(if (target == Approval) UiIcons.approval else UiIcons.tasks, tint = ink)
         Column(Modifier.weight(1f)) {
             Text(label, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
