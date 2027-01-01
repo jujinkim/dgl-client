@@ -6,19 +6,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const WEEK: f64 = 7. * 86400.;
 pub(super) fn summaries(db: &Db) -> Result<Vec<Value>> {
+    // Attribute changes to the request that recorded them. The current Git
+    // status of a shared project cannot say which conversation changed it.
     let mut rows = db.many(
         "SELECT c.project,c.id AS conversation,c.name,r.id AS run,coalesce(r.status,'') AS status,
          coalesce(json_extract(r.settings,'$.main.agent'),'') AS agent,
          (SELECT count(*) FROM approval WHERE run=r.id AND answer IS NULL) approvals,
-         (SELECT count(*) FROM workspace w JOIN task t ON t.id=w.task JOIN run u ON u.id=t.run
-             WHERE u.conversation=c.id AND w.status='review') reviews,
-         (SELECT count(*) FROM task WHERE run=r.id) total,
-         (SELECT count(*) FROM task WHERE run=r.id AND status='done') done,
+         (SELECT count(*) FROM run u JOIN task old ON old.run=u.id JOIN workspace copy ON copy.task=old.id
+             WHERE u.conversation=c.id AND u.id<>r.id AND copy.status='review') previousReviews,
+         count(*) FILTER (WHERE w.status='review' AND coalesce(w.pending,0)=0) reviews,
+         count(*) FILTER (WHERE w.status='review' AND w.pending>0) applying,
+         count(*) FILTER (WHERE w.status='applied') applied,
+         count(*) FILTER (WHERE w.task IS NULL AND t.writer=1 AND t.status='done'
+             AND CASE WHEN json_valid(t.files) THEN json_array_length(t.files)>0 END) originalChanged,
+         count(t.id) total, count(*) FILTER (WHERE t.status='done') done,
          (SELECT time FROM event WHERE conversation=c.id AND kind!='stream' ORDER BY seq DESC LIMIT 1) time,
          (SELECT time FROM event WHERE conversation=c.id AND kind='user' ORDER BY seq DESC LIMIT 1) started
          FROM conversation c LEFT JOIN run r ON r.rowid=(SELECT rowid FROM run WHERE conversation=c.id ORDER BY rowid DESC LIMIT 1)
-         WHERE c.archived=0 ORDER BY approvals DESC,reviews DESC,r.status IN ('running','waiting','stopping') DESC,
-         time DESC LIMIT 500",
+         LEFT JOIN task t ON t.run=r.id LEFT JOIN workspace w ON w.task=t.id
+         WHERE c.archived=0 GROUP BY c.id
+         ORDER BY approvals DESC,reviews DESC,r.status IN ('running','waiting','stopping') DESC,
+         previousReviews DESC,time DESC LIMIT 500",
         [],
     )?;
     for item in &mut rows {
@@ -40,6 +48,9 @@ pub(super) fn summaries(db: &Db) -> Result<Vec<Value>> {
                 asks.push(json!({"id":w["id"],"kind":"review","agent":w["agent"]}));
             }
         }
+        // Keep the conversation-wide total for clients predating the split.
+        item["reviews"] = json!(item.i("reviews") + item.i("applying") + item.i("previousReviews"));
+        item["originalChanged"] = json!(item.i("originalChanged") > 0);
         item.as_object_mut().unwrap().remove("run");
         item["asks"] = Value::Array(asks);
     }

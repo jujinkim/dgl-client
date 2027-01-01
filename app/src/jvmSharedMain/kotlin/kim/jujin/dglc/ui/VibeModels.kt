@@ -197,11 +197,18 @@ internal val VibeHostOverview.runnerConsent: String get() =
     val status: String = "",
     val approvals: Int = 0,
     val reviews: Int = 0,
+    val previousReviews: Int = 0,
+    val applying: Int = 0,
+    val applied: Int = 0,
+    val originalChanged: Boolean = false,
     val total: Int = 0,
     val done: Int = 0,
     val time: Double? = null,
     val started: Double? = null,
-)
+) {
+    // Older runners only report the total. Keep those reviews visible.
+    val pendingReviews get() = (reviews - previousReviews - applying).coerceAtLeast(0)
+}
 
 @Serializable internal data class VibeConversation(
     val id: String = "",

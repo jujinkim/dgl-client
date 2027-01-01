@@ -19,7 +19,7 @@ pub(super) fn section(p: theme::Palette, name: &str) -> Div {
         .child(title(name.to_owned()))
 }
 fn bucket(item: &VibeSummary) -> usize {
-    if item.approvals + item.reviews > 0 {
+    if item.approvals > 0 || item.pending_reviews() > 0 {
         1
     } else {
         match item.status.as_str() {
@@ -29,6 +29,30 @@ fn bucket(item: &VibeSummary) -> usize {
         }
     }
 }
+
+fn summary_badges(r: &VibeSummary) -> Vec<(String, bool)> {
+    let mut badges = Vec::new();
+    if r.approvals > 0 && r.status != "waiting" {
+        badges.push((t("vibe.waiting").to_owned(), true));
+    }
+    if r.pending_reviews() > 0 {
+        badges.push((tr!("vibe.summary_review", r.pending_reviews()), true));
+    }
+    if r.original_changed {
+        badges.push((t("vibe.summary_original").to_owned(), false));
+    }
+    if r.applying > 0 {
+        badges.push((tr!("vibe.summary_applying", r.applying), false));
+    }
+    if r.applied > 0 {
+        badges.push((tr!("vibe.summary_applied", r.applied), false));
+    }
+    if r.previous_reviews > 0 {
+        badges.push((tr!("vibe.summary_previous", r.previous_reviews), false));
+    }
+    badges
+}
+
 pub(super) fn goal(task: &VibeTask) -> String {
     match task.kind.as_str() {
         "plan" => t("vibe.plan"),
@@ -622,10 +646,7 @@ impl Desktop {
             .iter()
             .filter(|(_, r, _)| r.status == "running")
             .count();
-        let waiting = rows
-            .iter()
-            .filter(|(_, r, _)| r.status == "waiting")
-            .count();
+        let approvals: u32 = rows.iter().map(|(_, r, _)| r.approvals).sum();
         let bar = self
             .vstrip("v-overview-actions")
             .when(width >= 600., |d| {
@@ -639,9 +660,9 @@ impl Desktop {
                     .text_size(px(12.))
                     .text_color(rgb(p.muted))
                     .child(format!(
-                        "{} {running}   {} {waiting}",
+                        "{} {running}   {} {approvals}",
                         t("vibe.running"),
-                        t("vibe.waiting")
+                        t("vibe.approval")
                     )),
             )
             .child(
@@ -716,13 +737,24 @@ impl Desktop {
             panel = panel.child(section(p, &format!("{}    {}", t(label), group.len())));
             for (host, r, project) in group {
                 let (h, k, c) = ((*host).clone(), r.project.clone(), r.conversation.clone());
-                let state = if r.approvals > 0 {
-                    "waiting"
-                } else if r.reviews > 0 {
-                    "review"
+                let state = if r.status == "waiting" && r.approvals == 0 {
+                    "waiting_change"
                 } else {
                     r.status.as_str()
                 };
+                let badges = summary_badges(r);
+                let mut spoken = format!(
+                    "{} · {project} · {} · {} · {}/{}",
+                    status_style(p, state).1,
+                    r.name,
+                    r.agent,
+                    r.done,
+                    r.total
+                );
+                for (label, _) in &badges {
+                    spoken.push_str(" · ");
+                    spoken.push_str(label);
+                }
                 let time = if r.status == "running"
                     && let Some(start) = r.started
                 {
@@ -731,30 +763,11 @@ impl Desktop {
                 } else {
                     stamp(r.time)
                 };
-                panel = panel.child(
-                    self.vbutton(
-                        format!("v-work-{h}-{c}").into(),
-                        format!(
-                            "{} · {project} · {} · {} · {}/{}",
-                            status_style(p, state).1,
-                            r.name,
-                            r.agent,
-                            r.done,
-                            r.total
-                        )
-                        .into(),
-                        cx,
-                        move |s, _, cx| s.open_vibe(h.clone(), k.clone(), Some(c.clone()), cx),
-                    )
+                let details = row()
                     .w_full()
-                    .px(px(GUTTER))
                     .gap_3()
-                    .rounded_none()
-                    .border_0()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
                     .when(width >= 640., |d| {
-                        d.h(px(42.))
+                        d.h(px(30.))
                             .child(div().w(px(144.)).child(badge(p, state)))
                             .child(div().w(relative(0.18)).truncate().child((*project).clone()))
                             .child(title(r.name.clone()))
@@ -781,7 +794,7 @@ impl Desktop {
                             )
                     })
                     .when(width < 640., |d| {
-                        d.h(px(56.))
+                        d.h(px(44.))
                             .child(
                                 column()
                                     .flex_1()
@@ -811,6 +824,40 @@ impl Desktop {
                                             .child(format!("{}/{}", r.done, r.total)),
                                     ),
                             )
+                    });
+                panel = panel.child(
+                    self.vbutton(
+                        format!("v-work-{h}-{c}").into(),
+                        spoken.into(),
+                        cx,
+                        move |s, _, cx| s.open_vibe(h.clone(), k.clone(), Some(c.clone()), cx),
+                    )
+                    .w_full()
+                    .px(px(GUTTER))
+                    .py(px(6.))
+                    .h_auto()
+                    .flex_col()
+                    .rounded_none()
+                    .border_0()
+                    .border_b_1()
+                    .border_color(rgb(p.line))
+                    .child(details)
+                    .when(!badges.is_empty(), |d| {
+                        d.child(row().w_full().flex_wrap().gap_1().children(
+                            badges.into_iter().map(|(label, attention)| {
+                                div()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .text_size(px(12.))
+                                    .bg(rgb(if attention {
+                                        p.selection
+                                    } else {
+                                        p.session_header
+                                    }))
+                                    .text_color(rgb(if attention { p.fg } else { p.muted }))
+                                    .child(label)
+                            }),
+                        ))
                     }),
                 );
             }
@@ -1553,5 +1600,56 @@ impl Desktop {
             bottom = bottom.child(self.event_view(false, width >= 640., cx));
         }
         bottom
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bucket, summary_badges};
+    use crate::ui_tests::{redraw, setup};
+    use dgl_core::{i18n::t, tr};
+    use gpui::{TestAppContext, px, size};
+    use serde_json::json;
+
+    #[gpui::test]
+    fn overview_separates_previous_copies_from_current_reviews(cx: &mut TestAppContext) {
+        let (view, ui) = setup(cx);
+        view.update(ui, |s, cx| {
+            s.preview_vibe("home", cx);
+            let state = s.vibe.hosts.get_mut("Mac Studio").unwrap();
+            state.usage.clear();
+            state.summaries = serde_json::from_value(json!([
+                {"project":"0","conversation":"0","name":"Earlier","status":"done",
+                 "reviews":2,"previousReviews":2,"originalChanged":true},
+                {"project":"0","conversation":"1","name":"Mixed","status":"running",
+                 "reviews":4,"previousReviews":1,"applying":1,"applied":2},
+                {"project":"0","conversation":"2","name":"Older runner","status":"failed","reviews":1}
+            ])).unwrap();
+            let rows = &state.summaries;
+            assert_eq!(bucket(&rows[0]), 4);
+            assert_eq!(summary_badges(&rows[0]), [
+                (t("vibe.summary_original").to_owned(), false),
+                (tr!("vibe.summary_previous", 2), false),
+            ]);
+            assert_eq!(bucket(&rows[1]), 1);
+            assert_eq!(summary_badges(&rows[1]), [
+                (tr!("vibe.summary_review", 2), true),
+                (tr!("vibe.summary_applying", 1), false),
+                (tr!("vibe.summary_applied", 2), false),
+                (tr!("vibe.summary_previous", 1), false),
+            ]);
+            assert_eq!(bucket(&rows[2]), 1);
+            assert_eq!(rows[2].pending_reviews(), 1);
+        });
+        for width in [420., 1440.] {
+            ui.simulate_resize(size(px(width), px(900.)));
+            redraw(ui);
+            let mixed = ui.debug_bounds("v-work-Mac Studio-1").unwrap();
+            let next = ui.debug_bounds("v-work-Mac Studio-2").unwrap();
+            let earlier = ui.debug_bounds("v-work-Mac Studio-0").unwrap();
+            assert!(mixed.size.height > px(if width < 640. { 56. } else { 42. }));
+            assert!(mixed.bottom() <= next.top() && next.bottom() <= earlier.top());
+            assert!(mixed.right() <= px(width));
+        }
     }
 }

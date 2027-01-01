@@ -177,8 +177,15 @@ record!(VibeAsk {
     agent: String
 });
 record!(VibeSummary { project:String, conversation:String, name:String, agent:String,
-    status:String, approvals:u32, reviews:u32, total:u32, done:u32, time:Option<f64>, started:Option<f64>, asks:Vec<VibeAsk> });
+    status:String, approvals:u32, reviews:u32, previous_reviews:u32, applying:u32, applied:u32,
+    original_changed:bool, total:u32, done:u32, time:Option<f64>, started:Option<f64>, asks:Vec<VibeAsk> });
 impl VibeSummary {
+    /// Older runners only report the total. Keep those reviews visible.
+    pub fn pending_reviews(&self) -> u32 {
+        self.reviews
+            .saturating_sub(self.previous_reviews)
+            .saturating_sub(self.applying)
+    }
     pub fn running(&self) -> bool {
         running(&self.status)
     }

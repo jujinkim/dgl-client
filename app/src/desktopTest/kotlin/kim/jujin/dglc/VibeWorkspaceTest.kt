@@ -2398,6 +2398,46 @@ class VibeWorkspaceTest {
         assertEquals(VibeScreen.Chat,view.screen)
         assertEquals("a:one:two",view.key)
     }
+    @Test fun overviewKeepsRunStatusAlongsideCurrentAndEarlierChanges() = withIdeModel { model ->
+        val state = vibeJson.decodeFromString<VibeHostOverview>("""{
+            "connected":true, "projects":[{"id":"p","name":"Project"}],
+            "summaries":[
+                {"project":"p","conversation":"a","name":"Earlier","status":"done","reviews":2,
+                 "previousReviews":2,"originalChanged":true,"done":1,"total":1},
+                {"project":"p","conversation":"b","name":"Mixed","status":"done","reviews":3,
+                 "previousReviews":1,"applied":2},
+                {"project":"p","conversation":"c","name":"Live","status":"running","reviews":1,"applying":1},
+                {"project":"p","conversation":"d","name":"Older runner","status":"waiting","reviews":1}
+            ]
+        }""")
+        assertEquals(listOf(4, 1, 3, 1), state.summaries.map { it.priority() })
+        assertEquals(2, state.summaries.first().copy(status = "failed").priority())
+        assertEquals(1, state.summaries.first().copy(approvals = 1).priority())
+        for ((width, scale) in listOf(320 to 1.4f, 840 to 1f)) {
+            val view = VibeMemory()
+            view.accept("lab", state)
+            inspectVibePanel(width, 1200, scale, { Column { view.Overview(model, {}, false) } }) { nodes ->
+                fun labels(name: String) = nodes.vibeControl(name).config[SemanticsProperties.Text].map { it.text }
+                val earlier = labels("Earlier")
+                assertTrue("✓ ${t("vibe.done")}" in earlier && "1/1" in earlier)
+                assertTrue(t("vibe.summary_original") in earlier)
+                assertTrue(tr("vibe.summary_previous", 2) in earlier)
+                assertFalse(tr("vibe.summary_review", 2) in earlier)
+                val mixed = labels("Mixed")
+                assertTrue("✓ ${t("vibe.done")}" in mixed)
+                assertTrue(tr("vibe.summary_previous", 1) in mixed)
+                assertTrue(tr("vibe.summary_review", 2) in mixed && tr("vibe.summary_applied", 2) in mixed)
+                assertTrue(tr("vibe.summary_applying", 1) in labels("Live"))
+                assertTrue(tr("vibe.summary_review", 1) in labels("Older runner"))
+                assertTrue("◆ ${t("vibe.summary_waiting")}" in labels("Older runner"))
+                val row = nodes.vibeControl("Earlier")
+                assertTrue(row.boundsInRoot.right <= width && row.boundsInRoot.height >= 56)
+                assertTrue(row.config[SemanticsActions.OnClick].action!!.invoke())
+                assertEquals("a", view.pending?.str("conversation"))
+            }
+        }
+    }
+
     @Test fun navigationKeepsTheConversationAndProtectsImeComposition() {
         val view = VibeMemory()
         view.host = "first"

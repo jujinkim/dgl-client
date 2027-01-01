@@ -1993,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "dgl-vibe"
-version = "261231.4.0"
+version = "270101.1.0"
 dependencies = [
  "dunce",
  "jiff",

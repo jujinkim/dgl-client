@@ -127,6 +127,7 @@ internal fun statusStyle(status: String): Pair<String, String>? = when (status) 
     "failed" -> "×" to "vibe.failed"
     "running","working","creating" -> "●" to "vibe.running"
     "waiting" -> "◆" to "vibe.approval"
+    "waiting_change" -> "◆" to "vibe.summary_waiting"
     "review" -> "±" to "vibe.review"
     "proposed" -> "◇" to "vibe.proposed"
     "queued" -> "○" to "vibe.queued"

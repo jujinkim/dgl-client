@@ -96,6 +96,7 @@ TESTS = {
                           'acknowledgedSavePreservesTheViewportAndDoesNotStealTheActiveTab',
                           'saveReceiptAloneCannotReplaceAnEditedBuffer',
                           'legacySettingsStayManualAndOptInRoundTrips', 'semanticSnapshotsPreserveApprovalRevisions',
+                          'overviewKeepsRunStatusAlongsideCurrentAndEarlierChanges',
                           'navigationKeepsTheConversationAndProtectsImeComposition', 'onlyMatchingAcknowledgementClearsUnchangedDraft',
                           'firstMessageChoicesAreScopedAndSurviveFailedOrEditedDrafts',
                           'firstMessageReceiptProtectsNewChoicesCompositionAndOtherPrompts',

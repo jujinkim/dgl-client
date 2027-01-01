@@ -440,6 +440,64 @@ fn a_writer_blocks_saves_inside_its_directory_and_blocks_deletion() -> Result<()
 }
 
 #[test]
+fn summaries_keep_latest_changes_separate_from_previous_copies() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.db;
+    f.chat("c", 1)?;
+    f.chat("empty", 0)?;
+    f.finished("c", "older", "stopped", None)?;
+    f.finished("c", "latest", "done", None)?;
+    db.execute_batch(
+        r#"
+        INSERT INTO task(id,run,status,files) VALUES
+            ('old','older','done','["old.txt"]'),
+            ('write','latest','done','["private.txt"]'),
+            ('clean','latest','done','[]');
+        INSERT INTO workspace(id,task,status) VALUES
+            ('prior','old','review'),('copy','write','applied');
+        "#,
+    )?;
+    let summaries = || -> Result<Value> {
+        let rows = snapshot::summaries(db)?;
+        let empty = rows.iter().find(|r| r["conversation"] == "empty").unwrap();
+        assert_eq!(empty["total"], 0);
+        assert_eq!(empty["reviews"], 0);
+        assert_eq!(empty["originalChanged"], false);
+        Ok(rows.into_iter().find(|r| r["conversation"] == "c").unwrap())
+    };
+    let s = summaries()?;
+    assert_eq!(s["status"], "done");
+    assert_eq!(s["previousReviews"], 1);
+    assert_eq!(s["reviews"], 1);
+    assert_eq!(s["applied"], 1);
+    assert_eq!(s["originalChanged"], false);
+    assert_eq!(s["asks"], json!([]));
+    db.execute_batch(
+        r#"
+        UPDATE run SET status='running' WHERE id='latest';
+        INSERT INTO task(id,run,status,files) VALUES
+            ('direct','latest','done','["secret.txt"]'),
+            ('manual','latest','done','["one.txt"]'),
+            ('auto','latest','done','["two.txt"]'),
+            ('next','latest','queued','[]');
+        INSERT INTO workspace(id,task,status,pending) VALUES
+            ('one','manual','review',0),('two','auto','review',1);
+        "#,
+    )?;
+    let s = summaries()?;
+    assert_eq!(s["status"], "running");
+    assert_eq!(s["total"], 6);
+    assert_eq!(s["done"], 5);
+    assert_eq!(s["originalChanged"], true);
+    assert_eq!(s["reviews"], 3);
+    assert_eq!(s["previousReviews"], 1);
+    assert_eq!(s["applying"], 1);
+    assert_eq!(s["applied"], 1);
+    assert!(!s.to_string().contains(".txt"));
+    Ok(())
+}
+
+#[test]
 fn review_notice_and_progress_target_only_the_current_dependency() -> Result<()> {
     let f = Fixture::new()?;
     f.chat("c", 1)?;

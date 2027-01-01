@@ -32,7 +32,7 @@ internal fun timeOf(seconds: Double?) = seconds?.let {
     java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date((it * 1000).toLong()))
 }.orEmpty()
 internal fun VibeSummary.priority() = when {
-    approvals + reviews > 0 -> 1
+    approvals > 0 || pendingReviews > 0 -> 1
     status == "failed" -> 2
     status in listOf("running","waiting","stopping") -> 3
     else -> 4
@@ -532,6 +532,46 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
     }
 }
 
+@Composable private fun SummaryBadge(label: String, attention: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val background = if (attention) colors.secondaryContainer else colors.surfaceContainerHigh
+    val ink = if (attention) colors.onSecondaryContainer else colors.onSurfaceVariant
+    Text(label, Modifier.background(background).padding(horizontal = 6.dp, vertical = 2.dp),
+        color = ink, fontSize = 12.sp, lineHeight = 16.sp)
+}
+
+@Composable private fun VibeSummary.OverviewRow(projectName: String, open: () -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+        .clickable(role = Role.Button, onClick = open)
+        .padding(horizontal = VibeInset, vertical = 6.dp),
+        verticalArrangement = Arrangement.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                VLabel("$projectName · $agent  ${timeOf(time)}")
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                VStatus(if (status == "waiting" && approvals == 0) "waiting_change" else status)
+                VLabel("$done/$total")
+            }
+        }
+        val approval = approvals > 0 && status != "waiting"
+        if (approval || originalChanged || reviews > 0 || applied > 0) {
+            FlowRow(Modifier.fillMaxWidth().padding(top = VibeGap),
+                horizontalArrangement = Arrangement.spacedBy(VibeGap),
+                verticalArrangement = Arrangement.spacedBy(VibeGap)) {
+                if (approval) SummaryBadge(t("vibe.waiting"), attention = true)
+                if (pendingReviews > 0) SummaryBadge(tr("vibe.summary_review", pendingReviews), attention = true)
+                if (originalChanged) SummaryBadge(t("vibe.summary_original"))
+                if (applying > 0) SummaryBadge(tr("vibe.summary_applying", applying))
+                if (applied > 0) SummaryBadge(tr("vibe.summary_applied", applied))
+                if (previousReviews > 0) SummaryBadge(tr("vibe.summary_previous", previousReviews))
+            }
+        }
+    }
+}
+
 @Composable internal fun VibeMemory.Overview(model: AppModel,edit: (HostProfile?) -> Unit, projectsVisible: Boolean) {
     var sort by remember { mutableStateOf(false) }
     var filter by remember { mutableIntStateOf(0) }
@@ -573,20 +613,7 @@ private fun VibeMemory.listedProjects(local: LocalState, mobile: Boolean): List<
             if (group.isEmpty() || (filter != 0 && filter != i)) continue
             item { VHeading(t(labels[i]), group.size) }
             items(if (sort) group.sortedBy { it.second } else group.sortedByDescending { it.third.time }) { (id,name,r) ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .clickable(role = Role.Button) { openProject(id, r.project, r.conversation) }
-                    .padding(horizontal = VibeInset, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(r.name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        VLabel("$name · ${r.agent}  ${timeOf(r.time)}")
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        VStatus(if (r.approvals > 0) "waiting" else if (r.reviews > 0) "review" else r.status)
-                        VLabel("${r.done}/${r.total}")
-                    }
-                }
+                r.OverviewRow(name) { openProject(id, r.project, r.conversation) }
                 HorizontalDivider()
             }
         }
